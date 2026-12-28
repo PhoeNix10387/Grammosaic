@@ -3,6 +3,7 @@
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 from itertools import combinations, pairwise
 from math import fsum, isfinite
 
@@ -340,15 +341,81 @@ def group_contrasts(
     )
 
 
+def _positive_groups(analysis):
+    if analysis.get("missing_strata"):
+        raise ValueError("The fixed target is not estimable. Declare a supported target first.")
+    return [g for g in analysis["groups"] if g["mass"] > 0]
+
+
+def compare_compositions(analysis):
+    """Standardize both sides of a group_contrasts result to common stratum shares.
+
+    Use exactly the strata in the pooled contrast. Their assigned target masses
+    determine inclusion only. The observed compositions use actual row weights.
+    The symmetric within and composition terms decompose the pooled contrast.
+    """
+    groups = _positive_groups(analysis)
+    # Preserve small differences in shares and avoid overflow when pooling large masses.
+    masses = []
+    for group in groups:
+        pair = [side["weight_denominator"] for side in group["groups"]]
+        if None in pair:
+            raise ValueError("A stratum weight total overflowed. Rescale weights before grouping.")
+        masses.append(tuple(map(Fraction, pair)))
+    total_ref = sum(r for r, _ in masses)
+    total_cmp = sum(c for _, c in masses)
+    totals = dict.fromkeys(("reference", "comparison", "combined", "symmetric", "equal"), 0)
+    composition = 0
+    details = []
+    for group, (r, c) in zip(groups, masses, strict=True):
+        ref, cmp = r / total_ref, c / total_cmp
+        shares = dict(
+            reference=ref,
+            comparison=cmp,
+            combined=(r + c) / (total_ref + total_cmp),
+            symmetric=(ref + cmp) / 2,
+            equal=Fraction(1, len(groups)),
+        )
+        difference = Fraction(group["estimate"])
+        for name, share in shares.items():
+            totals[name] += share * difference
+        average = sum(Fraction(side["estimate"]) for side in group["groups"]) / 2
+        term = (cmp - ref) * average
+        composition += term
+        details.append(
+            dict(
+                stratum=group["stratum"],
+                rows=group["rows"],
+                estimate=group["estimate"],
+                shares={name: float(value) for name, value in shares.items()},
+                within=float(shares["symmetric"] * difference),
+                composition=float(term),
+            )
+        )
+    estimates = {name: float(value) if groups else None for name, value in totals.items()}
+    try:
+        composition = float(composition) if groups else None
+    except OverflowError:
+        # Like the pooled contrast, the signed sum can exceed the range of a float.
+        composition = None
+    return dict(
+        contrast=analysis["contrast"],
+        direction=analysis["direction"],
+        pooled=analysis["pooled"]["estimate"],
+        estimates=estimates,
+        symmetric=dict(within=estimates["symmetric"], composition=composition),
+        groups=details,
+        method_references=method_references("direct-standardization", "rate-decomposition"),
+    )
+
+
 def group_deletions(analysis, *, sizes=(1,), recalculate=None):
     """Try *all* stated deletions, on both estimable and non-estimable subsets.
 
     By default renormalize positive group masses. A custom callable receives
     remaining original row positions and returns an estimate or a failure reason.
     """
-    if analysis.get("missing_strata"):
-        raise ValueError("The fixed target is not estimable. Declare a supported target first.")
-    groups = [g for g in analysis["groups"] if g["mass"] > 0]
+    groups = _positive_groups(analysis)
     sizes = list(sizes)
     if not sizes or any(type(k) is not int or k <= 0 or k > len(groups) for k in sizes):
         raise ValueError("Specify feasible positive deletion sizes")

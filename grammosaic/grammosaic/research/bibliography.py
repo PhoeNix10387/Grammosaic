@@ -185,6 +185,7 @@ def acquired_material(selection, *, release=None):
         year=fields.get("year"),
         doi=fields.get("doi"),
         venue=fields.get("venue"),
+        pages=fields.get("pages"),
         document_id=item.document_id,
         release=item.release,
         file_sha256=source.get("sha256") or source.get("file_sha256"),

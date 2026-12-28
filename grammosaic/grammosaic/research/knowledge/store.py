@@ -16,9 +16,10 @@ from grammosaic.research.knowledge.models import (
     Reading,
     ReadingPage,
     SaveReadings,
+    SourceChoice,
     Summary,
 )
-from grammosaic.research.knowledge.sources import locate, source_key
+from grammosaic.research.knowledge.sources import locate
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
 from grammosaic.research.workspace import now
@@ -122,35 +123,75 @@ def read(service, owner, study, identity, *, include_personal=False, assistant=F
         return result
 
 
-def public_source(service, owner, study, identity, index, *, assistant=False):
+def public_source(service, owner, study, identity, index, *, assistant=False, compare=False):
+    from grammosaic.research.knowledge import access, public_basis, tables
     from grammosaic.research.knowledge.scope import reread
 
-    item = read(service, owner, study, identity, include_personal=True, assistant=assistant)
-    if index < 0 or index >= len(item.sources):
-        raise NotFoundError("没有这一处来源。")
+    with service.database.session() as session:
+        service.require_owner(session, owner, study)
+        row = tables.accessible(session, owner, study, identity)
+        personal = isinstance(row, PersonalKnowledgeRow)
+        if index < 0 or index >= len(row.payload["sources"]):
+            raise NotFoundError("没有这一处来源。")
+        source = row.payload["sources"][index]
+        saved = (row.payload.get("public_basis") or {}).get(str(index))
+        if personal and assistant:
+            access.track(session, study, [identity], assistant)
     return {
         "id": identity,
-        "collection": item.collection,
+        "collection": "personal" if personal else "study",
         "source_index": index,
-        **reread(service, item.sources[index].address),
+        **(public_basis.compare(service, source, saved)
+           if compare else reread(service, source["address"])),
     }
 
 
-def catalog(session, model, where, query, key):
+def _has_source(model, anchor, related):
+    """One anchor must match all fields. A title or a pasted ID cannot establish lineage."""
+    origins = func.json_each(model.payload, "$.sources").table_valued("value")
+    record = anchor.address
+    fields = ()
+    if related:
+        if record["type"] == "public":
+            fields = ("type", "source", "table", "record") if record.get("record") else (
+                "type", "source", "table", "version", "ordinal"
+            )
+        elif record["type"] == "measurement" and record.get("measurement"):
+            fields = ("type", "measurement")
+        elif record["type"] == "document":
+            fields = (
+                "type",
+                "source",
+                "document_id",
+                *(("section_id",) if record.get("section_id") else ()),
+            )
+    stmt = select(1).select_from(origins).correlate(model)
+    if not fields:
+        return stmt.where(func.json_extract(origins.c.value, "$.key") == anchor.key).exists()
+    return stmt.where(*(
+        func.json_extract(origins.c.value, "$.address." + field) == record[field]
+        for field in fields
+    )).exists()
+
+
+def catalog(session, model, where, query, anchor, adopted=()):
+    if anchor:
+        # Pick the newest *matching* reading. A later note may discuss an
+        # entirely different source. Earlier live choices must remain visible.
+        where = where & _has_source(model, anchor, query.related)
     stmt = select(model).where(where)
     if query.series:
         stmt = stmt.where(model.series == query.series)
     else:
         latest = select(model.series, func.max(model.revision)).where(where).group_by(model.series)
-        stmt = stmt.where(tuple_(model.series, model.revision).in_(latest))
+        recent = tuple_(model.series, model.revision).in_(latest)
+        stmt = stmt.where(recent | model.id.in_(adopted) if adopted else recent)
     if query.kind:
         stmt = stmt.where(model.kind == query.kind)
     if query.tables_only:
         stmt = stmt.where(model.payload["table"]["rows"].as_integer().is_not(None))
     for term in normalized(query.query).split():
         stmt = stmt.where(model.search_text.contains(term, autoescape=True))
-    if key:
-        stmt = stmt.where(model.search_text.contains(key))
     count = session.scalar(select(func.count()).select_from(stmt.subquery()))
     results = session.scalars(
         stmt.order_by(model.created_at.desc(), model.id.desc()).limit(query.offset + query.limit)
@@ -159,22 +200,44 @@ def catalog(session, model, where, query, key):
 
 
 def find(service, owner, study, query: FindReadings, *, assistant=False):
-    key = source_key((service, owner, study), query.source) if query.source else None
+    from grammosaic.research.knowledge.adoption import current_uses
+
+    anchor = (
+        locate((service, owner, study), SourceChoice(target=query.source)) if query.source else None
+    )
     with service.database.session() as session:
         service.require_owner(session, owner, study)
-        total, items = 0, []
+        total, items, uses = 0, [], []
         if query.collection != "personal":
+            uses = current_uses(session, study)
             total, items = catalog(
-                session, StudyKnowledgeRow, StudyKnowledgeRow.research_id == study, query, key
+                session, StudyKnowledgeRow, StudyKnowledgeRow.research_id == study, query, anchor,
+                {use.edition_id for use in uses},
             )
         if query.collection != "study":
             count, retained = catalog(
-                session, PersonalKnowledgeRow, PersonalKnowledgeRow.owner_id == owner, query, key
+                session, PersonalKnowledgeRow, PersonalKnowledgeRow.owner_id == owner, query, anchor
             )
             total += count
             items = sorted(items + retained, key=lambda i: (i.created_at, i.id), reverse=True)
         end = query.offset + query.limit
         page = items[query.offset : end]
+        newer = {}
+        for model, clause, label in (
+            (StudyKnowledgeRow, StudyKnowledgeRow.research_id == study, "study"),
+            (PersonalKnowledgeRow, PersonalKnowledgeRow.owner_id == owner, "personal"),
+        ):
+            series = {i.series for i in page if i.collection == label}
+            if not series or not (anchor or uses or query.series):
+                continue
+            highest = dict(session.execute(
+                select(model.series, func.max(model.revision))
+                .where(clause, model.series.in_(series)).group_by(model.series)
+            ).all())
+            newer.update({
+                i.id: highest[i.series] for i in page
+                if i.collection == label and highest[i.series] > i.revision
+            })
         if assistant:
             from grammosaic.research.knowledge.access import track
 
@@ -184,7 +247,11 @@ def find(service, owner, study, query: FindReadings, *, assistant=False):
                 [item.id for item in page if item.collection == "personal"],
                 assistant,
             )
-    return ReadingPage(items=page, total=total, next_offset=end if end < total else None)
+    ids = {item.id for item in page if item.collection == "study"}
+    return ReadingPage(
+        items=page, total=total, next_offset=end if end < total else None,
+        current_uses=[use for use in uses if use.edition_id in ids], newer_revisions=newer,
+    )
 
 
 def replay(session, owner, operation_id, digest):
@@ -222,6 +289,58 @@ def predecessor(session, study, kind, revises):
     return prev.series, prev.revision + 1
 
 
+def prepare(ctx, draft):
+    """Resolve the selected originals before entering the writer transaction."""
+    from grammosaic.research.knowledge import public_basis, tables
+
+    resolved = tables.prepare(ctx, draft, [locate(ctx, source) for source in draft.sources])
+    anchors, details, _ = resolved
+    if bases := public_basis.capture(ctx[0], anchors):
+        details["public_basis"] = bases
+    return resolved
+
+
+def insert(session, ctx, task, draft, resolved, *, changed):
+    """Insert a prepared edition in the caller's operation or answer transaction."""
+    from grammosaic.research.knowledge import assets, tables
+
+    service, owner, study = ctx
+    anchors, details, files = resolved
+    series, revision = predecessor(session, study, draft.kind, draft.revises)
+    if series in changed:
+        raise ConflictError("请将对同一版本的修改合在一起，或分别保存为不同解释。")
+    changed.add(series)
+    for anchor in anchors:
+        if anchor.target.kind == "knowledge":
+            local(session, study, anchor.target.id)
+    payload = draft.model_dump(
+        mode="json", exclude={"kind", "title", "sources", "table"}, exclude_none=True
+    )
+    payload.update(details)
+    tables.finalize(session, service, owner, study, draft, payload)
+    payload.update(
+        sources=[a.model_dump(mode="json", exclude_none=True) for a in anchors],
+        recorded_by="assistant" if task else "user",
+        origin=service.choice_origin(session, task).model_dump(
+            mode="json", exclude_none=True
+        ),
+    )
+    item = StudyKnowledgeRow(
+        id=str(uuid4()),
+        research_id=study,
+        series=series,
+        revision=revision,
+        kind=draft.kind,
+        title=draft.title,
+        created_at=now(),
+        search_text=index_text(draft.title, payload),
+        payload=payload,
+    )
+    session.add(item)
+    assets.store_bytes(session, item, files)
+    return summary(item)
+
+
 def save(service, owner, study, command: SaveReadings, *, task_context=None):
     digest = request_digest("knowledge.save", study, None, command.model_dump(mode="json"))
     ctx = service, owner, study
@@ -230,54 +349,18 @@ def save(service, owner, study, command: SaveReadings, *, task_context=None):
         service.require_owner(session, owner, study)
         if ids := replay(session, owner, command.operation_id, digest):
             return [summary(local(session, study, i)) for i in ids]
-    from grammosaic.research.knowledge import assets, tables
-
-    resolved = [
-        tables.prepare(ctx, draft, [locate(ctx, source) for source in draft.sources])
-        for draft in command.entries
-    ]
+    resolved = [prepare(ctx, draft) for draft in command.entries]
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         service.require_owner(session, owner, study)
         task = service.check_task(session, study, task_context)
         if ids := replay(session, owner, command.operation_id, digest):
             return [summary(local(session, study, i)) for i in ids]
-        result = []
         changed = set()
-        for draft, (anchors, details, files) in zip(command.entries, resolved, strict=True):
-            series, revision = predecessor(session, study, draft.kind, draft.revises)
-            if series in changed:
-                raise ConflictError("请将对同一版本的修改合在一起，或分别保存为不同解释。")
-            changed.add(series)
-            for anchor in anchors:
-                if anchor.target.kind == "knowledge":
-                    local(session, study, anchor.target.id)
-            payload = draft.model_dump(
-                mode="json", exclude={"kind", "title", "sources", "table"}, exclude_none=True
-            )
-            payload.update(details)
-            tables.finalize(session, service, owner, study, draft, payload)
-            payload.update(
-                sources=[a.model_dump(mode="json", exclude_none=True) for a in anchors],
-                recorded_by="assistant" if task else "user",
-                origin=service.choice_origin(session, task).model_dump(
-                    mode="json", exclude_none=True
-                ),
-            )
-            item = StudyKnowledgeRow(
-                id=str(uuid4()),
-                research_id=study,
-                series=series,
-                revision=revision,
-                kind=draft.kind,
-                title=draft.title,
-                created_at=now(),
-                search_text=index_text(draft.title, payload),
-                payload=payload,
-            )
-            session.add(item)
-            assets.store_bytes(session, item, files)
-            result.append(summary(item))
+        result = [
+            insert(session, ctx, task, draft, selection, changed=changed)
+            for draft, selection in zip(command.entries, resolved, strict=True)
+        ]
         remember(session, owner, study, command.operation_id, digest, [i.id for i in result])
         session.commit()
         return result

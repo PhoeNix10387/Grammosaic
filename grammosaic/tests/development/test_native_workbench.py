@@ -260,8 +260,13 @@ def test_unknown_rpc_and_workbench_in_stepped_exchange_never_run():
         assert not sent
 
 
-def test_interrupt_rejects_queued_callback_and_drains_usage_without_delivering():
+def test_interrupt_rejects_queued_callback_and_drains_usage_without_delivering(monkeypatch):
+    clock = 0
+    monkeypatch.setattr("grammosaic.platform.codex_session.monotonic", lambda: clock)
+
     async def invoke(params, receipt, sources):
+        nonlocal clock
+        clock = 45
         assert params["callId"] == "op"
 
     usage = {"inputTokens": 900, "cachedInputTokens": 400, "outputTokens": 3}
@@ -270,20 +275,25 @@ def test_interrupt_rejects_queued_callback_and_drains_usage_without_delivering()
             _callback(),
             {"id": 1, "result": {}},
             _callback(3, callId="queued"),
+            _event("item/agentMessage/delta", itemId="old", delta='{"text":"late"}'),
+            _event("thread/compacted"),
             _event("thread/tokenUsage/updated", tokenUsage={"total": usage}),
             _event("thread/tokenUsage/updated", tokenUsage={"total": usage}),
             _event("item/completed", item={"type": "agentMessage", "text": "stale"}),
             _done("interrupted"),
         ]
     )
+    notices = []
     body, reading = asyncio.run(
         session._completion(
             "t",
             deque(),
             1,
             native=SimpleNamespace(invoke=invoke),
+            on_progress=notices.append,
         )
     )
+    assert not notices
     assert body == {} and reading["input_tokens"] == 900
     assert session.receipt["codex_usage_updates"] == 1
     assert session.receipt["codex_interrupted"]
@@ -365,6 +375,77 @@ def test_padding_detector_preserves_escapes_normal_indentation_and_independent_i
     assert not progress.stalled(1901)
     assert not progress.advance(' ' * 80_000, 2000)
     assert not progress.stalled(2001)
+
+
+def test_only_advancing_object_deltas_report_writing_at_the_existing_interval(monkeypatch):
+    from grammosaic.platform import codex_session
+
+    clock = 0
+    monkeypatch.setattr(codex_session, "monotonic", lambda: clock)
+    comment = {"type": "agentMessage", "phase": "commentary", "id": "c"}
+    answer = {"type": "agentMessage", "phase": "final_answer", "id": "a"}
+
+    def delta(item, text):
+        return _event("item/agentMessage/delta", itemId=item, delta=text)
+
+    def events():
+        nonlocal clock
+        for at, event in [
+            (30, _event("item/reasoning/textDelta", delta='{"private":"reasoning"}')),
+            (31, _event("item/started", item=comment)),
+            (60, delta("c", '{"private":"commentary"}')),
+            (61, _event("item/completed", item=comment)),
+            (90, delta("p", "private prose")),
+            (91, _event("item/started", item=answer)),
+            (120, delta("a", " \n\t")),
+            (121, delta("a", '{"text":')),
+            (122, delta("a", '"private')),
+            (150, delta("a", " reply")),
+            (151, delta("a", '"')),
+            (181, delta("a", " \n ")),
+            (182, delta("a", "}")),
+            (212, _event("item/completed", item={**answer, "text": '{"text":"private reply"}'})),
+            (213, _done()),
+        ]:
+            clock = at
+            yield event
+
+    session, sent = _session(events())
+    notices = []
+    body, _ = asyncio.run(session._completion(
+        "t", deque(), 300, on_progress=lambda state: notices.append((clock, state)),
+    ))
+    assert body == {"text": "private reply"} and not sent
+    assert notices == [
+        (30, "responding"), (60, "responding"), (90, "responding"),
+        (121, "writing"), (151, "writing"), (182, "writing"), (212, "responding"),
+    ]
+    assert "private" not in json.dumps([notices, session.receipt])
+
+
+def test_compaction_reports_only_observed_boundaries_without_changing_receipts():
+    first = {"type": "contextCompaction", "id": "a"}
+    second = {"type": "contextCompaction", "id": "b"}
+    session, sent = _session([
+        _event("item/started", item=first, threadId="other"),
+        _event("item/started", item=first, turnId="previous"),
+        _event("item/completed", item=first),
+        _event("thread/compacted"),
+        _event("item/started", item=second),
+        _event("item/started", item=second),
+        _event("thread/compacted"),
+        _event("item/completed", item=second),
+        _event("item/completed", item={"type": "agentMessage", "text": '{"ok":true}'}),
+        _done(),
+    ])
+    notices = []
+    body, _ = asyncio.run(session._completion(
+        "t", deque(), 300, on_progress=notices.append, native=SimpleNamespace(),
+    ))
+    assert body == {"ok": True} and not sent
+    assert notices == ["compacted", "compacting", "compacted"]
+    assert session.receipt["codex_context_compacted"]
+    assert session.receipt["codex_compaction_epoch"] == 6
 
 
 @pytest.mark.parametrize("oversized", [False, True])

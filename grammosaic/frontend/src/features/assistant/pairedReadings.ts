@@ -1,4 +1,5 @@
-import type { PathTarget } from "../../shared/api/workspace";
+import type { InquiryOverview, PathTarget } from "../../shared/api/workspace";
+import { reportProductLabel } from "../report/reportEdition";
 import type { Task } from "./taskState";
 import { readingForReference } from "./discussionPosition";
 
@@ -36,7 +37,7 @@ function targetIdentity(target: PathTarget) {
 }
 
 /** Only the delivery and its citations determine what belongs beside the answer. */
-export function pairedReadings(turn: Task) {
+export function pairedReadings(turn: Task, known?: InquiryOverview["reports"]) {
   if (
     turn.status !== "succeeded" ||
     (turn.work_resolution && turn.work_resolution.generation === turn.generation)
@@ -63,7 +64,9 @@ export function pairedReadings(turn: Task) {
   return (cited.length === 1 ? cited : main).map((p, i) => ({
     ...p,
     noun: p.target.kind === "report" ? "报告" : p.artifact_category === "table" ? "表" : "图",
-    title: main.some((other) => other !== p && other.label === p.label)
+    title: p.target.kind === "report"
+      ? [p.label, reportProductLabel(reports, p.target.id, known)].filter(Boolean).join("　")
+      : main.some((other) => other !== p && other.label === p.label)
       ? p.label + "（" + (i + 1) + "）"
       : p.label,
   }));

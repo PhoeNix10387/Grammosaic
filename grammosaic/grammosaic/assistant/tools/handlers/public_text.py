@@ -5,10 +5,11 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import socket
 import threading
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
-from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 
 import httpcore
 import httpx
@@ -76,10 +77,67 @@ def _endpoint(url):
     return url.copy_with(host=str(min(addresses, key=lambda ip: ip.version)))
 
 
-def download(address, *, cancelled=None, require_https=False):
+def _check_access(allowed):
+    if allowed is not None and not allowed():
+        raise ToolFailure("invalid_authorization", "This request no longer permits access.")
+
+
+def saved_pdf_bytes(artifact, *, allowed, cancelled=None):
+    """Reopen an owner-scoped web receipt for page rendering, never a caller-supplied URL."""
+    page = (artifact.get("data") or {}).get("value") or {}
+    if (
+        artifact.get("tool") != "web.fetch" or artifact.get("status") != "ok"
+        or not isinstance(page, dict) or page.get("format") != "pdf"
+        or not isinstance(page.get("url"), str) or not page["url"].strip()
+        or not re.fullmatch("[0-9a-f]{64}", str(page.get("sha256", "")))
+    ):
+        raise ToolFailure("invalid_reference", "Select the original saved web PDF receipt.")
+    if not callable(allowed):
+        raise ToolFailure("invalid_authorization", "A current page access grant is required.")
+    _check_access(allowed)
+    with stage("web_transfer"):
+        _, _, body = download(page["url"], cancelled=cancelled, allowed=allowed)
+    if cancelled is not None and cancelled.is_set():
+        raise ToolFailure("cancelled", "Stopped before opening the PDF")
+    _check_access(allowed)
+    if hashlib.sha256(body).hexdigest() != page["sha256"]:
+        raise ToolFailure(
+            "stale_version",
+            "The downloaded PDF differs from the saved edition. Verify a fresh reading first.",
+        )
+    return body
+
+
+def read_page_pdf(artifact, *, allowed, cancelled=None):
+    """Expose the same transfer to the page reader without tool-layer exceptions."""
+    from grammosaic.errors import (
+        AssetUnavailableError,
+        ConflictError,
+        InvalidAuthorizationError,
+        InvalidInputError,
+        StaleVersionError,
+    )
+
+    try:
+        return saved_pdf_bytes(artifact, allowed=allowed, cancelled=cancelled)
+    except ToolFailure as error:
+        if error.code == "invalid_authorization":
+            raise InvalidAuthorizationError("当前未获准访问该网页。") from error
+        if error.code == "stale_version":
+            raise StaleVersionError("网页原件已变化，请重新核实版本。") from error
+        if error.code == "invalid_reference":
+            raise InvalidInputError("请选择已读取的网页 PDF 原件。") from error
+        if error.code == "cancelled":
+            raise ConflictError("已停止读取该页。") from error
+        raise AssetUnavailableError("暂时无法重新取得该网页原件。") from error
+
+
+def download(address, *, cancelled=None, require_https=False, allowed=None):
     """Called off the decision loop. Close an idle HTTP stream when its owner stops."""
     try:
-        return asyncio.run(_download(address, cancelled, require_https=require_https))
+        return asyncio.run(
+            _download(address, cancelled, require_https=require_https, allowed=allowed)
+        )
     except (TimeoutError, httpx.TimeoutException, httpcore.TimeoutException) as exc:
         raise PageUnavailable(
             "timeout",
@@ -108,10 +166,10 @@ def download(address, *, cancelled=None, require_https=False):
         ) from exc
 
 
-async def _download(address, cancelled, *, require_https=False):
+async def _download(address, cancelled, *, require_https=False, allowed=None):
     async with asyncio.timeout(_REQUEST_SECONDS) as deadline:
         transfer = asyncio.create_task(
-            _transfer(address, cancelled, deadline, require_https=require_https)
+            _transfer(address, cancelled, deadline, require_https=require_https, allowed=allowed)
         )
         try:
             while not transfer.done():
@@ -126,11 +184,12 @@ async def _download(address, cancelled, *, require_https=False):
 
 
 @asynccontextmanager
-async def _response(url, endpoint, cancelled):
+async def _response(url, endpoint, cancelled, allowed=None):
     # A new client per hop isolates cookies and TLS sessions, even on shared IPs.
     # Only CONNECT has been sent when the site's handshake fails inside the tunnel.
     async with AsyncExitStack() as stack:
         async def open_stream(transport):
+            _check_access(allowed)
             client = await stack.enter_async_context(
                 httpx.AsyncClient(transport=transport, trust_env=False, timeout=15)
             )
@@ -173,24 +232,33 @@ async def _response(url, endpoint, cancelled):
         yield response
 
 
-async def _transfer(address, cancelled, deadline, *, require_https=False):
+async def _transfer(address, cancelled, deadline, *, require_https=False, allowed=None):
     url = httpx.URL(urldefrag(address).url)
-    for _ in range(6):
+    for hop in range(6):
+        if hop:
+            _check_access(allowed)
         if require_https and url.scheme != "https":
             raise ToolFailure("invalid_input", "Dataset downloads require HTTPS on every hop.")
         with stage("web_address"):
             endpoint = await asyncio.to_thread(_endpoint, url)
         if cancelled is not None and cancelled.is_set():
             raise ToolFailure("cancelled", "Stopped before connecting to the page")
-        async with _response(url, endpoint, cancelled) as response:
+        async with _response(url, endpoint, cancelled, allowed) as response:
             if response.has_redirect_location:
                 url = url.join(response.headers["location"])
                 continue
             if response.status_code != 200:
+                status = response.status_code
+                if status in {401, 403, 451}:
+                    message = "Access restricted. Check an authorized copy or a local reading."
+                elif status in {404, 410}:
+                    message = "No document at this address. Verify the edition by DOI or title."
+                elif status == 429 or 500 <= status < 600:
+                    message = "Service unavailable. Try later or check a local copy."
+                else:
+                    message = "Check the title or DOI in the library or an accessible repository."
                 raise PageUnavailable(
-                    f"http_{response.status_code}",
-                    f"HTTP {response.status_code}. No text saved. Look for the work by title "
-                    "or DOI in the library or an accessible repository.",
+                    f"http_{status}", f"HTTP {status}. No text saved. {message}",
                 )
             if response.headers.get("content-encoding", "identity").lower() != "identity":
                 raise PageUnavailable(
@@ -224,27 +292,40 @@ async def _transfer(address, cancelled, deadline, *, require_https=False):
 def _pdf(body):
     import pymupdf
 
-    passages, locations, empty = [], [], []
+    from grammosaic.research.pdf_layout import visible_text_gap
+
+    passages, locations, empty, gaps = [], [], [], []
     try:
         with pymupdf.open(stream=body, filetype="pdf") as document:
-            if not document.is_pdf or document.needs_pass:
+            if document.needs_pass:
+                raise PageUnavailable(
+                    "locked_pdf", "This PDF requires a password. Check an authorized readable copy."
+                )
+            if not document.is_pdf or not len(document):
                 raise ValueError("Unreadable PDF")
             # Bookmarks in conference volumes may point to the preceding abstract.
             # Identify a block by the physical page and its coordinates.
             for page in document:
                 number = page.number + 1
-                count = len(passages)
-                for x0, y0, x1, y1, text, block, kind in page.get_text(
-                    "blocks",
-                    flags=pymupdf.TEXTFLAGS_BLOCKS & ~pymupdf.TEXT_PRESERVE_IMAGES,
-                    sort=True,
-                ):
-                    if kind or not text.strip():
-                        continue
-                    passages.append(text)
-                    locations.append({"page": number, "block": block, "bbox": [x0, y0, x1, y1]})
-                if len(passages) == count:
+                blocks = [
+                    item for item in page.get_text(
+                        "blocks",
+                        flags=pymupdf.TEXTFLAGS_BLOCKS & ~pymupdf.TEXT_PRESERVE_IMAGES,
+                        sort=True,
+                    ) if not item[6] and item[4].strip()
+                ]
+                if not blocks:
                     empty.append(number)
+                    continue
+                gap = visible_text_gap(page, blocks)
+                if gap:
+                    gaps.append(number)
+                for x0, y0, x1, y1, text, block, _ in blocks:
+                    passages.append(text)
+                    locations.append({
+                        "page": number, "block": block, "bbox": [x0, y0, x1, y1],
+                        **({"visual_gap": True} if gap else {}),
+                    })
             return {
                 "format": "pdf",
                 "title": (document.metadata or {}).get("title") or "",
@@ -252,6 +333,7 @@ def _pdf(body):
                 "locations": locations,
                 "page_count": len(document),
                 "missing_text_pages": empty,
+                **({"visual_gap_pages": gaps} if gaps else {}),
             }
     except (ValueError, RuntimeError, pymupdf.FileDataError) as exc:
         raise PageUnavailable(
@@ -284,8 +366,134 @@ def _link(address, href):
     return None
 
 
-def _file_index(body, address):
-    """Read file metadata from JSON:API and flat repository listings, not the files."""
+def _identity_conflict():
+    return PageUnavailable(
+        "identity_conflict",
+        "Conflicting DOI identifiers in the source and record. No reading saved. "
+        "Verify the publication and its edition.",
+    )
+
+
+def _record_url_dois(url):
+    """Recognize explicit DOI routes only. Other URLs may mention unrelated works."""
+    from research_literature.catalog.bibliography import doi
+
+    def decode(name):
+        # A second layer of escaping can hide the DOI separator. Never decode a
+        # valid name twice, as its suffix can include literal percent escapes.
+        decoded = unquote(name)
+        return doi(decoded) or doi(unquote(decoded))
+
+    address = urlsplit(url)
+    host = (address.hostname or "").rstrip(".")
+    path = address.path
+    if host in {"doi.org", "dx.doi.org"}:
+        return {decode(path.removeprefix("/"))} - {None}
+    if host == "api.crossref.org" and path.startswith(("/works/", "/v1/works/")):
+        raw = path.partition("/works/")[2]
+        # Split the route before decoding. An encoded /transform can belong to the DOI.
+        base, route, media = raw.removesuffix("/").rpartition("/transform")
+        if route and unquote(media).lower() in {
+            "", "/application/vnd.citationstyles.csl+json", "/application/json",
+        } and (identity := decode(base)):
+            return {identity}
+    elif host == "api.datacite.org" and path.startswith("/dois/"):
+        raw = path.removeprefix("/dois/")
+    else:
+        return set()
+    # On an API route a final slash may close the route or belong to the name.
+    return {decode(raw), decode(raw.removesuffix("/"))} - {None}
+
+
+def _edition_links(record, address, identity):
+    """Project publisher hints from the identified record, never its references."""
+    resource = record.get("resource")
+    primary = resource.get("primary") if isinstance(resource, dict) else None
+    candidates = [
+        (primary.get("URL") if isinstance(primary, dict) else None, "Publisher page"),
+        (record.get("url") or record.get("URL"), "Record landing page"),
+    ]
+    declared = record.get("link")
+    for link in declared if isinstance(declared, list) else ():
+        if isinstance(link, dict) and link.get("content-type") in {"application/pdf", "text/html"}:
+            candidates.append((link.get("URL"), link["content-type"]))
+    links = {}
+    for target, label in candidates:
+        url = _link(address, target)
+        if not url or url == address:
+            continue
+        explicit = _record_url_dois(url)
+        if not explicit or identity in explicit:
+            links.setdefault(url, label)
+    return [{"name": name, "download": url} for url, name in links.items()]
+
+
+def _publication_record(document, address):
+    """One DOI record can identify a work and optionally supply its abstract, not its text."""
+    from research_literature.catalog.bibliography import doi
+    from research_literature.catalog.metadata_sources import normalize_crossref, normalize_datacite
+
+    if not isinstance(document, dict):
+        return None
+    data = document.get("data")
+    if isinstance(data, dict) and data.get("type") == "dois":
+        record = data.get("attributes")
+        normalize = normalize_datacite
+    elif document.get("message-type") == "work" and document.get("status") == "ok":
+        record = document.get("message")
+        normalize = normalize_crossref
+    elif document.get("type") and ("issued" in document or "published" in document):
+        record = document  # A single CSL-JSON item.
+        normalize = normalize_crossref
+    else:
+        return None
+    if not isinstance(record, dict):
+        return None
+    try:
+        if normalize is normalize_datacite:
+            if not isinstance(record["titles"][0]["title"], str) or any(
+                not isinstance(d.get("description"), str)
+                for d in record.get("descriptions", []) if d.get("descriptionType") == "Abstract"
+            ):
+                return None
+        else:
+            title = record["title"]
+            if not isinstance(title[0] if isinstance(title, list) else title, str):
+                return None
+            if record.get("abstract") is not None and not isinstance(record["abstract"], str):
+                return None
+        identity = doi(record.get("DOI") or record.get("doi"))
+        if not identity:
+            return None
+        if doi(record.get("doi")) not in (None, identity):
+            raise _identity_conflict()
+        if normalize is normalize_datacite and data.get("id") and doi(data["id"]) != identity:
+            raise _identity_conflict()
+        fields = normalize(record)
+        if fields.get("doi") != identity or not fields.get("title"):
+            return None
+        abstract = (fields.get("source_abstract") or {}).get("text")
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError, RecursionError):
+        # The downloaded representation is untrusted and may only resemble a record.
+        return None
+    citation = {k: fields[k] for k in ("doi", "authors", "year", "venue", "pages") if k in fields}
+    if not isinstance(citation.get("year"), int):
+        citation.pop("year", None)
+    if abstract and abstract.strip().lstrip("#").strip() == fields["title"]:
+        abstract = None
+    links = _edition_links(record, address, identity)
+    return {
+        "title": fields["title"], "citation": citation,
+        **({"reading_links": links} if links else {}),
+        **({"resource_type": fields["resource_type"]}
+           if isinstance(fields.get("resource_type"), str) else {}),
+        "passages": [abstract] if abstract else [],
+        "locations": [{"part": "abstract", "metadata": "doi_record"}] if abstract else [],
+    }
+
+
+def _json_page(body, address):
+    """Read a single bibliographic record or a file listing. Never follow embedded links."""
     # Larger JSON inputs belong in the file store rather than a text receipt.
     if len(body) > 1024**2:
         return None
@@ -294,13 +502,14 @@ def _file_index(body, address):
         document = json.loads(text)
     except (ValueError, RecursionError):
         return None
+    publication = _publication_record(document, address)
     rows = document.get("data", document.get("files")) if isinstance(document, dict) else document
     if isinstance(rows, dict):
         # JSON:API represents a project linked to a file collection as a
         # single resource, and the collection itself as a list of resources.
         rows = [rows]
     if not isinstance(rows, list):
-        return None
+        rows = []
     entries = {}
     for row in rows:
         if not isinstance(row, dict):
@@ -330,13 +539,13 @@ def _file_index(body, address):
                 **({"download": download} if download else {}),
                 **({"listing": children} if children else {}),
             })
-    if not entries:
+    if not entries and not publication:
         return None
     links = document.get("links") if isinstance(document, dict) else None
     next_page = _link(address, links.get("next")) if isinstance(links, dict) else None
     return {
         "format": "json", "title": "Repository file index", "metadata": text,
-        "passages": [], "locations": [], **entries,
+        "passages": [], "locations": [], **(publication or {}), **entries,
         **({"next_page": next_page} if next_page else {}),
     }
 
@@ -345,6 +554,7 @@ def _html(body, content_type, address=""):
     from email.message import Message
 
     from bs4 import BeautifulSoup
+    from research_literature.catalog.bibliography import doi
 
     headers = Message()
     headers["Content-Type"] = content_type
@@ -355,14 +565,26 @@ def _html(body, content_type, address=""):
             body = body.decode("utf-8-sig")
     soup = BeautifulSoup(body, "html.parser", from_encoding=encoding)
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
-    abstract = soup.find("meta", attrs={"name": "citation_abstract"})
-    abstract_text = (abstract.get("content") or "").strip() if abstract else ""
+    metadata = {}
+    for tag in (soup.head or soup).select("meta[name][content]"):
+        name = tag["name"].casefold()
+        if (name.startswith("citation_") or name == "dc.identifier.doi") and (
+            value := tag["content"].strip()
+        ):
+            metadata.setdefault(name, []).append(value)
+    abstract_text = next(iter(metadata.get("citation_abstract", [])), "")
     # HTTP 200 can contain only a browser verification shell. A title or brief
     # passage alone is insufficient to distinguish this from a real document.
     challenge = verification_title(title) and soup.find("script") is not None
     # Keep file addresses from navigation separately, never count the menu
     # or a standalone download button as retrieved article text.
     links = {}
+    for key, label in (
+        ("citation_pdf_url", "Publisher PDF"), ("citation_fulltext_html_url", "Publisher HTML")
+    ):
+        for target in metadata.get(key, []):
+            if (href := _link(address, target)) and href != address:
+                links.setdefault("reading_links", {}).setdefault(href, label)
     for tag in soup.select("a[href]"):
         if not tag.attrs:
             continue
@@ -481,6 +703,18 @@ def _html(body, content_type, address=""):
             raise _verification_error()
         passages.clear()
         locations.clear()
+    identifiers = {
+        identity for key in ("citation_doi", "dc.identifier.doi")
+        for text in metadata.get(key, []) if (identity := doi(text))
+    }
+    if len(identifiers) > 1:
+        raise _identity_conflict()
+    if identifiers:
+        page["citation"] = {"doi": identifiers.pop()}
+        if metadata.get("citation_author"):
+            page["citation"]["authors"] = metadata["citation_author"]
+    if metadata.get("citation_title"):
+        page["title"] = metadata["citation_title"][0]
     if abstract_text and not any(
         not place.get("heading") and text.strip() != title
         for text, place in zip(passages, locations, strict=True)
@@ -507,16 +741,22 @@ def acquire(address, *, cancelled=None):
         with stage("web_parse"):
             page = _html(body, mime, final)
     elif (kind == "application/json" or kind.endswith("+json")) and (
-        index := _file_index(body, final)
+        index := _json_page(body, final)
     ):
         page = index
     else:
         raise PageUnavailable(
-            "content_type", "No readable page. Use web.import_data for public CSV, TSV, JSON "
-            "or ZIP datasets. For wording use a public HTML page or text PDF."
+            "content_type", "No readable page or supported record. For wording look for an "
+            "HTML page, text PDF or library copy. Use web.import_data only to save a dataset."
         )
     has_links = any(page.get(k) for k in ("data_links", "reading_links", "external_links"))
-    if not page["passages"] and page["format"] != "json" and not has_links:
+    identities = [_record_url_dois(url) for url in (address, final)]
+    if citation := page.get("citation"):
+        identities.append({citation["doi"]})
+    declared = [ids for ids in identities if ids]
+    if declared and not set.intersection(*declared):
+        raise _identity_conflict()
+    if not page["passages"] and page["format"] == "html" and not has_links and not citation:
         raise ToolFailure(
             "not_found", "No readable source text. Image-only pages were not transcribed."
         )
@@ -526,8 +766,12 @@ def acquire(address, *, cancelled=None):
         if not location.get("heading") and text.strip() != page["title"].strip()
     ]
     scope = "returned_page_text"
-    if page["format"] == "json":
+    if citation and page["format"] == "json":
+        scope = "abstract_only" if body_parts else "citation_only"
+    elif page["format"] == "json":
         scope = "repository_metadata"
+    elif (page["format"] == "pdf" or citation) and not page["passages"]:
+        scope = "citation_only"
     elif not body_parts:
         scope = "links_only" if has_links else "title_only"
     elif all(part == "abstract" for part in body_parts):

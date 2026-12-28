@@ -14,6 +14,7 @@ import {
 import { EditionActions } from "./EditionActions";
 import { CodingTable } from "./CodingTable";
 import { Decisions } from "./Decisions";
+import { PublicEvidence, RecordFields, valueText } from "./PublicEvidence";
 export type { Edition } from "./editions";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { useObjectRead } from "../../shared/useObjectRead";
@@ -49,7 +50,7 @@ function Excerpt({ value }: { value: unknown }) {
             {value.rows.map((row, i) => (
               <tr key={i}>
                 {row.map((v: unknown, k: number) => (
-                  <td key={k}>{String(v ?? "")}</td>
+                  <td key={k}>{v == null ? "" : valueText(v)}</td>
                 ))}
               </tr>
             ))}
@@ -58,47 +59,18 @@ function Excerpt({ value }: { value: unknown }) {
       </div>
     );
   }
-  return (
-    <blockquote>
-      {typeof value === "object" ? JSON.stringify(value) : String(value)}
-    </blockquote>
-  );
-}
-
-function PublicRecord({
-  research,
-  id,
-  index,
-}: {
-  research: string;
-  id: string;
-  index: number;
-}) {
-  const result = useObjectRead(id + "-" + index, (signal) =>
-    request<{ value: Record<string, unknown> }>(
-      base(research) +
-        "/editions/" +
-        encodeURIComponent(id) +
-        "/public/" +
-        index,
-      { signal },
-    ),
-  );
-  return (
-    <>
-      <ReadFeedback {...result} label="公共原表" />
-      {result.value && (
-        <dl>
-          {Object.entries(result.value.value).map(([k, v]) => (
-            <div key={k}>
-              <dt>{k}</dt>
-              <dd>{v == null ? "空值" : String(v)}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-    </>
-  );
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const fields = <RecordFields row={value as Record<string, unknown>} />;
+    return Object.keys(value).length <= 4 ? (
+      fields
+    ) : (
+      <details>
+        <summary>查看摘录字段</summary>
+        {fields}
+      </details>
+    );
+  }
+  return <blockquote>{valueText(value)}</blockquote>;
 }
 
 function Source({
@@ -112,7 +84,6 @@ function Source({
   index: number;
   entry: Edition;
 } & ViewProps) {
-  const [read, setRead] = useState(false);
   const ctx = s.context;
   const role = (
     { counterexample: "反例", reported: "转引", context: "背景" } as Record<
@@ -147,21 +118,12 @@ function Source({
           查看原件
         </button>
       )}
-      {s.address.type === "public" && !s.address.path && (
-        <>
-          <button
-            type="button"
-            className="text-button"
-            aria-expanded={read}
-            onClick={() => setRead(!read)}
-          >
-            {read ? "收起原表" : "核对公共原表"}
-          </button>
-          {read && (
-            <PublicRecord research={research} id={entry.id} index={index} />
-          )}
-        </>
-      )}
+      <PublicEvidence
+        research={research}
+        id={entry.id}
+        address={s.address}
+        index={index}
+      />
     </div>
   );
 }
@@ -176,8 +138,12 @@ export function EditionText({
       <small className="edition-meta">
         <span>{kinds[entry.kind]}</span>
         <span>第 {entry.revision} 版</span>
-        <span>{entry.recorded_by === "assistant" ? "助手记录" : "研究者记录"}</span>
-        {entry.collection === "personal" && entry.retention && <span>{kept[entry.retention]}</span>}
+        <span>
+          {entry.recorded_by === "assistant" ? "助手记录" : "研究者记录"}
+        </span>
+        {entry.retention && (
+          <span>{kept[entry.retention]}</span>
+        )}
       </small>
       <p>{entry.statement}</p>
       {entry.scope && (
@@ -219,7 +185,13 @@ export function EditionText({
         <details>
           <summary>记录与出处</summary>
           {entry.sources.map((s, i) => (
-            <Source key={i} entry={entry} source={s} index={i} {...props} />
+            <Source
+              key={JSON.stringify([props.research, entry.id, i])}
+              entry={entry}
+              source={s}
+              index={i}
+              {...props}
+            />
           ))}
         </details>
       )}
@@ -526,22 +498,31 @@ export function Readings({
                 : "核对原行或原文时可以添加注释，也可以请助手记录你们用过的分类办法。"}
         </p>
       )}
-      {data?.items.map((item) => (
-        <button
-          type="button"
-          className="knowledge-item"
-          key={item.id}
-          onClick={() =>
-            item.target ? select(item.target) : viewPersonal(item)
-          }
-        >
-          <small>
-            {kinds[item.kind]}　版本 {item.revision}
-          </small>
-          <span>{item.title}</span>
-          {item.scope && <small>{item.scope}</small>}
-        </button>
-      ))}
+      {data?.items.map((item) => {
+        const newer = data.newer_revisions?.[item.id];
+        const uses = data.current_uses?.filter((use) => use.edition_id === item.id);
+        return (
+          <button
+            type="button"
+            className="knowledge-item reading-choice"
+            key={item.id}
+            onClick={() => item.target ? select(item.target) : viewPersonal(item)}
+          >
+            <span className="reading-title">
+              <strong>{item.title}</strong>
+              <small>{kinds[item.kind]}　第 {item.revision} 版</small>
+              {newer && <small>另有第 {newer} 版</small>}
+            </span>
+            {item.scope && <small>适用范围　{item.scope}</small>}
+            {item.retention === "locations" && <small>仅出处，未留存判读</small>}
+            {uses?.map((use) => (
+              <small className="reading-use" key={JSON.stringify([use.question_id, use.purpose])}>
+                <span>已采用</span>　{use.question}（{use.purpose}）
+              </small>
+            ))}
+          </button>
+        );
+      })}
       {offset > 0 && (
         <button
           type="button"

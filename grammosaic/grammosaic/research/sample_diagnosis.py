@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from itertools import combinations
 
+from grammosaic.data.exploration.formation import language_level_counts, language_object_level
 from grammosaic.data.exploration.measurement_reading import display_codes
 from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 from grammosaic.errors import InvalidInputError
@@ -107,6 +108,7 @@ def _attributes(row, columns, endpoints):
                 coords[name] = [lon, lat]
     paths = [e["classification_path"] for e in points if e.get("classification_path")]
     attrs = {
+        "language_object_level": language_object_level(anchor or row),
         "classification_path": paths[0] if paths and all(p == paths[0] for p in paths) else [],
         "family": groups["family_root"],
         "family_name": _one(e.get("family_name") for e in points),
@@ -252,6 +254,7 @@ def _totals(rows):
     return {
         "units": len(rows),
         "languages": len(languages),
+        **language_level_counts(rows),
         "societies": len(societies),
         "joint": sum(row["usable"] for row in rows),
         "repeated_languages": sum(n > 1 for n in languages.values()),
@@ -576,6 +579,9 @@ def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, at
         "view": query.view,
         **_summary(rows, base, audit, groups),
     }
+    if sample.get("matching"):
+        # A later question decision does not change the table in this frozen sample.
+        result["matching"] = sample["matching"]
     if audit.complement:
         result["matched_before_complement"] = len(base) - len(rows)
     if sample["match_filter"]:
@@ -605,6 +611,7 @@ def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, at
                 "id",
                 "label",
                 "language_key",
+                "language_object_level",
                 "society_key",
                 "positions",
                 "classification_path",

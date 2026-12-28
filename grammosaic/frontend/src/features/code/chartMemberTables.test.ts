@@ -1,6 +1,6 @@
 import {expect, it} from "vitest";
 import type {NativeView} from "../../shared/api/code";
-import {calculationTables, chartMemberTables, jointMemberTable, matchesMemberFocus, distributionGroups, memberScopes, relatedTables} from "./chartMemberTables";
+import {calculationTables, chartMemberTables, jointMemberTable, matchesMemberFocus, distributionGroups, memberScopes, relatedTables, memberFocusLabel, memberReference, memberTableLabel} from "./chartMemberTables";
 
 it("retains a separate denominator for each mark, unit and identity column on the same table", () => {
   const table = {artifact_name: "sample.csv", row_indices: [3, 9], glottocode_column: "glottocode", sample_members: true};
@@ -58,7 +58,7 @@ it.each(["overlap", "missing", "unrelated group", "different run", "different un
     if (fault === "overlap") second.row_indices = [4,7,12];
     if (fault === "missing") second.row_indices = [4,7];
     if (fault === "unrelated group") second.member_group = "other";
-    if (fault === "different run") second.run_id = "other";
+    if (fault === "different run" && "artifact_name" in second) second.run_id = "other";
     if (fault === "different unit") second.member_unit = "site";
     if (fault === "mismatched denominator") view.rows[1][3] = "5";
     if (fault === "different estimate") view.rows[1][2] = "40";
@@ -254,4 +254,36 @@ it("requires proof of zero for each operand, including on a partitioned chart", 
   }
   view.group_rates.cells[1] = {count:0,total:3};
   expect(chartMemberTables([b],"run",view)[0].proportion?.numerator).toBeUndefined();
+});
+
+it("keeps the original file and version separate from same-name artifacts and other uploads", () => {
+  const view = groupedView();
+  const [mark] = view.selections!;
+  const upload = {file_id:"table",sha256:"a".repeat(64),filename:"people.csv"};
+  const source = {sample_members:true,member_unit:"person",member_role:"denominator" as const,
+    upload,derived_from:"subjects",row_indices:[3,0]};
+  const alternative = {...upload,sha256:"b".repeat(64)};
+  mark.sources.push(source,{...source,upload:alternative},{...source,upload:{...upload,file_id:"copy"}});
+  view.empty_members = {a:[{records:0, upload, source_rows_column:"positive", member_unit:"person",member_role:"numerator"}]};
+  const [artifact, original, version, copy] = chartMemberTables([mark],"run",view);
+  expect(new Set([artifact, original, version, copy].map(table => table.identity)).size).toBe(4);
+  expect(memberTableLabel(original,true,[original,copy])).not.toEqual(memberTableLabel(copy,true,[original,copy]));
+  expect(jointMemberTable([original,version],2)).toBeUndefined();
+  expect(memberScopes(original).map(s => [s.label,s.rows])).toEqual([["分子",[]],["完整分母",[0,3]]]);
+  expect(memberScopes(version).map(s => s.key)).toEqual(["denominator"]);
+  const figure = {kind:"code" as const,run_id:"run",artifact_name:"plot.view.json",selection_ids:["a"]};
+  const focus = memberReference(figure, original, [], "numerator").member_focus!;
+  expect(focus).toEqual({upload,role:"numerator",row_indices:[],reference_rows:[0,3]});
+  expect(matchesMemberFocus(original,focus)).toBe(true);
+  expect(matchesMemberFocus(original,{...focus,role:"records",row_indices:[3],reference_rows:[0]})).toBe(false);
+  for (const other of [artifact,version,copy]) expect(matchesMemberFocus(other,focus)).toBe(false);
+  expect(memberFocusLabel({upload,role:"records",row_indices:[0]})).toBe("原表第 2 行");
+  view.linked_rows={a:[
+    {upload,source_rows_column:"inputs",row_indices:[3,0]},
+    {upload:alternative,source_rows_column:"inputs",row_indices:[0]},
+    {run_id:"run",artifact_name:"people.csv",source_rows_column:"inputs",row_indices:[3]},
+  ]};
+  expect(calculationTables([mark],view.linked_rows).map(t => [t.runId,t.upload,t.rows])).toEqual([
+    [undefined,upload,[3,0]],[undefined,alternative,[0]],["run",undefined,[3]],
+  ]);
 });

@@ -91,6 +91,7 @@ def _source_info(metadata_path: Path, output: Path, metadata: dict) -> dict:
         "sources": metadata_path.parent / "sources.bib",
         "cldf_readme": metadata_path.parent / "README.md",
         "readme": upstream / "README.md",
+        "errata": upstream / "ERRATA.md",
         "license": upstream / "LICENSE",
         "docs": metadata_path.parent / "docs",
         "descriptions": upstream / "raw" / "descriptions",

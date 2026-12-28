@@ -71,6 +71,11 @@
   display: flex;
   flex-direction: column;
 }
+.file-reading > .code-artifact-table {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
 .file-table-scroll {
   flex: 1;
   min-height: 0;

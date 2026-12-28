@@ -58,17 +58,24 @@ class Partition:
     # Purging is based on the original holdout. These withheld records can
     # explain removals even though they never reach the prediction worker.
     no_training_peer: tuple[int, ...] = ()
+    label: str | float | int | bool | None = None
+
+    def positions(self, size):
+        """All positions in a disjoint fold, before resolving them against the unit axis."""
+        seen = set()
+        for i in chain(self.test, self.train, self.purged, self.no_training_peer):
+            if type(_native(i)) is not int or not 0 <= i < size:
+                raise ValueError("Partition positions must be valid zero-based row indices.")
+            if i in seen:
+                raise ValueError("Training, test and withheld units must be distinct and disjoint.")
+            seen.add(i)
+        return seen
 
     def check(self, records, *, unit):
         """Check external partitions before releasing labels or resolving local ids."""
-        identities = set()
-        for i in chain(self.test, self.train, self.purged, self.no_training_peer):
-            if type(_native(i)) is not int or not 0 <= i < len(records):
-                raise ValueError("Partition positions must be valid zero-based row indices.")
-            identity = _identifier(records[i][unit])
-            if identity in identities:
-                raise ValueError("Training, test and withheld units must be distinct and disjoint.")
-            identities.add(identity)
+        positions = self.positions(len(records))
+        if len({_identifier(records[i][unit]) for i in positions}) != len(positions):
+            raise ValueError("Training, test and withheld units must be distinct and disjoint.")
 
 
 @dataclass(frozen=True)
@@ -76,6 +83,10 @@ class Splits:
     design: Holdout
     partitions: tuple[Partition, ...]
     ineligible: dict[int, str]
+    # Preserve row identity without retaining targets or candidate predictors.
+    unit_keys: tuple
+    # No test member had a peer. Keep the original exclusions off the worker queue.
+    skipped: tuple[Partition, ...] = ()
 
 
 def _links(value):
@@ -118,7 +129,7 @@ def split_records(
 ) -> Splits:
     """Partition distinct observation units without using outcome values.
 
-    Return original zero-based positions. Known yet ineligible units are
+    Return original zero-based positions and their unit keys. Known yet ineligible units are
     accounted for separately. Missing grouping keys never act as a group.
     """
     identifiers = set()
@@ -171,8 +182,8 @@ def split_records(
 
         for rank, block in enumerate(sorted(members, key=order)):
             scheduled[rank % (design.folds or len(members))].extend(members[block])
-    partitions = []
-    for indices in scheduled.values():
+    partitions, skipped = [], []
+    for rank, indices in enumerate(scheduled.values(), 1):
         test = set(indices)
         if not test:
             continue
@@ -194,14 +205,29 @@ def split_records(
                 if tuple(values[k][i] for k in design.within) not in seen:
                     unavailable[i] = "no_training_peer"
                     test.remove(i)
-        if not test:
-            continue
         shared = {}
         for key in axes:
             seen = {values[key][i] for i in train if i in values[key]}
             shared[key] = tuple(i for i in sorted(test) if values[key].get(i) in seen)
-        partitions.append(Partition(
-            tuple(sorted(test)), tuple(train), tuple(purged), shared,
-            no_training_peer=tuple(sorted(set(indices) - test)),
-        ))
-    return Splits(design, tuple(partitions), unavailable)
+        destination = partitions if test else skipped
+        destination.append(
+            Partition(
+                tuple(sorted(test)),
+                tuple(train),
+                tuple(purged),
+                shared,
+                no_training_peer=tuple(sorted(set(indices) - test)),
+                label=(
+                    _native(records[indices[0]][design.blocks[0]])
+                    if design.blocks and design.folds is None
+                    else rank
+                ),
+            )
+        )
+    return Splits(
+        design.model_copy(deep=True),
+        tuple(partitions),
+        unavailable,
+        tuple(_native(r[unit]) for r in records),
+        tuple(skipped),
+    )

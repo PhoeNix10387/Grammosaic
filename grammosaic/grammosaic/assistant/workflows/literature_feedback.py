@@ -3,10 +3,41 @@
 import json
 import re
 
+from research_literature.catalog.bibliography import doi
 from research_literature.reading.chunks import navigation_kind
 
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 from grammosaic.research.passages import document_outline, reading_lines, source_units
+
+
+def pdf_layout_info(page, root):
+    """A text search can miss a figure or table even on a nonempty PDF page."""
+    pages = page.get("visual_gap_pages") or []
+    count = page.get("visual_gap_page_count")
+    if not pages and not count and not page.get("visual_gap") and not any(
+        isinstance(item, dict) and item.get("visual_gap")
+        for field in ("locations", "items", "pages") for item in page.get(field) or ()
+    ):
+        return {}
+    info = {
+        "visual_gap_note": (
+            "Marked PDF pages have visible content outside the extracted text. "
+            "Tables or figures may be missing. Check the page image or another edition "
+            "before interpreting an apparent absence."
+        ),
+    }
+    if count:
+        info["visual_gap_page_count"] = count
+        info["visual_gap_note"] = (
+            "This search covers extracted text only. Some pages may have untranscribed "
+            "content even if there are no hits. Use the file status to locate those pages."
+        )
+    if pages:
+        info["visual_gap_pages"] = pages[:16]
+        if len(pages) > 16:
+            info["visual_gap_page_count"] = len(pages)
+            info["visual_gap_pages_ref"] = root + "#/data/value/visual_gap_pages"
+    return info
 
 
 def passage_matches_view(result):
@@ -15,6 +46,7 @@ def passage_matches_view(result):
     positions = page["locations"]
     per_passage = {"matched_passages", "locations", "original_text"}
     info = {k: v for k, v in page.items() if k not in per_passage}
+    info.update(pdf_layout_info(page, result["result_ref"]))
     common = positions[0].get("section_path") if len(positions) > 1 else None
     if common and all(where.get("section_path") == common for where in positions):
         info["common_section_path"] = common
@@ -61,6 +93,33 @@ def publication_view(link):
     }
 
 
+def _bind_directory_links(details):
+    """Show the applicability of each section beside its selector, only for a bijection."""
+    sections, links = details.get("sections"), details.get("links")
+    if not sections or not links or len(sections) != len(links):
+        return
+
+    def key(item):
+        return item.get("document_id"), item.get("section_id")
+
+    positions = {key(row) for row in sections}
+    if len(positions) != len(sections) or any(not all(pair) for pair in positions):
+        return
+    scope = {
+        key(link): {k: v for k, v in link.items() if k not in {"document_id", "section_id"}}
+        for link in links
+    }
+    if positions != scope.keys():
+        return
+    shared = next(iter(scope.values()))
+    if all(value == shared for value in scope.values()):
+        details["applies_to_all_sections"] = shared
+    else:
+        for row in sections:
+            row["section_link"] = scope[key(row)]
+    del details["links"]
+
+
 def measurement_sources(result):
     """A directory opens each original directly. A chosen text stays verbatim and citable."""
     items = []
@@ -88,6 +147,8 @@ def measurement_sources(result):
                     }
                     for entry in directory
                 ]
+        if not details.get("section") and not details.get("document"):
+            _bind_directory_links(details)
         items.append({**item, "source_details": details, "source_ref": base})
     return {**result, "data": {**result["data"], "items": items}}
 
@@ -322,7 +383,51 @@ def literature_search_view(result):
     }
 
 
-def literature_catalogue_view(result):
+def _main_title(title):
+    """A subtitle boundary offers a second search, never a work identity."""
+    parts = re.split(r"[:：]|\s+[–—]\s+", title, maxsplit=1)
+    if len(parts) == 2:
+        head, tail = (part.strip() for part in parts)
+        if head and tail and not tail.startswith("/") and not head.isdecimal():
+            return head
+    return ""
+
+
+def _title_match(title, term, main):
+    if not term or not isinstance(title, str):
+        return {}
+    value = " ".join(title.casefold().split())
+    if value == term:
+        return {"title_match": "exact"}
+    if (main and value == main) or _main_title(value) == term:
+        return {"title_match": "main_title_candidate"}
+    if term in value:
+        return {"title_match": "substring"}
+    return {}
+
+
+def _direct_matches(items, term):
+    """Keep every matching edition, including unresolved or unavailable originals."""
+    identifier = doi(term)
+    title = " ".join(term.casefold().split())
+    for index, item in enumerate(items):
+        metadata = item.get("metadata") or {}
+        if identifier:
+            matches = identifier == doi(metadata.get("doi") or metadata.get("bibliographic_url"))
+        else:
+            titles = [metadata.get("title")]
+            titles.extend(
+                row["chapter"].get("title") for row in item.get("matched_chapters") or ()
+            )
+            matches = any(
+                isinstance(value, str) and " ".join(value.casefold().split()) == title
+                for value in titles
+            )
+        if matches:
+            yield index, item
+
+
+def literature_catalogue_view(result, *, all_items=False):
     """Separate holdings orientation, bibliography discovery and selected work metadata."""
     items = result["data"]["items"]
     query = result.get("input") or {}
@@ -394,8 +499,25 @@ def literature_catalogue_view(result):
         }
     selected = query.get("work_ids") is not None
     bibliography_fields = {"title", "authors", "year", "venue", "doi", "bibliographic_url"}
+    term = query.get("query", "").strip()
+    title = "" if selected or doi(term) else " ".join(term.casefold().split())
+    main = _main_title(term) if title else ""
+    folded_main = " ".join(main.casefold().split())
+    subset = {}
+    visible = enumerate(items)
+    if term and not selected and not all_items and len(items) > 12:
+        # Keep the saved indexes. A row can move into the preview without
+        # changing the document or metadata its original address resolves to.
+        direct = list(_direct_matches(items, term))
+        visible = direct or list(enumerate(items[:12]))
+        if len(visible) < len(items):
+            subset = {
+                "items_shown": "exact_title_or_doi" if direct else "first_matches",
+                "remaining_work_count": len(items) - len(visible),
+                "all_items_read": evidence_read(result["result_ref"] + "#/data/items"),
+            }
     rows = []
-    for index, item in enumerate(items):
+    for index, item in visible:
         base = result["result_ref"] + f"#/data/items/{index}"
         metadata = item.get("metadata") or {}
         document = item.get("document_id") if item.get("readable") else None
@@ -413,6 +535,7 @@ def literature_catalogue_view(result):
                         key: value for key, value in metadata.items() if key in bibliography_fields
                     }
                 ),
+                **_title_match(metadata.get("title"), title, folded_main),
                 "classification": {
                     key: value
                     for key, value in (item.get("classification") or {}).items()
@@ -420,6 +543,7 @@ def literature_catalogue_view(result):
                 },
                 **({"matched_chapters": [{
                     "title": row["chapter"]["title"], "authors": row["chapter"].get("authors"),
+                    **_title_match(row["chapter"]["title"], title, folded_main),
                     "chapter_id": row["chapter_id"],
                     **({"variable_id": row["variable_id"]} if "variable_id" in row else {}),
                     **({"read": {"tool": "literature.contents", "arguments": {
@@ -434,16 +558,55 @@ def literature_catalogue_view(result):
                 }} if document else {}),
             }
         )
-    return {
+    view = {
         "view": "selected_work_metadata" if selected else "bibliography_matches",
-        "work_count": len(rows),
+        "work_count": len(items),
+        **subset,
         "items": rows,
         "reading_note": note,
     }
+    if (candidates := result["data"].get("study_matches")) is not None:
+        view["study_match_count"] = len(candidates)
+        view["study_matches"] = [citation_preview(row) for row in candidates[:12]]
+        if len(candidates) > 12:
+            view["study_matches_read"] = evidence_read(
+                result["result_ref"] + "#/data/study_matches"
+            )
+        view["reading_note"] = (
+            "Library entries and study candidates are separate. Study lookup covers literature "
+            "filenames, available PDF metadata and saved web titles or DOIs. No live search. "
+            "Check author, edition and relevant passage via read. A search hit or matching "
+            "title alone does not establish the original wording."
+        )
+        if unavailable := result["data"].get("library_status"):
+            view.pop("work_count")
+            view["library_status"] = unavailable
+    if main and not view.get("library_status") and not any(
+        row.get("title_match") == "exact" for row in rows
+    ):
+        view["main_title_candidates"] = {
+            "tool": "literature.catalogue",
+            "arguments": {**query, "query": main},
+        }
+        view["reading_note"] += (
+            " No exact work title in these library matches. Check main-title candidates "
+            "against the author, year and edition before identifying the work."
+        )
+    return view
+
+
+def citation_preview(source):
+    """Bound an author list in the overview. The referenced reading retains every name."""
+    authors = source.get("authors")
+    if isinstance(authors, list) and len(authors) > 8:
+        return {**source, "authors": authors[:8], "authors_total": len(authors)}
+    return source
 
 
 def literature_reading(value, reference):
     """Source identity and location only; judgments live in shared research records."""
+    from grammosaic.research.passages import uploaded_visual_gap
+
     source = value.get("source")
     if not isinstance(source, dict):
         return {}
@@ -472,13 +635,14 @@ def literature_reading(value, reference):
             },
         }
     return {
-        "source": {
+        "source": citation_preview({
             key: source[key]
             for key in ("kind", "work_id", "document_id", "title", "authors", "year", "venue", "doi", "doi_conflict", "url", "chapter")
             if source.get(key) not in (None, [], "")
-        },
+        }),
         "reading": {
             **{key: reading[key] for key in ("scope", "work_coverage", "text_origins") if key in reading},
+            **({"visual_gap": True} if uploaded_visual_gap(value) else {}),
             "location": reading.get("location")
             or {
                 key: location[key]

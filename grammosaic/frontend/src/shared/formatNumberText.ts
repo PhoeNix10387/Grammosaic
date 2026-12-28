@@ -14,8 +14,10 @@ export function formatNumberText(text: string, figure = false): string {
     const rounded = explicitPoints && Number.isFinite(value) && (value !== 0 || !/e/i.test(numeric))
       ? formatPoints(value) : formatNumericText(numeric);
     if (rounded === numeric) return original;
+    // Endpoint precision may retain more than three fractional digits.
+    // Restore separators only in the leading integer, never in decimals or exponents.
     const formatted = literal.includes(",")
-      ? rounded.replace(/\B(?=(\d{3})+(?:\.|$))/g, ",")
+      ? rounded.replace(/^[+-]?\d+/, integer => integer.replace(/\B(?=(\d{3})+$)/g, ","))
       : rounded;
     if (literal.startsWith("+") && !formatted.startsWith("+")) {
       return `+${formatted}`;

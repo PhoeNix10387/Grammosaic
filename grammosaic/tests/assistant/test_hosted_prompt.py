@@ -14,6 +14,61 @@ def render(prompt, state, question="First question"):
     return prompt.render(dict(state), "guidance", question, None)
 
 
+def test_frozen_reads_relate_to_the_current_question_once_per_sample_without_rewriting_receipts():
+    from grammosaic.assistant.tasks.discussion_scope import inquiry_readers
+
+    def state(question, scenario):
+        return {"inquiry": inquiry_readers({
+            "focus": question,
+            "pairings": [{
+                "sample_ref": "sample.1",
+                "basis": "adopted_scenario" if scenario else "original_sample",
+                **({"scenario_ref": scenario} if scenario else {}),
+            }],
+        })}
+
+    def observed(tool, sample="sample.1", **kwargs):
+        return {
+            "status": "ok", "tool": tool,
+            "data": {"value": {
+                "sample_ref": sample, "matching": {"selection": "default"}, **kwargs,
+            }},
+        }
+
+    def step(frame, results):
+        calls = [
+            {"type": "function_call", "name": value["tool"], "call_id": f"read-{index}",
+             "arguments": "{}"} for index, value in enumerate(results)
+        ]
+        prompt.extend(calls)
+        for call, result in zip(calls, results, strict=True):
+            prompt.append_output(call["call_id"], result)
+        return [m["output"] for m in render(prompt, frame) if "output" in m]
+
+    frame = state("first", "pairing.1")
+    prompt = HostedPrompt({}, [], None, {}, EvidenceHandles())
+    render(prompt, frame)
+    original = observed("exploration.diagnose")
+    aligned = observed("exploration.diagnose", matching={
+        "selection": "frozen", "reused_from": {"scenario_ref": "pairing.1"},
+    })
+    unrelated = [observed("data.connections"), observed("exploration.sample", "sample.2"), aligned]
+    replies = step(frame, [*unrelated, original, observed("exploration.sample")])
+    assert [i for i, reply in enumerate(replies) if "pairing_scope" in reply] == [3]
+    assert replies[3]["pairing_scope"] == {
+        "computed_on": "sample.1", "question_id": "first",
+        "adopted_scenario_not_applied": "pairing.1",
+        "changes_read": {"tool": "exploration.pairing",
+                         "arguments": {"view": "changes", "scenario_ref": "pairing.1"}},
+    }
+    assert original == observed("exploration.diagnose")
+    other, = step(state("second", "pairing.2"), [observed("exploration.sample")])
+    assert other["pairing_scope"]["question_id"] == "second"
+    assert other["pairing_scope"]["adopted_scenario_not_applied"] == "pairing.2"
+    assert "pairing_scope" not in step(state("second", None), [original])[0]
+    assert "pairing_scope" not in step({}, [original])[0]
+
+
 def test_new_receipts_only_and_reopening_after_tools_and_stage_transition():
     handles = EvidenceHandles()
     prompt = HostedPrompt({}, [], None, {}, handles)

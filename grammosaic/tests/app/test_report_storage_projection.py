@@ -66,6 +66,7 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
     study = service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     payload = {
         "id": "original-report",
+        "edition": {"work_id": "study-paper", "number": 1},
         "research_id": study["id"],
         "publication": "published",
         "final_review_limitations": [],
@@ -150,6 +151,7 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
             "final_for_delegation_id",
             "publication",
             "request_id",
+            "edition",
             "html",
         }
         assert len(statements) == 1
@@ -176,6 +178,8 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
         assert statements[0].lower().split("from")[0].count("json_extract(") == 1
         assert "$.html" not in parameters_seen[-1]
         assert "$.materials.narrative" in parameters_seen[-1]
+        assert "$.proposal.state" in parameters_seen[-1]
+        assert "$.proposal" not in parameters_seen[-1]
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     original = read_report(service, "alice", study["id"], payload["id"])

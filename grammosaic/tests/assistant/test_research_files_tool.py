@@ -212,6 +212,7 @@ def test_workspace_upload_catalog_matches_context_and_is_not_repeated(monkeypatc
     monkeypatch.setattr(
         "grammosaic.research.reading.research_overview", lambda *args: {"plans": []}
     )
+    monkeypatch.setattr("grammosaic.research.report_editions.selected_reading", lambda *args: None)
     state = model_research_state(None, "alice", "research-a", {"files": catalog})
     assert state["files"] == catalog
     receipt = compact(

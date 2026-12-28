@@ -16,6 +16,36 @@ def latest(events):
     }
 
 
+def current_uses(session, study):
+    """Only the live choice for each question and purpose, in the study being read."""
+    from sqlalchemy import select
+
+    from grammosaic.app.storage import JudgmentChangeRow as Change
+    from grammosaic.research import inquiry
+    from grammosaic.research.judgment_state import QuestionChange
+    from grammosaic.research.knowledge.models import CurrentUse
+
+    rows = session.scalars(
+        select(Change.payload).where(
+            Change.research_id == study,
+            Change.payload["decision"]["kind"].as_string() == "knowledge",
+        ).order_by(Change.sequence)
+    )
+    active = latest(QuestionChange.model_validate(row) for row in rows)
+    if not active:
+        return []
+    questions = {
+        q.id: q.content.text for q in inquiry.current_items(session, study)
+        if q.content.kind == "question"
+    }
+    return [
+        CurrentUse(edition_id=event.decision.edition_id, question_id=qid,
+                   question=questions[qid], purpose=purpose)
+        for (qid, purpose), event in active.items()
+        if event.decision.edition_id and qid in questions
+    ]
+
+
 def compact(event):
     return event.model_copy(update={"affected": [], "expanded_from": []})
 
@@ -184,6 +214,8 @@ def check_choice(session, study, event, events):
     if (last.decision.edition_id if last else None) == c.edition_id:
         raise InvalidInputError("这次操作没有改变当前采用。")
     current = store.local(session, study, c.edition_id) if c.edition_id else None
+    if current and current.payload.get("retention") == "locations":
+        raise InvalidInputError("此条仅保存出处。可直接引用出处，或补充判读后再按问题采用。")
     old_ids = dict.fromkeys(e.decision.edition_id for e in history)
     for identity in old_ids:
         if identity and identity != c.edition_id:

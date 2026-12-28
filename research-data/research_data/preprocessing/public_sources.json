@@ -7,9 +7,10 @@
   },
   "dplace": {
     "repository": "https://github.com/D-PLACE/dplace-cldf",
-    "commit": "d82fbb6e955d3b33317b80ddc49455fe8a8b1b68",
-    "archive_sha256": "f52786891e5a81985d09f932533375d948c8a2c430d035f0ebcb693350ee46af",
-    "url": "https://codeload.github.com/D-PLACE/dplace-cldf/tar.gz/d82fbb6e955d3b33317b80ddc49455fe8a8b1b68"
+    "version": "v3.3.0",
+    "commit": "6c2008c187a297d1955b41d8ae80d8e31d404f6c",
+    "archive_sha256": "a41b74e6261e0bff3a6dac139ffb5d315c4d6a47251ab6ca26934532c2c9fc8c",
+    "url": "https://codeload.github.com/D-PLACE/dplace-cldf/tar.gz/6c2008c187a297d1955b41d8ae80d8e31d404f6c"
   },
   "edge": {
     "version": "v2.0.0",
@@ -20,9 +21,10 @@
   },
   "glottolog": {
     "repository": "https://github.com/glottolog/glottolog",
-    "commit": "8fdbc6f1347328f0bdb3333f7cf8a6fffe586ced",
-    "archive_sha256": "acaad055a24156af0515437efdec0c833d28222012045f6e22d8894ffe8c7536",
-    "url": "https://codeload.github.com/glottolog/glottolog/tar.gz/8fdbc6f1347328f0bdb3333f7cf8a6fffe586ced"
+    "version": "v5.4",
+    "commit": "03d53ffb4fb14b135bc2f4001b001232a1a417ed",
+    "archive_sha256": "a5fd31905c20c8ade9c5c2e98f1399b2b7c1f72afeaf7b35d3cc82e1de21f7bb",
+    "url": "https://codeload.github.com/glottolog/glottolog/tar.gz/03d53ffb4fb14b135bc2f4001b001232a1a417ed"
   },
   "grambank": {
     "repository": "https://github.com/grambank/grambank",
@@ -32,8 +34,9 @@
   },
   "wals": {
     "repository": "https://github.com/cldf-datasets/wals",
-    "commit": "f97440d6edbaed0097d1bd307a5a20ea3f09e271",
-    "archive_sha256": "e74423a44c32db6ff13d3981716404a2c9c21eefa292bf18b9dbaef02f7b479f",
-    "url": "https://codeload.github.com/cldf-datasets/wals/tar.gz/f97440d6edbaed0097d1bd307a5a20ea3f09e271"
+    "version": "v2020.6",
+    "commit": "81298aa26d01fdc11b769bcc7fa87ad9e43d7ccd",
+    "archive_sha256": "1dcc2ff4f10e76cd6320dc169533e4821345b4f38b6b21a6a019beb2e28d1ae0",
+    "url": "https://codeload.github.com/cldf-datasets/wals/tar.gz/81298aa26d01fdc11b769bcc7fa87ad9e43d7ccd"
   }
 }

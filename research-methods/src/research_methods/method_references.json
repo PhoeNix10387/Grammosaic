@@ -39,6 +39,11 @@
     "url": "https://doi.org/10.1198/016214506000001437",
     "supports": "Proper probability scoring, including the quadratic score for categorical forecasts."
   },
+  "one-at-a-time": {
+    "citation": "Saltelli & Annoni (2010). How to avoid a perfunctory sensitivity analysis. Environmental Modelling & Software 25, 1508–1517.",
+    "url": "https://doi.org/10.1016/j.envsoft.2010.04.012",
+    "supports": "Limits of varying one factor around a baseline. Such checks can miss interactions and cannot establish robustness to joint changes."
+  },
   "partial-identification": {
     "citation": "Manski (2005). Partial identification with missing data: concepts and findings. International Journal of Approximate Reasoning.",
     "url": "https://doi.org/10.1016/j.ijar.2004.10.006",
@@ -88,6 +93,11 @@
     "citation": "Anderson & Rosenberg (1998). Age Standardization of Death Rates. National Vital Statistics Reports 47(3), p. 3.",
     "url": "https://wonder.cdc.gov/controller/pdf/nvsr47_03.pdf#page=3",
     "supports": "Apply the same stratum weights to both groups before comparing their averages. The strata, target masses and overlap requirements are study decisions."
+  },
+  "rate-decomposition": {
+    "citation": "Kitagawa (1955). Components of a Difference Between Two Rates. Journal of the American Statistical Association 50, 1168–1194.",
+    "url": "https://doi.org/10.1080/01621459.1955.10501299",
+    "supports": "The symmetric decomposition weights within-stratum rate differences by average shares and differences in shares by average rates. Here both sides must have support in each included stratum."
   },
   "observation-weighting": {
     "citation": "Seaman & White (2013). Review of inverse probability weighting for dealing with missing data. Statistical Methods in Medical Research 22, 278–295.",

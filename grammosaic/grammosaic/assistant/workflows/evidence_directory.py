@@ -8,6 +8,7 @@ from grammosaic.research.evidence_readings import (
 from grammosaic.research.library_readings import library_reading, library_receipt
 
 from .analysis_evidence import evidence_read
+from .code_feedback import log_reader
 from .literature_feedback import literature_reading
 from .object_facts import common_sample_locator, connection_facts
 
@@ -267,8 +268,13 @@ def evidence_reading(result, results, *, supplied_matching=None):
             and value.get("stdout")
             and (original.get("input") or {}).get("return_stdout")
         ):
-            kind, answers = "execution_output", "The run saved printed output. Use its stdout reader for the complete text."
-            location["stdout_read"] = evidence_read(root + "#/data/value/stdout")
+            kind = "execution_output"
+            if "stdout" in ((value.get("environment") or {}).get("log_files") or {}):
+                answers = "The overview contains only the tail. stdout_read opens the first page."
+                location["stdout_read"] = log_reader(value["id"], "stdout")
+            else:
+                answers = "The stdout reader opens the complete saved text."
+                location["stdout_read"] = evidence_read(root + "#/data/value/stdout")
         if whole_value and value.get("id") and value.get("resolved_files"):
             from grammosaic.data.sources.connections import selection_rule
 
@@ -337,7 +343,12 @@ def evidence_reading(result, results, *, supplied_matching=None):
             location.update(
                 source={
                     "kind": "upload",
-                    "provenance": "user_provided",
+                    "provenance": (
+                        "public_download"
+                        if saved_source.get("source_type") == "public_download"
+                        or uploaded.get("public_source")
+                        else "user_provided"
+                    ),
                     **{
                         key: uploaded[key]
                         for key in ("id", "filename", "purpose", "sha256", "media_type")
@@ -388,6 +399,24 @@ def evidence_reading(result, results, *, supplied_matching=None):
                     if key in saved_source
                 }
             )
+            if lookup := value.get("lookup"):
+                kind = "uploaded_matches"
+                answers = (
+                    "Exact matches in one original column. total_rows counts matches across "
+                    "all pages; source_rows includes records missing that cell."
+                )
+                location["reading"].update(
+                    scope="saved_upload_matches",
+                    note="Read the saved lookup for the count of each key. Row numbers refer "
+                    "to the original file including its header.",
+                )
+                location["reading"]["location"].update(
+                    lookup_column=lookup["column"],
+                    source_rows=lookup["source_rows"],
+                    missing_cells=lookup["missing_cells"],
+                    matched_keys=sum(n > 0 for n in lookup["counts"].values()),
+                    searched_keys=len(lookup["counts"]),
+                )
         else:
             kind, answers = (
                 "uploaded_file_catalog",
@@ -434,7 +463,11 @@ def evidence_reading(result, results, *, supplied_matching=None):
         "/data/value/stdout",
         "/data/value/stderr",
     }:
+        field = pointer.rsplit("/", 1)[-1]
         kind, answers = "execution_log", "Exact saved process output for this run."
+        if name and field in ((value.get("environment") or {}).get("log_files") or {}):
+            answers = "Only the log tail is stored here. Open the first page for the original."
+            location[field + "_read"] = log_reader(value["id"], field)
     if name in {None, "variables.read", "exploration.read"}:
         if pointer.endswith("/context/chapter_text") or pointer.endswith("/context/wiki/text"):
             kind, answers = "source_text", "Exact published chapter or wiki text for a measurement."
@@ -453,6 +486,10 @@ def evidence_reading(result, results, *, supplied_matching=None):
         location.update(literature_reading(value, target))
     if original is not None and name and (name.startswith("literature.") or name in {"research.files", "variables.read", "variables.source"}):
         observation = selected_source_observation(original, pointer)
+        if name == "literature.read" and (observation or {}).get("scope") not in {
+            "uploaded_passage", "uploaded_preview"
+        }:
+            location.get("reading", {}).pop("visual_gap", None)
         if observation:
             reading = location.setdefault("reading", {})
             reading.pop("text_origins", None)
@@ -460,11 +497,16 @@ def evidence_reading(result, results, *, supplied_matching=None):
             if name == "variables.source" and observation["scope"] == "published_source_text":
                 location["read"] = evidence_read(reference)
             scope = observation["scope"]
-            if name == "research.files" and scope == "uploaded_passage":
+            if name == "research.files" and scope in {"uploaded_passage", "uploaded_preview"}:
                 from grammosaic.research.evidence_readings import selected_upload_hit
+                from grammosaic.research.passages import split_span
 
-                if hit := selected_upload_hit(value, pointer):
+                base, span = split_span(pointer)
+                hit = selected_upload_hit(value, base)
+                if hit and not span:
                     reading["location"] = {"page": hit["page"], "passage_id": hit["passage_id"]}
+                if (hit or value).get("visual_gap"):
+                    reading["visual_gap"] = True
             if scope in {"title_only", "citation_only"}:
                 kind, answers = "source_metadata", "Source identity or location only."
             elif scope == "measurement_definition":

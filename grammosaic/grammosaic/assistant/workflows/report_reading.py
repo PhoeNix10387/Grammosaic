@@ -328,10 +328,54 @@ def _attach_figure_readings(html, parser):
         figure["text"] = "\n".join(filter(None, [preface, figure["text"], *parts]))
 
 
+def revision_reading(value):
+    """Return authored paths once, without figures, repeated records or markup."""
+    from grammosaic.research.report_evidence import located_parts
+
+    doc = value.get("narrative") or {}
+    output = {k: v for k, v in value.items() if k not in {
+        "records", "closure_record_id", "html", "narrative",
+    } and v is not None}
+    if not doc:
+        return output
+    authored = {"title": {"text": doc["title"]}}
+    for i, section in enumerate(doc.get("findings", [])):
+        authored[f"findings[{i}].title"] = {"text": section["title"]}
+    affected = set(output.get("evidence_updates") or {})
+    affected.update(item["claim_path"] for item in (output.get("judgment_updates") or {}).values())
+    shared = {}
+    for path, part in located_parts(doc):
+        authored[path] = {
+            k: v for k, v in part.items()
+            if v and k not in {"citation_issues", "citation_status"}
+        }
+        for field in ("result_refs", "source_refs", "evidence_refs"):
+            for ref in part.get(field, ()):
+                shared.setdefault(ref, set()).add(path)
+    for citation in output.get("judgment_citations", ()):
+        key = citation["record_id"], citation.get("question_id")
+        shared.setdefault(key, set()).add(citation["claim_path"])
+    related = set()
+    for paths in shared.values():
+        if paths & affected:
+            related.update(paths - affected)
+    output["passages"] = authored
+    if affected:
+        output["review_paths"] = sorted(affected)
+    if related:
+        output["shared_evidence_paths"] = sorted(related)
+    output["reading_note"] = (
+        "Paths identify editable prose and captions. Shared evidence suggests places to check, "
+        "not a change of judgment. Check headings, opening answer and other restatements too. "
+        "Omitted citations survive local edits. For rendered checks read body."
+    )
+    return output
+
+
 def report_feedback(result, value, *, value_ref=None):
     """Project the requested report reading and expose its available detail reads."""
     reading = result.get("input", {}).get("reading", "body")
-    if reading in {"figures", "html", "draft", "details"}:
+    if reading in {"figures", "html", "draft", "revision", "details"}:
         return result
 
     summary = {

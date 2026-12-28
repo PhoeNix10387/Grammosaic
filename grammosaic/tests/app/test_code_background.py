@@ -188,6 +188,33 @@ def test_restore_keeps_failed_files_separate_before_and_after_registration(
         app.state.database.dispose()
 
 
+def test_registration_mismatch_clears_long_log_and_byte_cursor(background, monkeypatch):
+    from types import SimpleNamespace
+
+    from grammosaic.research import code_completion, code_progress
+
+    service, owner, study, context, executor = background
+    job = code.execute(service, owner, study, command(), context)
+    with monkeypatch.context() as patch:
+        def crash(*args, **kwargs):
+            raise RuntimeError("registration interrupted")
+
+        patch.setattr(code, "_publish", crash)
+        with pytest.raises(RuntimeError, match="registration interrupted"):
+            executor.run()
+    with service.database.session() as session:
+        proof = session.get(CodeExitRow, job.id).payload
+    path = code._root(service, study, job.id) / "stdout.txt"
+    monkeypatch.setattr("grammosaic.research.code_environment.ARTIFACT_LIMIT_BYTES", 64)
+    path.write_bytes(b"wrong execution" * 100)
+    code_completion.retry_registration(service, job.id, proof)
+    result = code.read_run(service, owner, study, job.id)
+    assert result.status == "failed" and "不一致" in result.error
+    assert not result.stdout and "log_files" not in result.environment
+    selection = SimpleNamespace(field="stdout", offset_bytes=0, start_line=1, line_count=1)
+    assert not code_progress.read_text(service, owner, study, job.id, selection)["text"]
+
+
 @pytest.mark.parametrize("after_exit", ["intact", "changed", "missing", "stop", "unconfirmed"])
 def test_exit_recovery_never_repeats_script_or_promotes_unconfirmed_output(
     background, monkeypatch, after_exit

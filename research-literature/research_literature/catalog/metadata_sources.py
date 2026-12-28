@@ -31,7 +31,23 @@ def save_json(path: Path, value):
 def text(value):
     if isinstance(value, list):
         value = value[0] if value else ""
-    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", str(value or ""))).split())
+    # A metadata string is not necessarily HTML. Comparisons and linguistic
+    # transcriptions such as <ng> use the same brackets as JATS and HTML.
+    raw = str(value or "")
+    if "<" in raw:
+        closed = {s.lower() for s in re.findall(r"</([a-z][a-z0-9-]*)\s*>", raw, re.I)}
+
+        def replace(match):
+            name = match[1].lower()
+            if ":" in name or name in {"br", "hr"} or name in closed:
+                return " "
+            return match[0]
+
+        raw = re.sub(
+            r"</?((?:jats:|mml:)?[a-z][a-z0-9-]*)(?:\s[^<>]*)?/?>",
+            replace, raw, flags=re.I,
+        )
+    return " ".join(html.unescape(raw).split())
 
 
 def doi(value):
@@ -63,6 +79,8 @@ def bad_title(value):
 
 def names(value):
     result = []
+    if isinstance(value, (str, dict)):
+        value = [value]
     for person in value or []:
         if isinstance(person, str):
             name = text(person)
@@ -70,6 +88,7 @@ def names(value):
             name = text(
                 person.get("display_name")
                 or person.get("name")
+                or person.get("literal")
                 or " ".join(x for x in (person.get("given"), person.get("family")) if x)
             )
         if name:

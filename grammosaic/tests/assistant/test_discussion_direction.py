@@ -46,12 +46,26 @@ def study(tools):
             StartTask(**operation(question=message, expected_version=version, **kwargs)),
         )
 
-    def answer(message, update=None, *, claims=(), steps=(), repair=None, on_read=None, **kwargs):
+    def answer(
+        message, update=None, *, claims=(), steps=(), repair=None, on_read=None,
+        read_judgments=None, **kwargs,
+    ):
         frames = []
         task = start(message, **kwargs)
 
         class Client:
+            requested = False
+
             async def respond(self, **values):
+                if read_judgments and not self.requested:
+                    self.requested = True
+                    return response({"step": {
+                        "kind": "tool", "name": "workspace.read",
+                        "arguments": {"part": "judgments", "question_id": read_judgments},
+                    }}), {}
+                if read_judgments:
+                    reading = list(tool_receipts(values["input"]))[-1]["data"]["judgments"]
+                    assert reading["question_id"] == read_judgments
                 if frames and repair is not None:
                     assert len(frames) == 1
                     assert [t["name"] for t in values["tools"]] == ["repair_direction"]
@@ -657,6 +671,49 @@ def test_shared_finding_revision_from_a_visible_directory_without_focus(study, c
             assert new.record_id == f"task:{changed.id}:claim:0" and new.status == "current"
 
 
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_explicit_judgment_read_can_retain_outside_focus(study, concurrent):
+    service, rid, _, _, answer = study
+    first, _ = answer(
+        "入选语言有偏差吗？",
+        {"action": "open", "text": "资料覆盖如何？", "judgments": [
+            {"action": "apply", "finding": "claim:1", "reason": "按语言统计。"},
+        ]}, claims=[claim("两组缺失比例接近。")],
+    )
+    qid = first.result.direction.id
+    record = f"task:{first.id}:claim:0"
+    other, _ = answer("澳大利亚呢？", {"action": "open", "text": "当地有对照吗？"})
+    with service.database.session() as s:
+        previous, = judgment_evolution.changes(s, rid)
+
+    def after_read(frame):
+        assert frame["inquiry"]["focus"] == other.result.direction.id
+        from grammosaic.assistant.tasks.discussion_scope import visible_direction
+        assert record not in visible_direction(frame)["decisions"].get(qid, {})
+        if concurrent:
+            judgment_decisions.save(service, "alice", rid, DecideJudgment(**operation(
+                decision={"kind": "retain", "question_id": qid, "record_id": record,
+                          "previous_id": previous.id},
+                reason="研究者刚核实了分母。",
+            )))
+
+    reply, _ = answer(
+        "回到覆盖问题，核对两组的分母。",
+        {"action": "focus", "question_id": qid, "judgments": [
+            {"action": "retain", "previous": record, "reason": "分母均限于已有分组的语言。"},
+        ]}, parent_id=other.id, read_judgments=qid, on_read=after_read,
+    )
+    with service.database.session() as s:
+        _, latest = judgment_evolution.changes(s, rid)
+    assert latest.decision.previous_id == previous.id
+    if concurrent:
+        assert "判断已变" in reply.result.direction_notice
+        assert latest.origin.actor == "user"
+    else:
+        assert not reply.result.direction_notice
+        assert latest.reason == "分母均限于已有分组的语言。"
+
+
 def test_visible_direction_excludes_a_past_use_and_an_unseen_question():
     from grammosaic.assistant.tasks.discussion_scope import visible_direction
 
@@ -730,7 +787,7 @@ def test_narrow_limits_one_use_without_clearing_a_separate_objection(study):
         assert other.status == "current" and not other.scope_limit
 
 
-@pytest.mark.parametrize("handoff", ["retry", "restart", "supplement"])
+@pytest.mark.parametrize("handoff", ["retry", "restart", "unsent", "supplement"])
 def test_clarification_retains_exact_input_across_attempts(study, handoff):
     from grammosaic.research import judgment_evolution, pairing_authority
     from grammosaic.research.evidence_trace import read_trace
@@ -757,14 +814,21 @@ def test_clarification_retains_exact_input_across_attempts(study, handoff):
         )
     with service.database.session() as session:
         original = read_user_message(session, session.get(db.TaskRow, tid))
-    if handoff == "restart":
-        store.recover()
+    if handoff == "unsent":
+        assert store.recover() == [("alice", rid, tid)]
+        resumed = store.get("alice", rid, tid)
     else:
-        assert store.write(tid, task["generation"], "error", {"message": "中断"}, status="failed")
-    resumed = store.command(
-        "alice", rid, "continue",
-        TaskCommand(**operation(expected_version=store.get("alice", rid, tid)["version"])), tid,
-    )
+        if handoff == "restart":
+            assert store.write(tid, task["generation"], "model_started", {"call_id": "sent"})
+            assert store.recover() == []
+        else:
+            assert store.write(
+                tid, task["generation"], "error", {"message": "中断"}, status="failed"
+            )
+        version = store.get("alice", rid, tid)["version"]
+        resumed = store.command(
+            "alice", rid, "continue", TaskCommand(**operation(expected_version=version)), tid,
+        )
     assert resumed["delegated_request"]["event_id"] == original.event_id
     with service.database.session() as session:
         verified = bound_user_message(session, session.get(db.TaskRow, tid))

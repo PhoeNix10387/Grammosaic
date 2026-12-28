@@ -16,35 +16,9 @@ from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.errors import ConflictError, NotFoundError
-from tests.fixtures.transforms import product
+from tests.fixtures.transforms import saved_reduction
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
-
-
-def saved_reduction():
-    return dict(
-        id="saved-pca",
-        request=dict(input_variable_ids=["x", "z"], method=dict(kind="reduction", algorithm="pca")),
-        read_assets_id="original-assets",
-        input_definitions=[product().definition.model_dump(mode="json")],
-        source_variable_ids=["x", "z"],
-        fixed_parameters={"center": [12, 34]},
-        estimation_members=["original-society"],
-        counts={"usable": 1},
-        components=[
-            dict(
-                index=1,
-                name="PC1",
-                eigenvalue=1,
-                explained_ratio=1,
-                cumulative_ratio=1,
-                coefficients=[],
-            )
-        ],
-        scores=[dict(object_key="original-society", values=[3], status="defined", reason=None)],
-        observations=[],
-        operation_chain=[],
-    )
 
 
 def test_saved_objects_start_task_and_expose_original_evidence(clients):

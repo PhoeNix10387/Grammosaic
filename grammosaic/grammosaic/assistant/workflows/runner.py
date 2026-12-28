@@ -17,6 +17,7 @@ from grammosaic.assistant.tools.native_bindings import (
     NativeBindings,
     computation_inputs,
     direct_readers,
+    has_upload_source,
     receipt_inputs,
 )
 from grammosaic.assistant.tools.types import supports_read, tool_effect
@@ -110,8 +111,20 @@ class SkillStep(Model):
     part: str = Field(default="entry", description="Section within the named guide; entry lists the sections.")
 
 
+class StageRevision(Model):
+    quote: str = Field(min_length=1, description="Unique verbatim excerpt from the earlier stage.")
+    reason: str = Field(
+        min_length=1, description="What changed the answer, in the researcher's language."
+    )
+
+
 class FinishStep(Model):
     kind: Literal["finish"]
+    stage_revision: StageRevision | None = Field(
+        default=None,
+        description="Only when new evidence corrects a stage answer in this task. "
+        "Explain the correction in the reply too.",
+    )
     delivery_change: DeliveryChange | None = Field(
         default=None,
         description="Only when this new researcher message changes the products owed on the "
@@ -230,6 +243,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         self.skills = skills if skills is not None else SkillRegistry()
         self.loaded_parts = set()
         self._stage_tools = set()
+        self._stage_delivered = False
         self._pending_actions = set()
         self.reference_kinds = {ref["kind"] for ref in invocation.references if ref.get("kind")}
         self._stage_objects = set()
@@ -423,6 +437,9 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 "relevant batch before ending the discussion.",
             )
         parameters = control_parameters(FinishStep)
+        if not self._stage_delivered or self.ctx.worker_scope is not None:
+            parameters["properties"].pop("stage_revision")
+            parameters.get("$defs", {}).pop("StageRevision", None)
         agreement = self.current_delegation() or self.interrupted_delegation()
         if not agreement or not getattr(self, "user_event_id", None) or (
             agreement.get("message_event_id") == self.user_event_id
@@ -442,6 +459,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             parameters.get("$defs", {}).pop("CoverageChoice", None)
         report = self.report_schema()
         definitions = report.pop("$defs", {})
+        if self.ctx.worker_scope is not None or "knowledge.save" not in permitted:
+            definitions["ReplyClaim"]["properties"].pop("reading_title", None)
         parameters.setdefault("$defs", {}).update(definitions)
         parameters["properties"]["report"] = {"anyOf": [report, {"type": "null"}]}
         # A cited attachment, a research decision and an activity are independent.
@@ -485,7 +504,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             "An editable next suggestion alone calls for answer or deliver. Use wait_background "
             "when only submitted work remains: the workbench resumes on completion "
             "without polling. "
-            "wait_researcher requires a blocking question. blocked identifies an obstacle."
+            "wait_researcher requires a pending blocking research.ask in this discussion. "
+            "Use blocked for an obstacle without a pending question."
         )
         if self.ctx.worker_scope is not None:
             parameters["properties"]["disposition"]["description"] = (
@@ -688,7 +708,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         links = sample_links(self.tools.service, study, text, self.handles)
         links.update(evidence_links(
             study, text, self.handles, lambda root: self.tools.saved_result(self.ctx, root),
-            issued=self.ctx.results,
+            issued=self.ctx.results, service=self.tools.service,
         ))
         if links:
             result["inline_links"] = links
@@ -865,12 +885,17 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         if figure:
             result["sample_coverage"] = figure.model_dump(mode="json")
         result = self.bind_reply_links(result)
+        if step.stage_revision and self._stage_delivered and self.ctx.worker_scope is None:
+            result["stage_revision"] = step.stage_revision.model_dump()
         if result.get("disposition") == "continue":
             # Later stages can reuse the same short handles for different originals.
             stage = {"disposition": "continue", "text": report.text or ""}
             if links := result.get("inline_links"):
                 stage["reply_links"] = links
+            if revision := result.get("stage_revision"):
+                stage["stage_revision"] = revision
             self.emit("progress", stage)
+            self._stage_delivered = True
         return result
 
     def report_generation_feedback(self, receipt, args, draft_fallback):
@@ -879,6 +904,14 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         value = (receipt.get("data") or {}).get("value") or {}
         report_id = value.get("report_id") or args.get("report_id")
         error = receipt.get("error") or {}
+        if value.get("awaiting_researcher"):
+            return {
+                **receipt,
+                "next_action": (
+                    "The suggested changes are visible beside the published edition. "
+                    "Finish the scientific answer. Only the researcher can adopt this revision."
+                ),
+            }
         saved_draft = value.get("publication") == "draft"
         needs_body = (
             error.get("code") == "review_pending"
@@ -959,6 +992,11 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             candidate_read=True,
             result_lookup=lambda root: self.tools.saved_result(self.ctx, root),
         )
+        if result.get("status") == "ok" and "evidence.page" in self.permitted_routes():
+            from grammosaic.assistant.tools.handlers.pages import page_read
+
+            if action := page_read(result):
+                receipt = {**receipt, "page_read": action}
         if result.get("tool") == "literature.read" and result.get("status") == "ok":
             from grammosaic.research.bibliography import attribution
 
@@ -1078,6 +1116,41 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             self.requirements.allowed_tools = sorted(before | names)
         receipt["available_tools"] = self.requirements.allowed_tools
         return receipt if discovery else {"available_tools": receipt["available_tools"]}
+
+    def offer_source_note(self, feedback):
+        """Offer the local operation at the source, independently of adoption or sharing."""
+        from itertools import islice
+
+        from grammosaic.assistant.tools.capability_routes import SOURCE_NOTE
+        from grammosaic.assistant.workflows.bulk_feedback import observation_targets
+
+        name, ref = feedback.get("tool"), feedback.get("result_ref")
+        if name not in {
+            "data.connections",
+            "exploration.sample",
+            "evidence.page",
+            "evidence.find_passages",
+        }:
+            return
+        if self.ctx.worker_scope is not None or "knowledge.save" not in self.permitted_routes():
+            return
+        value = (feedback.get("data") or {}).get("value")
+        if not ref or not isinstance(value, dict):
+            return
+        if name == "evidence.page" and value.get("delivery") == "requested":
+            feedback["source_target"] = {"kind": "passage", "id": ref + "#/data/value/page_image"}
+        elif name == "evidence.find_passages":
+            # Each supplied excerpt already carries its exact original source_ref.
+            if not any(p.get("text") and p.get("source_ref") for p in value.get("passages", [])):
+                return
+        else:
+            targets = list(islice(observation_targets(name, value, ref), 9))
+            if not targets:
+                return
+            # A large list stays in the original. Never imply that a prefix is complete.
+            if len(targets) <= 8:
+                feedback["observation_targets"] = targets
+        self.open_tools(["knowledge.save"], groups=[SOURCE_NOTE], stage_only=True)
 
     def offer_execution(self, *bindings):
         """Offer the next operation on a known input, without replacing a wider selection."""
@@ -1223,6 +1296,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
 
         surface = conversation.surface
         frame = surface.frame
+        show_intent = conversation.opening and self.ctx.worker_scope is None
+        last_intent = None
         from grammosaic.assistant.tools.registry import capability_navigation
         from grammosaic.research.knowledge.store import available as has_readings
 
@@ -1260,13 +1335,13 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         from grammosaic.assistant.tasks.discussion_scope import (
             DiscussionScope,
             inquiry_readers,
+            prior_readers,
         )
         from grammosaic.assistant.tasks.followup import (
             applicable_requirements,
             ordinary_turn,
             scoped_state,
         )
-        from grammosaic.research.cited_objects import original_reader
         from grammosaic.research.measurement_interpretations import adopted_context
 
         self.brief_delivery = (
@@ -1282,6 +1357,19 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         previous_materials = None
         observed_through = len(self.ctx.trace)
         if conversation.hosted:
+            if (
+                "evidence.page" in self.permitted_routes()
+                and (delivery := getattr(self.tools, "pages", None)) is not None
+                and (
+                    locations := delivery.locations(
+                        allow_web="web.fetch" in self.permitted_routes()
+                    )
+                )
+            ):
+                surface.frame["authorized_page_readings"] = self.handles.encode(locations)
+                self.open_tools({"evidence.page"})
+                if any("read_text" in x for x in locations["locations"]):
+                    self.open_tools({"research.files"} & self.permitted_routes())
             for receipt in surface.frame.get("requested_reads", ()):
                 self.offer_execution(*receipt_inputs(receipt))
             for reading in surface.frame.get("object_readings", ()):
@@ -1378,7 +1466,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 basis = self.ctx.research.get("version"), inputs
                 if not conversation.hosted or previous_state is None or previous_state[0] != basis:
                     previous_state = basis, model_research_state(
-                        self.tools.service, self.ctx.owner, self.ctx.research_id, inputs
+                        self.tools.service, self.ctx.owner, self.ctx.research_id, inputs,
+                        include_report=False,  # refreshed in the owned memory snapshot
                     )
                 current_state = previous_state[1]
                 surface.frame = {
@@ -1441,6 +1530,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     subset = scoped_state(
                         {**self.ctx.research, "requirements": requirements},
                         scope.identities, scope.targets,
+                        previous_subject=subjects.get("previous_subject"),
                     )
                     if materials := subset.get("materials"):
                         if previous_materials != materials:
@@ -1466,7 +1556,9 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 surface.frame["research_activities"] = self.handles.encode(activity_context)
                 inquiry = memory.pop("inquiry", {})
                 if inquiry:
-                    surface.frame["inquiry"] = self.handles.encode(inquiry_readers(inquiry))
+                    surface.frame["inquiry"] = self.handles.encode(
+                        inquiry_readers(inquiry, materials=self.ctx.research.get("materials", ()))
+                    )
                 else:
                     surface.frame.pop("inquiry", None)
                 surface.frame["research_memory"] = self.handles.encode(memory)
@@ -1510,13 +1602,24 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             operations = surface.frame.get("operations") or {}
             direct = set(direct_readers(self.permitted_routes(), operations, surface.frame.get("current_work")))
             if offer_reader:
-                direct.add("knowledge.find")
+                from grammosaic.assistant.tools.capability_routes import SOURCE_LOOKUP
+
+                self.open_tools(["knowledge.find"], groups=[SOURCE_LOOKUP])
             if subject := surface.frame.get("inquiry"):
-                direct.update(direct_readers(self.permitted_routes(), subject))
-            if prior := surface.frame.get("previous_subject"):
                 direct.update(direct_readers(
-                    self.permitted_routes(), [original_reader(t) for t in prior["targets"]]
+                    self.permitted_routes(), subject, subject.get("questions")
                 ))
+                # Complete an already open computation contract once, before
+                # inspecting its declared sources. A reader alone opens no executor.
+                if (
+                    conversation.hosted
+                    and "artifact" in (self._execution_profile or ())
+                    and "upload" not in self._execution_profile
+                    and has_upload_source(subject, self.ctx.research.get("files") or ())
+                ):
+                    self.offer_execution("upload")
+            if prior := surface.frame.get("previous_subject"):
+                direct.update(direct_readers(self.permitted_routes(), prior_readers(prior)))
             # Native search runs inside a CLI step and produces no workbench
             # function receipt to trigger direct_readers.
             if conversation.hosted:
@@ -1744,6 +1847,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 discovery.reset()
             blocking_call = None
             issued = {}
+            intent = response.get("work_intent")
             for position, (decision, call_id) in enumerate(decisions):
                 if not issued and self.before_reading_step and await self.before_reading_step(conversation):
                     interjected = True
@@ -1765,11 +1869,16 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     if isinstance(decision, Exception):
                         raise decision
                     step = decision.step
-                    if conversation.opening and not isinstance(step, (AnswerStep, FinishStep)):
+                    if not isinstance(step, (AnswerStep, FinishStep)):
+                        opening = conversation.opening
                         conversation.opening = False
-                        intent = response.get("work_intent")
-                        if isinstance(intent, str) and intent.strip() and not conversation.replaying:
-                            self.emit("work_intent", {"text": intent.strip()})
+                        if (show_intent and not conversation.replaying and isinstance(intent, str)
+                                and intent.strip() and intent.strip() != last_intent):
+                            last_intent = intent.strip()
+                            self.emit("work_intent", {"text": last_intent, **(
+                                {} if opening else {"scope": "step"}
+                            )})
+                        intent = None
                     # These readers resolve their own source from explicit arguments.
                     if not issued and (
                         not isinstance(step, CallStep) or step.name not in SELF_RESOLVING_READS
@@ -1986,6 +2095,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     document = (result.get("data") or {}).get("value") or {}
                     if document.get("publication") == "draft" and (
                         not document.get("authored_for_delegation_id")
+                        and not document.get("awaiting_researcher")
                     ):
                         self.draft_delivery = document["report_id"]
                 if review_runtime is not None and isinstance(step, CallStep):
@@ -1993,6 +2103,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     if (
                         step.name == "workspace.report.generate"
                         and value.get("publication") == "draft"
+                        and not value.get("awaiting_researcher")
                         and (
                             value.get("request_id") is not None
                             or value.get("authored_for_delegation_id")
@@ -2163,6 +2274,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                         self.offer_execution("script")
                     if conversation.hosted and isinstance(step, CallStep):
                         self.offer_execution(*receipt_inputs(feedback))
+                        self.offer_source_note(feedback)
                     readers = direct_readers(permitted, feedback)
                     if "exploration.sample" in readers:
                         self._stage_objects.add("common_sample")

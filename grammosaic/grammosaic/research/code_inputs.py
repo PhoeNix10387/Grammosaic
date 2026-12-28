@@ -23,6 +23,7 @@ from grammosaic.data.sources.record_files import (
 )
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.platform.contracts import Model
+from grammosaic.research import code_images
 from grammosaic.research.objects import CombinedMaterialScope
 from grammosaic.research.sample_filters import AuditPosition, AuditQuery
 from grammosaic.research.sample_table import SampleSelection, tabulate
@@ -622,6 +623,11 @@ def _observation_payload(population):
     return payload
 
 
+def check_image_dependencies(service, owner, study, run_id):
+    """Check a saved program's image sources before assistant access."""
+    code_images.dependencies(service, owner, study, [run_id])
+
+
 def resolve_files(service, owner, research_id, requests, directory, *, append=False, seal=True):
     from grammosaic.research import code
 
@@ -631,6 +637,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
     previous_files = {}
     foundation = None
     connections = None
+    scope = service, owner, research_id
     for item in requests:
         if item.kind == "run_input":
             if item.run_id not in previous_files:
@@ -643,6 +650,8 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             original = frozen_file(
                 previous_files[item.run_id], item.run_id, item.input_name or item.name
             )
+            grants = original.provenance.get("image_dependencies")
+            code_images.check(*scope, grants)
             if original.provenance.get("borrowed"):
                 # The identity and checksum are frozen. No private bytes survive in files/.
                 (directory / item.name).touch(mode=0o444)
@@ -658,6 +667,10 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() != original.sha256:
                 raise ConflictError("Saved code input changed")
+            if original.kind == "upload" and not grants and code_images.classify_upload(
+                data, original.provenance["upload"]["filename"]
+            ):
+                raise InvalidInputError("这份冻结输入缺少图文授权记录，请重新选择原件。")
             target = directory / item.name
             target.write_bytes(data)
             target.chmod(0o444)
@@ -678,6 +691,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             continue
         rows = None
         payload = None
+        grants = []
         if (
             item.kind
             in {
@@ -1019,21 +1033,24 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 ),
             }
         elif item.kind == "chart_members":
+            from grammosaic.research.chart_records import table_fields
             from grammosaic.research.code_views import read_visual_selection
 
             selection = read_visual_selection(
                 service, owner, research_id, item.run_id, item.artifact_name, item.selection_ids
             )
+            source_runs = code_images.selection_runs(item.run_id, selection)
+            grants = code_images.dependencies(*scope, source_runs)
             tables, excluded = {}, {}
             for mark in selection.items:
                 members = [source for source in mark.sources if source.sample_members]
                 if not any(s.member_role != "excluded" for s in members):
                     raise InvalidInputError(f"Mark {mark.label!r} has no declared sample members")
                 for source in members:
-                    key = source.reference.run_id, source.reference.artifact_name
+                    key = source.table_key()
                     destination = excluded if source.member_role == "excluded" else tables
                     table = destination.setdefault(key, {
-                        "run_id": key[0], "artifact_name": key[1], "sha256": source.sha256,
+                        **table_fields(key, serialized=True), "sha256": source.sha256,
                         "columns": source.selection.columns, "rows": {},
                     })
                     for index, values in zip(
@@ -1065,7 +1082,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                     mark.model_dump(mode="json", exclude={"sources", "members", "linked_rows"})
                     | {"plot_rows": [
                         index for src in mark.sources
-                        if (src.reference.run_id, src.reference.artifact_name) == (
+                        if src.table_key() == (
                             selection.encoding["source"]["run_id"],
                             selection.encoding["source"]["artifact_name"],
                         )
@@ -1078,6 +1095,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             fmt, rows = "json", sum(len(t["rows"]) for t in payload["tables"])
             provenance = item.model_dump(exclude={"name", "kind"})
         elif item.kind == "recovery_file":
+            grants = code_images.dependencies(*scope, [item.run_id])
             data, saved = code.recovery_input(
                 service, owner, research_id, item.run_id, item.filename
             )
@@ -1094,6 +1112,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             from grammosaic.research.files import verified_original
 
             original, data = verified_original(service, owner, research_id, item.file_id)
+            grants = code_images.upload_dependencies(*scope, original, data)
             fmt = path_format(original["filename"], original["media_type"])
             provenance = {
                 "upload": original,
@@ -1118,6 +1137,9 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                     item.source_pointer,
                 )
                 item = item.model_copy(update={**location, "source_pointer": None})
+            grants = code_images.dependencies(
+                *scope, [item.run_id, manifest["run_id"]] if manifest else [item.run_id]
+            )
             data, artifact = code.calculation_input(
                 service, owner, research_id, item.run_id, item.artifact_name
             )
@@ -1149,6 +1171,8 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                     exclude_none=True,
                 )
         # Explicit logical names never become arbitrary host paths or overlap reserved files.
+        if grants:
+            provenance["image_dependencies"] = grants
         target = directory / item.name
         borrowed = item.kind == "knowledge" and provenance.get("borrowed")
         target.write_bytes(b"" if borrowed else data)

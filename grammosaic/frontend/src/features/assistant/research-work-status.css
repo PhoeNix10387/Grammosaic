@@ -234,8 +234,35 @@
 .research-work-details p {
   margin: 8px 0;
 }
+.research-work-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 1em;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
 .research-work-details ul {
   padding-left: 20px;
+}
+.research-work-details .research-work-runs {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 14px;
+}
+.research-work-runs li + li {
+  margin-top: 8px;
+  border-top: 1px solid var(--color-border);
+  padding-top: 8px;
+}
+.research-work-runs li > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
 }
 .research-work-questions {
   margin-top: 16px;

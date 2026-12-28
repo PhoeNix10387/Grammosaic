@@ -205,6 +205,50 @@ def test_running_updates_show_actual_tool_order_without_provider_narration(
         assert stored.payload["data"]["response"] == saved
 
 
+def test_long_reply_keeps_periodic_confirmations_and_exposes_only_a_writing_flag(
+    clients, monkeypatch
+):
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+
+    from grammosaic.assistant.tasks.execution import LoggedClient
+
+    client, _, _ = clients
+    study = create(client)
+    runtime = client.app.state.assistant
+    monkeypatch.setattr(runtime, "submit", lambda *_: None)
+    root = f"/api/researches/{study['id']}/tasks"
+    task = client.post(root, json=op(expected_version=study["version"], question="查看资料")).json()
+    key = task["id"], task["generation"]
+    assert runtime.store.write(*key, "progress", {}, status="running")
+    start = datetime.now(UTC)
+    current = start
+    monkeypatch.setattr("grammosaic.assistant.tasks.store.now", lambda: current.isoformat())
+
+    class Reply:
+        on_progress = None
+
+        async def respond(self, **kwargs):
+            nonlocal current
+            for offset in (0, 1, 30, 60):
+                current = start + timedelta(seconds=offset)
+                self.on_progress("writing")
+            self.on_progress("waiting")
+            return {}, {}
+
+    def emit(kind, data):
+        return runtime.store.write(*key, kind, data)
+
+    logged = LoggedClient(Reply(), emit, asyncio.Event())
+    asyncio.run(logged.respond(name="research_step", input=[]))
+    emit("model_progress", {"state": "responding", "writing": "PRIVATE", "delta": "PRIVATE"})
+    events = client.get(f"{root}/{key[0]}/events").json()
+    updates = [event["data"] for event in events if event["kind"] == "model_progress"]
+    assert updates == [{"state": "responding", "writing": True}] * 3 + [
+        {"state": "waiting"}, {"state": "responding"},
+    ]
+
+
 def test_final_or_late_model_text_is_not_presented_as_active_work(clients, monkeypatch):
     client, _, _ = clients
     research = create(client)

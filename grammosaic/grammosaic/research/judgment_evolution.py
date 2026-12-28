@@ -29,14 +29,12 @@ from grammosaic.research.objects import RecordTarget
 Mode = Literal["current", "history", "changes"]
 
 
-def changes(session, rid):
+def changes(session, rid, *, question_id=None):
     row = db.JudgmentChangeRow
-    return [
-        QuestionChange.model_validate(value)
-        for value in session.scalars(
-            select(row.payload).where(row.research_id == rid).order_by(row.sequence)
-        )
-    ]
+    query = select(row.payload).where(row.research_id == rid).order_by(row.sequence)
+    if question_id is not None:
+        query = query.where(row.payload["decision"]["question_id"].as_string() == question_id)
+    return [QuestionChange.model_validate(value) for value in session.scalars(query)]
 
 
 def _products(session, rid):
@@ -165,8 +163,7 @@ def correction_cause(change, areas, citations, *, record_id=None):
             if cited.overlaps(target):
                 group = cited.member_focus
                 if (
-                    group and target.selection_ids and original.kind == "code"
-                    and (original.id, original.artifact_name) == (group.run_id, group.artifact_name)
+                    group and target.selection_ids and group.target(None).overlaps(original)
                     and original.row_indices and (rows := group.scope_rows())
                     and set(original.row_indices).isdisjoint(rows)
                 ):
@@ -496,7 +493,12 @@ def _compare(events):
         yield JudgmentTransition(change_id=event.id, before=before, after=after)
 
 
-def reading(session, research, question_id, mode: Mode = "current"):
+def latest_adoption(local):
+    return next((e for e in reversed(local) if isinstance(e.decision, QuestionAdoption)), None)
+
+
+def reading_context(session, research, question_id, mode: Mode = "current", *, reads=None):
+    """Keep the question and its decisions with the reading for same-snapshot projections."""
     from grammosaic.research.records import read_records
 
     question = next(
@@ -510,7 +512,9 @@ def reading(session, research, question_id, mode: Mode = "current"):
     if not question:
         raise NotFoundError("当前研究中没有这个问题。")
     events = changes(session, research.id)
-    entries = read_records(session, research, decisions=events, include_citations=True)
+    entries = read_records(
+        session, research, decisions=events, include_citations=True, reads=reads
+    )
     answers = []
     triggers = set()
     for entry in entries:
@@ -548,20 +552,23 @@ def reading(session, research, question_id, mode: Mode = "current"):
         if getattr(e.decision, "question_id", None) == question_id or e.id in triggers
     ]
     from grammosaic.research.knowledge.adoption import latest
-    return JudgmentReading(
+    view = JudgmentReading(
         question_id=question.id,
         question=question.content.text,
         knowledge=list(latest(relevant).values()),
         version=question.version,
-        adoption=next(
-            (e for e in reversed(local) if isinstance(e.decision, QuestionAdoption)), None
-        ),
+        adoption=latest_adoption(local),
         answers=answers,
         has_comparison=any(not isinstance(e.decision, QuestionApplication) for e in relevant)
         or any(a.causes for a in answers),
         changes=relevant if mode != "current" else [],
         transitions=list(_compare(relevant)) if mode == "changes" else [],
     )
+    return view, question, local
+
+
+def reading(session, research, question_id, mode: Mode = "current"):
+    return reading_context(session, research, question_id, mode)[0]
 
 
 def read(service, owner, research_id, question_id, mode: Mode = "current"):

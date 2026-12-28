@@ -57,6 +57,37 @@ def _payload(study, rid):
         return session.get(ReportRow, rid).payload
 
 
+@pytest.mark.parametrize("edited_row", [0, 1])
+def test_new_correction_only_blocks_acceptance_where_the_proposal_uses_it(study, write, edited_row):
+    f = study
+    source = upload(f, "language,category\nA,Y\nB,N\n")
+    ref = write("research.files", file_id=source["id"]).result_ref
+    doc = draft(ref + "#/data/value/rows/0/1")
+    doc["answer"]["text"] = "A 的记录为 Y。"
+    doc["process"] = [dict(doc["answer"], text="B 的记录为 N。",
+                           evidence_refs=[ref + "#/data/value/rows/1/1"])]
+    original = write(GENERATE, report=doc).data["value"]["report_id"]
+    _read(write, original)
+    _publish(write, original)
+    root = f.root + "/reports"
+    ok(f.a.put(root + "/primary", json=dict(report_id=original, expected=None, maintain=True)))
+    notice = write(
+        GENERATE, report_id=original, suggestion="新材料限定了第一条记录的范围。",
+        text_edits=[dict(claim_path="answer", before="A 的记录为 Y。", after="A 在此表中标作 Y。")],
+    ).data["value"]
+    choice = dict(report_id=notice["report_id"], decision="accept")
+    decide(f.a, f.root, "correct_fact", source=_uploaded(source, edited_row))
+    result = f.a.post(f"{root}/{original}/decision", json=choice)
+    if edited_row == 0:
+        assert result.status_code == 409 and "更正" in result.text
+        assert [r["id"] for r in ok(f.a.get(root))] == [original]
+        choice["decision"] = "decline"
+        assert ok(f.a.post(f"{root}/{original}/decision", json=choice)) == original
+    else:
+        assert ok(result) == notice["report_id"]
+        assert set(_read(write, notice["report_id"])["evidence_updates"]) == {"process[0]"}
+
+
 def test_title_change_and_reused_reading_keep_review_notes_on_each_edition(study, write):
     f = study
     source = upload(f, "language,category\nA,Y\nB,N\n")

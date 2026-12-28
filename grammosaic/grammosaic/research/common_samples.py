@@ -158,6 +158,11 @@ class SampleFormationStage(Model):
     unit: str
     count: int
     language_count: int
+    language_object_levels: dict[str, int] = Field(
+        default_factory=dict,
+        exclude_if=lambda counts: not counts,
+        description="Distinct language-side keys by source-declared level, where recorded.",
+    )
     society_count: int
     basis: str | None = None
     total_weight: float | None = None

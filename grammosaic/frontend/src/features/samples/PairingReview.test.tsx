@@ -55,6 +55,10 @@ async function inspect(chosen: typeof language | null, state="matched", basis?:s
     const body=JSON.parse(String(options?.body));
     if (body.view==="quality") return entry;
     if (body.view==="evidence") return evidence;
+    if (body.view==="differences") return {...list,total:1,items:[{
+      society:pair.society_name,before:chosen?.name,after:dialect.name,
+      before_included:false,after_included:true,before_values:{},after_values:{},
+    }]};
     if (path.endsWith("compare")) return {scenario_ref:"edited"};
     return {...list,total:1,items:[{
       scenario_ref:"edited",exact_only:false,changes:1,baseline:310,scenario:311,
@@ -131,6 +135,40 @@ it("abandoning a trial ignores late completion and never adopts",async()=>{
  expect(vi.mocked(request).mock.calls.every(([url])=>!url.includes("decision"))).toBe(true);
 });
 
+it("reads small changes on a cited scenario and switches to the new scenario on the same sample", async () => {
+  vi.mocked(request).mockImplementation(async (_path, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.view === "alternatives") return {
+      ...list, total: 1, items: [{
+        scenario_ref: body.selected_scenario, changes: 1, baseline: 9,
+        scenario: body.selected_scenario === "changed" ? 9 : 8, decisions: [],
+        baseline_languages: 9, baseline_language_object_levels: {language: 9},
+        scenario_languages: body.selected_scenario === "changed" ? 9 : 8,
+        scenario_language_object_levels: body.selected_scenario === "changed"
+          ? {language: 8, dialect: 1} : {language: 8},
+      }],
+    };
+    expect(body.view).toBe("differences");
+    const changed = body.scenario_ref === "changed";
+    return {...list, total: 1, items: [{
+      society: "甲", before: "甲语", after: changed ? "乙语" : null,
+      before_included: true, after_included: changed, before_values: {}, after_values: {},
+    }]};
+  });
+  const {rerender} = render(<PairingReview {...scope} scenario="changed" />);
+  const first = await screen.findByText(/甲语 → 乙语/);
+  expect(first.closest("details")?.open).toBe(true);
+  expect(screen.getByText(/原样本涉及 9 种语言，本方案涉及 9 个语言侧对象（语言 8、方言 1）/)).toBeTruthy();
+  rerender(<PairingReview {...scope} scenario="withheld" />);
+  expect((await screen.findByText(/甲语 → 无对应/)).closest("details")?.open).toBe(true);
+  expect(screen.getByText(/原样本涉及 9 种语言，本方案涉及 8 种语言/)).toBeTruthy();
+  expect(screen.queryByText(/方言 1/)).toBeNull();
+  expect(screen.getByText("退出样本")).toBeTruthy();
+  expect(screen.queryByText(/甲语 → 乙语/)).toBeNull();
+  expect(vi.mocked(request).mock.calls.map(([,init]) => JSON.parse(String(init?.body)).view))
+    .toEqual(["alternatives", "differences", "alternatives", "differences"]);
+});
+
 it("shows only the currently chosen question's consequences before explicit adoption",async()=>{
  const posted:unknown[]=[];
  let done!:(v:unknown)=>void;
@@ -138,6 +176,7 @@ it("shows only the currently chosen question's consequences before explicit adop
    const body=JSON.parse(String(init?.body));
    if(path.endsWith("preview")) return body.question_id==="p"?new Promise(r=>{done=r}):{affected:[{id:"z",text:"判断乙"}]};
    if(path.endsWith("decision")){posted.push(body);return {}}
+   if(body.view==="differences") return list;
    return {...list,total:1,questions:["p","q"].map(id=>({id,text:"问题"+id,version:2,previous_id:null})),items:[
      {scenario_ref:"new",exact_only:true,baseline:8,scenario:3,baseline_languages:7,scenario_languages:3,
        added:0,removed:5,reweighted:1,changes:5,decisions:[]}]};
@@ -166,6 +205,7 @@ it("previews withdrawal in the selected question and keeps other questions indep
       restored: [{id: "then", text: "按原配对的估计"}],
     };
     if (path.endsWith("decision")) { posted.push(body); return {}; }
+    if (body.view === "differences") return list;
     return {
       ...list, total: 1,
       questions: [

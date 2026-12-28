@@ -28,10 +28,11 @@ vi.mock("../../shared/api/code", () => ({
 }));
 vi.mock("./LazyNativeCodeView", () => ({
   NativeChartPreview: () => null,
-  NativeCodeView: ({ artifact, navigation }: {
+  NativeCodeView: ({ artifact, navigation, selectionIds }: {
     artifact: { view?: { title: string } };
     navigation?: import("react").ReactNode;
-  }) => <><h3>{artifact.view?.title}</h3>{navigation}</>,
+    selectionIds?: string[] | null;
+  }) => <><h3 data-selection={selectionIds?.join(",")}>{artifact.view?.title}</h3>{navigation}</>,
 }));
 const run = {
   id: "run-1",
@@ -705,10 +706,10 @@ it.each(["workspace.requirement.read", "workspace.requirement.save"])(
   );
 });
 
-it("defaults to the primary view but leaves replacement navigation to the workspace", () => {
-  const viewArtifact = {
+function comparisonChart(id: string, prior?: CodeRun, name = "overview.view.json"): CodeRun {
+  const artifact = {
     ...run.artifacts![0],
-    name: "overview.view.json",
+    name,
     media_type: "application/json",
     view: {
       title: "研究概览",
@@ -721,9 +722,14 @@ it("defaults to the primary view but leaves replacement navigation to the worksp
         y: "value",
       },
       primary: true,
-      replaces: null,
+      replaces: prior ? { run_id: prior.id, artifact_name: prior.artifacts![0].name } : null,
     },
   };
+  return { ...run, id, artifacts: [artifact] };
+}
+
+it("defaults to the primary view but leaves replacement navigation to the workspace", () => {
+  const viewArtifact = comparisonChart(run.id).artifacts![0];
   const current = {
     ...run,
     created_at: "2026-10-20T00:00:00Z",
@@ -764,7 +770,7 @@ it("defaults to the primary view but leaves replacement navigation to the worksp
       {
         ...viewArtifact,
         view: {
-          ...viewArtifact.view,
+          ...viewArtifact.view!,
           replaces: { run_id: run.id, artifact_name: "overview.view.json" },
         },
       },
@@ -819,6 +825,87 @@ it("defaults to the primary view but leaves replacement navigation to the worksp
   expect(onOpen).not.toHaveBeenCalled();
   expect(screen.getByRole("region", { name: "按计算查看成果" })).toBeTruthy();
   expect(screen.getAllByRole("button", { name: /研究概览/ })).toHaveLength(3);
+});
+
+it("keeps a selected original until the reader opens the surviving revision, including an edit in the same run", () => {
+  const original = comparisonChart("original");
+  const revised = comparisonChart("revised", original);
+  const edited = comparisonChart(revised.id, revised, "edited.view.json");
+  const later = { ...revised, artifacts: [...revised.artifacts!, ...edited.artifacts!] };
+  const props = {
+    research: run.research_id, busy: false, error: "", refresh: vi.fn(), onOpen: vi.fn(),
+    reading: { run_id: original.id, artifact_name: "overview.view.json", selection_ids: ["mark"] },
+  };
+  const page = render(<CodeRunsPanel {...props} runs={[original]} />);
+  const title = screen.getByRole("heading", { name: "研究概览" });
+  expect(screen.queryByText("当前为旧版")).toBeNull();
+  page.rerender(<CodeRunsPanel {...props} runs={[later, original]} />);
+  expect(screen.getByRole("heading", { name: "研究概览" })).toBe(title);
+  expect(title.dataset.selection).toBe("mark");
+  expect(screen.getByText("当前为旧版")).toBeTruthy();
+  expect(screen.queryByText("返回图表")).toBeNull();
+  expect(props.onOpen).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "查看新版 研究概览" }));
+  expect(props.onOpen.mock.calls).toEqual([[revised.id, "edited.view.json"]]);
+  page.rerender(<CodeRunsPanel {...props} runs={[original, later]}
+    reading={{ run_id: revised.id, artifact_name: "edited.view.json" }} />);
+  expect(screen.getByRole("heading", { name: "研究概览" }).dataset.selection).toBeUndefined();
+  expect(screen.queryByText("当前为旧版")).toBeNull();
+  expect(screen.queryByRole("navigation", { name: "研究图形" })).toBeNull();
+  page.rerender(<CodeRunsPanel {...props} runs={[original, later]} />);
+  expect(screen.getByRole("heading", { name: "研究概览" }).dataset.selection).toBe("mark");
+  expect(screen.getByText("当前为旧版")).toBeTruthy();
+  page.rerender(<CodeRunsPanel {...props} runs={[original]} />);
+  expect(screen.queryByText("当前为旧版")).toBeNull();
+  expect(props.onOpen).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])("marks both revisions of this branch and leaves siblings and namesakes unmarked (picker %s)", (picker) => {
+  const root = comparisonChart("root");
+  const branch = comparisonChart("branch", root);
+  const runs = [
+    root, branch, comparisonChart("sibling", root), comparisonChart("one", branch),
+    comparisonChart("independent"), comparisonChart("two", branch),
+  ];
+  if (picker) runs.push(comparisonChart("other"));
+  const onOpen = vi.fn();
+  render(<CodeRunsPanel research={run.research_id} busy={false} error="" refresh={vi.fn()}
+    runs={runs} onOpen={onOpen} reading={{ run_id: branch.id, artifact_name: "overview.view.json" }} />);
+  const nav = within(screen.getByRole("navigation", { name: "研究图形" }));
+  expect(nav.getByText("当前为旧版")).toBeTruthy();
+  const role = picker ? "option" : "button";
+  expect(nav.getAllByRole(role, { name: /新版/ })).toHaveLength(2);
+  expect(onOpen).not.toHaveBeenCalled();
+  for (const number of [2, 4]) {
+    const target = nav.getByRole(role, { name: `图 ${number} · 新版 研究概览` });
+    if (picker) fireEvent.change(nav.getByRole("combobox"), { target: { value: target.getAttribute("value") } });
+    else fireEvent.click(target);
+  }
+  expect(onOpen.mock.calls).toEqual([["one", "overview.view.json"], ["two", "overview.view.json"]]);
+});
+
+it("requires a published, readable replacement in the current scope with an unbroken path", () => {
+  const original = comparisonChart("original");
+  const failed = comparisonChart("failed", original);
+  const broken = comparisonChart("broken", original);
+  broken.artifacts![0].view_error = "invalid";
+  const empty = comparisonChart("empty", original);
+  empty.artifacts![0].size = 0;
+  const renamed = comparisonChart("rename", original);
+  renamed.artifacts![0].view!.replaces!.artifact_name = "elsewhere.view.json";
+  const runs = [
+    original, { ...failed, status: "failed" as const }, broken, empty, renamed,
+    comparisonChart("later", failed),
+    { ...comparisonChart("outside", original), analysis_id: "elsewhere" },
+    { ...comparisonChart("foreign", original), research_id: "different" },
+  ];
+  const onOpen = vi.fn();
+  render(<CodeRunsPanel research={run.research_id} busy={false} error="" refresh={vi.fn()}
+    runs={runs} onOpen={onOpen} reading={{ run_id: original.id, artifact_name: "overview.view.json" }} />);
+  expect(screen.queryByText("当前为旧版")).toBeNull();
+  expect(screen.queryByRole("button", { name: /新版/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "图 1 研究概览" }).getAttribute("aria-current")).toBe("page");
+  expect(onOpen).not.toHaveBeenCalled();
 });
 
 it("navigates successful figures by title while keeping failed attempts and files in details", async () => {

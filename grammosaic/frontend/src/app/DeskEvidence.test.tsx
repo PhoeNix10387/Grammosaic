@@ -139,6 +139,18 @@ it("keeps a zero-row numerator visible but opens only its exact denominator or t
   expect(desk.targets()).toEqual([mark]);
 });
 
+it("opens the selected upload rows and complete denominator with the chart's original file version", async () => {
+  const upload = {file_id:"uploaded",sha256:"a".repeat(64),filename:"class.tsv"};
+  const source = selectedSource({...figure,selection_ids:["yes"],
+    member_focus:{upload,role:"numerator",row_indices:[8],reference_rows:[0,8,9]}})!;
+  const desk=show(source,[]);
+  await screen.findByText(/未登记/);
+  open(/分子记录/);
+  open(/完整分母记录/);
+  expect(desk.inspect.mock.calls).toEqual([[{kind:"upload",id:upload.file_id,version:upload.sha256,row_indices:[8]}],
+    [{kind:"upload",id:upload.file_id,version:upload.sha256,row_indices:[0,8,9]}]]);
+});
+
 it("retains each group's numerator and denominator alongside the union of overlapping original rows", async () => {
   const source = selectedSource({
     ...figure, selection_ids: ["left", "right"],

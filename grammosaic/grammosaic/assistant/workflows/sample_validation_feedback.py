@@ -3,6 +3,42 @@
 READERS = {"exploration.sensitivity", "exploration.masked_prediction", "exploration.imputation"}
 
 
+def _label_path(name):
+    return "/details/" + name.replace("~", "~0").replace("/", "~1") + "/within/"
+
+
+def _support_changes(value, name, base):
+    """Link actual groups on both sides, including groups absent from one frame."""
+    baseline = value["within"]["baseline_label"]
+    if name == baseline:
+        return {}
+
+    def index(label):
+        groups = value["details"][label]["within"]["strata"]
+        return {tuple(g["stratum"]): (i, g) for i, g in enumerate(groups)}
+
+    before, after = index(baseline), index(name)
+    changes = []
+    for key in dict.fromkeys((*before, *after)):
+        i, a = before.get(key, (None, None))
+        j, b = after.get(key, (None, None))
+        originally = a is not None and a["mass"] > 0
+        currently = b is not None and b["mass"] > 0
+        if originally == currently:
+            continue
+        unsupported = b if originally else a
+        changes.append(
+            {
+                "stratum": list(key),
+                "change": "lost" if originally else "gained",
+                "reason": unsupported["exclusion_reason"] if unsupported else "absent_from_frame",
+                "baseline_ref": base + _label_path(baseline) + f"strata/{i}" if a else None,
+                "alternative_ref": base + _label_path(name) + f"strata/{j}" if b else None,
+            }
+        )
+    return {"support_changes": changes}
+
+
 def overview(value, base):
     summary = {key: item for key, item in value.items() if key != "details"}
     summary["details_read"] = {
@@ -15,13 +51,12 @@ def overview(value, base):
             "estimates": {
                 name: {
                     **est,
-                    **{key + "_ref": base + "/details/" + name.replace("~", "~0").replace("/", "~1")
-                      + "/within/" + key for key in ("observations", "exclusions")
-                      if key in value.get("details",{}).get(name,{}).get("within",{})},
-                    "strata_ref": base
-                    + "/details/"
-                    + name.replace("~", "~0").replace("/", "~1")
-                    + "/within/strata",
+                    **{
+                        key + "_ref": base + _label_path(name) + key
+                        for key in ("observations", "exclusions")
+                        if key in value["details"][name]["within"]
+                    },
+                    "strata_ref": base + _label_path(name) + "strata",
                 }
                 for name, est in value["within"]["estimates"].items()
             },
@@ -96,7 +131,8 @@ def detail_view(value, pointer, base):
         return None
     if value.get("method") == "sample_multiple_imputation":
         return _imputation_detail(value, parts[2:], base, path)
-    detail = value["details"].get(parts[2].replace("~1", "/").replace("~0", "~"))
+    name = parts[2].replace("~1", "/").replace("~0", "~")
+    detail = value["details"].get(name)
     if "within" in value and len(parts) > 3 and parts[3] == "within":
         item = detail["within"]
         if len(parts) == 4:
@@ -110,17 +146,21 @@ def detail_view(value, pointer, base):
             }
         if len(parts) == 5 and parts[4] == "exclusions":
             return {
-                key:{"strata":len(data["strata"]), "rows":len(data["rows"]),
-                     "result_ref": base + path + "/" + key.replace("~","~0").replace("/","~1")}
-                for key,data in item["exclusions"].items()
+                key: {
+                    "strata": len(data["strata"]),
+                    "rows": len(data["rows"]),
+                    "result_ref": base + path + "/" + key.replace("~", "~0").replace("/", "~1"),
+                }
+                for key, data in item["exclusions"].items()
             }
         if len(parts) == 5 and parts[4] == "strata":
             return {
                 "groups": len(item["strata"]),
-                "exclusions_ref": base + path.rsplit("/",1)[0] + "/exclusions",
+                **_support_changes(value, name, base),
+                "exclusions_ref": base + path.rsplit("/", 1)[0] + "/exclusions",
                 "excluded_by_reason": {
-                    key:{"strata":len(data["strata"]), "rows":len(data["rows"])}
-                    for key,data in item.get("exclusions",{}).items()
+                    key: {"strata": len(data["strata"]), "rows": len(data["rows"])}
+                    for key, data in item.get("exclusions", {}).items()
                 },
                 "supported": [
                     {

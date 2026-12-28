@@ -11,7 +11,7 @@ import { chartReading } from "./chartMeasure";
 import { pinChartLegend } from "./pinChartLegend";
 import { CompositionChart, compositionComparison, compositionLayout, type BarChoice } from "./CompositionChart";
 import "./composition-reading.css";
-import { barContrast, FigureCaption, pairedBarReading } from "./FigureCaption";
+import { barContrast, FigureCaption, figureReading, pairedBarReading } from "./FigureCaption";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
   codeApi,
@@ -24,7 +24,7 @@ import { CiteSelection, dragSelectedMark } from "../../shared/ResearchElement";
 import { MarkChooser, type MarkChoice } from "./MarkChooser";
 import { NativeChartEditor, type ChartSaved } from "./NativeChartEditor";
 import { PosteriorDraws } from "./PosteriorDraws";
-import { calculationTables, chartMemberTables, jointMemberTable, matchesMemberFocus, memberFocusLabel, memberReference, distributionGroups, memberScopes, relatedTables, scopeNames, type TableExploration, type FigureReference } from "./chartMemberTables";
+import { calculationTables, chartMemberTables, jointMemberTable, matchesMemberFocus, memberFocusLabel, memberReference, distributionGroups, memberScopes, memberTableLabel, relatedTables, sameTable, scopeNames, type TableExploration, type FigureReference } from "./chartMemberTables";
 import { NativeSourceTable } from "./NativeSourceTable";
 import { ReaderPlaceProvider, useReaderPlaces } from "../../shared/readerPlace";
 import { LanguageContributions } from "./LanguageContributions";
@@ -210,7 +210,7 @@ export function NativeCodeView({
     const plot = value.chart.source;
     for (const selection of value.selections ?? []) {
       for (const source of selection.sources) {
-        if ((source.run_id ?? run.id) !== (plot.run_id ?? run.id) ||
+        if ("upload" in source || (source.run_id ?? run.id) !== (plot.run_id ?? run.id) ||
             source.artifact_name !== plot.artifact_name) continue;
         for (const row of source.row_indices) {
           if (!rows.has(row)) rows.set(row, new Set());
@@ -442,7 +442,7 @@ export function NativeCodeView({
   });
   // A member focus names a file and row numbers. It cannot disambiguate two
   // different units or record-key columns in that same file on the same mark.
-  const ambiguous = member && members.some(t => t.runId === member.runId && t.name === member.name &&
+  const ambiguous = member && members.some(t => sameTable(t, member) &&
     t.identity !== member.identity && t.markId && readingIds.includes(t.markId));
   const role = ((readingIds.length > 1 && joint !== member) || !member?.proportion?.denominator?.length) &&
     focusRole !== "excluded" ? "records" : focusRole;
@@ -786,6 +786,8 @@ export function NativeCodeView({
     : xLabelY + xLabelLines.length * 18 + 12;
   const legendY = categorical ? 22 : plotHeight + 18;
   const composition = !draft ? compositionLayout(value, plotSize.width, barChoice) : undefined;
+  const compositionMode = composition ? (composition.group ? "aligned" : "full") : undefined;
+  const caption = figureReading(value, compositionMode);
   const chartHeight = composition?.height ??
     (!categorical && showLegend ? legendY + legendHeight + 4 : plotHeight);
   const color = gi < 0
@@ -805,7 +807,7 @@ export function NativeCodeView({
   const selectedSourceRowIndices = [...new Set(readingItems.flatMap((item) =>
     item.sources
       .filter((source) =>
-        (source.run_id ?? run.id) === sourceRunId && source.artifact_name === chart.source.artifact_name)
+        !("upload" in source) && (source.run_id ?? run.id) === sourceRunId && source.artifact_name === chart.source.artifact_name)
       .flatMap((source) => source.row_indices),
   ))].sort((a, b) => a - b);
   const compare = focusRole === "numerator" && member?.proportion?.denominator &&
@@ -1010,14 +1012,18 @@ export function NativeCodeView({
   const download = () => {
     if (!svg.current) return;
     const drawing = svg.current.cloneNode(true) as SVGSVGElement;
-    if (composition) {
+    // A standalone SVG has no surrounding HTML figcaption. Keep the text
+    // visible there too, reserving enough space even for a long condition.
+    const lines = caption ? caption.split(/\r?\n/).flatMap(line =>
+      labelLines(line, plotSize.width - 12, headingWidth)) : [];
+    lines.forEach((line, index) => {
       const note = document.createElementNS("http://www.w3.org/2000/svg", "text");
       note.setAttribute("x","4");
-      note.setAttribute("y",String(chartHeight+17));
+      note.setAttribute("y",String(chartHeight + 17 + index * 20));
       note.setAttribute("font-size","13");
-      note.textContent = composition.group ? "各条从零开始，数字为该类成员数 / 组内总数。" : "段长为组内比例，数字为成员数。";
+      note.textContent = line;
       drawing.appendChild(note);
-    }
+    });
     drawing.querySelector(".native-code-brush")?.remove();
     drawing.querySelector("[data-key-backdrop]")?.remove();
     drawing.querySelectorAll("[data-row-wash]").forEach(node => node.remove());
@@ -1025,7 +1031,7 @@ export function NativeCodeView({
     // XMLSerializer writes the SVG namespace from the element itself.
     drawing.removeAttribute("xmlns");
     drawing.setAttribute("width", "800");
-    const height = chartHeight + (composition ? 26 : 0);
+    const height = chartHeight + (lines.length ? 6 + lines.length * 20 : 0);
     drawing.setAttribute("viewBox", `0 0 ${plotSize.width} ${height}`);
     drawing.setAttribute("height", String(Math.round(height * 800 / plotSize.width)));
     drawing.style.width = "800px";
@@ -1074,7 +1080,7 @@ export function NativeCodeView({
           {!editing && !tableOpen && !!value.contribution_readings?.length &&
             (!selected.length || value.contribution_readings.some(g=>selectedSourceRowIndices.includes(g.plot_row))) &&
             <button onClick={()=>setShowWeights(true)}>语言贡献</button>}
-          {!editing && !tableOpen && (((member?.glottocodeColumn || member?.languageKeyColumn) && scope?.rows.length > 0) || canExplorePlot) && (
+          {!editing && !tableOpen && !member?.upload && (((member?.glottocodeColumn || member?.languageKeyColumn) && scope?.rows.length > 0) || canExplorePlot) && (
             <button ref={chartExploreButton} onClick={() => setDistribution(member ? {
               key: artifactKey, runId: member.runId, name: member.name,
               glottocodeColumn: member.glottocodeColumn ?? undefined, memberUnit: member.memberUnit ?? undefined,
@@ -1135,7 +1141,11 @@ export function NativeCodeView({
               value.selections?.filter((item) => !generatedSelectionIds.has(item.id)).map(item => ({
                 ...item,
                 // member_links is the durable declaration. Resolve it again on the new chart.
-                sources: item.sources.flatMap(({derived_from, ...source}) => derived_from == null ? [source] : []),
+                sources: item.sources.flatMap(source => {
+                  if ("upload" in source || source.derived_from != null) return [];
+                  const {derived_from, ...original} = source;
+                  return [original];
+                }),
               })),
             primary: value.primary,
             replaces: { run_id: run.id, artifact_name: artifact.name },
@@ -1194,7 +1204,7 @@ export function NativeCodeView({
               ) : null}
               {member && (memberTables.length > 1 ? (
                 <label className="native-member-choice">查看成员
-                  <select value={member.key} onChange={event => {
+                  <select value={member.key} title={memberTableLabel(member, basisItems.length === 1, memberTables)} onChange={event => {
                     if (held) return setPinChoice({ids: held, member: event.target.value});
                     userSelected.current = true;
                     setScopeChoice(undefined);
@@ -1202,13 +1212,12 @@ export function NativeCodeView({
                   }}>
                     {memberTables.map(table => (
                       <option key={table.key} value={table.key}>
-                        {table.label}（{table.name}{table.glottocodeColumn && table.glottocodeColumn !== "glottocode" ? "，语言列：" + table.glottocodeColumn : ""}，{table.rows.length} 条记录{table.memberUnit ? "，单位：" + table.memberUnit : ""}）
+                        {memberTableLabel(table, basisItems.length === 1, memberTables)}
                       </option>
                     ))}
                   </select>
                 </label>
               ) : basisItems.length > 1 ? <span>可查成员来自{member.label}</span> : null)}
-              {memberTables.length > 1 && basisItems.length === 1 && <span>有多份成员依据，请分别核对</span>}
               {selected.length > 0 && (
                 <button
                   className="icon-button"
@@ -1259,7 +1268,7 @@ export function NativeCodeView({
       <figure className="native-code-figure" hidden={editing || (tableOpen && !pairedTable)}>
       <FigureCaption research={run.research_id} view={value} annotated={!!contrast} draft={!!draft} besideTable={pairedTable && !!pairedReading}
         selection={!held && canExploreSelection && selected.length ? {runId:run.id, rows:selectedSourceRowIndices} : undefined}
-        showCalculation={pairedTable} composition={composition ? (composition.group ? "aligned" : "full") : undefined} />
+        showCalculation={pairedTable} composition={compositionMode} />
       <div className="native-code-chart" onMouseDownCapture={(event) => {
         // Keep pointer focus on the mark without letting the browser reveal
         // the entire focusable SVG. Keyboard navigation still scrolls normally.
@@ -1302,8 +1311,8 @@ export function NativeCodeView({
           style={{ width: "100%" }}
         >
           <title>{value.title}</title>
-          <desc>{[composition ? "长度为组内比例，数字为成员数。" : value.description,
-            ...value.resolved_key_comparisons?.map(c => c.caption) ?? []].join(" ")}</desc>
+          <desc>{[...new Set([caption, ...value.resolved_key_comparisons?.map(c => c.caption) ?? []])]
+            .filter(Boolean).join(" ")}</desc>
           {composition ? <CompositionChart layout={composition} change={setBarChoice}
             selectLane={(ids)=>{
               choose(ids);

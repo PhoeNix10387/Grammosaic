@@ -70,6 +70,7 @@ def test_long_selection_is_one_binding_for_read_and_mount(saved_csv, tmp_path):
     original = dict(
         tool="workspace.reference",
         status="ok",
+        research_id=research,
         result_ref=ref,
         input={"reference": request.model_dump(mode="json")},
         data={"value": captured},
@@ -142,7 +143,7 @@ def test_long_selection_is_one_binding_for_read_and_mount(saved_csv, tmp_path):
         for method in ("code.execute", "code.read"):
             run_ref = "result:" + method
             outcome = {
-                "tool": method, "result_ref": run_ref, "status": "ok",
+                "tool": method, "result_ref": run_ref, "status": "ok", "research_id": research,
                 "data": {"value": {"id": "derived", "status": "succeeded", "files": files}},
             }
             ctx.results[run_ref] = outcome
@@ -211,6 +212,7 @@ def test_chart_subgroup_and_denominator_survive_compaction_as_separate_inputs(sa
     original = dict(
         tool="workspace.reference",
         status="ok",
+        research_id=research,
         result_ref="result:chart",
         input={"reference": ref.model_dump(mode="json")},
         data={"value": frozen},

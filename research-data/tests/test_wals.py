@@ -1,4 +1,4 @@
-"""Lossless WALS source preservation and step-one structural reader checks."""
+"""Lossless WALS source preservation and structural reader checks."""
 
 import csv
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from research_data import access
 from research_data.preprocessing.wals import prepare
-from snapshot_paths import original_source
+from snapshot_paths import original_source, pinned_upstream
 
 FILES = {
     "variables": "parameters.csv",
@@ -369,9 +369,18 @@ def test_real_snapshot_roundtrip(tmp_path):
     if source.is_dir():
         source /= "StructureDataset-metadata.json"
     output = tmp_path / "prepared"
-    prepare(source, output)
+    manifest = prepare(source, output)
+    if source.parent == pinned_upstream("wals") / "cldf":
+        assert manifest["source"]["provenance"]["version"] == "v2020.6"
+        assert (
+            manifest["source"]["snapshot_commit"]
+            == "81298aa26d01fdc11b769bcc7fa87ad9e43d7ccd"
+        )
+        errata = output / manifest["source"]["attachments"]["errata"]
+        assert errata.samefile(source.parent.parent / "ERRATA.md")
+        assert "Fula corrections" in errata.read_text(encoding="utf8")
     with access.open_database("wals", path=output / "data.sqlite") as reader:
-        assert assert_verbatim(reader, source) == 93484
+        assert assert_verbatim(reader, source) == 93486
         assert len(list(reader.languages())) == 2662
         assert len(list(reader.table("languages"))) == 3573
         assert (
@@ -385,11 +394,28 @@ def test_real_snapshot_roundtrip(tmp_path):
         assert len(reader.variables()) == 192
         assert len(reader.chapters()) == 152
         chapter_ids = {row["chapter_id"] for row in reader.chapters()}
+        media = list(reader.table("media"))
+        assert len(media) == 155
+        assert all((output / row["local_path"]).is_file() for row in media)
         chapter_media = [
             row
-            for row in reader.table("media")
+            for row in media
             if row["chapter_id"] in chapter_ids
             and row["read_format"] in {"html", "markdown"}
         ]
         assert len(chapter_media) == 152
-        assert all((output / row["local_path"]).is_file() for row in chapter_media)
+        assert {row["chapter_id"] for row in chapter_media} == chapter_ids
+        assert {
+            row["media_id"]: (row["read_format"], Path(row["local_path"]).name)
+            for row in media
+            if row["chapter_id"] is None
+        } == {
+            "genealogicallanguagelist": ("markdown", "genealogy.md"),
+            "credits": ("markdown", "credits.md"),
+        }
+        # ERRATA.md discusses a reassignment; the published observation stays verbatim.
+        fulfulde = list(
+            reader.observations(variable_ids=["49A"], language_ids=["fua", "fni"])
+        )
+        assert [row["observation_id"] for row in fulfulde] == ["49A-fua"]
+        assert fulfulde[0]["source"] == ["Arnott-1970[139-148, App. 3]"]

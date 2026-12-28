@@ -70,7 +70,42 @@ def _published_edition(receipt, study):
     return None
 
 
-def evidence_links(study, text, handles, lookup, *, issued=None):
+def _scenario_links(session, study, aliases):
+    """An alternative belongs to one frozen sample, independent of current adoption."""
+    if not aliases:
+        return {}
+    parents = dict(session.execute(
+        select(PairingScenarioRow.ref, PairingScenarioRow.sample_ref).where(
+            PairingScenarioRow.research_id == study,
+            PairingScenarioRow.ref.in_(set(aliases.values())),
+        )
+    ).all())
+    return {
+        alias: {"kind": "common_sample", "id": parents[ref], "scenario_ref": ref}
+        for alias, ref in aliases.items() if ref in parents
+    }
+
+
+def _whole_scenario(value, pointer):
+    if pointer not in {"", "/data", "/data/value"} or not isinstance(value, dict):
+        return None
+    ref = value.get("scenario_ref")
+    if not isinstance(ref, str) or not ref:
+        return None
+    if value.get("view", "overview") == "overview" and value.get("sample_ref"):
+        return ref
+    # The workbench shows all changes. Keep pages, individual fields and
+    # other views at the precise position the assistant actually read.
+    if (
+        value.get("view") in {"changes", "differences"}
+        and value.get("offset") == 0
+        and len(value["items"]) == value.get("total")
+    ):
+        return ref
+    return None
+
+
+def evidence_links(study, text, handles, lookup, *, issued=None, service=None):
     """Resolve only issued links with one identifiable destination in this study."""
     if not text or "[" not in text or not handles.locations:
         return {}
@@ -101,6 +136,7 @@ def evidence_links(study, text, handles, lookup, *, issued=None):
                 if not unresolved:
                     break
     targets = {}
+    scenarios = {}
     for href in citations:
         alias = href.partition("#")[0] in handles.locations
         ref = handles.decode(href) if alias else editions.get(href)
@@ -140,6 +176,32 @@ def evidence_links(study, text, handles, lookup, *, issued=None):
                     targets[href] = {"kind": "personal_note", "id": item["id"]}
                     continue
             locations = cited_objects(original, pointer)
+            if tool == "code.artifact" and len(locations) > 1 and pointer in {
+                "", "/data", "/data/value", "/data/value/results", "/data/value/results/items",
+            }:
+                # One navigation target only for the complete, verified reading.
+                # Claims still cite the individual records via cited_objects.
+                value = original["data"]["value"]
+                results = value.get("results") or {}
+                if (
+                    not value.get("comparison") and not results.get("unreadable")
+                    and results.get("file_item_count") == len(locations)
+                    and all(
+                        t.kind == "code" and t.id == value["run_id"]
+                        and t.artifact_name == value["name"] and t.pointer == f"/items/{i}"
+                        for i, t in enumerate(locations)
+                    )
+                ):
+                    targets[href] = {
+                        "kind": "code", "id": value["run_id"], "artifact_name": value["name"],
+                    }
+                continue
+            if (
+                tool in {"exploration.pairing", "exploration.pairing_compare"}
+                and locations
+                and (scenario := _whole_scenario(original["data"]["value"], pointer))
+            ):
+                scenarios[href] = scenario
             if tool in {"knowledge.compare", "knowledge.contrast"}:
                 # The frozen comparison is the natural destination. Its input
                 # columns remain dependencies, not competing link destinations.
@@ -154,6 +216,9 @@ def evidence_links(study, text, handles, lookup, *, issued=None):
             targets[href] = PathTarget(
                 kind="evidence", id=location.id, location=location
             ).model_dump(mode="json", exclude_none=True)
+    if scenarios and service is not None:
+        with service.database.session() as session:
+            targets.update(_scenario_links(session, study, scenarios))
     return targets
 
 
@@ -202,13 +267,7 @@ def sample_links(service, study, text, handles):
                     "design_ref": design.ref,
                     "sample_reading": {"weighting": joint["weighting"]},
                 }
-        for alias in tokens & alternatives.keys():
-            scenario = alternatives[alias]
-            parent = session.scalar(
-                select(PairingScenarioRow.sample_ref).where(
-                    PairingScenarioRow.research_id == study, PairingScenarioRow.ref == scenario
-                )
-            )
-            if parent:
-                targets[alias] = {"kind": "common_sample", "id": parent, "scenario_ref": scenario}
+        targets.update(_scenario_links(
+            session, study, {alias: alternatives[alias] for alias in tokens & alternatives.keys()}
+        ))
     return targets

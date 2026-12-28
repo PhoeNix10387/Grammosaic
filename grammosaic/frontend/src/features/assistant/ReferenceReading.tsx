@@ -1,5 +1,5 @@
 import { formatNumber } from "../../shared/formatNumber";
-import { memberFocusLabel } from "../code/chartMemberTables";
+import { memberFocusLabel, sameUpload, uploadReference } from "../code/chartMemberTables";
 import { DomainVisualizationReading } from "../samples/LazyDomainVisualization";
 import { CodeRunReading, CodeSelectionSource } from "../code/CodeRunsPanel";
 import { FileReferenceReading } from "../files/DiscussionFiles";
@@ -92,12 +92,21 @@ export function PendingReferenceReading({
   );
 }
 
-function SavedRows({selection}:{selection:components["schemas"]["CodeTableSelection"]}) {
+function SavedRows({selection, uploaded = false}:{selection:components["schemas"]["CodeTableSelection"]; uploaded?:boolean}) {
   return <div className="code-artifact-table"><table aria-label="讨论时保存的记录">
-   <thead><tr><th scope="col">原表序号</th>{selection.columns.map((column,i)=><th key={i} scope="col">{column}</th>)}</tr></thead>
+   <thead><tr><th scope="col">{uploaded ? "原表行号（含表头）" : "原表序号"}</th>{selection.columns.map((column,i)=><th key={i} scope="col">{column}</th>)}</tr></thead>
    <tbody>{selection.rows.map((row,i)=>
-      <tr key={i}><th scope="row">{selection.row_indices[i]+1}</th>{row.map((cell,j)=><td key={j}>{cell}</td>)}</tr>)}</tbody>
+      <tr key={i}><th scope="row">{selection.row_indices[i]+(uploaded ? 2 : 1)}</th>{row.map((cell,j)=><td key={j}>{cell}</td>)}</tr>)}</tbody>
   </table></div>
+}
+
+function OriginalUpload({research, reference}: {research: string; reference: components["schemas"]["UploadRows"]}) {
+  const [open, setOpen] = useState(false);
+  const {upload, row_indices} = reference;
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary title={upload.sha256}>打开上传原件　{upload.filename} · {upload.sha256.slice(0, 8)}</summary>
+    {open && <UploadRows research={research} source={uploadReference(upload, row_indices)} />}
+  </details>;
 }
 
 function FocusedRows({snapshot}: {snapshot:Extract<ReferenceSnapshot,{kind:"code"}>}) {
@@ -106,17 +115,21 @@ function FocusedRows({snapshot}: {snapshot:Extract<ReferenceSnapshot,{kind:"code
   const saved = new Map<number,string[]>();
   let columns:string[]=[];
   for(const item of snapshot.visual_selection.items) for(const source of item.sources){
-    if(!source.sample_members || source.reference.run_id!==focus.run_id ||
-       source.reference.artifact_name!==focus.artifact_name) continue;
+    const ref=source.reference;
+    if (!source.sample_members || (source.member_role === "excluded") !== (focus.role === "excluded")) continue;
+    if (ref.kind === "upload"
+      ? !sameUpload(ref.upload, focus.upload)
+      : focus.upload || ref.run_id !== focus.run_id || ref.artifact_name !== focus.artifact_name) continue;
     columns=source.selection.columns;
     source.selection.row_indices.forEach((index,i)=>saved.set(index,source.selection.rows[i]));
   }
   const records = (indices:number[]) => indices.every(i=>saved.has(i))
-    ? <SavedRows selection={{columns,row_indices:indices,rows:indices.map(i=>saved.get(i)!)}}/>
+    ? <SavedRows uploaded={!!focus.upload} selection={{columns,row_indices:indices,rows:indices.map(i=>saved.get(i)!)}}/>
     : <p role="alert">这份引用的原行不完整。</p>;
   return <section className="reference-member-focus" aria-label="随问题带入的名单">
     <h3>{memberFocusLabel(focus, snapshot.visual_selection.items.length > 1)}</h3>
     <p>{snapshot.visual_selection.items.map(item=>item.label).join("，")}</p>
+    {focus.upload && <p title={focus.upload.sha256}>上传原件　{focus.upload.filename} · {focus.upload.sha256.slice(0, 8)}</p>}
     {focus.row_indices.length>0 && records(focus.row_indices)}
     {focus.reference_rows && <details><summary>查看参照范围的原始记录</summary>{records(focus.reference_rows)}</details>}
   </section>;
@@ -666,15 +679,19 @@ export function ReferenceReading({
               {item.sources.map((source, index) => (
                 <details key={index}>
                   <summary>
-                    {source.member_role === "numerator" ? "计入这一档" : source.member_role === "denominator" ? "组内全部" : "原始记录"} {source.selection.row_indices.length} 条
+                    {source.member_role === "numerator" ? "计入这一档" : source.member_role === "denominator" ? "组内全部" :
+                      source.member_role === "excluded" ? "未纳入" : source.sample_members ? "成员记录" : "原始记录"} {source.selection.row_indices.length} 条
                   </summary>
-                  <CodeSelectionSource
-                    researchId={research}
-                    reference={source.reference}
-                  />
-                  <SavedRows selection={source.selection} />
+                  {source.reference.kind === "upload"
+                    ? <OriginalUpload research={research} reference={source.reference} />
+                    : <CodeSelectionSource researchId={research} reference={source.reference} />}
+                  <SavedRows selection={source.selection} uploaded={source.reference.kind === "upload"} />
                 </details>
               ))}
+              {item.empty_members?.map((empty, i) => <p key={i}>
+                {empty.member_role === "numerator" ? "分子" : empty.member_role === "denominator" ? "完整分母"
+                  : empty.member_role === "excluded" ? "未纳入" : "成员记录"} 0 条　{empty.upload?.filename ?? empty.artifact_name}
+              </p>)}
             </article>
           ))}
         </details>

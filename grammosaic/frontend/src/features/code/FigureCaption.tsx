@@ -23,32 +23,64 @@ function binding(item: Comparison) {
     item.reference && group(item.reference)]);
 }
 
+// Partial comparisons and weighted sums need not have a chart-wide group_rates
+// reading. Never let conversion to a JS number turn a near endpoint into a tie.
+function matchesRate(raw: string, scale: number, group: Group, count: number, total: number) {
+  const value = Number(raw);
+  if (!(value >= 0 && value <= scale)) return false;
+  // For equal numeric values, distinguish precision loss from trailing zeros or an exponent.
+  const digits = (s: string) => s.split(/[eE]/, 1)[0].replace(".", "").match(/[1-9](?:\d*[1-9])?/)?.[0];
+  if (value === 0 || count === 0) {
+    return value === 0 && count === 0 && !digits(raw) &&
+      !("numerator_weight" in group && digits(group.numerator_weight));
+  }
+  if (value === scale || count === total) {
+    return value === scale && count === total && digits(raw) === "1" &&
+      (!("numerator_weight" in group) || digits(group.numerator_weight) === digits(group.denominator_weight));
+  }
+  const minority = Math.min(count, total - count) / total;
+  return Math.abs(value - group.rate * scale) <= scale * Math.min(Number.EPSILON, 1e-10 * minority);
+}
+
 /** A comparison cell belongs to this plotted rate only if the original counts
- * (or weights), the declared denominator column and the unrounded rate agree. */
+ * (or weights), the declared operand columns and the unrounded rate agree. */
 function plottedRate(view: NativeView, runId: string, group: Group, scale: number) {
   const { chart } = view;
   const { numerator, denominator } = group;
   if (!Array.isArray(numerator) || !Array.isArray(denominator) ||
       numerator.length !== 1 || denominator.length !== 1 || chart.denominator_columns?.length !== 1) return;
   const [n] = numerator, [d] = denominator;
+  if (chart.numerator_columns?.length &&
+      (chart.numerator_columns.length !== 1 || chart.numerator_columns[0] !== n.column)) return;
+  if ((chart.measure?.weighting || chart.contributions?.weight) && "numerator_count" in group) return;
   if (d.column !== chart.denominator_columns[0] || n.row_index !== d.row_index ||
       ![n, d].every(c => c.run_id === (chart.source.run_id ?? runId) && c.artifact_name === chart.source.artifact_name)) return;
-  const row = view.rows[view.row_indices.indexOf(d.row_index)];
+  const index = view.row_indices.indexOf(d.row_index);
+  const row = view.rows[index];
   const cell = (column: string) => row?.[view.columns.indexOf(column)]?.trim();
   const value = cell(chart.y);
   const count = "numerator_count" in group ? group.numerator_count : Number(group.numerator_weight);
   const total = "denominator_count" in group ? group.denominator_count : Number(group.denominator_weight);
-  if (!value || !Number.isFinite(Number(value)) || Math.abs(Number(value) - group.rate * scale) > scale * Number.EPSILON ||
+  if ("numerator_count" in group && (!Number.isSafeInteger(count) || !Number.isSafeInteger(total))) return;
+  if (!value || !(count >= 0 && count <= total && total > 0 && Number.isFinite(total)) ||
       !cell(n.column) || Number(cell(n.column)) !== count || Number(cell(d.column)) !== total) return;
+  const verified = view.group_rates;
+  if (verified) {
+    const checked = verified.cells[index];
+    if (!("numerator_count" in group) || verified.scale !== scale ||
+        checked?.count !== count || checked.total !== total) return;
+  } else if (!matchesRate(value, scale, group, count, total)) return;
   return {column:n.column, row:d.row_index, key:row[view.columns.indexOf(chart.x)],
     numerator:count, denominator:total, count:`${count}/${total}`};
 }
 
 function selectedComparison(view: NativeView, selection?: {runId:string; rows:number[]}) {
   if (!selection || selection.rows.length !== 2 || view.chart.kind !== "bar") return;
-  const scale = chartReading(view.chart).percentage === "%" ? 100 : view.chart.measure?.unit === "fraction" ? 1 : undefined;
+  const { percentage, unit } = chartReading(view.chart);
+  const scale = percentage === "%" ? 100 : unit === "fraction" ? 1 : undefined;
   if (!scale) return;
   const matches = view.resolved_key_comparisons?.filter(item => {
+    if (view.chart.measure?.weighting && view.chart.measure.weighting !== item.weighting) return false;
     const a = plottedRate(view, selection.runId, item.focal, scale);
     const b = item.reference && plottedRate(view, selection.runId, item.reference, scale);
     return a && b && a.column === b.column && a.row !== b.row &&
@@ -207,15 +239,35 @@ function CalculationContent({ items, children, research }: CalculationProps) {
   </div>;
 }
 
+type Composition = "aligned" | "full";
+
+/** A different layout can change how to read the marks, never the author's scope or footnotes. */
+export function figureReading(view: NativeView, composition?: Composition) {
+  const original = view.description?.trim() ?? "";
+  if (!composition) return original;
+  const unit = view.group_rates?.unit?.trim();
+  const instructions = [
+    composition === "full"
+      ? "段长表示组内比例，数字表示成员数。"
+      : "各条从零开始，数字表示这一类的成员数与整组总数。",
+    unit && `计数单位为 ${unit}。`,
+  ];
+  const written = original.replace(/\s/g, "");
+  const extra = instructions.filter(text => text && !written.includes(text.replace(/\s/g, "")));
+  if (!original && composition === "full") return "每行合计为 100%，" + extra.join(" ");
+  return [original, ...extra].filter(Boolean).join(" ");
+}
+
 export function FigureCaption({ view, annotated, draft, besideTable, showCalculation, composition, research, selection }: {
   research?: string;
   selection?: {runId:string; rows:number[]};
   view: NativeView; annotated: boolean; draft: boolean; besideTable?: boolean; showCalculation?: boolean;
-  composition?: "aligned" | "full";
+  composition?: Composition;
 }) {
   const notes = useContext(FindingComparisons);
   const comparisons = view.resolved_key_comparisons ?? [];
-  if (!comparisons.length && !view.description && !composition) return null;
+  const reading = figureReading(view, composition) || (annotated && comparisons[0]?.scope);
+  if (!comparisons.length && !reading) return null;
   const current = selectedComparison(view, selection);
   const shared = !showCalculation && !draft && comparisons.every(item => notes.some(n => binding(n) === binding(item)));
   return <figcaption>
@@ -235,12 +287,9 @@ export function FigureCaption({ view, annotated, draft, besideTable, showCalcula
       </div>
     );})}
     <div className="figure-caption-reading">
-      {composition ? <p className="figure-description">
-        {composition === "full" ? "每行合计为 100%，段长表示组内比例，数字表示成员数。点图例可逐组比较同一类。"
-          : "各条从零开始，数字表示这一类的成员数与整组总数。"}
-        {view.group_rates?.unit && <> 计数单位为 {view.group_rates.unit}。</>}
-      </p> : (view.description || annotated) && <p className="figure-description">
-        {view.description || comparisons[0].scope}
+      {reading && <p className="figure-description">
+        {reading}
+        {composition === "full" && !view.description?.trim() && "点图例可逐组比较同一类。"}
       </p>}
       {!shared && comparisons.length > 0 && <CheckCalculation items={comparisons} research={research} />}
     </div>

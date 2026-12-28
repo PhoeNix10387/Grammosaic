@@ -219,7 +219,8 @@ def test_discovery_metadata_does_not_change_native_functions_or_permissions():
     "name,distinction",
     [
         ("variables.read", "before adoption"),
-        ("measurement.read", "adopted definition"),
+        ("measurement.read", "saved material's definition"),
+        ("measurement.read", "workspace.read(part='judgments')"),
         ("variables.source.search", "full source documentation"),
         ("exploration.read", "original material observations"),
         ("exploration.form", "without fitting"),

@@ -339,12 +339,17 @@ def index_marks(run_id, name, view):
     positions = {}
     for mark in view.selections:
         for source in mark.sources:
+            # An upload is reached through the plotted calculation's positional
+            # index. Only actual output tables belong in the artifact index.
+            if getattr(source, "upload", None):
+                continue
             key = source.run_id or run_id, source.artifact_name
             rows = positions.setdefault(key, {}).setdefault(mark.id, {})
             rows.update(dict.fromkeys(source.row_indices))
     displayed = [
         column for column in (
             chart.x, chart.y, chart.group, chart.lower, chart.upper, chart.point_key,
+            *chart.numerator_columns,
             *chart.denominator_columns,
         ) if column
     ]

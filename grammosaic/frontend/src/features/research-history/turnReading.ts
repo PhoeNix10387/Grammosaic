@@ -173,7 +173,7 @@ export function adjacentAnalysis(turn: HistoryTurn, ordered: HistoryTurn[]) {
 // Only the original run and its saved destinations identify a product.
 // A discussion that reuses its evidence does not produce a second analysis.
 export function destinations(source: HistorySource, catalog?: Catalog, views?: HistoryTurn["views"]) {
-  if (source.target) {
+  if (source.target || source.ref.kind === "report") {
     // Older adoptions and upload selections must not be redirected through
     // a current catalogue entry that shares the same object identity.
     return [{ node: productNode(source)!, category: null }];

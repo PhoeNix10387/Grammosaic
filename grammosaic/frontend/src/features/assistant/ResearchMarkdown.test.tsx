@@ -228,6 +228,16 @@ it("opens a bound passage in the evidence reader and leaves unbound handles iner
   expect(screen.getAllByRole("link").map(a => a.textContent)).toEqual(["论文"]);
 });
 
+it("forwards an authorized or unresolved page reference to the evidence reader unchanged", () => {
+  const location = {kind:"passage" as const, id:"result:page", pointer:"/data/value"};
+  const target = {kind:"evidence" as const, id:location.id, location};
+  const task = {reply_links: {"E1#/data/value":target}};
+  const open = vi.fn();
+  render(<ResearchMarkdown text="[第十二页表格](E1#/data/value)" task={task} onOpenDelivery={open} />);
+  fireEvent.click(screen.getByRole("button",{name:"第十二页表格"}));
+  expect(open).toHaveBeenCalledWith(target);
+});
+
 it("renders original prose and code without adding a technical inspection drawer", () => {
   const { container } = render(
     <ResearchMarkdown
@@ -282,7 +292,7 @@ it("rounds generated prose and table values while preserving literal sources", (
   expect(screen.getByText("+0.123")).toBeTruthy();
   expect(container.textContent).toContain("[−1.235e-5, 12.346%]");
   expect(screen.getByRole("cell", { name: "1.235e-8" })).toBeTruthy();
-  expect(screen.getByRole("cell", { name: "2,000" })).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "1,999.99999" })).toBeTruthy();
   expect(container.textContent).toContain(
     "版本 v1.2.34567，编号 area-0.123456，时间 08:00:01.123456。",
   );
@@ -295,6 +305,20 @@ it("rounds generated prose and table values while preserving literal sources", (
   );
   rerender(<MarkdownReading text={text} />);
   expect(screen.getByText("+0.123456")).toBeTruthy();
+});
+
+it("opens two cited alternatives on the same original sample without substituting one for the other", () => {
+  const source = {kind: "common_sample" as const, id: "sample:source"};
+  const former = {...source, scenario_ref: "pairing-scenario:prior"};
+  const current = {...source, scenario_ref: "pairing-scenario:current"};
+  const open = vi.fn();
+  render(<ResearchMarkdown text="[上一问的对应](E2) 和 [本问的对应](E7)"
+    task={{reply_links: {E2: former, E7: current}}} onOpenDelivery={open}/>);
+  const first = screen.getByRole("button", {name: "上一问的对应"});
+  expect(first.title).toBe("查看这份方案的配对变化");
+  fireEvent.click(first);
+  fireEvent.click(screen.getByRole("button", {name: "本问的对应"}));
+  expect(open.mock.calls).toEqual([[former], [current]]);
 });
 
 it("opens only issued sample and alternative addresses from this answer", () => {

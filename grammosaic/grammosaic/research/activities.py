@@ -12,6 +12,7 @@ from grammosaic.app import storage as s
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import Operation
+from grammosaic.research.report_editions import ReportEditionRef
 from grammosaic.research.report_evidence import visible_report
 
 SourceKind = Literal[
@@ -86,6 +87,7 @@ class HistorySource(Model):
     title: str
     status: str | None = None
     created_at: str | None = None
+    edition: ReportEditionRef | None = Field(default=None, exclude_if=lambda v: v is None)
     task_id: str | None = None
     activity_ids: list[str] = Field(default_factory=list)
     primary_activity_id: str | None = None
@@ -470,7 +472,8 @@ def save(service, owner, research_id, command):
 
 
 def _summary(
-    record, kind, identity, title, *, status=None, task_id=None, created=None, details=None
+    record, kind, identity, title, *, status=None, task_id=None, created=None, details=None,
+    edition=None,
 ):
     from urllib.parse import quote
 
@@ -480,7 +483,8 @@ def _summary(
         title=title,
         status=status,
         task_id=task_id,
-        created_at=created,
+        created_at=(edition and edition.delivered_at) or created,
+        edition=edition,
         details=details or {},
         read=f"{endpoint}/{kind}/{quote(str(identity), safe='')}",
     )
@@ -536,6 +540,7 @@ def _stored_sources(session, record, kinds):
             select(
                 identity.label("id"),
                 _source_title(model).label("title"),
+                *([model.payload["edition"].label("edition")] if kind == "report" else []),
                 func.coalesce(
                     model.payload["created_at"].as_string(),
                     model.payload["updated_at"].as_string(),
@@ -570,6 +575,7 @@ def _stored_sources(session, record, kinds):
                 status=row.status,
                 task_id=row.task_id,
                 created=row.created,
+                edition=ReportEditionRef.project(row.edition) if kind == "report" else None,
                 details={
                     key: value for key, value in (
                         ("generation", row.generation), ("message_event_id", row.message_event_id),

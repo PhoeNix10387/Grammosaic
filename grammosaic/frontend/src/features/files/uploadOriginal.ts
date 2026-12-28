@@ -1,17 +1,17 @@
 import { filesApi, type UploadPurpose } from "../../shared/api/files";
 
-export const acceptedUploads = ".csv,.tsv,.tab,.xlsx,.json,.txt,.md,.pdf,.docx,.zip";
+export const acceptedUploads = ".csv,.tsv,.tab,.xlsx,.json,.txt,.md,.pdf,.docx,.png,.jpg,.jpeg,.zip";
 
 export function uploadProblem(file: File) {
   if (file.size > 50 * 1024 ** 2) return "文件超过 50 MiB，请选择较小的文件。";
   if (!acceptedUploads.split(",").some((ext) => file.name.toLowerCase().endsWith(ext)))
-    return "支持 CSV、TSV、XLSX、JSON、TXT、MD、PDF、DOCX 和 ZIP 文件。";
+    return "支持 CSV、TSV、XLSX、JSON、TXT、MD、PDF、DOCX、PNG、JPEG 和 ZIP 文件。";
 }
 
 export function uploadPurpose(file: File): UploadPurpose {
   return /\.zip$/i.test(file.name)
     ? "auto"
-    : /\.(pdf|docx)$/i.test(file.name)
+    : /\.(pdf|docx|png|jpe?g)$/i.test(file.name)
       ? "literature"
       : "data";
 }

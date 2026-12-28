@@ -3,24 +3,67 @@ import type { ResearchObjectReference } from "../../shared/api/workspace";
 
 export type FigureReference = Extract<ResearchObjectReference, {kind:"code"}>;
 type Focus = NonNullable<FigureReference["member_focus"]>;
+type Upload = NonNullable<Focus["upload"]>;
+type TableSource = {runId: string; name: string; upload?: never}
+  | {upload: Upload; name: string; runId?: never};
+export type SourceRows = TableSource & {rows: number[]};
 export const scopeNames = {numerator:"这一档", remainder:"组内其余", denominator:"整组", excluded:"未纳入", records:"所选记录"};
 const jointNames = {numerator:"所选档位", remainder:"其余记录", denominator:"全部参照", excluded:"未纳入", records:"所选记录"};
+const uploadedNames = {...scopeNames, numerator:"分子", denominator:"完整分母", remainder:"分母中其余"};
+
+// An upload may have the same name as a generated CSV, or another upload.
+// Only generated CSVs can inherit the enclosing figure's run.
+function tableSource(source: Pick<Focus, "upload" | "run_id" | "artifact_name">, figureRun?: string): TableSource | undefined {
+  if (source.upload) {
+    if (source.run_id != null || source.artifact_name != null) return;
+    return {upload: source.upload, name: source.upload.filename};
+  }
+  const runId = source.run_id ?? figureRun;
+  if (runId && source.artifact_name) return {runId, name: source.artifact_name};
+}
+
+function sourceKey(table: TableSource) {
+  return table.upload
+    ? ["upload", table.upload.file_id, table.upload.sha256, table.upload.filename]
+    : ["code", table.runId, table.name];
+}
+
+export function sameTable(a: TableSource, b: TableSource) {
+  return a.upload ? sameUpload(a.upload, b.upload) : a.name === b.name && a.runId === b.runId;
+}
+
+export function sameUpload(upload: Upload, other?: Upload | null) {
+  return upload.file_id === other?.file_id && upload.sha256 === other.sha256 && upload.filename === other.filename;
+}
+
+export function uploadVersion(upload: Upload, tables: SourceRows[]) {
+  const version = upload.sha256.slice(0, 8);
+  // Two physical copies can have identical filenames and bytes.
+  const duplicate = tables.some(t => t.name === upload.filename && t.upload?.sha256.startsWith(version) &&
+    t.upload.file_id !== upload.file_id);
+  return duplicate ? `${version} · ${upload.file_id}` : version;
+}
+
+export function uploadReference({file_id, sha256}: Upload, row_indices: number[]) {
+  return {kind: "upload" as const, file_id, sha256, row_indices};
+}
 
 /** These are original row counts. A union need not count independent observations or weights. */
 export function memberFocusLabel(focus: Focus, multiple = false) {
   const {role, row_indices: rows, reference_rows: base} = focus;
   const label = role === "records" && rows.length === 1
-    ? `原表第 ${rows[0] + 1} 行`
-    : `${(multiple ? jointNames : scopeNames)[role]} ${rows.length} 行`;
+    ? `原表第 ${rows[0] + (focus.upload ? 2 : 1)} 行`
+    : `${(multiple ? jointNames : focus.upload ? uploadedNames : scopeNames)[role]} ${rows.length} 行`;
   return base ? `${label}，参照 ${base.length} 行` : label;
 }
 
-export function memberReference(mark: FigureReference, table: {runId:string; name:string; proportion?: Proportion}, rows: number[],
+export function memberReference(mark: FigureReference, table: TableSource & {proportion?: Proportion}, rows: number[],
   role: Focus["role"] = "records"): FigureReference {
   // The basis belongs to this mark (or the explicit union), never to the entire figure.
   const base = table.proportion?.denominator;
   return {...mark,member_focus:{
-    run_id:table.runId, artifact_name:table.name, row_indices:rows, role,
+    ...(table.upload ? {upload: table.upload} : {run_id: table.runId, artifact_name: table.name}),
+    row_indices:rows, role,
     ...((role === "numerator" || role === "remainder") && base?.length && {reference_rows:base}),
   }};
 }
@@ -56,8 +99,8 @@ export type TableExploration = {
 };
 type Proportion = {excluded?: number[]; numerator?: number[]; denominator?: number[]};
 type GroupWeight = {label: string; positive: number; total: number};
-type MemberTable = {
-  key: string; identity: string; label: string; runId: string; name: string;
+type MemberTable = SourceRows & {
+  key: string; identity: string; label: string;
   companion?: BoundTable;
   memberUnit?: string | null; glottocodeColumn: string | null;
   languageKeyColumn?: string | null;
@@ -67,7 +110,7 @@ type MemberTable = {
   multipleBases?: boolean;
   weights?: GroupWeight[];
   figureDenominators?: number[];
-  rows: number[]; groups: Scope[]; proportion?: Proportion;
+  groups: Scope[]; proportion?: Proportion;
 };
 
 function originalRows(indices: Iterable<number>) {
@@ -75,7 +118,7 @@ function originalRows(indices: Iterable<number>) {
 }
 
 function plottingRows(mark: Mark, figureRun: string, plot: NativeView["chart"]["source"]) {
-  return originalRows(mark.sources.filter(s => (s.run_id ?? figureRun) === (plot.run_id ?? figureRun)
+  return originalRows(mark.sources.filter(s => !("upload" in s) && (s.run_id ?? figureRun) === (plot.run_id ?? figureRun)
     && s.artifact_name === plot.artifact_name).flatMap(s => s.row_indices));
 }
 
@@ -83,6 +126,7 @@ function plottingRows(mark: Mark, figureRun: string, plot: NativeView["chart"]["
 export function relatedTables(marks: Mark[], figureRun: string, plot: NativeView["chart"]["source"]) {
   const result = new Map<string, BoundTable>();
   for (const mark of marks) for (const source of mark.sources) {
+    if ("upload" in source) continue;
     const runId = source.run_id ?? figureRun, name = source.artifact_name;
     if (source.sample_members || !name.toLowerCase().endsWith(".csv") ||
         (name === plot.artifact_name && runId === (plot.run_id ?? figureRun))) continue;
@@ -97,14 +141,17 @@ export function relatedTables(marks: Mark[], figureRun: string, plot: NativeView
 /** Calculation inputs can include exclusions or references. Keep them out of
  * both the member lists and the explicit companion bindings for each mark. */
 export function calculationTables(marks: Mark[], links: NativeView["linked_rows"]) {
-  const result = new Map<string, BoundTable & {sourceRowsColumn: string}>();
+  const result = new Map<string, SourceRows & {sourceRowsColumn: string}>();
   if (!links) return [];
   for (const {id} of marks) {
     if (!Object.hasOwn(links, id)) continue;
-    for (const {run_id: runId, artifact_name: name, source_rows_column: sourceRowsColumn, row_indices} of links[id]) {
-      const key = JSON.stringify([runId, name, sourceRowsColumn]);
-      const table = result.get(key) ?? {runId, name, sourceRowsColumn, rows: []};
-      for (const row of row_indices) table.rows.push(row);
+    for (const link of links[id]) {
+      const file = tableSource(link);
+      if (!file) continue;
+      const sourceRowsColumn = link.source_rows_column;
+      const key = JSON.stringify([...sourceKey(file), sourceRowsColumn]);
+      const table = result.get(key) ?? {...file, sourceRowsColumn, rows: []};
+      for (const row of link.row_indices) table.rows.push(row);
       result.set(key, table);
     }
   }
@@ -119,22 +166,24 @@ function tablesForMark(mark: Mark, figureRun: string, view?: NativeView): Member
   // The file name or its position in the run's inventory proves nothing.
   const companions = plot ? relatedTables([mark], figureRun, plot) : [];
   const companion = companions.length === 1 ? companions[0] : undefined;
-  const tables = new Map<string, typeof mark.sources>();
   // Only the resolver can distinguish an empty binding from an absent one.
   // Keep these empty sets local to the reader, outside editable mark sources.
   const empty = view?.empty_members;
   const bindings = empty && Object.hasOwn(empty, mark.id)
     ? [...mark.sources, ...empty[mark.id].map(link => ({...link, sample_members: true, row_indices: []}))]
     : mark.sources;
+  const tables = new Map<string, {file: TableSource; sources: typeof bindings}>();
   for (const source of bindings) {
     if (!source.sample_members) continue;
-    const identity = JSON.stringify([source.run_id ?? figureRun, source.artifact_name,
+    const file = tableSource(source, figureRun);
+    if (!file) continue;
+    const identity = JSON.stringify([...sourceKey(file),
       source.glottocode_column ?? null, source.member_unit ?? null, source.language_key_column ?? null, source.society_key_column ?? null]);
-    const sources = tables.get(identity) ?? [];
-    sources.push(source);
-    tables.set(identity, sources);
+    const table = tables.get(identity) ?? {file, sources: []};
+    table.sources.push(source);
+    tables.set(identity, table);
   }
-  return [...tables].map(([identity, sources]) => {
+  return [...tables].map(([identity, {file, sources}]) => {
     const first = sources[0];
     const groups = new Map<string, number[]>();
     const excluded = new Map<string, number[]>();
@@ -146,9 +195,8 @@ function tablesForMark(mark: Mark, figureRun: string, view?: NativeView): Member
     }
     return {
       key: JSON.stringify([mark.id, identity]), identity, label: mark.label, markId: mark.id,
-      companion: companion && (companion.name !== first.artifact_name ||
-        companion.runId !== (first.run_id ?? figureRun)) ? companion : undefined,
-      runId: first.run_id ?? figureRun, name: first.artifact_name,
+      ...file,
+      companion: !file.upload && companion && !sameTable(file, companion) ? companion : undefined,
       memberUnit: first.member_unit, glottocodeColumn: first.glottocode_column ?? null,
       languageKeyColumn: first.language_key_column, societyKeyColumn: first.society_key_column,
       excludedGroups: [...excluded].map(([label, rows]) => ({label, rows: originalRows(rows)})),
@@ -234,7 +282,11 @@ export function jointMemberTable(tables: MemberTable[], count: number): MemberTa
 
 /** Row numbers can repeat across runs and across groups drawn from one file. */
 export function matchesMemberFocus(table: MemberTable, focus: Focus) {
-  if (table.runId !== focus.run_id || table.name !== focus.artifact_name) return false;
+  const source = tableSource(focus);
+  if (!source || !sameTable(table, source)) return false;
+  const reference = new Set(focus.reference_rows);
+  if (focus.reference_rows && (reference.size !== focus.reference_rows.length ||
+    focus.row_indices.some(i => !reference.has(i)))) return false;
   const excluded = new Set(table.proportion?.excluded);
   if (focus.role === "excluded") return !focus.reference_rows && excluded.size > 0 &&
     focus.row_indices.length > 0 && focus.row_indices.every(i => excluded.has(i));
@@ -259,6 +311,27 @@ export function matchesMemberFocus(table: MemberTable, focus: Focus) {
   return same.size === focus.row_indices.length && focus.row_indices.every(i => same.delete(i));
 }
 
+/** A table may supply only excluded rows. The same row can have several
+ * exclusion reasons, so count the resolved union rather than the groups. */
+export function memberTableLabel(table: MemberTable, singleMark: boolean, tables: SourceRows[] = []) {
+  const {memberUnit, glottocodeColumn, rows, proportion} = table;
+  const name = table.upload ? `${table.name} · ${uploadVersion(table.upload, tables)}` : table.name;
+  const column = glottocodeColumn && glottocodeColumn !== "glottocode"
+    ? "语言列：" + glottocodeColumn : "";
+  const excluded = proportion?.excluded;
+  const counts = [
+    rows.length || !excluded ? `计入 ${rows.length} 条` : "",
+    excluded ? `未纳入 ${excluded.length} 条` : "",
+  ].filter(Boolean).join("，");
+  if (singleMark) {
+    const source = [memberUnit, name, column].filter(Boolean).join("，");
+    return `${counts}（${source}）`;
+  }
+  const details = [name, column, excluded ? counts : `${rows.length} 条记录`,
+    memberUnit && "单位：" + memberUnit].filter(Boolean).join("，");
+  return `${table.label}（${details}）`;
+}
+
 export function memberScopes(table: MemberTable) {
   const scopes: {key: string; label: string; rows: number[]}[] = [];
   const add = (key: string, label: string, rows: number[] | undefined) => {
@@ -267,8 +340,8 @@ export function memberScopes(table: MemberTable) {
   const { numerator, denominator } = table.proportion ?? {};
   const same = numerator && denominator &&
     numerator.length === denominator.length && numerator.every((n,i) => n === denominator[i]);
-  const names = table.multipleBases ? jointNames : scopeNames;
-  if (!same) add("numerator", names.numerator, numerator);
+  const names = table.multipleBases ? jointNames : table.upload ? uploadedNames : scopeNames;
+  if (!same || table.upload) add("numerator", names.numerator, numerator);
   if (numerator?.length && denominator && numerator.length < denominator.length) {
     const selected = new Set(numerator);
     if (denominator.filter(i => selected.has(i)).length === selected.size)

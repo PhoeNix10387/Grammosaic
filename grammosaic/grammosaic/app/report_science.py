@@ -338,6 +338,7 @@ def cited_values(claim, evidence, records, link, linked):
     from grammosaic.research.quantity_readings import quantity_text
 
     notes = {}
+    origins = set()
     readings = [
         q for ref in claim.evidence_refs for q in getattr(evidence.get(ref), "quantities", ())
     ]
@@ -359,13 +360,40 @@ def cited_values(claim, evidence, records, link, linked):
             "coding_contrast": "编码与样本比较",
         }[q.kind]
         address = target.model_dump_json(exclude_none=True)
-        notes[address, text] = (
-            escape(text) if address in linked else link(target, label, reading=text)
-        )
+        original = q.context.get("original", {})
+        key = address
+        if q.kind == "plotted_value" and all(
+            original.get(k) for k in ("run_id", "artifact_name", "sha256", "row_indices", "column")
+        ):
+            # A mark and its selected members can cite the very same reading.
+            # Group the note only. The two original click destinations must survive.
+            key = q.model_dump_json(exclude={
+                "reference": True, "context": {"target": {"member_focus"}},
+            })
+            origins.add((
+                original["run_id"], original["sha256"],
+                original["artifact_name"], original["column"],
+            ))
+        else:
+            origins.add(None)
+        links = notes.setdefault((key, text), {})
+        if address not in linked:
+            links[address] = (target, label)
     if not notes:
         return ""
+    lines = []
+    if len(origins) == 1 and None not in origins:
+        _, _, name, column = origins.pop()
+        lines.append(f"<p>数值取自 {escape(name)} 的「{escape(column)}」列。</p>")
+    for (_, text), links in notes.items():
+        if links:
+            first, *others = links.values()
+            line = link(*first, reading=text) + "".join(link(*item) for item in others)
+        else:
+            line = escape(text)
+        lines.append(f"<p>{line}</p>")
     return (
         '<details class="quantity-sources"><summary>核对数值和范围</summary>'
-        + "".join(f"<p>{note}</p>" for note in notes.values())
+        + "".join(lines)
         + "</details>"
     )

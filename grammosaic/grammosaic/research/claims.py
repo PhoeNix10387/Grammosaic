@@ -36,6 +36,16 @@ class ReplyClaim(Claim):
         description="A program_fact is a result about the research subject. Use operation for "
         "a notice about work performed or a display change. It cannot support a judgment."
     )
+    reading_title: str | None = Field(
+        default=None, exclude_if=lambda title: title is None,
+        description=(
+            "Give a short title to keep this source interpretation in the study notes. Use for "
+            "a consequential discrepancy, limitation or scoped expert correction. Cite the exact "
+            "observation and any passages checked in evidence_refs. State the reading in text, "
+            "its limits and open points in qualification. Omit for routine facts, existing "
+            "notes and conclusions specific to a calculation. No adoption or sharing."
+        ),
+    )
 
 
 def reply_findings(result):

@@ -1,3 +1,139 @@
+import type { components } from "../../shared/api/generated";
+import { correspondence } from "./sampleReadings";
+
+export const stageNames: Record<string, string> = {
+  source_records: "来源记录",
+  enumerated_population: "范围内对象",
+  candidate_pairs: "候选总体",
+  actual_correspondence: "实际对应",
+  joint_usable: "联合可用",
+};
+export const unitNames: Record<string, string> = {
+  source_observation_record: "条来源观察",
+  original_language_record: "条语言记录",
+  original_society_record: "条社会记录",
+  external_record: "条外部记录",
+  original_language: "条语言记录",
+  original_society: "条社会记录",
+  fixed_link_or_unlinked_original: "条记录（配对与未配对对象）",
+  language_society_pair: "对语言与社会",
+};
+
+export const connectionLabel: Record<components["schemas"]["LossPattern"]["connection"], string> = {
+  language_without_society: "语言没有对应社会",
+  society_without_language: "社会没有对应语言",
+  unresolved_correspondence: "对应关系未定",
+  connected: "已有对应",
+  single: "原始对象",
+};
+
+export function patternLabel(pattern: components["schemas"]["LossPattern"], name: (key: string) => string) {
+  const losses = pattern.unavailable.map(name);
+  const linked = ["single", "connected"].includes(pattern.connection);
+  return linked
+    ? losses.length
+      ? losses.join("、") + " 不可用"
+      : "全部可用"
+    : connectionLabel[pattern.connection] +
+        (losses.length ? "，且 " + losses.join("、") + " 不可用" : "，已有值");
+}
+
+type Audit = components["schemas"]["AuditPosition"];
+export function auditCodes(filters: Audit["codes"], name: (key: string) => string) {
+  return filters?.map(({ column_id: id, codes }) =>
+    name(id) + (codes.length > 6 ? ` 的 ${codes.length} 个编码` : " 取 " + codes.join("、")),
+  ).join("，");
+}
+
+// Only the code restrictions and the two contrast arms narrow the reference.
+// Grouping dimensions and the outcome don't filter it.
+export function auditBasis(
+  { base_codes, contrast }: Pick<Audit, "base_codes" | "contrast">,
+  name: (key: string) => string,
+  matching?: components["schemas"]["SampleMatchingBinding"],
+) {
+  const filters = auditCodes(base_codes, name);
+  const reused = matching?.reused_from;
+  return [
+    matching && (reused?.scenario_ref
+      ? "按这份样本沿用的改配方案计数。"
+      : reused ? "按这份样本沿用的配对表计数。" : "按原配对表计数。"),
+    filters && "先限定 " + filters + "。",
+    contrast && `对照只计入 ${name(contrast.column_id)} 的 ${contrast.codes[0]}（参照）和 ${contrast.codes[1]}（比较）。`,
+  ].filter(Boolean).join("");
+}
+
+export function auditFocus(
+  selection: Audit,
+  name: (key: string) => string,
+  branch: (key: string) => string = key => key,
+) {
+  return [
+    selection.pattern && patternLabel(selection.pattern, name),
+    selection.group?.map(group => group ?? "分组未明").join("、"),
+    selection.lineage && branch(selection.lineage),
+    selection.site_indices && "图中所选 " + selection.site_indices.length + " 条记录",
+    selection.members && "所选 " + selection.members.length + " 条记录",
+    selection.condition_state && {
+      attested: "有观测",
+      supported: "间接支持",
+      not_applicable: "明确不适用",
+      contrary: "间接相反",
+      unknown: "条件未明",
+      conflict: "存在冲突",
+    }[selection.condition_state],
+    auditCodes(selection.codes, name),
+  ].filter(Boolean).join("，");
+}
+
+export type AuditCounts = {
+  units: number;
+  languages: number;
+  societies: number;
+  joint: number;
+  language_object_levels?: Record<string, number>;
+};
+
+export type PairingComparison = {
+  scenario_ref: string;
+  exact_only: boolean;
+  changes: number;
+  baseline: number;
+  scenario: number;
+  baseline_languages: number;
+  scenario_languages: number;
+  baseline_language_object_levels?: Record<string, number> | null;
+  scenario_language_object_levels?: Record<string, number> | null;
+};
+
+export function pairingChangeLabel(option: PairingComparison) {
+  return option.exact_only
+    ? "只保留语言标识相同的配对"
+    : `改动 ${option.changes} 个社会的对应`;
+}
+
+export function languageEntries(total: number, levels?: AuditCounts["language_object_levels"] | null) {
+  if (!total) return "0 个语言侧对象";
+  if (levels?.language === total) return total + " 种语言";
+  return auditObjects({ languages: total, societies: 0, language_object_levels: levels ?? undefined });
+}
+
+export function auditObjects(
+  counts: Pick<AuditCounts, "languages" | "societies" | "language_object_levels">,
+) {
+  const levels = counts.language_object_levels;
+  const detail = levels && [
+    levels.language && "语言 " + levels.language,
+    levels.dialect && "方言 " + levels.dialect,
+    levels.family && "语族 " + levels.family,
+    levels.unknown && "层级未明 " + levels.unknown,
+  ].filter(Boolean).join("、");
+  return [
+    counts.languages && counts.languages + " 个语言侧对象" + (detail ? "（" + detail + "）" : ""),
+    counts.societies && counts.societies + " 个社会",
+  ].filter(Boolean).join("、");
+}
+
 // The same source status is shown in sample formation, maps, derived measures and chart readings.
 export const availabilityLabel = {
   missing: "缺失",
@@ -60,4 +196,29 @@ export function sampleReason(reason: string, fallback = reason): string {
     return `原输入不可用：${sampleReason(reason.split(":").at(-1)!, "尚未确定")}`;
   if (reason.startsWith("unseen_category:")) return "估计样本未见此类别";
   return (availabilityLabel as Record<string, string>)[reason] ?? fallback;
+}
+
+const matchReasons: Record<string, string> = {
+  no_fixed_decision: "无固定对应决定",
+  outside_reused_pairing: "不在沿用的配对表中",
+  excluded_non_exact: "仅保留同码配对，本项排除",
+  withheld_assignment: "暂不配对",
+  missing_glottocode: "缺少语言标识",
+  unresolved_glottocode: "参照库未识别该标识",
+  research_assignment: "研究另选",
+  shared_language: "同一语言下不同方言",
+  nested_dialect: "方言层级相连",
+  coarse_group: "涉及上级分支",
+  classification_unavailable: "分类关系未确定",
+  selected_unique_eligible: "首选层级仅此一项",
+  selected_nearest: "同层级中距离最近",
+  selected_random_tie: "等距候选中抽取",
+  not_selected_random_tie: "同距抽取未入选",
+  lower_qualification: "有更优先的对应层级",
+  farther: "同层级中距离较远",
+  not_adopted: "未满足库内采用条件",
+};
+
+export function pairingReason(reason: string) {
+  return matchReasons[reason] ?? sampleReason(reason, correspondence(reason));
 }

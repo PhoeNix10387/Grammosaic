@@ -356,6 +356,8 @@ def _report_editions(session, saved):
             ReportRow.research_id == saved.research_id,
             ReportRow.id != saved.id,
             lineage_value == identity,
+            ReportRow.payload["edition"]["work_id"].as_string()
+            == (origin.get("edition") or {}).get("work_id"),
             ReportRow.payload["materials"]["narrative"].as_string().is_not(None),
         )
     )
@@ -367,7 +369,7 @@ def _report_editions(session, saved):
             _report_science(session, candidate.payload) == science
         ):
             editions[candidate.id] = report_review_stamp(candidate.payload)
-    return editions, fingerprint([lineage, science])
+    return editions, fingerprint([lineage, (origin.get("edition") or {}).get("work_id"), science])
 
 
 def _reviewed_edition(task, editions):
@@ -1427,6 +1429,7 @@ def recover_report(runtime, ctx):
             select(ReportRow)
             .where(
                 ReportRow.research_id == ctx.research_id,
+                ReportRow.payload["proposal"]["state"].as_string().is_(None),
                 scope,
             )
             .order_by(ReportRow.payload["created_at"].as_string().desc(), ReportRow.id.desc())

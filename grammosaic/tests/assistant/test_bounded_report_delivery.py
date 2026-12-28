@@ -10,6 +10,30 @@ from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
 
+def test_report_and_finding_titles_can_be_addressed_independently_of_evidence():
+    from grammosaic.assistant.tools.handlers.workspace import ReportTextEdit, edit_report_text
+    from grammosaic.assistant.tools.types import ToolFailure
+
+    document = draft("source")
+    document["title"] = "领属标记"
+    document["findings"] = [{"title": "领属标记", "claim": document["answer"]}]
+    update = dict(before="领属标记", after="南美语言的领属标记")
+    with pytest.raises(ToolFailure, match="exactly once"):
+        edit_report_text(document, [ReportTextEdit(**update)])
+    with pytest.raises(ToolFailure, match="Unknown report text path"):
+        edit_report_text(document, [ReportTextEdit(claim_path="findings[1].title", **update)])
+    edited, caption_change = edit_report_text(document, [
+        ReportTextEdit(claim_path="title", **update),
+        ReportTextEdit(claim_path="findings[0].title", before="领属标记", after="两端的标记"),
+        ReportTextEdit(claim_path="answer", before="saved source", after="table"),
+    ])
+    assert edited.title == update["after"] and edited.findings[0].title == "两端的标记"
+    assert edited.answer.text.startswith("The table") and caption_change is None
+    assert edited.answer.evidence_refs == edited.findings[0].claim.evidence_refs == ["source"]
+    assert all(not path.endswith("title") for path, _ in edited.located_parts())
+    assert document["title"] == "领属标记"
+
+
 def test_data_upload_can_be_reclassified_in_place_without_dropping_evidence(clients):
     client, _, config = clients
     study = create(client)
@@ -93,6 +117,19 @@ def test_method_citation_is_frozen_at_its_claim_and_survives_revision(clients):
     assert saved.html.count(f'href="{url}"') == 1
     assert saved.html.count("方法文献 1</a>") == 2
     assert saved.materials.narrative["answer"]["evidence_refs"] == [artifact]
+    # Rechecking raw evidence must not erase the separately resolved source.
+    wording = tools.call(ctx, "workspace.report.generate", {
+        "report_id": report_id, "text_edits": [{
+            "claim_path": "process[0]", "before": report["process"][0]["text"],
+            "after": "Families are the sampling units in this study.",
+        }],
+    })
+    assert wording.status == "ok", wording.error
+    amended = reports.read_report(
+        tools.service, ctx.owner, ctx.research_id, wording.data["value"]["report_id"]
+    )
+    assert amended.materials.narrative["process"][0]["citation_status"] == "resolved"
+    assert amended.materials.narrative["process"][0]["method_references"] == [url]
 
     revision = tools.call(ctx, "workspace.report.generate", {
         "report_id": report_id, "citation_edits": [{
@@ -477,6 +514,24 @@ def figure_draft(clients, monkeypatch):
         }],
     }]
     return tools, ctx, store, report
+
+
+def test_unknown_report_location_offers_only_a_unique_exact_match(figure_draft):
+    from grammosaic.assistant.tools.handlers.workspace import ReportTextEdit, edit_report_text
+    from grammosaic.assistant.tools.types import ToolFailure
+
+    _, _, _, report = figure_draft
+    path = "findings[0].artifacts[0]"
+    edit = ReportTextEdit(claim_path=path + ".caption", before="Original caption", after="New")
+    with pytest.raises(ToolFailure, match=r"only at claim_path='findings\[0\].artifacts\[0\]'"):
+        edit_report_text(report, [edit])
+    assert report["findings"][0]["artifacts"][0]["caption"] == "Original caption"
+    fixed = edit.model_copy(update={"claim_path": path})
+    _, change = edit_report_text(report, [fixed])
+    assert change == (edit.before, edit.after)
+    report["title"] = edit.before
+    with pytest.raises(ToolFailure, match="Read revision"):
+        edit_report_text(report, [edit])
 
 
 def test_agent_edits_caption_citations_without_changing_prose_source_use(figure_draft):

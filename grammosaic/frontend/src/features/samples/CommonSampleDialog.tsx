@@ -12,6 +12,7 @@ import { useReaderControls } from "../../shared/readerPlace";
 import { SampleDiagnosis } from "./SampleDiagnosis";
 import { SampleDesignPanel } from "./SampleDesignPanel";
 import { SampleEstimatePanel } from "./SampleEstimatePanel";
+import { languageEntries } from "./sampleReasons";
 import type { PairingReuse } from "./PairingReview";
 import { CommonSampleFormation, type Sample } from "./CommonSampleFormation";
 import { correspondence, denominators, proportion, selectedCellTitle } from "./sampleReadings";
@@ -134,8 +135,17 @@ export function CommonSampleDialog({
   const single = value
     ? Object.keys(value.columns).length === 1
     : startWithFormation && !axes;
-  const title = single ? "单项样本" : "共同样本";
+  const title = scenarioRef
+    ? (showFormation ? "配对方案与原样本" : "原样本")
+    : single ? "单项样本" : "共同样本";
+  const compareLabel = scenarioRef ? "在原样本中比较两组" : "比较两组";
+  const tableLabel = scenarioRef ? "查看原样本交叉分布" : "返回交叉分布";
+  const membersLabel = scenarioRef ? "查看原样本成员" : "返回成员";
+  const formationLabel = scenarioRef ? "返回配对方案" : "查看样本形成";
   const paired = knownPaired ?? value?.unit === "language_society_pair";
+  const joint = value && !value.match_filter && !focus?.design
+    ? value.formation?.stages.find(stage => stage.stage === "joint_usable")
+    : undefined;
   const part: Reading = {
     weighting,
     ...(focus?.design && { design: focus.design }),
@@ -199,7 +209,7 @@ export function CommonSampleDialog({
           key="comparison"
           research={research}
           embedded={embedded}
-          title="比较两组"
+          title={compareLabel}
           close={closeComparison}
         >
           <ReadFeedback label={title} {...read} />
@@ -224,7 +234,7 @@ export function CommonSampleDialog({
           key="audit"
           research={research}
           embedded={embedded}
-          title="核查样本"
+          title={scenarioRef ? "核查原样本" : "核查样本"}
           close={close}
         >
           <SampleDiagnosis
@@ -282,7 +292,7 @@ export function CommonSampleDialog({
               )}
             {paired && (
               <label>
-                计数方式
+                {scenarioRef ? "原样本计数方式" : "计数方式"}
                 <select
                   value={weighting}
                   onChange={(event) =>
@@ -315,7 +325,7 @@ export function CommonSampleDialog({
                   change({ comparison: { ...part, design: focus?.design } })
                 }
               >
-                比较两组
+                {compareLabel}
               </button>
             )}
             {cell && !showFormation && (
@@ -335,7 +345,7 @@ export function CommonSampleDialog({
             )}
             {value?.formation && !exact && !sampleRef.includes("/") && (
               <button className="text-button" onClick={() => openAudit(true)}>
-                核查缺口与分布
+                {scenarioRef ? "核查原样本缺口与分布" : "核查缺口与分布"}
               </button>
             )}
             {value && (
@@ -343,11 +353,7 @@ export function CommonSampleDialog({
                 className="text-button"
                 onClick={() => setShowFormation(!showFormation)}
               >
-                {showFormation
-                  ? table
-                    ? "返回交叉分布"
-                    : "返回成员"
-                  : "查看样本形成"}
+                {showFormation ? (table ? tableLabel : membersLabel) : formationLabel}
               </button>
             )}
           </div>
@@ -379,14 +385,14 @@ export function CommonSampleDialog({
                 <strong>{value.count}</strong> {unit}
                 {paired && (
                   <small>
-                    涉及 {value.language_count} 种语言、{value.society_count}{" "}
+                    涉及 {languageEntries(value.language_count, joint?.language_object_levels)}、{value.society_count}{" "}
                     个社会{value.match_filter ? "，仅精确匹配" : ""}
                   </small>
                 )}
               </p>
               {weighted && (
                 <p className="sample-weighted">
-                  同一种语言的所有配对平分一份权重。以下比例按权重计算，总权重为{" "}
+                  同一语言侧对象的所有配对平分一份权重。以下比例按权重计算，总权重为{" "}
                   <strong>{formatNumber(value.total_weight)}</strong>。
                 </p>
               )}

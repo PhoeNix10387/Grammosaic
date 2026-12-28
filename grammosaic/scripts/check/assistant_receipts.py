@@ -3,7 +3,6 @@
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from itertools import pairwise
 
 from grammosaic.assistant.tasks.usage import CODEX_FIELDS
 
@@ -26,6 +25,26 @@ def _tokens(usage):
     return dict(
         input_tokens=sent, cache_hit_tokens=hit, cache_miss_tokens=sent - hit, output_tokens=output
     )
+
+
+def _consistent(group):
+    """All provided counters must attest the same response order, even across exports."""
+    if len({(c is None, t is None) for _, c, t, _ in group}) != 1:
+        return False
+    # Duplicate exports may be interleaved. A zero delta follows the reading it echoes.
+    group.sort(key=lambda item: (item[1] or item[2] or ZERO, item[0] == ZERO))
+    previous, within = None, ZERO
+    for usage, cumulative, turn, _ in group:
+        if cumulative is not None:
+            start = _difference(cumulative, usage)
+            if min(start) < 0 or start[1] > start[0] or previous not in (None, start):
+                return False
+            previous = cumulative
+        if turn is not None:
+            if _difference(turn, within) != usage:
+                return False
+            within = turn
+    return True
 
 
 @dataclass(frozen=True)
@@ -64,7 +83,7 @@ def _compaction(data, threads, counts):
     ):
         counts["unconfirmed"] += 1
         return
-    return (thread, response), usage
+    return (thread, response), usage, record.get("turn_id")
 
 
 def _records(paths, counts, *, compactions_only=False):
@@ -90,14 +109,14 @@ def compaction_receipts(paths, selected_threads):
     counts = Counter()
     for kind, data in _records(paths, counts, compactions_only=True):
         if kind == "compacted" and (item := _compaction(data, selected_threads, counts)):
-            key, usage = item
-            if receipts.setdefault(key, usage) != usage:
+            key, usage, turn = item
+            if receipts.setdefault(key, (usage, turn)) != (usage, turn):
                 receipts[key] = None
-    for usage in receipts.values():
-        if usage is None:
+    for receipt in receipts.values():
+        if receipt is None:
             counts["conflicting"] += 1
         else:
-            counts.update(confirmed=1, **_tokens(usage))
+            counts.update(confirmed=1, **_tokens(receipt[0]))
     return {"included_in_totals": False, "observations": counts}
 
 
@@ -109,8 +128,8 @@ def read_rollouts(paths, selected_threads):
     compactions = {}
     for kind, data in _records(paths, counts):
         if kind == "compacted" and (item := _compaction(data, selected_threads, counts)):
-            key, usage = item
-            if compactions.setdefault(key, usage) != usage:
+            key, usage, turn = item
+            if compactions.setdefault(key, (usage, turn)) != (usage, turn):
                 compactions[key] = None
         if kind != "token_usage_record":
             continue
@@ -144,10 +163,15 @@ def read_rollouts(paths, selected_threads):
             counts["conflicting"] += 1
         else:
             counts["duplicates"] += 1
+    for key, marker in compactions.items():
+        if key not in receipts:
+            counts["unpaired_compactions"] += 1
+            if marker and isinstance(marker[1], str):
+                invalid.add((key[0], marker[1]))
     grouped = defaultdict(list)
     for key, (turn, usage, cumulative, turn_total) in receipts.items():
         thread, _ = key
-        if key in compactions and compactions[key] != usage:
+        if key in compactions and compactions[key] not in ((usage, turn), (usage, None)):
             invalid.add((thread, turn))
             counts["conflicting"] += 1
         if (thread, turn) not in invalid:
@@ -156,16 +180,11 @@ def read_rollouts(paths, selected_threads):
     for key, group in grouped.items():
         if key in invalid:
             continue
-        total = tuple(map(sum, zip(*(item[0] for item in group), strict=True)))
-        # File order need not equal turn order across a restart or duplicate export.
-        readings = sorted((c, u) for u, c, _, _ in group if c is not None)
-        totals = [t for _, _, t, _ in group if t is not None]
-        if (len(totals) == len(group) and max(totals) != total) or any(
-            _difference(end, start) != delta for (start, _), (end, delta) in pairwise(readings)
-        ):
+        if not _consistent(group):
             counts["inconsistent_turns"] += 1
             continue
-        last = readings[-1][0] if len(readings) == len(group) else None
+        total = tuple(map(sum, zip(*(item[0] for item in group), strict=True)))
+        last = group[-1][1]
         compact = [u for u, _, _, marker in group if marker]
         compact_total = tuple(map(sum, zip(*compact, strict=True))) if compact else ZERO
         turns[key] = Turn(len(group), total, last, len(compact), compact_total)

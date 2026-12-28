@@ -1,0 +1,56 @@
+.knowledge-confirmation,
+.knowledge-confirmation-completed {
+  margin-block: 10px;
+  font-size: var(--text-body);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.knowledge-confirmation {
+  padding: 12px 14px;
+  border-inline-start: 3px solid var(--color-primary);
+  background: var(--color-selected-surface);
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+.knowledge-confirmation > strong {
+  color: var(--color-primary);
+  font-size: var(--text-reading);
+}
+.knowledge-confirmation-item {
+  margin-block-start: 10px;
+}
+.knowledge-confirmation-item + .knowledge-confirmation-item {
+  border-block-start: 1px solid color-mix(in srgb, var(--color-primary) 18%, transparent);
+  padding-block-start: 8px;
+}
+.knowledge-confirmation-item strong {
+  font-size: var(--text-reading);
+}
+.knowledge-confirmation-item small,
+.knowledge-confirmation-completed summary,
+.knowledge-confirmation > p {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+.knowledge-confirmation-item small {
+  margin-inline-start: 4px;
+  white-space: nowrap;
+}
+.knowledge-confirmation > p,
+.knowledge-confirmation-item p {
+  margin: 2px 0 0;
+}
+.knowledge-confirmation > button {
+  margin-block-start: 10px;
+  min-height: 32px;
+  border: 1px solid var(--color-primary);
+  color: var(--color-primary);
+  background: var(--color-surface);
+}
+.knowledge-confirmation > button:hover:not(:disabled) {
+  background: var(--color-primary);
+  color: var(--color-surface);
+}
+.knowledge-confirmation > [role="alert"] {
+  margin-block-start: 6px;
+  color: var(--color-danger);
+}

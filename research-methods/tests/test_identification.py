@@ -11,6 +11,7 @@ from research_methods.identification import (
     Unknown,
     configurations,
     linear_bounds,
+    one_at_a_time,
     ratio_bounds,
     threshold_options,
     unresolved,
@@ -20,6 +21,129 @@ RATIONALE = dict(
     target="Eligible languages with feature",
     assumptions="Fixed observed frame. Unresolved languages may have either value.",
 )
+
+
+def test_change_one_original_across_all_contributions_and_rebuild_support():
+    facts = [
+        Unknown("A", "conflict", [0, 1, None], (i for i in [0, 1])),
+        Unknown("B", "conflict", [1, 0, None], [2]),
+    ]
+    original = {"A": 0, "B": 1}
+
+    def difference(values):
+        # A has a pairing on each side. One alternative changes both occurrences.
+        left, right = [values["A"]], [values["A"], values["B"]]
+        values.clear()  # A local change must not alter another trial.
+        if left[0] is None:
+            return "reference lost"
+        known = [x for x in right if x is not None]
+        return F(sum(known), len(known)) - left[0]
+
+    out = one_at_a_time(facts, difference, baseline=original, **RATIONALE)
+    assert out["baseline"]["estimate"] == F(1, 2)
+    assert out["baseline"]["assignment"] == original == {"A": 0, "B": 1}
+    keep, lost, recode, remove = out["attempts"]
+    assert keep["rows"] == [0, 1] and keep["key"] == "A"
+    assert keep["before"] == 0 and keep["after"] == 1
+    assert keep["delta"] == F(-1, 2)
+    assert lost["state"] == "undefined" and lost["reason"] == "reference lost"
+    assert lost["estimate"] is lost["delta"] is None
+    assert recode["estimate"] == remove["estimate"] == 0
+    assert remove["rows"] == [2] and remove["after"] is None
+    assert out["method_references"][0]["url"] == "https://doi.org/10.1016/j.envsoft.2010.04.012"
+
+
+def test_individual_changes_cannot_stand_in_for_joint_alternatives():
+    facts = [Unknown(k, "conflict", ["base", "other"]) for k in ("a", "b")]
+    baseline = dict.fromkeys("ab", "base")
+
+    def interact(s):
+        return int(all(x == "other" for x in s.values()))
+
+    out = one_at_a_time(facts, interact, baseline=baseline, **RATIONALE)
+    assert [trial["delta"] for trial in out["attempts"]] == [0, 0]
+    assert "bounds" not in out
+    assert configurations(facts, interact, **RATIONALE).bounds == (0, 1)
+    shared = [Unknown("rule", "conflict", ["base", "other"], [10, 12, 42])]
+    out = one_at_a_time(shared, interact, baseline={"rule": "base"}, **RATIONALE)
+    assert len(out["attempts"]) == 1
+    assert out["attempts"][0]["delta"] == 1
+    assert out["attempts"][0]["rows"] == [10, 12, 42]
+
+
+def test_undefined_baseline_and_infeasible_alternative_have_no_deltas():
+    def restriction(s):
+        return "scope mismatch" if s.pop("A") == 2 else None
+
+    out = one_at_a_time(
+        [Unknown("A", "eligibility", [0, 1, 2])],
+        lambda s: 7 if s["A"] == 1 else "no support",
+        baseline={"A": 0},
+        reject=restriction,
+        **RATIONALE,
+    )
+    assert out["baseline"]["reason"] == "no support"
+    feasible, impossible = out["attempts"]
+    assert feasible["estimate"] == 7 and feasible["delta"] is None
+    assert impossible["state"] == "excluded" and impossible["reason"] == "scope mismatch"
+    assert impossible["delta"] is None
+
+
+def test_excluded_baseline_can_leave_a_readable_alternative():
+    evaluations = []
+
+    def evaluate(values):
+        evaluations.append(values["group"])
+        return 3
+
+    result = one_at_a_time(
+        [Unknown("group", "eligibility", [None, "A"])],
+        evaluate,
+        baseline={"group": None},
+        reject=lambda s: "unresolved frame" if s["group"] is None else None,
+        **RATIONALE,
+    )
+    assert evaluations == ["A"]
+    assert result["baseline"]["state"] == "excluded"
+    assert result["baseline"]["reason"] == "unresolved frame"
+    assert result["attempts"][0]["estimate"] == 3
+    assert result["attempts"][0]["delta"] is None
+
+
+def test_nonfinite_difference_cannot_be_reported_as_a_real_change():
+    with pytest.raises(ValueError, match="finite"):
+        one_at_a_time(
+            [Unknown("A", "conflict", [0, 1])],
+            lambda s: 1e308 if s["A"] else -1e308,
+            baseline={"A": 0},
+            **RATIONALE,
+        )
+
+
+def test_long_sensitivity_scan_visits_only_single_changes():
+    original = {str(i): 0 for i in range(1000)}
+    facts = (Unknown(k, "eligibility", [0, 1]) for k in original)
+    visits = []
+
+    def count(s):
+        visits.append(sum(s.values()))
+        return visits[-1]
+
+    result = one_at_a_time(facts, count, baseline=original, **RATIONALE)
+    assert visits == [0] + [1] * 1000
+    assert len(result["attempts"]) == 1000
+
+
+@pytest.mark.parametrize("bad", [{}, {"A": 0, "B": 1}, {"A": True}, {"A": 2}])
+def test_baseline_must_supply_precisely_the_original_options(bad):
+    with pytest.raises(ValueError, match="baseline"):
+        one_at_a_time([Unknown("A", "conflict", [0, 1])], lambda _: 0, baseline=bad, **RATIONALE)
+
+
+def test_a_shared_decision_cannot_silently_overwrite_another():
+    repeated = [Unknown("a", "conflict", [0, 1], [i]) for i in (0, 2)]
+    with pytest.raises(ValueError, match="one domain"):
+        one_at_a_time(repeated, lambda _: 0, baseline={"a": 0}, **RATIONALE)
 
 
 def test_observationally_equivalent_extremes_for_one_hundred_units():

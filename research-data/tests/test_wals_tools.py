@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from pathlib import Path
 
 import pytest
 from research_data.access import GrambankReader, open_database
@@ -27,6 +28,19 @@ def invoke(path, name, **args):
     assert result["ok"], result
     assert result["source"]["database"] == "wals"
     return result
+
+
+def test_errata_is_discoverable_separately_from_chapter_media(tmp_path):
+    source = make_source(tmp_path / "cldf")
+    errata = tmp_path / "ERRATA.md"
+    errata.write_text("# Errata\n", encoding="utf8")
+    output = tmp_path / "prepared"
+    prepare(source, output)
+    catalog = invoke(output / "data.sqlite", "data_catalog", kind="attachments")
+    (notice,) = [r for r in catalog["items"] if r["attachment_id"] == "errata"]
+    assert notice["kind"] == "file"
+    assert Path(notice["path"]).samefile(errata)
+    assert (output / notice["relative_path"]).samefile(errata)
 
 
 def test_source_identity_is_checked_before_reading_shared_tables(database, tmp_path, capsys):

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { assistantMessageId, userDiscussionMessage } from "./discussionMessages";
+import { assistantMessageId, questionForTask, userDiscussionMessage } from "./discussionMessages";
 import type { Event, Task } from "./taskState";
 
 it("uses the original reply id even when its products or generation have changed", () => {
@@ -35,4 +35,16 @@ it("uses the saved user wording and identity from the matching generation", () =
   expect(userDiscussionMessage(task, events, "拼接后的任务问题")).toEqual({
     text: "原始补充\n含换行", eventId: 5,
   });
+});
+
+it("labels resumed work by the user request even when previous rounds are off screen", () => {
+  const original = { id: "a", research_id: "one", question: "地理相近会影响这个比较吗？" } as Task;
+  const host = { id: "b", parent_id: "a", research_id: "one", origin: "host_continuation",
+    question: "Authorized background code ...", delegation_id: "delegate" } as Task;
+  const last = { ...host, id: "c", parent_id: "b" };
+  expect(questionForTask(last, [original, host]).text).toBe(original.question);
+  expect(questionForTask(last, [original], [{ id: "delegate", request: "请做完比较", source_task_id: "a" }]))
+    .toEqual({ source: original, text: "请做完比较" });
+  expect(questionForTask(host, [{ ...original, research_id: "two" }]).text).toBe("继续原研究");
+  expect(questionForTask(host, [{ ...host, id: "a", parent_id: "b" }, host]).text).toBe("继续原研究");
 });

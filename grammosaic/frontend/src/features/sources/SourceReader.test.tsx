@@ -63,6 +63,8 @@ it("keeps every requested prose neighbor across intervening notes, including its
   const onPassage = vi.fn();
   const view = render(<SourceReader study={study} onPassage={onPassage} />);
   await screen.findByText("Main hit");
+  expect(screen.getByRole("button", {name: "原页图像与授权"})).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(1);
   const articles = screen.getAllByRole("article");
   expect(articles.map(node => node.dataset.sourceUnit)).toEqual([
     previous.id, hit.id, next.id, related.id,
@@ -125,6 +127,7 @@ it("keeps volume browsing distinct from its introductory heading and locates an 
   const onPassage = vi.fn();
   const view = render(<SourceReader study={study} onPassage={onPassage} />);
   await screen.findByText("章节入口，仅作定位");
+  expect(screen.queryByRole("button", {name: "原页图像与授权"})).toBeNull();
   expect(document.querySelector(".reader-header strong")?.textContent).toBe("Atlas");
   expect(onPassage).toHaveBeenLastCalledWith({
     kind: "literature", work_id: "whole-work", release: reader.release,

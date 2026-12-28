@@ -296,8 +296,15 @@ def test_weighted_finding_preserves_csv_cells_in_chart_and_report(saved_csv, com
 
     explicit = command(operation_id="weighted-rate", comparison_refs=refs)
     explicit.chart.measure = ChartMeasure(unit="percent")
+    explicit.chart.numerator_columns = ["weight"]
     explicit.chart.denominator_columns = ["total"]
     rate = save_chart(service, owner, research, run.id, explicit)
+    from grammosaic.research.chart_reading import plotted_support
+
+    saved_rate = read_view(service, owner, research, run.id, rate.name)
+    assert plotted_support(saved_rate, 0)["numerator_weight"] == "7.0"
+    saved_rate.chart.numerator_columns = ["value"]
+    assert plotted_support(saved_rate, 0) == {}
     selected = read_visual_selection(service, owner, research, run.id, rate.name, ["row-0"])
     receipt = {"tool": "code.artifact", "data": {"value": {
         "run_id": run.id, "name": rate.name, "visual_selection": selected.model_dump(mode="json"),
@@ -602,7 +609,7 @@ def test_chart_note_distinguishes_declared_counts_from_verified_ratio():
     assert "分子与分母为 2/4" in quantity_text(rate) and "制图时" not in quantity_text(rate)
 
 
-def test_report_embeds_original_plotted_data_and_units_once_for_shared_csv(saved_csv, monkeypatch):
+def test_report_shares_only_identical_plotted_rows_and_columns(saved_csv, monkeypatch):
     import base64
     import csv
     import io
@@ -626,11 +633,14 @@ def test_report_embeds_original_plotted_data_and_units_once_for_shared_csv(saved
     second_command.chart.category_order = []
     second_command.chart.category_labels = {}
     second = save_chart(service, owner, research, run.id, second_command)
+    repeat = save_chart(service, owner, research, run.id, first_command.model_copy(
+        update={"operation_id": "same-data", "title": "Same selection"}
+    ))
     original_reader = code_views.read_view
 
     def selected_view(*args):
         view = original_reader(*args)
-        index = 0 if args[-1] == first.name else 1
+        index = 1 if args[-1] == second.name else 0
         return view.model_copy(update={"rows": [view.rows[index]], "row_indices": [index]})
 
     monkeypatch.setattr(code_views, "read_view", selected_view)
@@ -646,17 +656,17 @@ def test_report_embeds_original_plotted_data_and_units_once_for_shared_csv(saved
                     artifacts=[
                         dict(run_id=run.id, name=first.name),
                         dict(run_id=run.id, name=second.name),
+                        dict(run_id=run.id, name=repeat.name),
                     ],
                 )
             ],
         )
     )
     saved = collect_artifacts(service, owner, research, draft)
-    assert len(saved) == 2 and sum("chart_data" in item for item in saved) == 1
-    data = saved[0]["chart_data"]
-    assert data["row_indices"] == [0, 1]
-    assert data["columns"] == ["category", "value", "group"]
-    assert data["rows"] == [["B", "2", "g1"], ["A", "3", "g2"]]
+    assert len(saved) == 3 and sum("chart_data" in item for item in saved) == 2
+    assert saved[0]["chart_data_key"] == saved[2]["chart_data_key"]
+    assert saved[0]["chart_data"]["rows"] == [["B", "2"]]
+    assert saved[1]["chart_data"]["rows"] == [["3", "g2"]]
     html = render_narrative(
         SimpleNamespace(
             narrative=draft,
@@ -671,15 +681,15 @@ def test_report_embeds_original_plotted_data_and_units_once_for_shared_csv(saved
     assert "纵轴：人数（人）" not in html
     assert "（原列 " not in html.split("<details", 1)[0]
     assert "value" not in html.split("<details", 1)[0]
-    assert html.count("下载实际绘图数据 CSV</a>") == 1
+    assert html.count("下载实际绘图数据 CSV</a>") == 2
+    assert len(set(re.findall(r'download="(plotted-.*?)"', html))) == 2
     assert "查看本图共用的原始绘图数据与下载" in html
-    assert "<td>B</td><td>2</td><td>g1</td>" in html
-    encoded = re.search(r'href="data:text/csv;charset=utf-8;base64,([^\"]+)"', html)[1]
-    downloaded = list(csv.reader(io.StringIO(base64.b64decode(encoded).decode())))
+    assert "<td>g1</td>" not in html and "<td>A</td>" not in html
+    encoded = re.findall(r'href="data:text/csv;charset=utf-8;base64,([^\"]+)"', html)
+    downloaded = [list(csv.reader(io.StringIO(base64.b64decode(s).decode()))) for s in encoded]
     assert downloaded == [
-        ["source_row_index", "category", "value", "group"],
-        ["0", "B", "2", "g1"],
-        ["1", "A", "3", "g2"],
+        [["source_row_index", "category", "value"], ["0", "B", "2"]],
+        [["source_row_index", "value", "group"], ["1", "3", "g2"]],
     ]
     assert (
         _root(service, run.research_id, run.id) / "work" / "outputs" / "data.csv"
@@ -1210,6 +1220,7 @@ def test_declared_chart_row_unit_and_denominators_reach_object_reading(saved_csv
     cmd.chart.group_labels = {}
     cmd.chart.group_order = []
     cmd.chart.row_unit = "group"
+    cmd.chart.numerator_columns = ["value"]
     cmd.chart.denominator_columns = ["value"]
     artifact = save_chart(service, owner, rid, run.id, cmd)
     reading = code_chart(service, SimpleNamespace(owner=owner, research_id=rid),
@@ -1217,6 +1228,7 @@ def test_declared_chart_row_unit_and_denominators_reach_object_reading(saved_csv
     assert reading["all_plotted_values"] == {"columns": ["category", "value"],
                                             "rows": [["B", "2"], ["A", "3"]]}
     assert reading["declared_row_unit"] == "group"
+    assert reading["numerators"]["declared_columns"] == ["value"]
     assert reading["denominators"]["source_ranges"]["value"]["nonblank_rows"] == reading["plotted_rows"]
     assert reading["table_read"]["arguments"] == {"name": "data.csv", "run_id": run.id}
     assert reading["table_read"]["source_columns"] == ["category", "value", "group"]
@@ -1224,13 +1236,18 @@ def test_declared_chart_row_unit_and_denominators_reach_object_reading(saved_csv
     cmd.chart.denominator_columns = ["absent"]
     with pytest.raises(InvalidInputError, match="Denominator columns"):
         save_chart(service, owner, rid, run.id, cmd)
+    cmd.chart.denominator_columns = []
+    cmd.chart.numerator_columns = ["absent"]
+    with pytest.raises(InvalidInputError, match="Numerator columns"):
+        save_chart(service, owner, rid, run.id, cmd)
 
 def test_chart_values_cover_only_encoding_and_never_sample_a_large_chart():
     from types import SimpleNamespace as NS
 
     from grammosaic.assistant.tasks.object_readings import plotted_values
 
-    view = NS(chart=NS(x="measure", y="fraction", lower="low", upper="high", group=None),
+    view = NS(chart=NS(x="measure", y="fraction", lower="low", upper="high", group=None,
+                       numerator_columns=[], denominator_columns=[]),
               columns=["measure", "n", "fraction", "low", "high"],
               rows=[["A", "381", "0.50", "0.22", "0.69"]])
     assert plotted_values(view) == {"columns": ["measure", "fraction", "low", "high"],

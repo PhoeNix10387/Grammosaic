@@ -66,7 +66,7 @@ with open_geographic_areas(root='/path/to/research-data') as data:
 ```bash
 source grammosaic/scripts/dev/env.sh
 data_source="$PWD/research-data"
-data_target="$HOME/grammosaic-assets/public-area-v2"
+data_target="$HOME/grammosaic-assets/public-area-rebuild"
 python - "$data_source" "$data_target" <<'PY'
 import shutil
 import sys

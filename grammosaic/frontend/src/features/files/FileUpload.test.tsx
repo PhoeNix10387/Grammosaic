@@ -4,11 +4,19 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Study } from "../../shared/study";
 import { filesApi } from "../../shared/api/files";
 import { FileUpload } from "./FileUpload";
+import { uploadProblem, uploadPurpose } from "./uploadOriginal";
 
 vi.mock("../../shared/api/files", () => ({
   filesApi: { upload: vi.fn(async () => ({ filename: "原表.csv" })) },
 }));
 afterEach(cleanup);
+
+it.each([".png", ".JPEG", ".Jpg"])("accepts a raster upload %s for explicit page access", extension => {
+  const item = new File(["image"], "例句" + extension);
+  expect(uploadProblem(item)).toBeUndefined();
+  expect(uploadPurpose(item)).toBe("literature");
+  expect(uploadProblem(new File(["svg"],"图.svg"))).toBeTruthy();
+});
 
 it("keeps the upload receipt when refreshing the file list fails", async () => {
   const study = {

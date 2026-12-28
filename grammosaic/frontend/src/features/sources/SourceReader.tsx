@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { CiteSelection } from "../../shared/ResearchElement";
+import { PageImageButton } from "./PageImageButton";
 import { libraryFileUrl, literatureAuthors } from "../../shared/literature";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import {
@@ -316,6 +317,14 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
           />
         )}
         <div className="reader-switch">
+          {source && !html && (
+            <PageImageButton
+              research={study.server.id}
+              source={{kind: "library", id: reader.document_id, release: reader.release}}
+              page={reader.mode === "pdf" ? reader.page : focusPage ?? reader.page}
+              label="原页图像与授权"
+            />
+          )}
           {info && info.measurements.length > 0 && openMeasurement && (
             <button
               type="button" aria-expanded={related}

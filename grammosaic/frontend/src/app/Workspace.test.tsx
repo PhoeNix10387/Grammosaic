@@ -2935,6 +2935,7 @@ const deliveredReport: ReportDelivery = {
   research_id: "r",
   delegation_id: "mandate",
   report_id: "exact-final",
+  edition: { work_id: "paper", number: 1 },
   title: "研究报告",
   created_at: "2026-11-04T11:00:00Z",
   closure_record_id: "closure",

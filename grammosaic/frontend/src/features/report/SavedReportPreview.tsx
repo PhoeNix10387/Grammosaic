@@ -9,6 +9,10 @@ import noteStyle from "./source-notes.css?raw";
 import marginStyle from "./report-margins.css?raw";
 import sourceStyle from "../evidence/source-readings.css?raw";
 import markdownStyle from "../../shared/MarkdownReading.css?raw";
+import { publicLink } from "./readingCopy";
+import { useRevisionMarkers } from "./ReportRevision";
+import type { ReportSummary } from "../../shared/api/report";
+import { deliveredOn, reportDate } from "./reportEdition";
 import { arrangeReportNotes } from "./reportNotes";
 import type { FindingOriginal } from "../research-history/ResearchHistoryView";
 import { formatNumberText } from "../../shared/formatNumberText";
@@ -63,18 +67,12 @@ export function standaloneReportHtml(report: ProgressReport): string {
   const restrictedParagraphs = new Set<HTMLParagraphElement>();
   for (const anchor of document.querySelectorAll("a[href]")) {
     const raw = anchor.getAttribute("href") ?? "";
-    if (raw.startsWith("#")) continue;
-    let path: string;
-    try {
-      path = new URL(raw, window.location.origin).pathname;
-    } catch {
-      continue;
-    }
-    if (!path.startsWith("/api/researches/")) continue;
+    if (/^#[^?&=]*$/.test(raw) || publicLink(raw)) continue;
+    if (anchor.hasAttribute("download") && /^data:/i.test(raw)) continue;
     changed = true;
     const text = document.createElement("span");
     const paragraph = !anchor.closest(".evidence-links") && anchor.closest("p");
-    text.textContent = anchor.textContent;
+    text.textContent = anchor.textContent?.trim() === raw ? "研究原件" : anchor.textContent;
     if (paragraph) restrictedParagraphs.add(paragraph);
     else text.append("（原件须在获授权的研究中查看）");
     if (anchor.id) text.id = anchor.id;
@@ -90,9 +88,12 @@ export function standaloneReportHtml(report: ProgressReport): string {
   const stamp = document.querySelector("body > header > .report-meta");
   if (stamp && stamp.textContent?.trim() === report.created_at) {
     const time = document.createElement("time");
-    time.dateTime = report.created_at;
-    time.textContent = report.created_at.slice(0, 10);
+    time.dateTime = deliveredOn(report);
+    time.textContent = report.edition
+      ? `第 ${report.edition.number} 版　${reportDate(deliveredOn(report))} 交付` : report.created_at.slice(0, 10);
     stamp.replaceChildren(time);
+    if (Object.keys(report.edition?.manual_fields ?? {}).length) stamp.append("　含研究者直接改写的文字");
+    changed = true;
   }
   if (document.querySelector("body > header > h1")) {
     const style = document.createElement("style");
@@ -348,6 +349,8 @@ function useReportPosition(content: Document | undefined, key: string, active: b
 
 export function SavedReportPreview({
   report,
+  summary = report,
+  onReview,
   active = true,
   onOriginal,
   checking = false,
@@ -356,6 +359,8 @@ export function SavedReportPreview({
   onEscape,
 }: {
   report: ProgressReport;
+  summary?: ReportSummary;
+  onReview?: (path: string) => void;
   active?: boolean;
   checking?: boolean;
   positions?: ReportPositions;
@@ -369,7 +374,7 @@ export function SavedReportPreview({
     [report, canOpen],
   );
   // Only the parent handles navigation. The embedded document never runs scripts.
-  const interactive = !!onOriginal && preview.hasEvidence;
+  const interactive = !!onOriginal && (preview.hasEvidence || !!onReview);
   const [loaded, setLoaded] = useState<{
     reportId: string;
     source: string;
@@ -416,6 +421,7 @@ export function SavedReportPreview({
     }
   }, [preview, content]);
 
+  useRevisionMarkers(edition, summary, onReview);
   const [error, setError] = useState("");
   const bookmark = useRef<{
     index: number;

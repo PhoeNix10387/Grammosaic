@@ -91,10 +91,10 @@ def table_distribution(
 ):
     from research_data.access import open_database
 
-    from grammosaic.research.code import open_table_records, read_artifact
+    from grammosaic.research.code import calculation_input, open_table_records
 
-    path, _ = read_artifact(service, owner, research_id, run_id, name)
-    with open_table_records(path) as (columns, records):
+    data, _ = calculation_input(service, owner, research_id, run_id, name)
+    with open_table_records(name, data=data) as (columns, records):
         if language_key_column and columns.count(language_key_column) != 1:
             raise InvalidInputError("原表中没有唯一的语言来源键列。")
         if not language_key_column and glottocode_column not in columns:

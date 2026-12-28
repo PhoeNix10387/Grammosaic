@@ -19,7 +19,13 @@ import research_methods
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
 
-FILE_LIMIT_BYTES = 16 * 1024**2
+# Numerical libraries write their own temporary files before an analysis can
+# split the resulting draws. Keep that process limit separate from the size
+# of a file the host will accept as an artifact or load into a worker.
+FILE_LIMIT_BYTES = 256 * 1024**2
+TMPFS_LIMIT_BYTES = 1024**3
+ARTIFACT_LIMIT_BYTES = 16 * 1024**2
+SANDBOX_TIMEZONE = "UTC"
 
 _PYTHON = """import importlib.metadata, json, platform
 packages = {}
@@ -150,6 +156,7 @@ def _manifest(language, executable):
             "MKL_NUM_THREADS": 1, "NUMEXPR_NUM_THREADS": 1,
         },
         "locale": "C.UTF-8",
+        "timezone": SANDBOX_TIMEZONE,
         "methods": methods,
         **inventory,
     }
@@ -256,6 +263,12 @@ def freeze_invocation(root, run, scripts, serialized):
 
 def record(root, run, executable):
     manifest = _manifest(run.language, executable)
+    limits = {
+        "file_limit_bytes": FILE_LIMIT_BYTES,
+        "temporary_storage_bytes": TMPFS_LIMIT_BYTES,
+        "artifact_limit_bytes": ARTIFACT_LIMIT_BYTES,
+    }
+    manifest["limits"] = limits
     name = "progress.R" if run.language == "r" else "progress.py"
     path = Path(__file__).with_name(name)
     manifest["methods"]["workbench/" + name] = _method_digest(path, _stamp(path))
@@ -276,7 +289,7 @@ def record(root, run, executable):
         # installation path is neither part of that identity nor a script input.
         "executable": Path(executable).name,
         "sandbox": "bubblewrap",
-        "file_limit_bytes": FILE_LIMIT_BYTES,
+        **limits,
         "network": False,
         f"{run.language}_version": manifest["version"],
         "runtime_sha256": key,

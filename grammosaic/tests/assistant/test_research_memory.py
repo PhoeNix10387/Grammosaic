@@ -438,9 +438,13 @@ def test_path_records_select_exact_identity_and_follow_correction_and_dependency
         original.id,
         corrected.id,
         dependency.id,
-        work.id,
-        analysis.id,
     }
+    edge = {
+        "kind": "research_path",
+        "value": {"edge": {"id": "selected"}, "nodes": reference["value"]["nodes"]},
+    }
+    memory = current_memory(tools.service, ctx.owner, ctx.research_id, None, [edge])
+    assert {e["id"] for e in memory["entries"]} == {work.id, analysis.id}
 
 
 def test_trial_and_exploration_select_frozen_materials_without_inventing_trial_identity(tools):

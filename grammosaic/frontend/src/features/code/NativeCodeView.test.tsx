@@ -59,6 +59,37 @@ const value: NativeView = {
     },
   ],
 };
+it("shows the author's summary columns without deriving fractions or members from the percentage", async () => {
+  const columns = ["family", "numerator", "n", "rate", "observed", "other"];
+  const rows = [["甲", "15", "11", "27.3", "3", "A"], ["乙", "20", "13", "30.8", "4", "B"]];
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value, columns, rows, row_indices: [0, 1],
+    chart: { ...value.chart, x: "family", x_label: "语系", y: "rate", group: null,
+      measure: { unit: "percent", decimals: 1 }, numerator_columns: ["observed"], denominator_columns: ["n"] },
+    selections: rows.map(([family], i) => ({ id: family, label: family, unit: "语系",
+      sources: [{ artifact_name: "data.csv", row_indices: [i] }] })),
+  });
+  vi.mocked(codeApi.read).mockResolvedValue({
+    ...run, artifacts: [{ name: "data.csv", url: "/table", media_type: "text/csv" } as CodeArtifact],
+  });
+  vi.mocked(codeApi.text).mockResolvedValue([columns, ...rows].map(row => row.join(",")).join("\n"));
+  const { container } = render(<NativeCodeView run={run} artifact={artifact} />);
+  fireEvent.click(await screen.findByRole("button", { name: /甲.*27.3%/ }));
+  expect(container.querySelector('[data-role="group-count"]')).toBeNull();
+  expect(screen.queryByRole("button", { name: "核对计算" })).toBeNull();
+  expect(screen.getByText(/图中未记录逐项成员/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "查看原始数表" }));
+  const table = await screen.findByRole("table", { name: "数表：data.csv" });
+  const headers = () => within(table).getAllByRole("columnheader").slice(1, -1).map(th => th.textContent);
+  expect(headers()).toEqual(["语系", "比例（%）", "分子（observed）", "分母（n）"]);
+  expect(table.querySelector("caption")?.textContent).toContain("制图时将 observed 标为分子，将 n 标为分母");
+  expect(within(table).getByRole("cell", { name: "3" })).toBeTruthy();
+  expect(within(table).getByRole("cell", { name: "11" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "全部列" }));
+  expect(headers()).toEqual(columns);
+  expect(table.querySelector("caption")).toBeNull();
+});
+
 it("reads a bound comparison once per bar without appending it to the source label", async () => {
   const group = (label: string, row_index: number, count: number, total: number) => {
     const at = { run_id: run.id, artifact_name: "data.csv", row_index };
@@ -126,6 +157,34 @@ it("keeps independent fractions aligned with their own bars after legend reorder
   expect(second.querySelector('[data-role="group-count"]')?.textContent).toBe("3/4");
   expect(container.textContent).not.toContain("比例（样本，%）（%）");
   expect(container.querySelector('[data-role="composition"]')).toBeNull();
+});
+
+it("preserves the author's scope and footnote across composition, aligned and original views", async () => {
+  const description = "仅含能定位的村镇。¹ 还要求没有超过5,000人的本土城镇。";
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value, description,
+    chart: { ...value.chart, measure: { unit: "percent" } },
+    rows: [["第六档¹", "25", "one"], ["第六档¹", "75", "two"]],
+    group_rates: {
+      partition: true, scale: 100, unit: "社会",
+      cells: [{ count: 1, total: 4 }, { count: 3, total: 4 }],
+    },
+  });
+  render(<NativeCodeView run={run} artifact={artifact} />);
+  const svg = await screen.findByRole("group", { name: value.title });
+  const check = () => {
+    const caption = svg.closest("figure")!.querySelector("figcaption")!;
+    expect(caption.compareDocumentPosition(svg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(caption.textContent?.split(description)).toHaveLength(2);
+    expect(svg.querySelector("desc")?.textContent).toContain(description);
+    return caption.textContent;
+  };
+  expect(check()).toContain("段长表示组内比例");
+  fireEvent.click(screen.getByRole("button", { name: "one" }));
+  expect(check()).toContain("各条从零开始");
+  expect(svg.querySelector("desc")?.textContent).not.toContain("段长表示组内比例");
+  fireEvent.click(screen.getByRole("button", { name: "查看原图" }));
+  expect(check()).toBe(description);
 });
 
 it("keeps the numerator and denominator under their own percentage beside a report", async () => {
@@ -603,12 +662,17 @@ it("only saves declared bindings when revising a chart with automatic rows", asy
   vi.mocked(codeApi.view).mockResolvedValue({
     ...value,
     generated_selection_ids: ["row:4"],
-    chart: {...value.chart, member_links: [{source_rows_column:"indices",member_unit:"语言"}]},
+    columns: [...value.columns, "selected", "total"],
+    rows: value.rows.map((row, i) => [...row, i ? "3" : "1", "4"]),
+    chart: {...value.chart, member_links: [{source_rows_column:"indices",member_unit:"语言"}],
+      numerator_columns: ["selected"], denominator_columns: ["total"]},
     linked_rows: {original:[{run_id:"run",artifact_name:"other.csv",source_rows_column:"all",row_indices:[0,1]}]},
     selections: [
       {...value.selections![0], sources: [
-        {...value.selections![0].sources[0], derived_from:null},
+        {...value.chart.source, row_indices:[7], derived_from:null},
         {artifact_name:"members.csv", row_indices:[0], sample_members:true, derived_from:"indices", member_unit:"语言"},
+        {upload:{file_id:"original",sha256:"a".repeat(64),filename:"members.csv"},
+          row_indices:[0], sample_members:true, derived_from:"indices", member_unit:"语言"},
       ]},
       {
         id: "row:4", label: "第 5 行 · A", unit: "绘图记录",
@@ -634,7 +698,8 @@ it("only saves declared bindings when revising a chart with automatic rows", asy
   await waitFor(() => expect(onSaved).toHaveBeenCalledWith(artifact));
   expect(codeApi.saveChart).toHaveBeenCalledWith("study", "run", expect.objectContaining({
     selections: value.selections,
-    chart: expect.objectContaining({member_links:[{source_rows_column:"indices",member_unit:"语言"}]}),
+    chart: expect.objectContaining({member_links:[{source_rows_column:"indices",member_unit:"语言"}],
+      numerator_columns: ["selected"], denominator_columns: ["total"]}),
     title: "保存的标题",
     replaces: { run_id: "run", artifact_name: artifact.name },
   }));
@@ -1440,8 +1505,9 @@ it("publishes the visible artifact and exact selection for ordinary discussion",
 it.each([true, false])(
   "exports the displayed plot and legend preference (%s) in a standalone SVG",
   async (showLegend) => {
+    const description = "原始条件与例外见相应地区。".repeat(8) + "¹ 仅计有记录的语言。";
     vi.mocked(codeApi.view).mockResolvedValue({
-      ...value,
+      ...value, description,
       chart: {
         ...value.chart,
         show_legend: showLegend,
@@ -1480,6 +1546,12 @@ it.each([true, false])(
       const svg = new DOMParser().parseFromString(text, "image/svg+xml");
       expect(svg.querySelector("parsererror")).toBeNull();
       expect(svg.documentElement.getAttribute("width")).toBe("800");
+      const notes = [...svg.querySelectorAll("svg > text")];
+      expect(notes.length).toBeGreaterThan(1);
+      expect(notes.map(note => note.textContent).join("").replace(/\s/g, ""))
+        .toContain(description.replace(/\s/g, ""));
+      const height = Number(svg.documentElement.getAttribute("viewBox")!.split(" ")[3]);
+      expect(Number(notes.at(-1)?.getAttribute("y"))).toBeLessThan(height);
       expect(svg.querySelector("[data-legend-muted]")).toBeNull();
       expect(svg.querySelector("[data-row-wash]")).toBeNull();
       expect([...svg.querySelectorAll('[data-role="bar-value"]')].map(n => n.textContent))
@@ -1854,6 +1926,34 @@ it("keeps repeated row numbers in different frozen runs apart even when both nam
   fireEvent.click(bars[1]);
   expect(screen.getByText(/无法按原行核对/)).toBeTruthy();
   expect(screen.queryByRole("button",{name:"引用 2/2"})).toBeNull();
+});
+
+it("shows the actual excluded population when it comes from a separate table", async () => {
+  const mark = value.selections![0];
+  const member = {sample_members: true, member_unit: "语言"};
+  const omitted = {...member, artifact_name: "members.csv", member_role: "excluded" as const};
+  const onReference = vi.fn();
+  vi.mocked(codeApi.view).mockResolvedValue({...value, selections: [{...mark, sources: [
+    ...mark.sources,
+    {...member, artifact_name: "weights.csv", row_indices: [0, 1, 2]},
+    {...omitted, member_group: "编码不确定", row_indices: [4, 5]},
+    {...omitted, member_group: "缺少参照", row_indices: [5, 8]},
+    {...member, artifact_name: "mixed.csv", row_indices: [0, 2]},
+    {...omitted, artifact_name: "mixed.csv", row_indices: [1]},
+  ]}]});
+  render(<NativeCodeView artifact={artifact} run={run} selectionIds={[mark.id]}
+    onReference={onReference} activeReader />);
+  const picker = await screen.findByRole<HTMLSelectElement>("combobox", {name: "查看成员"});
+  const options = [...picker.options];
+  expect(options.map(o => o.textContent)).toEqual([
+    "计入 3 条（语言，weights.csv）",
+    "未纳入 3 条（语言，members.csv）",
+    "计入 2 条，未纳入 1 条（语言，mixed.csv）",
+  ]);
+  fireEvent.change(picker, {target: {value: options[1].value}});
+  await waitFor(() => expect(onReference.mock.lastCall?.[0].member_focus).toMatchObject({
+    role: "excluded", artifact_name: "members.csv", row_indices: [4, 5, 8],
+  }));
 });
 
 it("restores an excluded subset without folding it into the denominator or assigning the whole exclusion list", async () => {

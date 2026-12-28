@@ -334,6 +334,55 @@ def test_real_snapshot_roundtrip(real_prepared):
         assert max(Counter(row["society_id"] for row in observations).values()) > 1
 
 
+@pytest.mark.parametrize(
+    "variable,doi,total,uxorilocal,virilocal",
+    [
+        ("EA010", "10.5281/zenodo.17984267", 1291, 280, 211),
+        ("EA012", "10.5281/zenodo.17984267", 1291, 82, 266),
+        ("SCCS213", "10.5281/zenodo.18223072", 185, 43, 42),
+        ("SCCS215", "10.5281/zenodo.18223072", 185, 14, 48),
+    ],
+)
+def test_real_residence_definitions_follow_component_release(
+    real_prepared, variable, doi, total, uxorilocal, virilocal
+):
+    """Historical notes on added categories are not the current code list."""
+    _, output = real_prepared
+    with access.open_database("dplace", path=output / "data.sqlite") as reader:
+        definition = reader.describe(variable)
+        assert definition["dataset"]["doi"] == doi
+        codes = {row["code_id"] for row in definition["codes"]}
+        assert codes == {f"{variable}-{i}" for i in (*range(1, 11), "NA")}
+        rows = reader.observations([variable], columns=["code_id", "code_label"])
+        counts = Counter((row["code_id"], row["code_label"]) for row in rows)
+        assert counts.total() == total
+        assert all(code in codes for code, _ in counts)
+        assert counts[f"{variable}-9", "Uxorilocal"] == uxorilocal
+        assert counts[f"{variable}-10", "Virilocal"] == virilocal
+
+
+def test_real_ea_residence_and_derived_transfer_agree_with_source(real_prepared):
+    _, output = real_prepared
+    with access.open_database("dplace", path=output / "data.sqlite") as reader:
+        keys = ["EA010", "EA011", "EA012"]
+        table = reader.wide(keys, society_ids=["Aa5", "Ec6", "Af12"])
+        assert {r["society_id"]: tuple(r[k] for k in keys) for r in table["rows"]} == {
+            "Aa5": ("EA010-10", "EA011-1", "EA012-10"),
+            "Ec6": ("EA010-9", "EA011-3", "EA012-9"),
+            "Af12": (None, None, None),
+        }
+        records = reader.observations(**table["query"])
+        assert {
+            r["society_id"]: (r["observation_id"], r["value_raw"], r["code_id"])
+            for r in records
+            if r["variable_id"] == "EA012"
+        } == {
+            "Aa5": ("ea-14206", "Virilocal", "EA012-10"),
+            "Ec6": ("ea-14808", "Uxorilocal", "EA012-9"),
+            "Af12": ("ea-14390", None, "EA012-NA"),
+        }
+
+
 def test_prepare_accepts_empty_tracked_destination(tmp_path):
     source = make_source(tmp_path / "original")
     output = tmp_path / "prepared"

@@ -31,6 +31,20 @@ def test_provider_null_date_is_missing_not_a_fatal_batch_error():
     assert "year" not in fields and "published_date" not in fields
 
 
+def test_metadata_preserves_transcriptions_and_numerical_comparisons():
+    record = {
+        "title": "<jats:italic>Words</jats:italic> written <ng> and <i>",
+        "abstract": "<jats:p>Estimates were p < .01 in A and p > .05 in B.</jats:p>",
+        "author": [{"literal": "Research Consortium"}],
+    }
+    fields = normalize_crossref(record)
+    assert fields["title"] == "Words written <ng> and <i>"
+    assert fields["source_abstract"]["text"] == "Estimates were p < .01 in A and p > .05 in B."
+    assert fields["authors"] == ["Research Consortium"]
+    for person in ("Smith", {"family": "Smith"}):
+        assert normalize_crossref({**record, "author": person})["authors"] == ["Smith"]
+
+
 def test_registered_doi_punctuation_is_not_truncated():
     value = "10.1234/(SICI)123<456>(7)"
     assert doi(value) == value.lower()

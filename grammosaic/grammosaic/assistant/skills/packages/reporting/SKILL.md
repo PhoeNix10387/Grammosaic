@@ -1,6 +1,6 @@
 # Explain and deliver research findings
 
-Use the selected result or comparison for a follow-up. Use reporting/report for a standalone narrative. The report group offers a draft. On saving, use the returned reading and the exact edition to revise or publish. Opening workspace.report.generate by name exposes the complete contract.
+Use the selected result or comparison for a follow-up. Use reporting/report for a standalone narrative. The report group offers a draft. For local revisions, read the specified edition with reading=revision. Publish a requested delivery only after its check. Optional maintenance uses suggestion and leaves the publication decision to the reader. Opening workspace.report.generate by name exposes the complete contract.
 
 ## Build the explanation from evidence
 

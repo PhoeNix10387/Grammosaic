@@ -121,11 +121,46 @@ function Edit({ entry }: { entry: Edition }) {
   );
 }
 
+function selectedFiles(f: FormData) {
+  return {
+    scripts: f.has("scripts"),
+    parameters: f.has("parameters"),
+    input_files: f.getAll("inputs").map(String),
+  };
+}
+
+function IncludedData({ entry, include, selected }: {
+  entry: Edition;
+  include: string;
+  selected?: ReturnType<typeof selectedFiles>;
+}) {
+  if (include === "locations") return null;
+  const contents = [];
+  const recipe = entry.table?.recipe;
+  const count = entry.sources.filter(s => s.excerpt != null).length;
+  if (entry.table)
+    contents.push(`完整编码表（${entry.table.rows} 行）` + (entry.table.linked_inputs?.length ? "及来源行对应表" : ""));
+  if (include === "excerpts" && count) contents.push(`本版全部 ${count} 处原文或单元格内容`);
+  // A personal edition is copied in full. Retention and download use the active checkboxes.
+  if (recipe) {
+    if (selected?.scripts ?? recipe.scripts_available)
+      contents.push("脚本 " + Object.keys(recipe.scripts).join("、"));
+    if (selected?.parameters ?? recipe.parameters_available)
+      contents.push("运行参数与内嵌数据");
+    const files = selected?.input_files ?? recipe.inputs.filter(i => i.available).map(i => i.name);
+    if (files.length) contents.push("整份输入文件 " + files.join("、"));
+  }
+  return contents.length ? (
+    <p className="knowledge-included-data" aria-live="polite">包含{contents.join("、")}。</p>
+  ) : null;
+}
+
 function Keep({ entry, download }: { entry: Edition; download?: boolean }) {
   const excerpt = entry.sources.some((s) => s.excerpt != null);
   const recipe = entry.table?.recipe;
   const restricted = entry.retention === "locations";
   const [include, setInclude] = useState(restricted ? "locations" : "note");
+  const [files, setFiles] = useState(() => selectedFiles(new FormData()));
   return (
     <>
       <small>
@@ -138,7 +173,10 @@ function Keep({ entry, download }: { entry: Edition; download?: boolean }) {
         <select
           name="include"
           value={include}
-          onChange={(e) => setInclude(e.target.value)}
+          onChange={(e) => {
+            setInclude(e.target.value);
+            if (e.target.value === "locations") setFiles(selectedFiles(new FormData()));
+          }}
         >
           {entry.sources.length > 0 && (
             <option value="locations">{kept.locations}</option>
@@ -152,7 +190,9 @@ function Keep({ entry, download }: { entry: Edition; download?: boolean }) {
         </select>
       </label>
       {recipe && include !== "locations" && (
-        <details>
+        <details onChange={(event) => {
+          setFiles(selectedFiles(new FormData(event.currentTarget.closest("form")!)));
+        }}>
           <summary>另存复算资料（可选）</summary>
           <small>只选有权留存的资料。脚本与参数也可能包含原始数据。</small>
           {recipe.scripts_available && (
@@ -179,6 +219,7 @@ function Keep({ entry, download }: { entry: Edition; download?: boolean }) {
           ))}
         </details>
       )}
+      <IncludedData entry={entry} include={include} selected={files} />
       {download && (
         <details>
           <summary>署名与使用条件（可选）</summary>
@@ -235,9 +276,7 @@ export function EditionActions(props: Props) {
     const choice = {
       id: entry.id,
       include: val("include"),
-      scripts: f.has("scripts"),
-      parameters: f.has("parameters"),
-      input_files: f.getAll("inputs"),
+      ...selectedFiles(f),
     };
     const body =
       action === "retain"
@@ -357,9 +396,10 @@ export function EditionActions(props: Props) {
                 </p>
               )}
               {action === "copy" && (
-                <p>
-                  保留此版的独立副本。以后撤回个人笔记时，这份副本仍可用。不会改变当前研究的分类或判断。
-                </p>
+                <>
+                  <p>保留此版的独立副本。以后撤回个人笔记时，这份副本仍可用。不会改变当前研究的分类或判断。</p>
+                  <IncludedData entry={entry} include={entry.retention ?? "note"} />
+                </>
               )}
               {error && <span role="alert">{error}</span>}
               <div className="knowledge-controls">

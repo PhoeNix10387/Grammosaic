@@ -332,6 +332,56 @@ def test_upload_aliases_use_one_block_and_keep_the_container_separate(study):
     assert "work" not in raw
 
 
+def test_uploaded_visual_gap_follows_the_saved_excerpt_without_changing_its_location(study):
+    from grammosaic.assistant.tasks.writing_sources import located_writing_source, source_entries
+    from grammosaic.assistant.workflows.evidence_directory import evidence_reading
+
+    host, ctx, store = study
+    block = upload_block(4, "p4", "first\nsecond\nthird")
+    search = {
+        "file": block["file"],
+        "view": "search",
+        "items": [{**block["passage"], "page": 4, "visual_gap": True}],
+    }
+    root = source(ctx, store, "research.files", search)
+    result = call(
+        host, ctx, "evidence.find_passages", result_ref=root, text="second", include_text=True
+    )
+    [ref] = result.data["value"]["matched_passages"]
+    keep(ctx, store, result.model_dump(mode="json"))
+    [entry] = call(host, ctx, "evidence.sources").data["items"]
+    assert entry["passage_returned"] and entry["result_ref"] == ref
+    selected = call(host, ctx, "evidence.result", result_ref=ref)
+    keep(ctx, store, selected.model_dump(mode="json"))
+    direct = source_entries(ctx.results)[ref]
+    reread = call(host, ctx, "literature.read", source_ref=ref)
+    assert reread.data["value"]["content"]["text"] == "second\n"
+    saved = keep(ctx, store, reread.model_dump(mode="json"))
+    for receipt in (selected, reread):
+        indexed = evidence_reading(receipt.model_dump(mode="json"), ctx.results)["reading"]
+        assert indexed["visual_gap"] is True and "visual_gap" not in indexed["location"]
+    for path in ("#/data/value/source/title", "#/input/source_ref"):
+        metadata = call(host, ctx, "evidence.result", result_ref=saved + path)
+        indexed = evidence_reading(metadata.model_dump(mode="json"), ctx.results)
+        assert "visual_gap" not in indexed["reading"]
+    pointer = saved + "#/data/value/content/text"
+    for page, expected in ((4, [4]), (5, [])):
+        missing = call(
+            host, ctx, "evidence.find_passages", result_ref=pointer, text="absent", page=page
+        ).data["value"]
+        assert missing["matching_ranges"] == 0
+        assert missing.get("visual_gap_pages", []) == expected
+    linked = located_writing_source(ref, ctx.results.get)
+    assert "visual_gap" not in linked["citation"]["location"]
+    restored = source_entries({saved: ctx.results[saved]})[ref]
+    for item in (entry, direct, linked, reread.data["value"], restored):
+        assert item["reading"]["visual_gap"] is True
+        location = item["reading"]["location"]
+        assert location["passage_id"] == "p4"
+        assert (location["character_start"], location["character_end"]) == (6, 13)
+        assert "visual_gap" not in location
+
+
 def test_only_explicit_selection_or_confirmed_doi_can_join_retained_readings(study):
     host, ctx, store = study
     a, b, c = [web(ctx, store, "https://example.org/" + path, "Same title") for path in "abc"]

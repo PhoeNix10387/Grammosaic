@@ -4,6 +4,7 @@ import type { components } from "../../shared/api/generated";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { readingUrl } from "../../shared/literature";
+import { ReferencedPage } from "../sources/PageImageButton";
 import "./web-reading.css";
 
 type Trace = components["schemas"]["EvidenceTrace"];
@@ -19,6 +20,7 @@ type Excerpt = {
   after?: string;
   location: {
     page?: number;
+    visual_gap?: boolean;
     section_path?: string[];
     line_start?: number;
     line_end?: number;
@@ -79,6 +81,7 @@ export function WebExcerpt({
     { reuseCompleted: true },
   );
   const longer = page.value?.original?.web_excerpt as Excerpt | undefined;
+  const image = page.value?.original?.page_image ?? original.page_image;
   const { url, location, after } = longer ?? saved;
   const id = useId();
   const wording = useRef<HTMLDivElement>(null);
@@ -88,7 +91,7 @@ export function WebExcerpt({
     : null;
   const start = saved.first_heading ?? 0;
   const before = blocks ? blocks.slice(0, start).join("\n") : (longer ?? saved).before;
-  const text = blocks ? blocks.slice(start).join("\n\n") : String(original.text);
+  const text = blocks ? blocks.slice(start).join("\n\n") : String(original.text ?? "");
   const external = readingUrl({ origin: "web", url, location });
   const [term, setTerm] = useState("");
   const query = term.trim();
@@ -166,12 +169,18 @@ export function WebExcerpt({
               {expanded ? "只看摘录" : "展开本页"}
             </button>
           )}
+          {image != null && <ReferencedPage inline research={research} image={image} />}
           {external && (
             <a href={external} target="_blank" rel="noopener noreferrer">
-              {location.page ? "查看原页" : "打开原网站"} ↗
+              {location.page && !image ? "查看原页" : "打开原网站"} ↗
             </a>
           )}
         </header>
+        {location.visual_gap && (
+          <small className="pdf-layout-note">
+            本页有部分内容未转成文字。核对图表或例句时，请查看原页。
+          </small>
+        )}
         {expanded && <ReadFeedback {...page} label="整页文字" />}
         {(longer || text.length > 240) && (
           <label>
@@ -204,9 +213,9 @@ export function WebExcerpt({
       <small>
         {!saved.collection && "高亮区域来自保存时的原文。"}
         {!saved.collection && (before || after) && "灰色文字为相邻上下文。"}
-        {location.page || saved.format === "pdf"
+        {!location.visual_gap && (location.page || saved.format === "pdf"
           ? "文字取自 PDF，字形和排版请对照原页。"
-          : "原网站无法访问时仍可在这里阅读。"}
+          : "原网站无法访问时仍可在这里阅读。")}
       </small>
     </section>
   );

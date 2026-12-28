@@ -1,5 +1,9 @@
 # Investigating language–society correspondences
 
+Count distinct source objects at their published levels. Check `language_object_levels` before calling every key a language. The same total can hide a language leaving and a dialect entering.
+
+Use `view=languages` with the full frozen `sample_ref` for the matching catalogue's roster. To inspect another assignment, including an adopted one, supply its `selected_scenario`. Compare `baseline` and `selected` society keys for the same object. Filter `language_group` by `lost_some` or `lost_last` to distinguish losing one link from losing all links. `lost_joint` asks a different question. An object may retain links but lose its last pair with usable values. Inspect `unavailable` for the reasons. Use `codes` on the anchor language columns to count a particular category, including its unpaired objects.
+
 For a frozen paired sample, `exploration.pairing` with `view=quality` reads the original `sample_ref`. Its `matching` identifies the language source, society collection and correspondence table. A recorded decision, a correspondence within scope and a pair with all selected values usable have separate counts. Locate a `society_key` by `search` or page a `quality_group`.
 
 With that key, `view=evidence` returns the sample's `sample_member.language_key`, `chosen_language` and `sample_member.fixed_match` with the state, qualification and any recorded basis. `selected_language` and candidate `fixed_adoption` describe the installed choice. A saved sample may choose a different language or withhold the link. A missing entry on one candidate page says nothing about that choice. The society's `classification`, the candidates' relationships and distances between published locations provide distinct evidence.

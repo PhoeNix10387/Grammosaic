@@ -36,6 +36,8 @@ def test_autoresearch_native_tools_distinguish_execution_from_report_writing(too
         "complete",
         "closure_record_id",
         "report_id",
+        "revision_of",
+        "suggestion",
         "text_edits",
         "citation_edits",
     }

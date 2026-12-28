@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import os
 from pathlib import Path
 
 from sqlalchemy import delete, select, text
@@ -10,6 +11,33 @@ from grammosaic.app.storage import CodeExitRow, CodeRunRow, ResearchRecord
 from grammosaic.errors import ConflictError, NotFoundError, diagnostic
 
 log = logging.getLogger(__name__)
+
+
+def _stream(path, run, field):
+    """Large numerical logs remain available by byte cursor, not embedded in every receipt."""
+    from grammosaic.research.code_environment import ARTIFACT_LIMIT_BYTES
+
+    with path.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        if size <= ARTIFACT_LIMIT_BYTES:
+            raw = stream.read()
+            setattr(run, field, raw.decode("utf-8", errors="replace"))
+            return hashlib.sha256(raw).hexdigest()
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        stream.seek(-min(size, 4096), 2)
+        tail = stream.read().decode("utf-8", errors="replace")
+    run.environment.setdefault("log_files", {})[field] = {"bytes": size, "sha256": digest}
+    setattr(run, field, f"[End of {size}-byte log. Read from offset 0 with code.read.]\n{tail}")
+    return digest
+
+
+def discard_unverified(run):
+    """Clear every route to a file that could not be verified at registration."""
+    run.artifacts = []
+    run.recovery_files = []
+    run.case_results = []
+    run.stderr = run.stdout = ""
+    run.environment.pop("log_files", None)
 
 
 def collect(root, run):
@@ -24,9 +52,7 @@ def collect(root, run):
     for field in ("stdout", "stderr"):
         path = root / (field + ".txt")
         if path.is_file() and not path.is_symlink():
-            raw = path.read_bytes()
-            streams[field] = hashlib.sha256(raw).hexdigest()
-            setattr(run, field, raw.decode("utf-8", errors="replace"))
+            streams[field] = _stream(path, run, field)
     completed_cases = None
     if run.cases:
         from grammosaic.research.code_cases import collect as collect_cases
@@ -127,7 +153,10 @@ def _register(service, run_id, proof, *, live):
     run.status = proof["status"]
     run.exit_code = proof["exit_code"]
     run.error = proof["error"]
-    matched = collect(_root(service, run.research_id, run_id), run) == proof["outputs"]
+    try:
+        matched = collect(_root(service, run.research_id, run_id), run) == proof["outputs"]
+    except (OSError, ValueError):
+        matched = False
     if stopped:
         # A stop can commit between sealing and registration. Only the sealed
         # execution (or its live observer) can identify files for disposal.
@@ -144,10 +173,7 @@ def _register(service, run_id, proof, *, live):
             return False
         run.status = "failed"
         run.error = "登记时原件与程序退出时不一致，未采用这些结果。"
-        run.artifacts = []
-        run.recovery_files = []
-        run.case_results = []
-        run.stderr = run.stdout = ""
+        discard_unverified(run)
     elif live and saved is None:
         # A failed receipt commit can be retried only by the observing process.
         seal(service, proof["owner"], run, proof["task_context"], proof["outputs"])

@@ -3,12 +3,14 @@ import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
 import { ModalAssistantContext } from "../../shared/ModalAssistant";
 import { requestResearchAttachment } from "../../shared/ResearchElement";
+import { OriginalValue, type LoadOriginal } from "../evidence/OriginalValue";
 import type { SampleSource } from "../samples/sampleRecords";
-import type { NativeView } from "../../shared/api/code";
+import type { CodeTablePage, NativeView } from "../../shared/api/code";
 
 // For presentation only. Never use headings to decide which records qualify, link
-// two files, identify a language, or provide a denominator.
-export function readingColumns(columns: string[], rows: string[][], subset?: number[], chart?: NativeView["chart"]) {
+// two files, identify a language, or supply the operands of a rate.
+export function readingColumns(columns: string[], rows: string[][], subset?: number[], chart?: NativeView["chart"],
+  profile?: Pick<CodeTablePage, "varying_columns" | "nonempty_columns">) {
   if (columns.length <= 3) return;
   const indices = columns.map((_, i) => i);
   const named = (pattern: RegExp) => indices.filter(i => pattern.test(columns[i].trim()));
@@ -18,18 +20,25 @@ export function readingColumns(columns: string[], rows: string[][], subset?: num
   const interval = chart?.kind === "point_interval";
   const preferred = chart ? [chart.x, chart.group, chart.y,
     ...(interval ? [chart.lower, chart.upper, chart.measure?.fit_count_column, chart.measure?.average_count_column] : []),
-    ...(chart.denominator_columns ?? [])] : [];
+    ...(chart.numerator_columns ?? []), ...(chart.denominator_columns ?? [])] : [];
   const key = preferred.flatMap(c => c ? [columns.indexOf(c)] : []).filter(i => i >= 0);
   const fields = indices.filter(i => !identifier.has(i) && !note.includes(i) && !label.includes(i));
   // A constant stratum is already identified by the mark. Prefer an observed
   // contrast to repeating that same stratum in every displayed row.
   const variable: number[] = [];
   if (!key.length && subset?.length) for (const i of fields) {
-    if (subset.some(r => rows[r]?.[i] !== rows[subset[0]]?.[i])) variable.push(i);
+    if (profile ? profile.varying_columns?.includes(i)
+      : subset.some(r => rows[r]?.[i] !== rows[subset[0]]?.[i])) variable.push(i);
     if (variable.length === 2) break;
   }
+  // Notes can belong to different measurements on the same row. Only spend
+  // a preview column on a note that has text in this slice of the table.
+  const notes = !key.length && subset?.length
+    ? note.filter(i => profile ? profile.nonempty_columns?.includes(i)
+      : subset.some(r => rows[r]?.[i]?.trim()))
+    : note;
   const order = key.length ? [...key, ...label, ...fields, ...note]
-    : [...label.slice(0, 1), ...(variable.length ? variable.slice(0, 1) : fields.slice(0, 1)), ...note, ...variable, ...fields];
+    : [...label.slice(0, 1), ...(variable.length ? variable.slice(0, 1) : fields.slice(0, 1)), ...notes, ...variable, ...fields];
   const declared = new Set(key).size;
   return [...new Set([...order, ...indices])].slice(0, interval ? declared : Math.max(3, declared));
 }
@@ -53,8 +62,9 @@ export function summaryHeading(name: string, columns?: string[]) {
   return summaryHeadings.get(name) ?? name.replaceAll("_", " ");
 }
 
-export function OriginalRow({ source, index, row, columns }: {
+export function OriginalRow({ source, index, row, columns, loaders }: {
   source: SampleSource; index: number; row: string[]; columns: string[];
+  loaders?: Map<number, LoadOriginal>;
 }) {
   const [open, setOpen] = useState(false);
   const title = `查看第 ${index + 1} 条原行`;
@@ -65,7 +75,9 @@ export function OriginalRow({ source, index, row, columns }: {
       <Modal className="record-original" title={`${source.name}　原行 ${index + 1}`} close={() => setOpen(false)}>
         <div className="record-fields"><dl>{columns.map((column, i) => <div key={i}>
           <dt>{column}</dt>
-          <dd>{row[i] || <span className="empty-field">{row[i] == null ? "未提供" : "空白"}</span>}</dd>
+          <dd>{row[i]
+            ? <OriginalValue value={row[i]} load={loaders?.get(i)} column={column || `第 ${i + 1} 列`} row={`数据第 ${index + 1} 行`} />
+            : <span className="empty-field">{row[i] == null ? "未提供" : "空白"}</span>}</dd>
         </div>)}</dl>
         <button type="button" className="text-button" onClick={() => {
           requestResearchAttachment(source.researchId, {

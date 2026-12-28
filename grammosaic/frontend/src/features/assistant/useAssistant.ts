@@ -56,7 +56,17 @@ export function useAssistant(
   // Once the server has retired a visible task, a delayed POST cannot reinsert it.
   const listed = useRef(new Set<string>());
   const retired = useRef(new Set<string>());
-  const pollSnapshot = useRef<{ id: string; tag: string; tasks: Task[] } | undefined>(undefined);
+  const pollSnapshot = useRef<{
+    id: string;
+    tag: string;
+    tasks: Task[];
+    checkedAt?: number;
+  } | undefined>(undefined);
+  const latestWorkbenchPoll = useCallback(() => {
+    const snapshot = pollSnapshot.current;
+    if (snapshot?.id === id && snapshot.checkedAt !== undefined)
+      return { tag: snapshot.tag, checkedAt: snapshot.checkedAt };
+  }, [id]);
   const lock = useRef(false);
   const commands = useRef(new Map<string, unknown>());
   const pending = useRef<Submission | null>(null);
@@ -115,6 +125,8 @@ export function useAssistant(
   );
   const refresh = useCallback(async (conditional = false) => {
     const sequence = ++requests.current;
+    // A change can commit while this request or the study merge is in flight.
+    const checkedAt = performance.now();
     const cached = conditional && pollSnapshot.current?.id === id ? pollSnapshot.current : undefined;
     let tag: string | null = null;
     let unchanged = false;
@@ -138,7 +150,8 @@ export function useAssistant(
       ownerScope.current === id &&
       sequence === requests.current
     ) {
-      if (unchanged) {
+      if (unchanged && cached) {
+        cached.checkedAt = checkedAt;
         setConnectionError("");
         return values;
       }
@@ -180,7 +193,7 @@ export function useAssistant(
           synchronizedTasks.current = state;
       }
       if (sequence === requests.current && ownerScope.current === id) {
-        pollSnapshot.current = tag ? { id, tag, tasks: values } : undefined;
+        pollSnapshot.current = tag ? { id, tag, tasks: values, checkedAt } : undefined;
         setPollTag(tag ?? undefined);
       }
       setConnectionError("");
@@ -255,12 +268,15 @@ export function useAssistant(
         failures = 0;
       } catch (e) {
         failures++;
-        if (!stopped && live.current)
+        if (!stopped && live.current) {
+          // Keep the validator for reconnection, but suspend reuse by other readers.
+          if (pollSnapshot.current) pollSnapshot.current.checkedAt = undefined;
           setConnectionError(
             e instanceof ApiError && e.status === 401
               ? "正在重新确认助手进度。"
               : "暂时无法读取工作台进度，正在重连。当前输入已保留。",
           );
+        }
       }
       if (!stopped)
         schedule(
@@ -530,6 +546,7 @@ export function useAssistant(
   return {
     loadingTasks: loadedTaskScope !== id,
     pollTag,
+    latestWorkbenchPoll,
     tasks: tasks.filter((task) => !task.worker),
     workerTasks: tasks.filter(
       (task) =>
@@ -624,5 +641,5 @@ export function useAssistant(
 }
 
 type AssistantController = ReturnType<typeof useAssistant>;
-export type Assistance = Omit<AssistantController, "replaceMessage" | "productSettled"> &
+export type Assistance = Omit<AssistantController, "replaceMessage" | "productSettled" | "latestWorkbenchPoll"> &
   Partial<Pick<AssistantController, "replaceMessage" | "productSettled">>;

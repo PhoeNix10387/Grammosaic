@@ -153,12 +153,37 @@ def _applicability(rows):
     return "attested" if "usable" in actual else "unknown"
 
 
+def language_object_level(row):
+    """Only a published level for this exact anchor may qualify the language key."""
+    key = row.get("language_key")
+    if not key:
+        return None
+    source = key.partition(":")[0]
+    return row.get("language_object_level") or (row.get("source_groups") or {}).get(
+        f"{source}.languages.level"
+    )
+
+
+def language_level_counts(rows):
+    """Count each original key once even when it contributes to several pairs."""
+    levels = {}
+    for row in rows:
+        if key := row.get("language_key"):
+            value = language_object_level(row)
+            if value or key not in levels:
+                levels[key] = value
+    if not any(levels.values()):
+        return {}
+    return {"language_object_levels": dict(Counter(v or "unknown" for v in levels.values()))}
+
+
 def _stage(stage, unit, rows, **fields):
     return dict(
         stage=stage,
         unit=unit,
         count=len(rows),
         language_count=len({r["language_key"] for r in rows} - {None}),
+        **language_level_counts(rows),
         society_count=len({r["society_key"] for r in rows} - {None}),
         total_weight=fsum(r["weight"] for r in rows if r["weight"] is not None)
         if stage == "joint_usable"
@@ -287,6 +312,11 @@ def build_sample_formation(population, sample):
                 ),
             )
         )
+    levels = {
+        entry["language_key"]: level
+        for entry in ledger["enumerated_population"]
+        if (level := language_object_level(entry))
+    }
     for candidate in sample["candidates"]:
         if len(columns) == 1 and candidate["common_usable"] is not True:
             continue
@@ -315,6 +345,8 @@ def build_sample_formation(population, sample):
             fixed_match=candidate["fixed_match"],
             common_usable=candidate["common_usable"],
         )
+        if language in levels:
+            row["language_object_level"] = levels[language]
         if "candidate_pairs" in ledger:
             ledger["candidate_pairs"].append(row)
             if row["actual_correspondence"]:

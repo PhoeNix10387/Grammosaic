@@ -15,6 +15,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Assistant, currentConversationTask } from "./Assistant";
+import { KnowledgeConfirmations } from "./KnowledgeConfirmations";
 import { ReplyReading } from "./ReplyReading";
 import type { InquiryOverview } from "../../shared/api/workspace";
 import { useAssistant } from "./useAssistant";
@@ -46,6 +47,104 @@ const study = {
   saveContinuity: vi.fn(async () => ({})),
   snapshot: () => ({ id: "r", version: 2, view_version: 3 }),
 } as unknown as Study;
+
+it("does not send a stale or duplicate copy, or undo a confirmed copy on a failed refresh", async () => {
+  const choice = {
+    id: "button", action: "copy" as const, confirmed: false,
+    items: [{ edition_id: "personal", revision: 2, title: "标注", scope: ["脚本 main.py"] }],
+  };
+  const refresh = vi.fn().mockRejectedValue(new Error("暂时无法刷新"));
+  function view(status: Task["status"], confirmed = false) {
+    const task = { id: "parent", generation: 5, research_id: "r", status,
+      result: { knowledge_confirmations: [{...choice, confirmed}] } } as Task;
+    return <KnowledgeConfirmations task={task} refresh={refresh} />;
+  }
+  let complete!: (response: unknown) => void;
+  mock.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+  const mounted = render(view("stale"));
+  expect(screen.queryByRole("button")).toBeNull();
+  mounted.rerender(view("waiting_for_input"));
+  const save = screen.getByRole("button", { name: "确认另存" });
+  fireEvent.click(save);
+  fireEvent.click(save);
+  expect(mock).toHaveBeenCalledTimes(1);
+  await act(async () => complete({ confirmed: true }));
+  expect(screen.getByRole("status").textContent).toBe("已确认另存到本研究");
+  expect(screen.queryByRole("button")).toBeNull();
+  mounted.unmount();
+  const reopened = render(view("succeeded", true));
+  expect(screen.getByRole("status").textContent).toBe("已确认另存到本研究");
+  expect(mock).toHaveBeenCalledTimes(1);
+  reopened.unmount();
+});
+
+it("confirms the exact displayed proposal in a past answer without applying the current one", async () => {
+  vi.useRealTimers();
+  const refresh = vi.fn(async () => []);
+  const changed = vi.fn();
+  window.addEventListener("grammosaic:knowledge", changed);
+  const proposals = vi.fn(async () => ({ confirmed: true }));
+  proposals.mockRejectedValueOnce(new Error("尚未收到保存回执。"));
+  mock.mockImplementation(async url => url.endsWith("/knowledge/confirm") ? proposals() : []);
+  const older = {
+    id: "first", generation: 7, research_id: "r", status: "succeeded", origin: "user",
+    question: "请留给今后研究。", references: [],
+    result: { text: "请确认要保留的资料。", knowledge_confirmations: [{
+      id: "retain-exact", action: "retain", confirmed: false,
+      items: [
+        { edition_id: "v1", revision: 1, title: "词形", scope: ["所附全部 2 处原文或单元格内容"] },
+        { edition_id: "v2", revision: 2, title: "判据", scope: ["完整编码表（17 行）", "脚本 classify.py"] },
+      ],
+    }] },
+  } as unknown as Task;
+  const newer = {
+    ...older, id: "latest", generation: 2, question: "我查了第一条。",
+    result: { text: "只登记第一条。", knowledge_confirmations: [{
+      id: "check-one", action: "review", confirmed: false,
+      items: [{ edition_id: "v2", revision: 2, title: "判据", scope: ["本人已核读编码表第 1 行（不计表头）"] }],
+    }] },
+  } as Task;
+  function view(tasks: Task[]) {
+    return <Assistant study={study} prompt="这是未发送的草稿" setPrompt={vi.fn()} openCard={vi.fn()}
+      assistance={{ tasks, refresh, busy: false } as unknown as ReturnType<typeof useAssistant>} />;
+  }
+  const mounted = render(view([older, newer]));
+  try {
+    expect(screen.getByText(/本人已核读编码表第 1 行/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "查看上一轮" }));
+    const history = within(screen.getByRole("region", { name: "此前讨论" }));
+    expect(history.getByText("完整编码表（17 行）")).toBeTruthy();
+    expect(history.getByText("脚本 classify.py")).toBeTruthy();
+    expect(history.getByText(/全部 2 处原文/)).toBeTruthy();
+    expect(proposals).not.toHaveBeenCalled();
+    fireEvent.click(history.getByRole("button", {name: "确认留存"}));
+    expect(await history.findByText("尚未收到保存回执。")).toBeTruthy();
+    expect(changed).not.toHaveBeenCalled();
+    fireEvent.click(history.getByRole("button", {name: "确认留存"}));
+    expect(await history.findByText("已确认存入个人笔记")).toBeTruthy();
+    const sent = mock.mock.calls.filter(([url]) => url === "/researches/r/knowledge/confirm");
+    expect(sent).toHaveLength(2);
+    for (const [, init] of sent) {
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual({ task_id: "first", generation: 7, id: "retain-exact" });
+    }
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", {name: "确认核读范围"})).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", {name: "确认核读范围"}));
+    expect(await screen.findByText("已确认核读范围")).toBeTruthy();
+    const reviewed = mock.mock.calls.filter(([url]) => url.endsWith("/knowledge/confirm")).at(-1);
+    expect(JSON.parse(String(reviewed?.[1]?.body))).toEqual({ task_id: "latest", generation: 2, id: "check-one" });
+    mounted.rerender(view([{...newer, generation: 3}]));
+    expect(screen.getByRole("button", {name: "确认核读范围"})).toBeTruthy();
+    expect(screen.queryByText("已确认核读范围")).toBeNull();
+    expect(proposals).toHaveBeenCalledTimes(3);
+    expect((screen.getByLabelText("助手消息") as HTMLTextAreaElement).value).toBe("这是未发送的草稿");
+  } finally {
+    mounted.unmount();
+    window.removeEventListener("grammosaic:knowledge", changed);
+  }
+});
 
 it("keeps the old answer and focus while a background result arrives, then returns to the new answer", () => {
   mock.mockResolvedValue([]);

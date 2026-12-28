@@ -57,6 +57,10 @@ def test_record_or_filtered_cell_is_a_single_local_observation(study):  # noqa: 
     assert duplicate["series"] != row["series"]
     new = save(f, entry(hit, revises=row["id"], title="更明确的适用条件"))[0]
     assert new["series"] == row["series"] and new["revision"] == 2
+    uses = ok(f.a.post(f.root + "/evidence/trace", json=target))["uses"]
+    labels = {u["target"]["id"]: u["label"] for u in uses if u["target"]["kind"] == "knowledge"}
+    assert labels[row["id"]].endswith("（第 1 版）")
+    assert labels[new["id"]] == "更明确的适用条件（第 2 版）"
     assert f.a.post(f.base, json=op(entries=[entry(hit, revises=row["id"])])).status_code == 409
     assert ok(f.a.post(f.base + "/find", json={"source": hit}))["total"] == 2
     assert ok(f.a.post(f.base + "/find", json={"series": row["series"]}))["items"] == [new, row]

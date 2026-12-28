@@ -53,7 +53,8 @@ const turn: HistoryTurn = {
     message("2", "model_completed"),
     message("3", "result"),
     { ref: { kind: "code", id: "run" }, title: "语序比较", details: { analysis_id: "work" }, read: "/run" },
-    { ref: { kind: "report", id: "delivered" }, title: "语序报告", read: "/report" },
+    { ref: { kind: "report", id: "delivered" }, title: "语序报告", read: "/report",
+      edition: { work_id: "word-order", number: 2 } },
   ],
   later: [
     {
@@ -364,9 +365,13 @@ it("opens the original product and shared analysis under the chosen question wit
   expect(view.onOpen).toHaveBeenCalledWith(
     expect.objectContaining({ target: { kind: "code", id: "run", artifact_name: "native.json" } }),
   );
+  expect(current().getByText("第 2 版")).toBeTruthy();
   fireEvent.click(current().getByRole("button", { name: "语序报告" }));
   expect(view.onOpen).toHaveBeenCalledWith(
-    expect.objectContaining({ target: { kind: "report", id: "delivered" } }),
+    expect.objectContaining({
+      target: { kind: "report", id: "delivered" },
+      edition: { work_id: "word-order", number: 2 },
+    }),
   );
   fireEvent.click(current().getByText("定位分析"));
   expect(view.onLocate).not.toHaveBeenCalled();

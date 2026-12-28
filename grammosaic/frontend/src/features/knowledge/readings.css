@@ -56,6 +56,43 @@
 .knowledge-inline {
   margin: 8px 0;
 }
+.reading-choice {
+  min-width: 0;
+  white-space: normal;
+}
+.reading-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 14px;
+}
+.reading-title strong {
+  font-weight: 600;
+}
+.reading-use > :first-child,
+.reading-uses > li > small {
+  color: var(--color-primary);
+}
+.reading-uses {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.reading-uses li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 12px;
+  align-items: baseline;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+.reading-uses li details {
+  grid-column: 1 / -1;
+  margin: 2px 0;
+}
+.reading-uses details p {
+  margin: 4px 0;
+}
 .knowledge-inline summary,
 .knowledge-text summary {
   color: var(--color-primary);
@@ -198,6 +235,13 @@
 .knowledge-entry [role="alert"] {
   color: var(--color-danger);
 }
+.knowledge-entry .knowledge-included-data {
+  margin: 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--color-primary);
+  font-size: var(--text-body);
+  overflow-wrap: anywhere;
+}
 .knowledge-cells {
   overflow-x: auto;
   max-width: 100%;
@@ -225,6 +269,61 @@
 }
 .knowledge-source small {
   display: block;
+}
+.knowledge-check-actions > button {
+  min-width: 6em;
+}
+.knowledge-check-actions > button[aria-expanded="true"] {
+  background: var(--color-selected-surface);
+  border-radius: var(--radius-control);
+}
+.knowledge-source .knowledge-record {
+  margin: 6px 0;
+  display: block;
+}
+.knowledge-record > div {
+  display: grid;
+  grid-template-columns: minmax(6ch, 25%) 1fr;
+  gap: 12px;
+  padding-block: 3px;
+}
+.knowledge-record dt,
+.knowledge-source-check thead {
+  color: var(--color-text-secondary);
+  font-size: var(--text-control);
+}
+.knowledge-record dd,
+.knowledge-source-check td {
+  margin: 0;
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+}
+.knowledge-source-check {
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--color-primary);
+}
+.knowledge-source-check p {
+  margin-block: 4px;
+}
+.knowledge-source-check table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-block: 6px;
+}
+.knowledge-source-check th:first-child {
+  width: 24%;
+}
+.knowledge-source-check :is(th, td) {
+  padding: 5px 8px 5px 0;
+  vertical-align: top;
+  text-align: start;
+  font-weight: normal;
+  line-height: 1.6;
+  border-bottom: 1px solid var(--color-border, #d6dbd9);
+}
+.knowledge-source-check details {
+  margin-block-start: 6px;
 }
 .edition-pair {
   display: grid;

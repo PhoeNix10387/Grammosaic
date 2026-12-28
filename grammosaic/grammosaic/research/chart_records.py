@@ -4,11 +4,34 @@ Use the same verified positions as evidence tracing. A positional dependency
 alone says nothing about membership, a denominator or an observation unit.
 """
 
-import csv
 from collections import defaultdict
 
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.code_basis import sibling_csv
+from grammosaic.research.evidence_parts import ChartUpload
+
+
+def table_fields(table, *, serialized=False):
+    if isinstance(table, ChartUpload):
+        return {"upload": table.model_dump() if serialized else table}
+    return {"run_id": table[0], "artifact_name": table[1]}
+
+
+def file_name(table):
+    return table.filename if isinstance(table, ChartUpload) else table[1]
+
+
+def uploaded_records(service, owner, study, table, indices):
+    from grammosaic.research.code_inputs import path_format
+    from grammosaic.research.files import selected_records, verified_original
+
+    original, data = verified_original(service, owner, study, table.file_id)
+    if original["sha256"] != table.sha256 or original["filename"] != table.filename:
+        from grammosaic.errors import ConflictError
+
+        raise ConflictError("图中成员所用的上传原件与当前版本不一致。")
+    fmt = path_format(original["filename"], original["media_type"])
+    return selected_records(data, fmt, indices)
 
 
 def member_dimensions(source):
@@ -16,6 +39,14 @@ def member_dimensions(source):
     return (
         source.member_unit, source.glottocode_column,
         source.language_key_column, source.society_key_column,
+    )
+
+
+def member_overlap(mark_id, filename):
+    return InvalidInputError(
+        f"Mark {mark_id} in the plot both uses and excludes records from {filename}. "
+        "Use excluded only for records omitted from the entire mark. For sets that "
+        "both enter a comparison, label each with member_group and omit member_role."
     )
 
 
@@ -65,43 +96,44 @@ def _inputs(service, owner, study, run, source, staged):
         ):
             origin = item.provenance
             target = origin["run_id"], origin["artifact"]["name"]
+        elif item and item.kind == "upload" and item.format in {"csv", "tsv"}:
+            original = item.provenance["upload"]
+            if original["sha256"] == item.sha256:
+                target = ChartUpload(file_id=original["id"], sha256=item.sha256,
+                                     filename=original["filename"])
         # Keep unknown declarations in the ambiguity check. A second, broken
         # link must not turn an ambiguous column into a unique member source.
         yield column, use.name, target, saved.get((use.name, column))
 
 
-def _headers(path, name):
-    try:
-        with path.open(encoding="utf-8-sig", newline="") as stream:
-            return next(csv.reader(stream, strict=True), [])
-    except (csv.Error, UnicodeError) as error:
-        raise InvalidInputError(f"Cannot read columns in {name}.") from error
-
-
 def _members(spec, table, links, selections, headers, empty):
-    from grammosaic.research.code_views import EmptyMemberLink, ViewSource
+    from grammosaic.research.code_views import EmptyMemberLink, UploadSource, ViewSource
 
     if spec.glottocode_column is None and "glottocode" in headers:
         spec = spec.model_copy(update={"glottocode_column": "glottocode"})
     for key in (spec.language_key_column, spec.society_key_column, spec.glottocode_column):
         if key and headers.count(key) != 1:
-            raise InvalidInputError(f"Expected one member column {key!r} in {table[1]}.")
+            raise InvalidInputError(f"Expected one member column {key!r} in {file_name(table)}.")
     for mark, rows in zip(selections, links, strict=True):
         if not rows:
             empty[mark.id].append(EmptyMemberLink(
-                run_id=table[0], artifact_name=table[1], **spec.model_dump(),
+                **table_fields(table), **spec.model_dump(),
             ))
             continue
-        binding = ViewSource(
-            run_id=table[0], artifact_name=table[1], row_indices=rows, sample_members=True,
-            **spec.model_dump(exclude={"source_rows_column"}),
-        ).resolved(table[0], headers)
-        binding._linked_column = spec.source_rows_column
+        fields = spec.model_dump(exclude={"source_rows_column"})
+        if isinstance(table, ChartUpload):
+            binding = UploadSource(upload=table, row_indices=rows, sample_members=True,
+                                   derived_from=spec.source_rows_column, **fields)
+        else:
+            binding = ViewSource(
+                **table_fields(table), row_indices=rows, sample_members=True, **fields,
+            ).resolved(table[0], headers)
+            binding._linked_column = spec.source_rows_column
         mark.sources.append(binding)
 
 
 def _bind(service, owner, study, run, chart, selections, collecting, staged):
-    from grammosaic.research.code import read_artifact
+    from grammosaic.research.code import calculation_input, open_table_records
     from grammosaic.research.code_record_links import mapped_rows
     from grammosaic.research.code_views import ChartRecordLink, _current_file, chart_source_rows
 
@@ -115,7 +147,7 @@ def _bind(service, owner, study, run, chart, selections, collecting, staged):
         values = list(inputs[column].values())
         if len(values) != 1 or values[0][0] is None or values[0][1] is None:
             raise InvalidInputError(
-                f"member_links requires one verified CSV source for {column!r}. "
+                f"member_links requires one verified CSV source or uploaded TSV for {column!r}. "
                 "Use the exact calculation input column or supply explicit selections."
             )
     if not inputs:
@@ -141,20 +173,23 @@ def _bind(service, owner, study, run, chart, selections, collecting, staged):
                     raise InvalidInputError(
                         "Contributions already bind the member table. Omit its member_links."
                     )
+                if isinstance(table, ChartUpload) and table not in headers:
+                    headers[table] = uploaded_records(service, owner, study, table, []).columns
                 if table not in headers:
-                    path = (
-                        _current_file(service, run, table[1])
-                        if collecting and table[0] == run.id
-                        else read_artifact(service, owner, study, *table)[0]
-                    )
-                    headers[table] = _headers(path, table[1])
+                    if collecting and table[0] == run.id:
+                        path, data = _current_file(service, run, table[1]), None
+                    else:
+                        path = table[1]
+                        data, _ = calculation_input(service, owner, study, *table)
+                    with open_table_records(path, data=data) as (columns, _):
+                        headers[table] = columns
                 _members(declared[column], table, links, selections, headers[table], empty)
                 continue
             # Keep other position columns distinct even when they happen to
             # use the same rows, a different ordering, or another empty set.
             for mark, rows in zip(selections, links, strict=True):
                 result[mark.id].append(ChartRecordLink(
-                    run_id=table[0], artifact_name=table[1], source_rows_column=column,
+                    **table_fields(table), source_rows_column=column,
                     row_indices=rows,
                 ))
     return dict(result), dict(empty)
@@ -168,18 +203,18 @@ def bind_records(service, owner, study, run, chart, selections, *, collecting, s
     for mark in selections:
         populations = {}
         for spec in empty.get(mark.id, ()):
-            key = spec.run_id, spec.artifact_name, member_dimensions(spec)
+            key = spec.table_key(), member_dimensions(spec)
             populations.setdefault(key, {}).setdefault(spec.member_role, set())
         for source in mark.sources:
             if not source.sample_members:
                 continue
-            key = source.run_id, source.artifact_name, member_dimensions(source)
+            key = source.table_key(), member_dimensions(source)
             roles = populations.setdefault(key, {})
             roles.setdefault(source.member_role, set()).update(source.row_indices)
-        for roles in populations.values():
+        for (table, _), roles in populations.items():
             excluded = roles.get("excluded", set())
             if any(excluded & rows for role, rows in roles.items() if role != "excluded"):
-                raise InvalidInputError("Excluded records cannot contribute to the same mark.")
+                raise member_overlap(mark.id, file_name(table))
             if "denominator" in roles and not roles.get("numerator", set()) <= roles["denominator"]:
                 raise InvalidInputError(
                     "The complete denominator must include every numerator record "

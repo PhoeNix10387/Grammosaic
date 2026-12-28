@@ -11,14 +11,14 @@ from grammosaic.research.progress import _next_case
 
 
 def execute(run_case):
-    failed = False
+    failures = 0
     cases = json.loads(Path("/work/cases.json").read_text())
     for position, case in enumerate(cases, 1):
         _next_case()
         try:
             marker = Path("/work/.current-case.json")
             temp = marker.with_suffix(".tmp")
-            temp.write_text(json.dumps([position, len(cases)]))
+            temp.write_text(json.dumps([position, len(cases), failures]))
             temp.replace(marker)
         except OSError:
             pass
@@ -34,11 +34,11 @@ def execute(run_case):
             status = "succeeded"
         except Exception:
             traceback.print_exc()
-            failed = True
+            failures += 1
             status = "failed"
         finally:
             os.chdir("/work")
         elapsed = round(1000 * (time.monotonic() - started))
         record.write_text(json.dumps({"key": key, "status": status, "elapsed_ms": elapsed}))
-    if failed:
+    if failures:
         raise SystemExit(1)

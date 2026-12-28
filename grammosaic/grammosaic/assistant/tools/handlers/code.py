@@ -12,7 +12,7 @@ from grammosaic.assistant.tools.types import INLINE_CODE_CHARACTERS, ToolFailure
 from grammosaic.data.sources.domain_files import PublicSource
 from grammosaic.errors import GrammosaicError, InvalidInputError
 from grammosaic.platform.contracts import Model
-from grammosaic.research import code_cases
+from grammosaic.research import code_cases, code_images
 from grammosaic.research.cited_objects import cited_objects
 from grammosaic.research.code import (
     MAX_INPUT_REFERENCES,
@@ -35,7 +35,7 @@ from grammosaic.research.shelf_delivery import ExistingShelfItem
 
 _STDOUT_DESCRIPTION = (
     f"Return full stdout if at most {INLINE_CODE_CHARACTERS:,} characters. "
-    "Longer output has an exact reader."
+    "For longer logs, detail_reads.stdout opens the original."
 )
 
 
@@ -262,7 +262,7 @@ class CodeRead(Model):
 class CodeRunTextRead(Model):
     offset_bytes: int | None = Field(
         default=None, ge=0, le=2**63 - 1,
-        description="Use a returned resume_read cursor to read only new stdout or stderr.",
+        description="Start a log at byte 0 or use next_read or resume_read to continue.",
     )
     field: Literal["code", "stdout", "stderr"]
     start_line: int = Field(default=1, ge=1)
@@ -280,7 +280,7 @@ class CodeRunRead(CodeRead):
     )
     text: CodeRunTextRead | None = Field(
         default=None,
-        description="Page through source or live logs. resume_read follows new output without replay. "
+        description="Page through source or saved and live logs. resume_read follows new output. "
         "Omit for the run overview.",
     )
     return_stdout: bool = Field(
@@ -322,10 +322,9 @@ class AdoptCodeArtifact(ReplaceArtifact):
     )
 
 
-def read_json_fields(path, names):
+def read_json_fields(data, names):
     try:
-        with path.open() as stream:
-            body = json.load(stream)
+        body = json.loads(data)
     except ValueError as error:
         raise InvalidInputError("Select fields from a JSON object.") from error
     if not isinstance(body, dict):
@@ -532,6 +531,24 @@ class CodeTools:
                 original, lambda root: self.saved_result(ctx, root), ref
             )
             if upstream:
+                grants = code_images.evidence_dependencies(
+                    self.service, ctx.owner, ctx.research_id, upstream
+                )
+                if grants:
+                    sources[-1]["image_dependencies"] = grants
+                pointer = location.partition("#")[2]
+                if upstream.get("tool") in {"code.execute", "code.read"} and pointer in {
+                    "/data/value/stdout", "/data/value/stderr",
+                }:
+                    field = pointer.rsplit("/", 1)[-1]
+                    run = (upstream.get("data") or {}).get("value") or {}
+                    if field in ((run.get("environment") or {}).get("log_files") or {}):
+                        raise ToolFailure(
+                            "invalid_input",
+                            f"Only the {field} tail is stored at this reference. "
+                            f"Read the original via code.read with text.field={field} "
+                            "and offset_bytes=0, then follow next_read.",
+                        )
                 from grammosaic.research.knowledge.borrowing import binding
 
                 try:
@@ -623,18 +640,20 @@ class CodeTools:
             ) from error
         task = {"task_id": ctx.task_id, "generation": ctx.task_generation} if ctx.task_id else None
         value = execute(self.service, ctx.owner, ctx.research_id, command, task_context=task)
-        return {
+        grants = code_images.run_dependencies(value)
+        code_images.check(self.service, ctx.owner, ctx.research_id, grants)
+        return code_images.receipt({
             "value": {
                 **value.model_dump(mode="json", exclude={"code", "inputs", "source_refs"}),
                 **self._saved_tables(ctx, value),
                 "science_choices_declared": value.science_choices is not None,
                 "analysis": self._code_analysis(ctx, value.id),
             }
-        }
+        }, grants)
 
     def _saved_tables(self, ctx, run):
         from grammosaic.assistant.workflows.tabular_feedback import embedded_arrays
-        from grammosaic.research.code import read_artifact, read_table_selection
+        from grammosaic.research.code import artifact_rows
 
         if run.status != "succeeded":
             return {}
@@ -646,9 +665,10 @@ class CodeTools:
         for artifact in run.artifacts:
             if not artifact.name.lower().endswith(".csv") or not 0 < artifact.size <= remaining_raw:
                 continue
-            path, _ = read_artifact(self.service, ctx.owner, ctx.research_id, run.id, artifact.name)
             try:
-                selection = read_table_selection(path, None)
+                selection = artifact_rows(
+                    self.service, ctx.owner, ctx.research_id, run.id, artifact.name, None
+                )
             except InvalidInputError:
                 continue
             if len(selection.rows) > 24:
@@ -676,17 +696,15 @@ class CodeTools:
     def code_list(self, ctx, args):
         from grammosaic.research.code import artifact_replacements, list_runs, pairing_directory
 
+        scope = self.service, ctx.owner, ctx.research_id
         if args.view == "pairings":
-            return {"items": pairing_directory(self.service, ctx.owner, ctx.research_id)}
+            return code_images.directory(*scope, pairing_directory(*scope), "run_id")
 
-        replacements = artifact_replacements(self.service, ctx.owner, ctx.research_id)
-
-        return {
-            "items": [
-                self._code_directory(v.model_dump(mode="json"), replacements)
-                for v in list_runs(self.service, ctx.owner, ctx.research_id)
-            ]
-        }
+        replacements = artifact_replacements(*scope)
+        items = [
+            self._code_directory(v.model_dump(mode="json"), replacements) for v in list_runs(*scope)
+        ]
+        return code_images.directory(*scope, items, "id")
 
     @staticmethod
     def _code_directory(value, replacements):
@@ -715,6 +733,7 @@ class CodeTools:
             read_run,
         )
 
+        study = self.service, ctx.owner, ctx.research_id
         if args.environment or args.compare_run_id:
             from grammosaic.research import code_environment
 
@@ -733,19 +752,22 @@ class CodeTools:
                 > 1
             ):
                 raise InvalidInputError("Choose one run detail or one comparison.")
-            scope = (self.service, ctx.owner, ctx.research_id, args.run_id)
+            ids = [args.run_id, args.compare_run_id] if args.compare_run_id else [args.run_id]
+            grants = code_images.dependencies(*study, ids)
+            scope = (*study, args.run_id)
             if args.compare_run_id:
-                return {"value": code_environment.compare(*scope, args.compare_run_id)}
-            return {"value": code_environment.describe(*scope)}
+                result = code_environment.compare(*scope, args.compare_run_id)
+            else:
+                result = code_environment.describe(*scope)
+            return code_images.receipt({"value": result}, grants)
 
         if args.text is not None:
             if args.input_file is not None or args.matching_file or args.society_object_id:
                 raise InvalidInputError("Choose either run text, an input file or a matching assignment")
             from grammosaic.research.code_progress import read_text
 
-            return {"value": read_text(
-                self.service, ctx.owner, ctx.research_id, args.run_id, args.text
-            )}
+            grants = code_images.dependencies(*study, [args.run_id])
+            return code_images.receipt({"value": read_text(*study, args.run_id, args.text)}, grants)
 
         value = read_run(self.service, ctx.owner, ctx.research_id, args.run_id)
         name = args.matching_file
@@ -756,13 +778,22 @@ class CodeTools:
         if args.input_file is not None:
             if name or args.society_object_id:
                 raise InvalidInputError("Choose either an input file preview or a matching assignment")
-            return {"value": read_bound_input(self.service, value, args.input_file)}
+            from grammosaic.research.code_inputs import frozen_file
+
+            item = frozen_file({f.name: f for f in value.resolved_files}, value.id, args.input_file)
+            grants = item.provenance.get("image_dependencies")
+            code_images.check(*study, grants)
+            return code_images.receipt(
+                {"value": read_bound_input(self.service, value, args.input_file)}, grants
+            )
         if name:
             return {"value": read_bound_assignment(
                 self.service, value, name, args.society_object_id or None,
             )}
         if args.society_object_id:
             raise InvalidInputError("Supply the matching_file containing this society")
+        grants = code_images.run_dependencies(value)
+        code_images.check(*study, grants)
         replacements = artifact_replacements(self.service, ctx.owner, ctx.research_id, [value.id])
         view = self._code_directory(value.model_dump(mode="json"), replacements)
         worker = ctx.worker_scope or {}
@@ -772,20 +803,30 @@ class CodeTools:
             and (worker.get("review_stage", "independent") == "independent")
         ):
             view["science_choices"].pop("rationale", None)
-        return {
+        return code_images.receipt({
             "value": {
                 **view,
                 **(self._saved_tables(ctx, value) if value.background else {}),
                 "science_choices_declared": value.science_choices is not None,
                 "analysis": self._code_analysis(ctx, value.id),
             }
-        }
+        }, grants)
 
     def code_artifact_read(self, ctx, args):
+        scope = self.service, ctx.owner, ctx.research_id
+        ids = {args.run_id}
+        if args.compare_with:
+            ids.add(args.compare_with.run_id)
+        grants = code_images.dependencies(*scope, ids)
+        related = set()
+        receipt = self._read_code_artifact(ctx, args, related)
+        return code_images.receipt(receipt, grants, code_images.dependencies(*scope, related - ids))
+
+    def _read_code_artifact(self, ctx, args, related):
         from grammosaic.research.code import (
             artifact_replacements,
+            calculation_input,
             read_table_selection,
-            verified_artifact,
         )
 
         if args.source_pointer is not None:
@@ -811,6 +852,7 @@ class CodeTools:
                 args.source_pointer,
             )
             name = location.pop("artifact_name")
+            related.add(location["run_id"])
             args = args.model_copy(update={**location, "name": name, "source_pointer": None})
         reference = CodeReference(
             run_id=args.run_id,
@@ -818,9 +860,10 @@ class CodeTools:
             row_indices=args.row_indices,
             selection_ids=args.selection_ids,
         )
-        path, artifact = verified_artifact(
+        data, artifact = calculation_input(
             self.service, ctx.owner, ctx.research_id, args.run_id, args.name
         )
+        suffix = PurePosixPath(args.name).suffix.lower()
         media = artifact.media_type
         value = {
             "run_id": args.run_id, "name": args.name, "media_type": media,
@@ -848,18 +891,22 @@ class CodeTools:
             if args.pointer is not None:
                 if args.result_keys or args.compare_with:
                     raise InvalidInputError("Read a JSON location or a named result.")
-                body, _ = code_results.select_bytes(
-                    path.read_bytes(), args.name, pointer=args.pointer
-                )
+                body, _ = code_results.select_bytes(data, args.name, pointer=args.pointer)
                 return {"value": {**value, "pointer": args.pointer, "part": json.loads(body)}}
             scope = self.service, ctx.owner, ctx.research_id
             items = code_results.read_results(*scope, args.run_id, args.name, args.result_keys)
+            related.update(code_images.reading_runs(items))
             if before := args.compare_with:
                 other = code_results.read_results(*scope, before.run_id, before.name)
                 if args.result_keys:
                     other.items = [i for i in other.items if i.key in args.result_keys]
+                related.update(code_images.reading_runs(other))
                 value["comparison"] = code_results.difference(other, items)
             result = code_results.assistant_reading(items, detailed=bool(args.result_keys))
+            # A multi-item reading can cover only part of the saved analysis.
+            # Use the verified file summary, never the number of requested keys.
+            if args.result_keys and artifact.science and not artifact.science.unreadable:
+                result["file_item_count"] = artifact.science.count
             return {"value": {**value, "results": result}}
         # An unrestricted mark search adds no constraint to an explicit field/row selection.
         mark_query = args.mark_query
@@ -870,48 +917,44 @@ class CodeTools:
         if args.json_fields is not None:
             if any(item is not None for item in (mark_query, args.row_indices, args.selection_ids)):
                 raise InvalidInputError("For a JSON field read set mark_query, row_indices and selection_ids to null.")
-            return {"value": {**value, **read_json_fields(path, args.json_fields)}}
+            return {"value": {**value, **read_json_fields(data, args.json_fields)}}
         if mark_query is not None:
             if reference.row_indices is not None or reference.selection_ids is not None:
                 raise InvalidInputError("Choose mark_query, selection_ids or row_indices for this read")
             from grammosaic.research.code_views import chart_mark_directory, read_view
 
             chart = read_view(self.service, ctx.owner, ctx.research_id, args.run_id, args.name)
+            related.add(chart.chart.source.run_id or args.run_id)
             return {"value": {**value, "marks": chart_mark_directory(chart, mark_query)}}
         if reference.selection_ids is not None:
             from grammosaic.research.code_views import read_visual_selection
 
-            return {
-                "value": {
-                    **value,
-                    "visual_selection": read_visual_selection(
-                        self.service,
-                        ctx.owner,
-                        ctx.research_id,
-                        args.run_id,
-                        args.name,
-                        reference.selection_ids,
-                    ).model_dump(mode="json"),
-                }
-            }
+            selection = read_visual_selection(
+                self.service, ctx.owner, ctx.research_id,
+                args.run_id, args.name, reference.selection_ids,
+            )
+            related.update(code_images.selection_runs(args.run_id, selection))
+            return {"value": {**value, "visual_selection": selection.model_dump(mode="json")}}
         if reference.row_indices is not None:
             return {
                 "value": {
                     **value,
                     **table_access(args.run_id, args.name, reference.row_indices),
-                    "selection": read_table_selection(path, reference.row_indices).model_dump(),
+                    "selection": read_table_selection(
+                        args.name, reference.row_indices, data=data
+                    ).model_dump(),
                 }
             }
         if (
             media.startswith("text/")
             or media in {"application/json", "image/svg+xml"}
-            or path.suffix.lower() == ".r"
+            or suffix == ".r"
         ):
-            content = path.read_text()
-            if path.suffix.lower() == ".csv":
+            content = data.decode("utf-8")
+            if suffix == ".csv":
                 value.update(table_access(args.run_id, args.name))
-            elif path.suffix.lower() == ".tsv" or (
-                path.suffix.lower() == ".json" and content.lstrip().startswith("[")
+            elif suffix == ".tsv" or (
+                suffix == ".json" and content.lstrip().startswith("[")
             ):
                 value["complete_file"] = artifact_mount(args.run_id, args.name)
             if args.name.endswith(".arrays.json"):
@@ -933,11 +976,13 @@ class CodeTools:
     def code_stop(self, ctx, args):
         from grammosaic.research.code import stop
 
-        return {
-            "value": stop(self.service, ctx.owner, ctx.research_id, args.run_id).model_dump(
-                mode="json"
-            )
-        }
+        value = stop(self.service, ctx.owner, ctx.research_id, args.run_id)
+        grants = code_images.run_dependencies(value)
+        try:
+            code_images.check(self.service, ctx.owner, ctx.research_id, grants)
+        except InvalidInputError:
+            return {"value": {"id": value.id, "status": value.status}}
+        return code_images.receipt({"value": value.model_dump(mode="json")}, grants)
 
     def code_artifact_replace(self, ctx, args: AdoptCodeArtifact):
         from grammosaic.research.code import replace_artifact
@@ -946,6 +991,10 @@ class CodeTools:
             raise ToolFailure("invalid_authorization", "Only the coordinator adopts replacements")
         if not ctx.task_id:
             raise ToolFailure("invalid_authorization", "An active research task is required")
+        grants = code_images.dependencies(
+            self.service, ctx.owner, ctx.research_id,
+            [args.original.run_id, args.replacement.run_id],
+        )
         result = replace_artifact(
             self.service,
             ctx.owner,
@@ -967,12 +1016,13 @@ class CodeTools:
             except (GrammosaicError, OSError) as error:
                 # Adoption is already committed even if its optional read fails.
                 receipt["read_issue"] = str(error)
-        return {"value": receipt}
+        return code_images.receipt({"value": receipt}, grants)
 
     def code_measurements(self, ctx, args):
         from grammosaic.research.code_measurements import list_measurements
 
-        return {
+        grants = code_images.dependencies(self.service, ctx.owner, ctx.research_id, [args.run_id])
+        return code_images.receipt({
             "items": [
                 {
                     **v.model_dump(mode="json"),
@@ -989,11 +1039,12 @@ class CodeTools:
                 }
                 for v in list_measurements(self.service, ctx.owner, ctx.research_id, args.run_id)
             ]
-        }
+        }, grants)
 
     def code_save_measurement(self, ctx, args):
         from grammosaic.research.code_measurements import save_with_material
 
+        grants = code_images.dependencies(self.service, ctx.owner, ctx.research_id, [args.run_id])
         task = {"task_id": ctx.task_id, "generation": ctx.task_generation} if ctx.task_id else None
         value, material = save_with_material(
             self.service,
@@ -1014,11 +1065,11 @@ class CodeTools:
             if p["method"].get("run_id") == args.run_id
             and p["method"].get("artifact_name") == args.artifact_name
         )
-        return {
+        return code_images.receipt({
             "value": {
                 "material": material,
                 "product": product,
                 "in_bag": material["id"] in value["bag"],
                 **({"shelf_delivery": delivery} if delivery else {}),
             }
-        }
+        }, grants)

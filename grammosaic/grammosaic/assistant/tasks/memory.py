@@ -147,7 +147,7 @@ def read_memory(session, research, query):
     )
 
 
-def directory(entries, *, include_superseded_content=False, question_id=None):
+def directory(entries, *, include_superseded_content=False, question_id=None, selected_records=()):
     """One compact representation shared by initial context and the discovery tool."""
     fields = (
         "id",
@@ -192,13 +192,18 @@ def directory(entries, *, include_superseded_content=False, question_id=None):
     values = []
     for entry in entries:
         value = entry.model_dump(mode="json") if hasattr(entry, "model_dump") else entry
+        other_question = False
         if question_id and value.get("question_uses"):
             uses = [u for u in value["question_uses"] if u["question_id"] == question_id]
-            if not uses:
+            if uses:
+                # The same finding can be pending, current or replaced independently.
+                value = {**value, "question_uses": uses, "scope_basis": uses[0]["scope_basis"]}
+            elif value["id"] in selected_records:
+                # An explicit reference can ask about another question without applying
+                # that finding to this one. Retain the original decision and its limits.
+                other_question = True
+            else:
                 continue
-            # The same finding can be pending, current or replaced independently.
-            # Derive both its status and its reading role from the selected use.
-            value = {**value, "question_uses": uses, "scope_basis": uses[0]["scope_basis"]}
         item = {key: value[key] for key in fields if value.get(key) not in (None, [], "")}
         if item.get("source_readings"):
             item["source_readings"] = [
@@ -206,6 +211,10 @@ def directory(entries, *, include_superseded_content=False, question_id=None):
                 for reading in item["source_readings"]
             ]
         item["reading_role"] = record_reading(value)
+        if other_question:
+            item["question_scope"] = "This reference applies only to the listed questions."
+            if item["reading_role"] == "current":
+                item["reading_role"] = "context"
         if value.get("scope_basis") in {"current", "frozen"}:
             item["scope_basis"] = value["scope_basis"]
         if uses := value.get("question_uses"):
@@ -271,6 +280,38 @@ def directory(entries, *, include_superseded_content=False, question_id=None):
     return values
 
 
+def _path_selection(value):
+    """A node selects itself. An edge selects the relationship between both endpoints."""
+    nodes = [value["node"]] if value.get("node") else value.get("nodes", [])
+    edge = value.get("edge") or {}
+    cites_work = edge.get("kind") == "basis" and any(
+        node.get("id") == edge.get("target") and node.get("record_id") for node in nodes
+    )
+    targets = []
+    for node in nodes:
+        if node.get("analysis_id"):
+            targets.append(RecordTarget(kind="analysis", id=node["analysis_id"]))
+        target = node.get("target") or {}
+        kind = target.get("kind")
+        if not kind or kind in {"script_revision", "personal_note"}:
+            continue
+        # A run groups many outputs on the graph. Keep the endpoint for navigation
+        # but use the cited locations on the finding to select files and rows.
+        if (
+            cites_work and node.get("id") == edge.get("source") and not node.get("record_id")
+            and kind == "code" and not target.get("artifact_name") and not target.get("pointer")
+        ):
+            continue
+        if kind == "evidence":
+            if target.get("location"):
+                targets.append(RecordTarget.model_validate(target["location"]))
+        else:
+            targets.append(RecordTarget.model_validate({
+                key: part for key, part in target.items() if key in RecordTarget.model_fields
+            }))
+    return targets, {node["record_id"] for node in nodes if node.get("record_id")}
+
+
 def discussion_targets(references, *, object_readings=(), requested_reads=()):
     """Use send-time objects, never the current browser position."""
     targets, record_ids = [], set()
@@ -282,6 +323,7 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
             "analysis": "analysis_id",
             "reduction": "calculation_id",
             "common_sample": "sample_ref",
+            "upload": "file_id",
             "code": "run_id",
             "visualization": "visualization_id",
             "report": "report_id",
@@ -293,10 +335,7 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
                 focus = ChartMemberFocus.model_validate(focus)
             scope = focus.scope_rows() if focus else None
             if scope:
-                targets.append(RecordTarget(
-                    kind="code", id=focus.run_id, artifact_name=focus.artifact_name,
-                    row_indices=scope,
-                ))
+                targets.append(focus.target(scope))
             selected = reference.get("visual_selection")
             if selected is None:
                 selected = next((
@@ -307,6 +346,15 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
             for mark in (selected or {}).get("items", []):
                 for binding in mark.get("sources", []):
                     origin = binding.get("reference", binding)
+                    if upload := origin.get("upload"):
+                        if scope is None or not focus.upload or (
+                            focus.upload.file_id, focus.upload.sha256
+                        ) != (upload["file_id"], upload["sha256"]):
+                            targets.append(RecordTarget(
+                                kind="upload", id=upload["file_id"], version=upload["sha256"],
+                                row_indices=origin["row_indices"],
+                            ))
+                        continue
                     # The mark can cover more records than the subgroup under discussion.
                     if scope is not None and (
                         origin.get("run_id"), origin.get("artifact_name")
@@ -343,23 +391,9 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
             targets.extend(attached_targets)
             record_ids.update(attached_records)
         if kind == "research_path":
-            value = reference.get("value", {})
-            nodes = [*value.get("nodes", [])]
-            if value.get("node"):
-                nodes.append(value["node"])
-            for node in nodes:
-                target = node.get("target") or {}
-                if target.get("kind") == "evidence":
-                    if target.get("location"):
-                        targets.append(RecordTarget.model_validate(target["location"]))
-                elif target.get("kind"):
-                    targets.append(RecordTarget.model_validate({
-                        key: value for key, value in target.items() if key in RecordTarget.model_fields
-                    }))
-                if node.get("analysis_id"):
-                    targets.append(RecordTarget(kind="analysis", id=node["analysis_id"]))
-                if node.get("record_id"):
-                    record_ids.add(node["record_id"])
+            graph_targets, graph_records = _path_selection(reference.get("value", {}))
+            targets.extend(graph_targets)
+            record_ids.update(graph_records)
         if kind in {"exploration", "visualization"}:
             query = request.get("query", {})
             for material in [*query.get("variables", []), *(query.get("sample_variables") or [])]:
@@ -377,7 +411,9 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
                     kind=kind,
                     id=identity,
                     artifact_name=request.get("artifact_name") if kind == "code" else None,
-                    row_indices=request.get("row_indices") if kind == "code" else None,
+                    row_indices=request.get("row_indices") if kind in {"code", "upload"} else None,
+                    version=request.get("sha256") if kind == "upload" else None,
+                    column=request.get("column") if kind == "upload" else None,
                     selection_ids=request.get("selection_ids") if kind == "code" else None,
                     member_focus=request.get("member_focus") if kind == "code" else None,
                     sample_reading=request.get("sample_reading")
@@ -508,17 +544,29 @@ def current_memory(
                     if scope is not None:
                         scope.identities.add(target.id)
                         scope.use_question_analyses = False
-        entries = read_record_relations(
-            session,
-            research,
-            targets=targets,
-        )
+        from grammosaic.research import judgment_evolution
         from grammosaic.research.discussion import discussion_frame
+        from grammosaic.research.judgment_dependencies import FrozenReads
+        from grammosaic.research.records import read_records
 
-        inquiry = discussion_frame(session, research, task_id, entries)
+        # Resolve question membership and corrections before discarding citation
+        # addresses. A question can itself name the only relevant row or mark.
+        decisions = judgment_evolution.changes(session, research.id)
+        reads = FrozenReads(session, research)
+        entries = read_records(
+            session, research, decisions=decisions, reads=reads, include_citations=True
+        )
+        inquiry = discussion_frame(session, research, task_id, entries, decisions=decisions)
+        selected_records = frozenset(scope.record_ids) if scope is not None else ()
         if scope is not None:
             scope.include_question(inquiry)
             record_ids.update(scope.record_ids)
+            scope.locate_inputs(inquiry, entries, reads, selected_records)
+            for entry in entries:
+                if entry.id not in record_ids:
+                    entry.evidence_objects = [
+                        obj for obj in entry.evidence_objects if obj.id in scope.identities
+                    ]
             record_ids.update(
                 entry.id
                 for entry in entries
@@ -547,7 +595,13 @@ def current_memory(
             task_ids=task_ids if targets or record_ids or delegation_id or activity_ids else (),
             scoped=bool(activity_ids),
         )
+        from grammosaic.research.report_editions import primary_reading
+
         context = {}
+        # Reading preferences and proposed edits change independently of the
+        # research version, including during a focused follow-up or a restart.
+        if reading := primary_reading(session, research_id):
+            context["primary_report"] = reading
         if scope is not None:
             from grammosaic.research.reading import current_requirements
 
@@ -562,7 +616,11 @@ def current_memory(
         return {
             **context,
             "updated_at": research.updated_at,
-            "entries": directory(relevant, question_id=inquiry.get("focus") if scope else None),
+            "entries": directory(
+                relevant,
+                question_id=inquiry.get("focus") if scope else None,
+                selected_records=selected_records,
+            ),
             "study_record_count": len(entries),
             **({"inquiry": inquiry} if inquiry else {}),
             **({"read": {"tool": "research.memory", "arguments": {}}} if entries else {}),

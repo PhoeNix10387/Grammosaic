@@ -16,6 +16,18 @@ def native_tools():
     return {item["name"]: item for item in agent.native_surface()[0]}
 
 
+def test_tool_choices_explain_the_inputs_that_distinguish_their_modes():
+    tools = native_tools()
+    connection = tools["data__connections"]["description"]
+    assert "measurement_ids" in connection and "omit source" in connection
+    diagnosis = tools["exploration__diagnose"]["description"]
+    assert "view=works" in diagnosis and "audit.contrast" in diagnosis
+    assert "view=members" in diagnosis and "arms" in diagnosis
+    options = tools["finish"]["parameters"]["properties"]["disposition"]
+    assert {"wait_researcher", "blocked"} <= set(options["enum"])
+    assert "research.ask" in options["description"] and "pending" in options["description"]
+
+
 def test_execution_input_limits_are_visible_before_choosing_mounts():
     from grammosaic.assistant.tools.handlers.code import CodeExecute
     from grammosaic.research.code import CodeCommand

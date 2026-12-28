@@ -5,7 +5,11 @@ from dataclasses import replace
 from uuid import NAMESPACE_URL, uuid5
 
 from grammosaic.assistant.tools.capability_routes import OBJECT_READERS
-from grammosaic.assistant.tools.selection_bindings import allow_selection, resolve_selection
+from grammosaic.assistant.tools.selection_bindings import (
+    allow_selection,
+    resolve_basis,
+    resolve_selection,
+)
 from grammosaic.assistant.tools.types import CODE_WORKSPACE_READ_ACTIONS
 from grammosaic.assistant.workflows.advice import native_choice_schema
 
@@ -23,6 +27,7 @@ RECEIPT_READERS = frozenset().union(
         "evidence.find_passages",
         "evidence.result",
         "literature.catalogue",
+        "evidence.page",
         "web.fetch",
         "research.history",
         "research.memory",
@@ -57,6 +62,24 @@ def _record_inputs(reading):
             yield from _views(mark.get("record_inputs"))
 
 
+def _tabular_upload(file):
+    return (
+        isinstance(file, dict) and file.get("purpose") == "data"
+        and str(file.get("filename", "")).lower().endswith((".csv", ".tsv", ".tab", ".xlsx"))
+    )
+
+
+def has_upload_source(inquiry, files):
+    """Use only the selected output's declared readers and this study's own file directory."""
+    ids = {
+        action["arguments"]["file_id"]
+        for source in inquiry.get("source_tables") or ()
+        if (action := source.get("read")) and action.get("tool") == "research.files"
+        and (action.get("arguments") or {}).get("file_id")
+    }
+    return bool(ids) and any(f.get("id") in ids and _tabular_upload(f) for f in files)
+
+
 def computation_inputs(reading):
     """Only host-issued bindings on a current object. Never traverse document text or rows."""
     if not isinstance(reading, dict) or reading.get("status") in {"error", "unavailable"}:
@@ -69,10 +92,7 @@ def computation_inputs(reading):
         kind = mount.get("kind")
         if kind == "upload":
             file = reading.get("file") or reading.get("value") or reading
-            if not isinstance(file, dict) or file.get("purpose") != "data":
-                continue
-            basename = str(file.get("filename", "")).lower()
-            if not basename.endswith((".csv", ".tsv", ".tab", ".xlsx")):
+            if not _tabular_upload(file):
                 continue
         elif kind == "artifact" and mount.get("artifact_name"):
             if not mount["artifact_name"].lower().endswith((".csv", ".tsv", ".xlsx")):
@@ -134,6 +154,7 @@ _VIEW_GROUPS = frozenset({
     "source_details", "sections", "documents",
     "active_work", "completed_code_runs", "current_work", "index", "references",
     "memory", "workers", "reports", "readings", "analyses", "visualizations", "evidence_uses",
+    "adopted", "pairings", "sample_checks", "material_uses", "working_materials",
 })
 _ACTION_SLOTS = frozenset({
     "read", "read_match", "next_search", "workspace_import", "other_saved_runs",
@@ -197,6 +218,10 @@ def _receipt_views(receipt):
             yield from _views((body.get("summary") or {}).get("matched_sample"))
         if tool == "research.memory":
             yield from _views(body.get("entries"))
+        if tool == "exploration.sample":
+            yield from _views((body.get("observation_evidence") or {}).get("works"))
+    if tool == "literature.catalogue":
+        yield from _views(data.get("study_matches"))
     if tool in {
         "code.list", "variables.read", "variables.source", "variables.keyword",
         "variables.semantic", "literature.keyword", "literature.hybrid",
@@ -205,6 +230,9 @@ def _receipt_views(receipt):
         yield from _views(data.get("items"))
     if tool == "workspace.read" and isinstance(data.get("evidence"), dict):
         yield from _views(data["evidence"].get("original"))
+    if tool == "workspace.read" and isinstance(judgments := data.get("judgments"), dict):
+        yield judgments
+        yield from _views(judgments.get("answers"))
 
 
 def direct_readers(permitted, *projections):
@@ -237,7 +265,7 @@ def direct_readers(permitted, *projections):
             pending.extend(_views(view[field]))
         if isinstance(view.get("sample_ref"), str):
             names.update(("exploration.sample", "exploration.diagnose"))
-            if view.get("view") in ("quality", "evidence"):
+            if view.get("view") in ("quality", "evidence", "languages"):
                 names.update(("exploration.pairing", "exploration.pairing_compare"))
             elif view.get("matching"):
                 names.add("exploration.pairing")
@@ -341,6 +369,8 @@ class NativeBindings:
         args = dict(arguments)
         if name == "code.artifact":
             args = resolve_selection(self.tools, self.ctx, args, "name")
+        elif name == "workspace.read" and args.get("part") == "evidence":
+            args["target"] = resolve_basis(self.tools, self.ctx, args.get("target"))
         elif name == "code.execute" and isinstance(args.get("files"), list):
             args["files"] = [
                 resolve_selection(self.tools, self.ctx, file, "artifact_name")
@@ -441,6 +471,8 @@ class NativeBindings:
         definitions = arguments.pop("$defs", {})
         if name == "code.artifact":
             allow_selection(arguments)
+        elif name == "workspace.read":
+            allow_selection(arguments, field="target")
         elif name == "code.execute":
             allow_selection(definitions["ArtifactInput"])
         if name == "workspace.proposal.create":

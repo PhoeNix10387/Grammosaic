@@ -1274,6 +1274,288 @@
         }
       }
     },
+    "/api/researches/{research_id}/reports/primary": {
+      "put": {
+        "summary": "Primary",
+        "operationId": "primary_api_researches__research_id__reports_primary_put",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SelectReport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ReportPreference"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Primary Api Researches  Research Id  Reports Primary Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/reports/{report_id}/text": {
+      "get": {
+        "summary": "Editable",
+        "operationId": "editable_api_researches__research_id__reports__report_id__text_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Report Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EditableText"
+                  },
+                  "title": "Response Editable Api Researches  Research Id  Reports  Report Id  Text Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Edit",
+        "operationId": "edit_api_researches__research_id__reports__report_id__text_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Report Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceText"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "title": "Response Edit Api Researches  Research Id  Reports  Report Id  Text Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/reports/{report_id}/changes/{revision_id}": {
+      "get": {
+        "summary": "Compare",
+        "operationId": "compare_api_researches__research_id__reports__report_id__changes__revision_id__get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Report Id"
+            }
+          },
+          {
+            "name": "revision_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Revision Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionComparison"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/reports/{report_id}/decision": {
+      "post": {
+        "summary": "Decide",
+        "operationId": "decide_api_researches__research_id__reports__report_id__decision_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Report Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevisionDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "title": "Response Decide Api Researches  Research Id  Reports  Report Id  Decision Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/reports/{report_id}": {
       "get": {
         "summary": "Saved Report",
@@ -3413,6 +3695,141 @@
         }
       }
     },
+    "/api/researches/{research_id}/code-runs/{run_id}/table/{name}": {
+      "post": {
+        "summary": "Table Page",
+        "operationId": "table_page_api_researches__research_id__code_runs__run_id__table__name__post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadTablePage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeTablePage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/code-runs/{run_id}/columns/{name}": {
+      "post": {
+        "summary": "Project Columns",
+        "operationId": "project_columns_api_researches__research_id__code_runs__run_id__columns__name__post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectTable"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/code-runs/{run_id}/export/{name}": {
       "get": {
         "summary": "Export Table",
@@ -3831,6 +4248,123 @@
         }
       }
     },
+    "/api/researches/{research_id}/files/{file_id}/table": {
+      "post": {
+        "summary": "Upload Table Page",
+        "operationId": "upload_table_page_api_researches__research_id__files__file_id__table_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "File Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadTablePage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeTablePage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/files/{file_id}/columns": {
+      "post": {
+        "summary": "Project Upload Columns",
+        "operationId": "project_upload_columns_api_researches__research_id__files__file_id__columns_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "File Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectTable"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/files/{file_id}/content": {
       "get": {
         "summary": "Content",
@@ -4176,6 +4710,211 @@
         }
       }
     },
+    "/api/researches/{research_id}/page-images/inspect": {
+      "post": {
+        "summary": "Inspect Page Image",
+        "operationId": "inspect_page_image_api_researches__research_id__page_images_inspect_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InspectPage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageAccess"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/page-images/grant": {
+      "post": {
+        "summary": "Page Grant",
+        "operationId": "page_grant_api_researches__research_id__page_images_grant_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InspectPage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/PageAccess"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Page Grant Api Researches  Research Id  Page Images Grant Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/page-images/permission": {
+      "post": {
+        "summary": "Set Page Permission",
+        "operationId": "set_page_permission_api_researches__research_id__page_images_permission_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPagePermission"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageAccess"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/page-images/preview": {
+      "post": {
+        "summary": "Preview Page Image",
+        "operationId": "preview_page_image_api_researches__research_id__page_images_preview_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewPage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/knowledge/export": {
       "post": {
         "summary": "Export Knowledge",
@@ -4303,6 +5042,16 @@
             "schema": {
               "type": "integer",
               "title": "Index"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Compare"
             }
           }
         ],
@@ -4608,6 +5357,59 @@
                     "$ref": "#/components/schemas/Summary"
                   },
                   "title": "Response Retain Knowledge Api Researches  Research Id  Knowledge Retain Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/confirm": {
+      "post": {
+        "summary": "Confirm Knowledge",
+        "operationId": "confirm_knowledge_api_researches__research_id__knowledge_confirm_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmKnowledge"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Confirm Knowledge Api Researches  Research Id  Knowledge Confirm Post"
                 }
               }
             }
@@ -11801,14 +12603,38 @@
       "ChartMemberFocus": {
         "properties": {
           "run_id": {
-            "type": "string",
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Run Id"
           },
           "artifact_name": {
-            "type": "string",
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Artifact Name"
+          },
+          "upload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartUpload"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "row_indices": {
             "items": {
@@ -11850,8 +12676,6 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "run_id",
-          "artifact_name",
           "row_indices",
           "role"
         ],
@@ -11933,13 +12757,13 @@
               }
             ],
             "title": "Member Role",
-            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Use excluded for omitted records and member_group for their exclusion reason. Omit for other groups."
+            "description": "For a proportion, numerator or complete denominator including the numerator. Use excluded only for records unused by the entire mark. For overlapping comparison sets, omit member_role and label each set with member_group."
           },
           "source_rows_column": {
             "type": "string",
             "minLength": 1,
             "title": "Source Rows Column",
-            "description": "A verified source_rows_column on this plot CSV, identifying the exact members of each mark in ONE saved CSV. Do not copy the indices."
+            "description": "A verified source_rows_column on this plot CSV, identifying the exact members of each mark in one output CSV or original uploaded CSV/TSV. Do not copy the indices."
           }
         },
         "additionalProperties": false,
@@ -11996,14 +12820,38 @@
       "ChartRecordLink": {
         "properties": {
           "run_id": {
-            "type": "string",
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Run Id"
           },
           "artifact_name": {
-            "type": "string",
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Artifact Name"
+          },
+          "upload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartUpload"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source_rows_column": {
             "type": "string",
@@ -12021,8 +12869,6 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "run_id",
-          "artifact_name",
           "source_rows_column",
           "row_indices"
         ],
@@ -12054,6 +12900,34 @@
           "artifact_name"
         ],
         "title": "ChartSource"
+      },
+      "ChartUpload": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "File Id"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256"
+          },
+          "filename": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Filename"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file_id",
+          "sha256",
+          "filename"
+        ],
+        "title": "ChartUpload",
+        "description": "An original table, independent of the name under which it was mounted."
       },
       "ChoiceOrigin": {
         "properties": {
@@ -14626,6 +15500,112 @@
         ],
         "title": "CodeSnapshot"
       },
+      "CodeTablePage": {
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Columns"
+          },
+          "row_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Row Indices"
+          },
+          "rows": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "total_rows": {
+            "type": "integer",
+            "title": "Total Rows"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "matches": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matches"
+          },
+          "deferred": {
+            "items": {
+              "$ref": "#/components/schemas/DeferredCell"
+            },
+            "type": "array",
+            "title": "Deferred"
+          },
+          "varying_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Varying Columns"
+          },
+          "nonempty_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nonempty Columns"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "columns",
+          "row_indices",
+          "rows",
+          "sha256",
+          "total_rows",
+          "count",
+          "offset",
+          "deferred"
+        ],
+        "title": "CodeTablePage"
+      },
       "CodeTableSelection": {
         "properties": {
           "columns": {
@@ -16990,6 +17970,69 @@
         ],
         "title": "CompositeMethod"
       },
+      "ConfirmKnowledge": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Generation"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "task_id",
+          "generation",
+          "id"
+        ],
+        "title": "ConfirmKnowledge",
+        "description": "The browser selects a host proposal. It never submits a revised scope."
+      },
+      "ConfirmationItem": {
+        "properties": {
+          "edition_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Edition Id"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Title"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "scope": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Scope"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "edition_id",
+          "title",
+          "revision",
+          "scope"
+        ],
+        "title": "ConfirmationItem"
+      },
       "ConnectionQuery": {
         "properties": {
           "kind": {
@@ -18067,6 +19110,35 @@
         ],
         "title": "Credentials"
       },
+      "CurrentUse": {
+        "properties": {
+          "edition_id": {
+            "type": "string",
+            "title": "Edition Id"
+          },
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "purpose": {
+            "type": "string",
+            "title": "Purpose"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "edition_id",
+          "question_id",
+          "question",
+          "purpose"
+        ],
+        "title": "CurrentUse"
+      },
       "DataAssetStatus": {
         "properties": {
           "available": {
@@ -18264,6 +19336,30 @@
         ],
         "title": "DecidePairing"
       },
+      "DeferredCell": {
+        "properties": {
+          "row_index": {
+            "type": "integer",
+            "title": "Row Index"
+          },
+          "column": {
+            "type": "integer",
+            "title": "Column"
+          },
+          "characters": {
+            "type": "integer",
+            "title": "Characters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "row_index",
+          "column",
+          "characters"
+        ],
+        "title": "DeferredCell"
+      },
       "DeleteResearch": {
         "properties": {
           "operation_id": {
@@ -18351,6 +19447,16 @@
           },
           "target": {
             "$ref": "#/components/schemas/PathTarget"
+          },
+          "edition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportEditionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "artifact_category": {
             "anyOf": [
@@ -19753,6 +20859,36 @@
         ],
         "title": "EditResearch"
       },
+      "EditableText": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "title",
+              "text",
+              "qualification",
+              "caption"
+            ],
+            "title": "Field"
+          },
+          "before": {
+            "type": "string",
+            "title": "Before"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "field",
+          "before"
+        ],
+        "title": "EditableText"
+      },
       "EditableUserMessage": {
         "properties": {
           "event_id": {
@@ -19845,14 +20981,38 @@
       "EmptyMemberLink": {
         "properties": {
           "run_id": {
-            "type": "string",
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Run Id"
           },
           "artifact_name": {
-            "type": "string",
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Artifact Name"
+          },
+          "upload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartUpload"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "society_key_column": {
             "anyOf": [
@@ -19927,13 +21087,13 @@
               }
             ],
             "title": "Member Role",
-            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Use excluded for omitted records and member_group for their exclusion reason. Omit for other groups."
+            "description": "For a proportion, numerator or complete denominator including the numerator. Use excluded only for records unused by the entire mark. For overlapping comparison sets, omit member_role and label each set with member_group."
           },
           "source_rows_column": {
             "type": "string",
             "minLength": 1,
             "title": "Source Rows Column",
-            "description": "A verified source_rows_column on this plot CSV, identifying the exact members of each mark in ONE saved CSV. Do not copy the indices."
+            "description": "A verified source_rows_column on this plot CSV, identifying the exact members of each mark in one output CSV or original uploaded CSV/TSV. Do not copy the indices."
           },
           "records": {
             "type": "integer",
@@ -19945,8 +21105,6 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "run_id",
-          "artifact_name",
           "member_unit",
           "source_rows_column"
         ],
@@ -22525,6 +23683,17 @@
             ],
             "title": "Page Count"
           },
+          "visual_gap": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visual Gap"
+          },
           "sheets": {
             "anyOf": [
               {
@@ -22580,6 +23749,23 @@
             "type": "string",
             "title": "Query",
             "default": ""
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Find readings anchored at this exact issued target."
+          },
+          "related": {
+            "type": "boolean",
+            "title": "Related",
+            "description": "For a public record or measurement, also find notes on other fields or editions of its native ID. These are leads, not interchangeable observations.",
+            "default": false
           },
           "kind": {
             "anyOf": [
@@ -22637,16 +23823,6 @@
             "title": "Tables Only",
             "description": "Only editions with an actual row table.",
             "default": false
-          },
-          "source": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RecordTarget"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "additionalProperties": false,
@@ -23428,6 +24604,16 @@
             ],
             "title": "Created At"
           },
+          "edition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportEditionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "task_id": {
             "anyOf": [
               {
@@ -23552,6 +24738,16 @@
               }
             ],
             "title": "Created At"
+          },
+          "edition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportEditionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "task_id": {
             "anyOf": [
@@ -24159,6 +25355,16 @@
             "type": "string",
             "title": "Title"
           },
+          "edition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportEditionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "task_id": {
             "anyOf": [
               {
@@ -24198,6 +25404,19 @@
           "title"
         ],
         "title": "InquiryReport"
+      },
+      "InspectPage": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/PageSource"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "title": "InspectPage"
       },
       "InspectRecipe": {
         "properties": {
@@ -24917,6 +26136,44 @@
         "title": "KnowledgeChoice",
         "description": "One edition for a named use. Other purposes, even within the question, are independent."
       },
+      "KnowledgeConfirmation": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "retain",
+              "copy",
+              "review"
+            ],
+            "title": "Action"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConfirmationItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "action",
+          "items",
+          "confirmed"
+        ],
+        "title": "KnowledgeConfirmation"
+      },
       "KnowledgeInput": {
         "properties": {
           "name": {
@@ -25186,6 +26443,9 @@
           "created_at": {
             "type": "string",
             "title": "Created At"
+          },
+          "edition": {
+            "$ref": "#/components/schemas/ReportEditionRef"
           }
         },
         "additionalProperties": false,
@@ -25193,10 +26453,11 @@
         "required": [
           "id",
           "title",
-          "created_at"
+          "created_at",
+          "edition"
         ],
         "title": "LaterSavedReport",
-        "description": "A later published report that is separate from the mandate's delivery."
+        "description": "The latest delivered edition of the same work, separate from this mandate."
       },
       "ListMember": {
         "properties": {
@@ -28543,6 +29804,154 @@
         ],
         "title": "OverviewFinding"
       },
+      "PageAccess": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/PageSource"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Version"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "none",
+              "regions",
+              "document"
+            ],
+            "title": "Scope"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/PageRegion"
+            },
+            "type": "array",
+            "title": "Regions"
+          },
+          "total_pages": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Total Pages"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "version",
+          "revision",
+          "scope",
+          "total_pages",
+          "title"
+        ],
+        "title": "PageAccess"
+      },
+      "PageRegion": {
+        "properties": {
+          "page": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Page"
+          },
+          "region": {
+            "prefixItems": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              }
+            ],
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 4,
+            "title": "Region"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "page",
+          "region"
+        ],
+        "title": "PageRegion"
+      },
+      "PageSource": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "upload",
+              "library",
+              "web",
+              "artifact"
+            ],
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id",
+            "description": "File ID, library document ID, web.fetch result ref or run ID."
+          },
+          "release": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release"
+          },
+          "artifact_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "PageSource"
+      },
       "PairCoverage": {
         "properties": {
           "pairs": {
@@ -28773,6 +30182,7 @@
             "type": "string",
             "enum": [
               "quality",
+              "languages",
               "evidence",
               "alternatives",
               "overview",
@@ -28796,7 +30206,7 @@
               }
             ],
             "title": "Sample Ref",
-            "description": "Original paired sample for quality, evidence or alternatives."
+            "description": "Full sample for quality, languages, evidence or alternatives."
           },
           "scenario_ref": {
             "anyOf": [
@@ -28813,14 +30223,15 @@
           "selected_scenario": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               {
                 "type": "null"
               }
             ],
             "title": "Selected Scenario",
-            "description": "One specific saved option in alternatives."
+            "description": "One saved option in alternatives or languages. Omit for original links."
           },
           "search": {
             "anyOf": [
@@ -28833,7 +30244,7 @@
               }
             ],
             "title": "Search",
-            "description": "Filter quality by a language or society name or original key."
+            "description": "Filter quality by name or key. In languages, find a language name or key."
           },
           "quality_group": {
             "anyOf": [
@@ -28846,6 +30257,44 @@
             ],
             "title": "Quality Group",
             "description": "Page a named group from quality."
+          },
+          "language_group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "unpaired",
+                  "paired",
+                  "joint",
+                  "paired_without_joint",
+                  "changed",
+                  "lost_last",
+                  "lost_some",
+                  "lost_joint"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language Group",
+            "description": "Languages by selected links. lost_some retains a link, lost_last has none. lost_joint no longer has any jointly usable pair."
+          },
+          "codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ColumnCodes"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codes",
+            "description": "In languages, restrict by frozen codes in the matching language source."
           },
           "society_key": {
             "anyOf": [
@@ -28962,6 +30411,43 @@
           "scenario_ref"
         ],
         "title": "PairingScenarioInput"
+      },
+      "PassageChange": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "before": {
+            "type": "string",
+            "title": "Before"
+          },
+          "after": {
+            "type": "string",
+            "title": "After"
+          },
+          "citations_changed": {
+            "type": "boolean",
+            "title": "Citations Changed"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/RevisionLink"
+            },
+            "type": "array",
+            "title": "Links"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "before",
+          "after",
+          "citations_changed",
+          "links"
+        ],
+        "title": "PassageChange"
       },
       "PathEdge": {
         "properties": {
@@ -29141,16 +30627,15 @@
             ],
             "title": "Record Id"
           },
-          "report_group": {
+          "edition": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/ReportEditionRef"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Report Group"
+            ]
           },
           "judgment_checks": {
             "items": {
@@ -29857,6 +31342,31 @@
         ],
         "title": "PredictionStudy"
       },
+      "PreviewPage": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/PageSource"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Version"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Page"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "version",
+          "page"
+        ],
+        "title": "PreviewPage"
+      },
       "ProcessingCategoryGroup": {
         "properties": {
           "id": {
@@ -30189,6 +31699,47 @@
           "stage"
         ],
         "title": "ProgramProgress"
+      },
+      "ProjectTable": {
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256"
+          },
+          "row_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Indices"
+          },
+          "columns": {
+            "items": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Columns"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sha256",
+          "columns"
+        ],
+        "title": "ProjectTable"
       },
       "ProposalOut": {
         "properties": {
@@ -31725,6 +33276,97 @@
         ],
         "title": "ReadSelectedSites"
       },
+      "ReadTablePage": {
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256"
+          },
+          "row_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Indices"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 250.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 60
+          },
+          "order": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TableOrdering"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "search": {
+            "type": "string",
+            "title": "Search",
+            "default": ""
+          },
+          "pairing_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pairing Status"
+          },
+          "column_basis": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Basis"
+          },
+          "exact": {
+            "type": "boolean",
+            "title": "Exact",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sha256"
+        ],
+        "title": "ReadTablePage"
+      },
       "ReaderState": {
         "properties": {
           "document_id": {
@@ -32156,6 +33798,20 @@
               }
             ],
             "title": "Next Offset"
+          },
+          "current_uses": {
+            "items": {
+              "$ref": "#/components/schemas/CurrentUse"
+            },
+            "type": "array",
+            "title": "Current Uses"
+          },
+          "newer_revisions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Newer Revisions"
           }
         },
         "additionalProperties": false,
@@ -33184,6 +34840,49 @@
         ],
         "title": "RenameMaterial"
       },
+      "ReplaceText": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "title",
+              "text",
+              "qualification",
+              "caption"
+            ],
+            "title": "Field"
+          },
+          "before": {
+            "type": "string",
+            "title": "Before"
+          },
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "after": {
+            "type": "string",
+            "minLength": 1,
+            "title": "After"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "field",
+          "before",
+          "operation_id",
+          "after"
+        ],
+        "title": "ReplaceText"
+      },
       "ReplaceUserMessage": {
         "properties": {
           "operation_id": {
@@ -33343,6 +35042,18 @@
             "type": "string",
             "title": "Qualification",
             "description": "Substantive conditions on this claim that are not already explained in text. Use an empty string when no additional condition is needed. Do not repeat report-wide limitations or execution status here."
+          },
+          "reading_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reading Title",
+            "description": "Give a short title to keep this source interpretation in the study notes. Use for a consequential discrepancy, limitation or scoped expert correction. Cite the exact observation and any passages checked in evidence_refs. State the reading in text, its limits and open points in qualification. Omit for routine facts, existing notes and conclusions specific to a calculation. No adoption or sharing."
           }
         },
         "additionalProperties": false,
@@ -33501,6 +35212,16 @@
             "type": "string",
             "title": "Created At"
           },
+          "edition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportEditionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "closure_record_id": {
             "anyOf": [
               {
@@ -33560,7 +35281,7 @@
                 "type": "null"
               }
             ],
-            "description": "Latest published report saved after the bound delivery in this research; does not inherit the delivery mandate, closure, or final-delivery status."
+            "description": "Latest later edition of the same work as the bound delivery; does not inherit the delivery mandate, closure, or final-delivery status."
           }
         },
         "additionalProperties": false,
@@ -33571,6 +35292,7 @@
           "report_id",
           "title",
           "created_at",
+          "edition",
           "closure_record_id",
           "closure",
           "closure_status",
@@ -33640,6 +35362,36 @@
             ],
             "title": "Request Id"
           },
+          "edition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportEdition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "primary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportPreference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RevisionNotice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "final_review_limitations": {
             "items": {
               "type": "string"
@@ -33656,6 +35408,18 @@
             },
             "type": "object",
             "title": "Evidence Updates"
+          },
+          "awaiting_researcher": {
+            "anyOf": [
+              {
+                "type": "boolean",
+                "const": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Awaiting Researcher"
           },
           "judgment_citations": {
             "items": {
@@ -33713,6 +35477,105 @@
           "publication"
         ],
         "title": "ReportDiscussion"
+      },
+      "ReportEdition": {
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "title": "Work Id"
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Number"
+          },
+          "delivered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivered At"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "editor": {
+            "type": "string",
+            "enum": [
+              "assistant",
+              "researcher"
+            ],
+            "title": "Editor",
+            "default": "assistant"
+          },
+          "changed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changed Paths"
+          },
+          "manual_fields": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Manual Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "work_id",
+          "number"
+        ],
+        "title": "ReportEdition"
+      },
+      "ReportEditionRef": {
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "title": "Work Id"
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Number"
+          },
+          "delivered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivered At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "work_id",
+          "number"
+        ],
+        "title": "ReportEditionRef"
       },
       "ReportJudgmentUpdate": {
         "properties": {
@@ -33898,6 +35761,25 @@
         "title": "ReportPlace",
         "description": "A position inside the exact HTML edition, independent of its viewport width."
       },
+      "ReportPreference": {
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "title": "Work Id"
+          },
+          "maintain": {
+            "type": "boolean",
+            "title": "Maintain",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "work_id"
+        ],
+        "title": "ReportPreference"
+      },
       "ReportPreview": {
         "properties": {
           "id": {
@@ -33957,6 +35839,36 @@
               }
             ],
             "title": "Request Id"
+          },
+          "edition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportEdition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "primary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportPreference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RevisionNotice"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "final_review_limitations": {
             "items": {
@@ -34113,6 +36025,36 @@
               }
             ],
             "title": "Request Id"
+          },
+          "edition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportEdition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "primary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportPreference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RevisionNotice"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "final_review_limitations": {
             "items": {
@@ -36006,7 +37948,7 @@
           },
           "selections": {
             "items": {
-              "$ref": "#/components/schemas/ViewObject-Output"
+              "$ref": "#/components/schemas/ResolvedViewObject"
             },
             "type": "array",
             "title": "Selections"
@@ -36363,6 +38305,56 @@
         ],
         "title": "ResolvedPairing",
         "description": "Research-owned input, never parsed from a client-supplied list of matches."
+      },
+      "ResolvedViewObject": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Label"
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Unit"
+          },
+          "sources": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ViewSource-Output"
+                },
+                {
+                  "$ref": "#/components/schemas/UploadSource"
+                }
+              ]
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Sources"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/ViewMembers"
+            },
+            "type": "array",
+            "title": "Members"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "unit",
+          "sources"
+        ],
+        "title": "ResolvedViewObject"
       },
       "ResolvedWeightCell": {
         "properties": {
@@ -36944,6 +38936,145 @@
         ],
         "title": "ReviewedChange"
       },
+      "RevisionComparison": {
+        "properties": {
+          "base_id": {
+            "type": "string",
+            "title": "Base Id"
+          },
+          "report_id": {
+            "type": "string",
+            "title": "Report Id"
+          },
+          "decision_required": {
+            "type": "boolean",
+            "title": "Decision Required"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/PassageChange"
+            },
+            "type": "array",
+            "title": "Changes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "base_id",
+          "report_id",
+          "decision_required",
+          "reason",
+          "changes"
+        ],
+        "title": "RevisionComparison"
+      },
+      "RevisionDecision": {
+        "properties": {
+          "report_id": {
+            "type": "string",
+            "title": "Report Id"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "accept",
+              "decline"
+            ],
+            "title": "Decision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "report_id",
+          "decision"
+        ],
+        "title": "RevisionDecision"
+      },
+      "RevisionLink": {
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "added",
+              "removed",
+              "retained"
+            ],
+            "title": "Change",
+            "default": "retained"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "title": "RevisionLink"
+      },
+      "RevisionNotice": {
+        "properties": {
+          "report_id": {
+            "type": "string",
+            "title": "Report Id"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Paths"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "report_id",
+          "reason",
+          "paths"
+        ],
+        "title": "RevisionNotice"
+      },
       "RevisionOut": {
         "properties": {
           "reason": {
@@ -37090,6 +39221,19 @@
               }
             ],
             "title": "Cases"
+          },
+          "failed_cases": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Cases"
           }
         },
         "additionalProperties": false,
@@ -37963,6 +40107,14 @@
           "language_count": {
             "type": "integer",
             "title": "Language Count"
+          },
+          "language_object_levels": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Language Object Levels",
+            "description": "Distinct language-side keys by source-declared level, where recorded."
           },
           "society_count": {
             "type": "integer",
@@ -39086,7 +41238,7 @@
           },
           "selections": {
             "items": {
-              "$ref": "#/components/schemas/ViewObject-Input"
+              "$ref": "#/components/schemas/ViewObject"
             },
             "type": "array",
             "title": "Selections"
@@ -40662,6 +42814,43 @@
         ],
         "title": "SelectMaterialReductionComponents"
       },
+      "SelectReport": {
+        "properties": {
+          "expected": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportPreference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "report_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Id"
+          },
+          "maintain": {
+            "type": "boolean",
+            "title": "Maintain",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected",
+          "report_id"
+        ],
+        "title": "SelectReport"
+      },
       "SelectedCell": {
         "properties": {
           "row": {
@@ -40987,6 +43176,48 @@
           "shared_objects"
         ],
         "title": "SelectionStatistics"
+      },
+      "SetPagePermission": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/PageSource"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Version"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "none",
+              "regions",
+              "document"
+            ],
+            "title": "Scope"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/PageRegion"
+            },
+            "type": "array",
+            "title": "Regions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "version",
+          "revision",
+          "scope"
+        ],
+        "title": "SetPagePermission"
       },
       "ShelfDeliveryItem": {
         "properties": {
@@ -42618,6 +44849,30 @@
         ],
         "title": "TableInfo"
       },
+      "TableOrdering": {
+        "properties": {
+          "column": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Column"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "ascending",
+              "descending"
+            ],
+            "title": "Direction"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "column",
+          "direction"
+        ],
+        "title": "TableOrdering"
+      },
       "TablePage": {
         "properties": {
           "id": {
@@ -43493,6 +45748,13 @@
       },
       "TaskResult": {
         "properties": {
+          "knowledge_confirmations": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeConfirmation"
+            },
+            "type": "array",
+            "title": "Knowledge Confirmations"
+          },
           "delivery_change": {
             "anyOf": [
               {
@@ -44217,6 +46479,17 @@
             "type": "string",
             "title": "User Message",
             "default": ""
+          },
+          "web_failure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Failure"
           }
         },
         "additionalProperties": false,
@@ -46159,6 +48432,35 @@
         ],
         "title": "UploadReference"
       },
+      "UploadRows": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "upload",
+            "title": "Kind",
+            "default": "upload"
+          },
+          "upload": {
+            "$ref": "#/components/schemas/ChartUpload"
+          },
+          "row_indices": {
+            "items": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Row Indices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "upload",
+          "row_indices"
+        ],
+        "title": "UploadRows"
+      },
       "UploadSnapshot": {
         "properties": {
           "kind": {
@@ -46192,6 +48494,122 @@
         ],
         "title": "UploadSnapshot",
         "description": "The file identity is frozen. Its contents stay in the private store."
+      },
+      "UploadSource": {
+        "properties": {
+          "society_key_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Key Column",
+            "description": "Original namespaced society key for a paired record, if declared."
+          },
+          "language_key_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language Key Column",
+            "description": "Column with original namespaced language keys, such as wals:<language_id> or grambank:<language_id>."
+          },
+          "member_unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Unit",
+            "description": "What one source row represents. Describing it does not make it a sample member."
+          },
+          "glottocode_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glottocode Column",
+            "description": "Optional CSV column containing member Glottocodes. A column named glottocode is recognized automatically when present."
+          },
+          "member_group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Group",
+            "description": "Optional label for this subset of sample_members, e.g. the outcome category within a denominator."
+          },
+          "member_role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "numerator",
+                  "denominator",
+                  "excluded"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Role",
+            "description": "For a proportion, numerator or complete denominator including the numerator. Use excluded only for records unused by the entire mark. For overlapping comparison sets, omit member_role and label each set with member_group."
+          },
+          "sample_members": {
+            "type": "boolean",
+            "title": "Sample Members",
+            "description": "True when these exact CSV records identify the subjects represented by this mark. A language key enables geographic and family exploration."
+          },
+          "upload": {
+            "$ref": "#/components/schemas/ChartUpload"
+          },
+          "derived_from": {
+            "type": "string",
+            "title": "Derived From"
+          },
+          "row_indices": {
+            "items": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Row Indices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "upload",
+          "derived_from",
+          "row_indices"
+        ],
+        "title": "UploadSource",
+        "description": "Only a verified position column can supply an uploaded source."
       },
       "UploadedTable": {
         "properties": {
@@ -46954,6 +49372,14 @@
             "title": "Row Unit",
             "description": "What one source row represents, when known."
           },
+          "numerator_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Numerator Columns",
+            "description": "Original CSV columns giving the plotted numerators. Supply these alongside denominator_columns when available. These labels alone do not verify a ratio."
+          },
           "denominator_columns": {
             "items": {
               "type": "string"
@@ -47172,7 +49598,7 @@
         ],
         "title": "ViewMembers"
       },
-      "ViewObject-Input": {
+      "ViewObject": {
         "properties": {
           "id": {
             "type": "string",
@@ -47192,49 +49618,6 @@
           "sources": {
             "items": {
               "$ref": "#/components/schemas/ViewSource-Input"
-            },
-            "type": "array",
-            "minItems": 1,
-            "title": "Sources"
-          },
-          "members": {
-            "items": {
-              "$ref": "#/components/schemas/ViewMembers"
-            },
-            "type": "array",
-            "title": "Members"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "id",
-          "label",
-          "unit",
-          "sources"
-        ],
-        "title": "ViewObject"
-      },
-      "ViewObject-Output": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Id"
-          },
-          "label": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Label"
-          },
-          "unit": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Unit"
-          },
-          "sources": {
-            "items": {
-              "$ref": "#/components/schemas/ViewSource-Output"
             },
             "type": "array",
             "minItems": 1,
@@ -47340,7 +49723,7 @@
               }
             ],
             "title": "Member Role",
-            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Use excluded for omitted records and member_group for their exclusion reason. Omit for other groups."
+            "description": "For a proportion, numerator or complete denominator including the numerator. Use excluded only for records unused by the entire mark. For overlapping comparison sets, omit member_role and label each set with member_group."
           },
           "sample_members": {
             "type": "boolean",
@@ -47463,7 +49846,7 @@
               }
             ],
             "title": "Member Role",
-            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Use excluded for omitted records and member_group for their exclusion reason. Omit for other groups."
+            "description": "For a proportion, numerator or complete denominator including the numerator. Use excluded only for records unused by the entire mark. For overlapping comparison sets, omit member_role and label each set with member_group."
           },
           "sample_members": {
             "type": "boolean",
@@ -47924,7 +50307,7 @@
               }
             ],
             "title": "Member Role",
-            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Use excluded for omitted records and member_group for their exclusion reason. Omit for other groups."
+            "description": "For a proportion, numerator or complete denominator including the numerator. Use excluded only for records unused by the entire mark. For overlapping comparison sets, omit member_role and label each set with member_group."
           },
           "sample_members": {
             "type": "boolean",
@@ -47943,7 +50326,15 @@
             "title": "Sha256"
           },
           "reference": {
-            "$ref": "#/components/schemas/CodeReference"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodeReference"
+              },
+              {
+                "$ref": "#/components/schemas/UploadRows"
+              }
+            ],
+            "title": "Reference"
           },
           "selection": {
             "$ref": "#/components/schemas/CodeTableSelection"

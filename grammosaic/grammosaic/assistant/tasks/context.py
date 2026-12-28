@@ -79,7 +79,7 @@ def _upload_directory(files, research_id):
     return entries
 
 
-def model_research_state(service, owner, research_id, research):
+def model_research_state(service, owner, research_id, research, *, include_report=True):
     """Current object directory; detailed scientific records have explicit readers."""
     from grammosaic.research.measurement_interpretations import adopted_context
     from grammosaic.research.reading import research_overview
@@ -89,6 +89,10 @@ def model_research_state(service, owner, research_id, research):
         "files": _upload_directory(research.get("files", []), research_id),
         "updated_at": research.get("updated_at"),
     }
+    from grammosaic.research.report_editions import selected_reading
+
+    if include_report and (reading := selected_reading(service, owner, research_id)):
+        overview["primary_report"] = reading
     overview["measurement_readings"] = adopted_context(
         service, research_id, research.get("materials", [])
     )

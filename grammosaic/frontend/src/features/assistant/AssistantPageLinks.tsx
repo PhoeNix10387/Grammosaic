@@ -5,7 +5,9 @@ import type { Study } from "../../shared/study";
 import { TraceButton } from "../evidence/EvidenceReader";
 import { WebReadings } from "../evidence/WebReadings";
 import { ReplyReading } from "./ReplyReading";
+import { reportProductLabel } from "../report/reportEdition";
 import type { PathTarget } from "../../shared/api/workspace";
+import { samplingTableTitle } from "../../shared/samplingArtifacts";
 import { Icon } from "../../shared/Icon";
 import {
   candidateGroupsForTask,
@@ -141,6 +143,7 @@ export function ReplyFindings({
 
 export function AssistantPageLinks({
   task,
+  runsById,
   stageLinks,
   onOpenCandidates,
   onOpenCoverage,
@@ -149,6 +152,7 @@ export function AssistantPageLinks({
   readingHistory = false,
 }: {
   task: Task;
+  runsById?: ReadonlyMap<string, { title: string; artifacts?: readonly { name: string }[] }>;
   stageLinks?: Task["reply_links"];
   onOpenCandidates?: (task: Task) => void;
   onOpenCoverage?: (taskId: string) => void;
@@ -156,6 +160,8 @@ export function AssistantPageLinks({
   historical?: boolean;
   readingHistory?: boolean;
 }) {
+  const workspace = useContext(ReplyReading);
+  const reports = workspace?.research === task.research_id ? workspace?.inquiry?.reports : undefined;
   const openCandidates =
     candidateGroupsForTask(task).length > 0 && onOpenCandidates;
   const openCoverage = task.result?.sample_coverage && onOpenCoverage;
@@ -230,13 +236,52 @@ export function AssistantPageLinks({
     }
   }
   const runLabel = historical ? "查看本轮计算结果" : "查看最近一次计算结果";
-  const productLink = (product: (typeof products)[number]) => {
+  // Bind a bare filename to its own calculation. Repeated sampling pairs
+  // and files from different runs can have the same human-readable title.
+  const runsByTitle = new Map<string, Set<string>>();
+  const tableLabels = new Map<(typeof tables)[number], string>();
+  const labels = new Map<string, number>();
+  const fileLabels = new Map<string, number>();
+  const fileKey = (id: string, title: string, name: string) =>
+    JSON.stringify([id, title, name.split(".").pop()?.toLowerCase()]);
+  for (const table of tables) {
+    const { target, label } = table;
+    if (target.kind !== "code" || !target.artifact_name) continue;
+    const run = runsById?.get(target.id);
+    const file = target.artifact_name;
+    const bare = file.split("/").at(-1)!.replace(/\.[^.]+$/, "").replaceAll("_", " ");
+    const title = run && label === bare ? samplingTableTitle(file, run.artifacts) ?? label : label;
+    if (run) {
+      const ids = runsByTitle.get(run.title) ?? new Set<string>();
+      ids.add(target.id);
+      runsByTitle.set(run.title, ids);
+    }
+    tableLabels.set(table, title);
+    labels.set(title, (labels.get(title) ?? 0) + 1);
+    const key = fileKey(target.id, title, file);
+    fileLabels.set(key, (fileLabels.get(key) ?? 0) + 1);
+  }
+  const productLink = (product: (typeof products)[number], previous?: (typeof products)[number]) => {
     const { target, label, artifact_category } = product;
     let title = target.kind === "code" && !target.artifact_name ? runLabel : label;
+    if (target.kind === "report") {
+      const edition = reportProductLabel(task.products ?? [], target.id, reports);
+      if (edition) title += "　" + edition;
+    }
+    let calculation: string | undefined;
     if (artifact_category === "table" && target.artifact_name) {
+      const run = target.kind === "code" ? runsById?.get(target.id) : undefined;
+      title = tableLabels.get(product) ?? label;
+      if (run && title !== run.title) {
+        const ids = Array.from(runsByTitle.get(run.title) ?? []);
+        calculation = ids.length > 1
+          ? `${run.title}（同名计算 ${ids.indexOf(target.id) + 1}/${ids.length}）`
+          : run.title;
+      }
       const format = target.artifact_name.match(/\.([a-z0-9]+)$/i)?.[1].toUpperCase();
-      if (format && tables.some(other => other !== product && other.label === label))
-        title += ` ${format}`;
+      if ((fileLabels.get(fileKey(target.id, title, target.artifact_name)) ?? 0) > 1) {
+        title = title === label ? target.artifact_name : `${title}（${target.artifact_name}）`;
+      } else if (format && (labels.get(title) ?? 0) > 1) title += ` ${format}`;
       if (mixedCitations && citedInReply(product)) title += "（答复引用）";
     }
     return (
@@ -244,6 +289,8 @@ export function AssistantPageLinks({
         key={JSON.stringify(target)}
         icon={target.kind === "report" ? "book" : artifact_category === "table" ? "table" : "chart"}
         label={title}
+        calculation={calculation}
+        showCalculation={previous?.target.id !== target.id}
         open={() => onOpenDelivery?.(target)}
       />
     );
@@ -302,7 +349,7 @@ export function AssistantPageLinks({
             {direct ? "其余 " : "查看 "}
             {tables.length - direct} 张数表
           </summary>
-          <ul>{tables.slice(direct).map(productLink)}</ul>
+          <ul>{tables.slice(direct).map((table, i) => productLink(table, tables[direct + i - 1]))}</ul>
         </details>
       )}
     </nav>
@@ -312,15 +359,20 @@ export function AssistantPageLinks({
 function PageLink({
   icon,
   label,
+  calculation,
+  showCalculation,
   open,
 }: {
   icon: "search" | "chart" | "book" | "table";
   label: string;
+  calculation?: string;
+  showCalculation?: boolean;
   open: () => void;
 }) {
   return (
     <li>
-      <button type="button" onClick={open}>
+      {showCalculation && calculation && <small className="assistant-table-origin">{calculation}</small>}
+      <button type="button" onClick={open} aria-description={calculation} title={calculation}>
         <Icon name={icon} size={15} />
         <span>{label}</span>
         <Icon name="chevron-right" size={14} />

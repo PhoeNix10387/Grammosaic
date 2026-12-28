@@ -17,6 +17,7 @@ import {
 } from "../../shared/api/files";
 import { CsvSessionNotice } from "../code/CsvSessionNotice";
 import { ReplyReading } from "./ReplyReading";
+import { reportProductLabel } from "../report/reportEdition";
 import { remarkTableRows } from "./remarkTableRows";
 import type { PathTarget } from "../../shared/api/workspace";
 import { replyDestination, type Task } from "./taskState";
@@ -35,6 +36,17 @@ function cellText(children: ReactNode) {
   });
 }
 
+// Keep the author's label. An explicit number may already be there, but a
+// later edition can still make the original link historical.
+function editionHint(label: string, children: ReactNode) {
+  if (!label) return "";
+  const text = Children.toArray(children)
+    .filter(child => typeof child === "string").join("").replace(/\s/g, "");
+  return label.split("　")
+    .filter(cue => !/^第 \d+ 版$/.test(cue) || !text.includes(cue.replace(/ /g, "")))
+    .join("　");
+}
+
 // Component types must remain stable through workspace refreshes so an open
 // reader can return focus to the very same link in a Markdown table.
 const LinkContext = createContext<
@@ -43,6 +55,7 @@ const LinkContext = createContext<
       files?: ResearchFile[];
       workspace: React.ContextType<typeof ReplyReading>;
       replyTarget: (url: string) => PathTarget | undefined;
+      reportLabel: (id: string) => string;
       onOpenDelivery?: (target: PathTarget) => void;
     }
   | undefined
@@ -70,7 +83,7 @@ const components: Components = {
   },
   td: ({ children, style }) => <td style={style}>{cellText(children)}</td>,
   a: function ReplyAnchor({ children, href }) {
-    const { workspace, research, files, replyTarget, onOpenDelivery } =
+    const { workspace, research, files, replyTarget, reportLabel, onOpenDelivery } =
       useContext(LinkContext)!;
     if (href?.endsWith("/download#download") && isStudyUploadLink(href, research))
       return <a href={href} download>{children}</a>;
@@ -90,7 +103,8 @@ const components: Components = {
         </>
       );
     }
-    if (target)
+    if (target) {
+      const edition = target.kind === "report" ? editionHint(reportLabel(target.id), children) : "";
       return (
         <button
           type="button"
@@ -101,15 +115,17 @@ const components: Components = {
               target.from_revision ? "对照两版脚本" : "打开引用的这版脚本"
             ) :
             target.kind === "report" ? "打开这版研究报告" :
+            target.kind === "common_sample" && target.scenario_ref ? "查看这份方案的配对变化" :
             target.kind === "evidence"
               ? "查看原始证据"
               : "在工作台打开原件，可在原件页下载"
           }
           onClick={() => onOpenDelivery?.(target)}
         >
-          {children}
+          {children}{edition && <small>　{edition}</small>}
         </button>
       );
+    }
     const source = href && uploadedTable(href, research, files);
     if (source && workspace) {
       const label =
@@ -149,12 +165,15 @@ export function ResearchMarkdown({
 }: {
   text: string;
   verbatim?: boolean;
-  task?: Pick<Task, "reply_links"> & Partial<Pick<Task, "research_id">>;
+  task?: Pick<Task, "reply_links" | "products"> & Partial<Pick<Task, "research_id">>;
   onOpenDelivery?: (target: PathTarget) => void;
 }) {
   const workspace = useContext(ReplyReading);
   const research = task?.research_id;
   const files = workspace?.research === research ? workspace?.files : undefined;
+  const reportLabel = (id: string) => reportProductLabel(
+    task?.products ?? [], id, workspace?.research === research ? workspace?.inquiry?.reports : undefined,
+  );
   function replyTarget(url: string) {
     if (!onOpenDelivery || !task?.reply_links) return;
     try {
@@ -168,7 +187,7 @@ export function ResearchMarkdown({
   }
   return (
     <LinkContext.Provider
-      value={{ workspace, research, files, replyTarget, onOpenDelivery }}
+      value={{ workspace, research, files, replyTarget, reportLabel, onOpenDelivery }}
     >
       <div className="research-markdown">
         <Markdown

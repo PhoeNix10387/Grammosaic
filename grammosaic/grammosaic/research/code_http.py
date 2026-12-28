@@ -8,7 +8,7 @@ from pydantic import NonNegativeInt
 
 from grammosaic.app.research.contracts import ResearchOut
 from grammosaic.errors import NotFoundError
-from grammosaic.research import code, code_environment, code_measurements, code_results
+from grammosaic.research import code, code_environment, code_measurements, code_results, code_table
 from grammosaic.research.code_views import (
     ResolvedCodeView,
     SaveChart,
@@ -22,6 +22,7 @@ from grammosaic.research.code_workspace import (
     read_file,
     read_revision,
 )
+from grammosaic.research.downloads import download_snapshot
 from grammosaic.research.record_views import ResearchFinding
 from grammosaic.research.sample_distribution import SampleDistribution, table_distribution
 
@@ -65,8 +66,8 @@ def install_routes(app, research, user):
     def json_part(research_id: str, run_id: str, name: str, pointer: str, current: CurrentUser):
         import json
 
-        path, _ = code.read_artifact(research, current.id, research_id, run_id, name)
-        data, _ = code_results.select_bytes(path.read_bytes(), name, pointer=pointer)
+        raw, _ = code.calculation_input(research, current.id, research_id, run_id, name)
+        data, _ = code_results.select_bytes(raw, name, pointer=pointer)
         return {"value": json.loads(data)}
 
     @app.get(base + "/{run_id}/results/{name:path}", response_model=code_results.ScientificReading)
@@ -176,6 +177,40 @@ def install_routes(app, research, user):
             language_key_column=language_key_column,
         )
 
+    @app.post(
+        base + "/{run_id}/table/{name:path}",
+        response_model=code_table.CodeTablePage,
+        response_model_exclude_none=True,
+    )
+    def table_page(
+        research_id: str, run_id: str, name: str,
+        body: code_table.ReadTablePage, current: CurrentUser,
+    ):
+        return code_table.read_page(research, current.id, research_id, run_id, name, body)
+
+    @app.post(
+        base + "/{run_id}/columns/{name:path}",
+        response_class=Response,
+        responses={
+            200: {"content": {"text/csv": {"schema": {"type": "string", "format": "binary"}}}}
+        },
+    )
+    def project_columns(
+        research_id: str, run_id: str, name: str,
+        body: code_table.ProjectTable, current: CurrentUser,
+    ):
+        return Response(
+            content=code_table.export_columns(
+                research, current.id, research_id, run_id, name, body
+            ),
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": 'attachment; filename="grammosaic-columns.csv"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @app.get(
         base + "/{run_id}/export/{name:path}",
         response_class=Response,
@@ -198,13 +233,22 @@ def install_routes(app, research, user):
             },
         )
 
+    def verified_download(research_id: str, run_id: str, name: str, current: CurrentUser):
+        content, item = code.calculation_input(research, current.id, research_id, run_id, name)
+        with download_snapshot(content) as path:
+            del content
+            yield path, item
+
+    VerifiedDownload = Annotated[tuple, Depends(verified_download, scope="request")]
+
     @app.get(base + "/{run_id}/files/{name:path}")
-    def artifact(research_id: str, run_id: str, name: str, current: CurrentUser):
-        path, media_type = code.read_artifact(research, current.id, research_id, run_id, name)
+    def artifact(snapshot: VerifiedDownload):
+        path, item = snapshot
         return FileResponse(
             path,
-            media_type=media_type,
+            media_type=item.media_type,
             headers={
+                "ETag": f'"{item.sha256}"',
                 "Content-Security-Policy": (
                     "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
                 ),

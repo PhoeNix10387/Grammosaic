@@ -49,6 +49,7 @@ def delivery_lab(clients):
                     "final_for_delegation_id": "mandate",
                     "publication": "published",
                     "title": "Final",
+                    "edition": {"work_id": "thesis", "number": 1},
                     "created_at": "2026-11-02",
                     "html": "large unused body",
                     "materials": {
@@ -65,6 +66,7 @@ def delivery_lab(clients):
                 payload={
                     "publication": "published",
                     "title": "New interim",
+                    "edition": {"work_id": "thesis", "number": 2, "previous_id": "final"},
                     "created_at": "2026-11-04",
                     "materials": {},
                 },
@@ -81,8 +83,10 @@ def test_actual_final_report_without_tool_receipt_and_ownership(delivery_lab):
     assert response.status_code == 200, response.text
     value = response.json()
     assert value["report_id"] == "final"
+    assert value["edition"] == {"work_id": "thesis", "number": 1, "delivered_at": None}
     assert value["latest_report"] == {
         "id": "newest",
+        "edition": {"work_id": "thesis", "number": 2, "delivered_at": None},
         "title": "New interim",
         "created_at": "2026-11-04",
     }
@@ -213,7 +217,7 @@ def test_latest_saved_report_is_strictly_later_and_owned(delivery_lab):
 def test_latest_saved_report_only_projects_identity_without_inheriting_closure(delivery_lab):
     a, _, rid, service, closure = delivery_lab
     with service.database.session() as s:
-        for identity in ("later-a", "later-z"):
+        for identity in ("later-a", "later-z", "handout"):
             s.add(
                 ReportRow(
                     id=identity,
@@ -221,7 +225,11 @@ def test_latest_saved_report_only_projects_identity_without_inheriting_closure(d
                     payload={
                         "publication": "published",
                         "title": identity,
-                        "created_at": "2026-11-05",
+                        "edition": {
+                            "work_id": "thesis" if identity != "handout" else "notes",
+                            "number": {"later-a": 3, "later-z": 4, "handout": 1}[identity],
+                        },
+                        "created_at": "2026-11-06" if identity == "handout" else "2026-11-05",
                         "html": "large unpublished reading body",
                         "materials": {
                             "closure_record_id": "different",
@@ -235,6 +243,7 @@ def test_latest_saved_report_only_projects_identity_without_inheriting_closure(d
     value = a.get(f"/api/researches/{rid}/delivery").json()
     assert value["latest_report"] == {
         "id": "later-z",
+        "edition": {"work_id": "thesis", "number": 4, "delivered_at": None},
         "title": "later-z",
         "created_at": "2026-11-05",
     }

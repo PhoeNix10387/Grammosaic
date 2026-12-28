@@ -10,12 +10,15 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research.common_samples import materialize
 from grammosaic.research.observation_scope import pairing_scope
 from grammosaic.research.pairing_evidence import read_pairing_evidence
+from grammosaic.research.pairing_languages import language_members
 from grammosaic.research.pairing_tables import decision_rows
+from grammosaic.research.sample_filters import ColumnCodes
 
 
 class PairingReview(Model):
     view: Literal[
         "quality",
+        "languages",
         "evidence",
         "alternatives",
         "overview",
@@ -27,20 +30,46 @@ class PairingReview(Model):
         "impacts",
     ] = "quality"
     sample_ref: str | None = Field(
-        default=None, description="Original paired sample for quality, evidence or alternatives."
+        default=None, description="Full sample for quality, languages, evidence or alternatives."
     )
     scenario_ref: str | None = Field(
         default=None, description="Saved comparison for all other views."
     )
     selected_scenario: str | None = Field(
-        default=None, description="One specific saved option in alternatives."
+        default=None,
+        min_length=1,
+        description="One saved option in alternatives or languages. Omit for original links.",
     )
     search: str | None = Field(
         default=None,
         min_length=1,
-        description="Filter quality by a language or society name or original key.",
+        description="Filter quality by name or key. In languages, find a language name or key.",
     )
     quality_group: str | None = Field(default=None, description="Page a named group from quality.")
+    language_group: (
+        Literal[
+            "unpaired",
+            "paired",
+            "joint",
+            "paired_without_joint",
+            "changed",
+            "lost_last",
+            "lost_some",
+            "lost_joint",
+        ]
+        | None
+    ) = Field(
+        default=None,
+        description=(
+            "Languages by selected links. lost_some retains a link, lost_last has none. "
+            "lost_joint no longer has any jointly usable pair."
+        ),
+    )
+    codes: list[ColumnCodes] | None = Field(
+        default=None,
+        min_length=1,
+        description="In languages, restrict by frozen codes in the matching language source.",
+    )
     society_key: str | None = Field(
         default=None, description="Society from the sample, for evidence."
     )
@@ -55,19 +84,27 @@ class PairingReview(Model):
 
     @model_validator(mode="after")
     def selection(self):
-        on_sample = self.view in {"quality", "evidence", "alternatives"}
+        on_sample = self.view in {"quality", "languages", "evidence", "alternatives"}
         if on_sample != bool(self.sample_ref) or on_sample == bool(self.scenario_ref):
             raise ValueError(
-                "Use sample_ref for quality/evidence/alternatives, scenario_ref otherwise."
+                "Use sample_ref for quality/languages/evidence/alternatives, else scenario_ref."
             )
-        if self.selected_scenario and self.view != "alternatives":
-            raise ValueError("Select a saved scenario only within alternatives.")
+        if self.selected_scenario and self.view not in {"alternatives", "languages"}:
+            raise ValueError("Select a saved scenario only within alternatives or languages.")
         if self.view == "evidence" and not self.society_key:
             raise ValueError("Select a society_key from the quality reading.")
-        if self.view != "evidence" and (self.society_key or self.language_keys):
-            raise ValueError("Candidate selection belongs to the evidence view.")
-        if (self.quality_group or self.search) and self.view != "quality":
+        if self.view != "evidence" and self.society_key:
+            raise ValueError("Select a society in the evidence view.")
+        if self.language_keys and self.view not in {"evidence", "languages"}:
+            raise ValueError("Select languages in the evidence or languages view.")
+        if self.search and self.view not in {"quality", "languages"}:
+            raise ValueError("Search in the quality or languages view.")
+        if self.quality_group and self.view != "quality":
             raise ValueError("Use quality_group to page a group in the quality view.")
+        if (self.language_group or self.codes) and self.view != "languages":
+            raise ValueError("Use language_group and codes in the languages view.")
+        if self.codes and len({c.column_id for c in self.codes}) != len(self.codes):
+            raise ValueError("List all included codes for a column together.")
         return self
 
 
@@ -81,6 +118,17 @@ def _sample_review(service, owner, study, query):
     match = sample["matching"]
     if not match or sample["match_filter"] or not sample.get("formation"):
         raise InvalidInputError("选择保留形成过程的完整语言与社会配对样本。")
+    if query.view == "languages":
+        changes = []
+        if query.selected_scenario:
+            overview, changes = scenario_data(
+                service, owner, study, query.selected_scenario, "changes"
+            )
+            if overview["sample_ref"] != query.sample_ref:
+                raise InvalidInputError("另选的配对方式须来自这份原表。")
+            if len({r["society_key"] for r in changes}) != overview["pages"]["changes"]:
+                raise ConflictError("配对变更记录不完整，原表仍可查阅。")
+        return language_members(service, study, sample, query, changes)
     if query.view == "evidence":
         # Only identities belonging to this frozen population can select a source reading.
         chosen = next(

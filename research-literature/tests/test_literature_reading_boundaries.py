@@ -131,6 +131,41 @@ def test_pdf_and_catalogue_remain_available_without_text(installed):
     assert not saved["keyword_searchable"] and not saved["semantic_searchable"]
 
 
+def test_catalogue_identifies_a_doi_without_collapsing_same_title_or_citing_works(installed):
+    root, _, _ = installed
+    title = "Language Contact"
+    with sqlite3.connect(root / CATALOG) as db:
+        db.execute(
+            "UPDATE works SET payload=? WHERE work_id='paper'",
+            (json.dumps({"title": title, "year": 2001, "doi": "10.1234/abc"}),),
+        )
+        db.execute(
+            "UPDATE works SET payload=? WHERE work_id='metadata'",
+            (json.dumps({
+                "title": title, "year": 2009, "doi": "10.1234/abcd",
+                "source_abstract": {"text": "Reconsiders Jones, 10.1234/abc."},
+            }),),
+        )
+    release = json.loads((root / VERSION).read_text())
+    release["catalog_content_sha256"] = catalog_content_sha256(root / CATALOG)
+    (root / VERSION).write_text(json.dumps(release))
+    (root / "current.json").write_text(
+        json.dumps({"release": VERSION, "sha256": sha256(root / VERSION)})
+    )
+    with LiteratureKnowledgeBase(root) as library:
+        matches = library.catalogue(title)
+        assert {row["metadata"]["year"]: row["readable"] for row in matches} == {
+            2001: True, 2009: False,
+        }
+        assert all(row["matched_by"] == ["title"] for row in matches)
+        assert library.catalogue("Jones")[0]["matched_by"] == ["source_abstract"]
+        for query in ("10.1234/ABC", "https://doi.org/10.1234%2Fabc", "DOI: 10.1234/abc"):
+            hit, = library.catalogue(query)
+            assert hit["work_id"] == "paper" and hit["matched_by"] == ["doi"]
+            assert library.catalogue(query, work_ids=["metadata"]) == []
+        assert library.catalogue("10.1234/ab") == []
+
+
 def test_native_book_uses_same_reader_with_chapter_source(installed):
     root, _, unit = installed
     original = root / "book.html"

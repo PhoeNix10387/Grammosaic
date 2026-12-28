@@ -33,7 +33,7 @@ def test_originals_bound_to_archive_and_path_once(clients):
         ("无内容.txt", b""),
         ("__MACOSX/._data.csv", b"meta"),
         ("inside.zip", packed(("also.csv", b"1"))),
-        ("skip.png", b"not included"),
+        ("skip.psd", b"not included"),
     )
     op = uuid4().hex
     response = send(a, rid, batch, op)
@@ -44,7 +44,7 @@ def test_originals_bound_to_archive_and_path_once(clients):
         "无内容.txt",
         "__MACOSX/._data.csv",
         "inside.zip",
-        "skip.png",
+        "skip.psd",
     ]
     assert {f["archive"]["sha256"] for f in body["files"]} == {hashlib.sha256(batch).hexdigest()}
     assert one["archive"]["id"] == two["archive"]["id"] == pdf["archive"]["id"]
@@ -85,7 +85,7 @@ def test_same_zip_name_keeps_two_independent_import_receipts(clients):
     rid = create(a)["id"]
     batches = [
         send(a, rid, packed(("data.csv", b"id,v\n1,2"), (name, b"x"))).json()
-        for name in ("ignored.jpeg", "other.png")
+        for name in ("ignored.psd", "other.eps")
     ]
     ids = [batch["files"][0]["archive"]["id"] for batch in batches]
     assert len(set(ids)) == 2

@@ -2,9 +2,19 @@ import { describe, expect, it } from "vitest";
 import { calculationProgress, calculationState } from "./runStatus";
 
 describe("calculation feedback", () => {
+  it("keeps failed groups visible while the next calculation continues", () => {
+    expect(calculationProgress({
+      status: "running", progress: {
+        phase: "running", case_number: 4, cases: 11, failed_cases: 3, elapsed_seconds: 62,
+      },
+    })).toBe("第 4/11 组，已有 3 组失败，正在计算，已用 1 分 2 秒");
+  });
   it("distinguishes waiting for a result and waiting for execution capacity", () => {
     expect(calculationProgress({ status: "queued", progress: { phase: "waiting_files" } }))
       .toBe("等待前序计算结果");
+    expect(calculationProgress({
+      status: "queued", progress: { phase: "waiting_files", elapsed_seconds: 1063 },
+    })).toBe("等待前序计算结果，已等 17 分 43 秒");
     expect(calculationProgress({ status: "queued", progress: { phase: "queued" } }))
       .toBe("计算排队中");
     expect(calculationProgress({ status: "running", progress: { phase: "registering" } }))

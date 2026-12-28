@@ -204,6 +204,75 @@ def test_pdf_location_follows_block_not_preceding_bookmark(monkeypatch):
     assert loc["page"] == 2 and loc["bbox"][0] > 300 and "section" not in loc
     assert find(doc, page=1)["matching_ranges"] == 0
     assert "Left column" not in str(found["original_text"])
+    assert "visual_gap_pages" not in doc["data"]["value"]
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_partial_pdf_page_keeps_sourced_words_but_does_not_claim_the_table(monkeypatch, rotation):
+    import pymupdf
+
+    from grammosaic.research.web_readings import web_excerpt
+
+    # A page number and a paragraph survive; the labels in the figure do not.
+    with pymupdf.open() as pdf:
+        figure = pdf.new_page(width=280, height=240)
+        for y in range(20, 230, 24):
+            figure.insert_text((20, y), "Group one   Group two   Group three")
+        raster = figure.get_pixmap().tobytes("png")
+        pdf.delete_page(0)
+        mixed = pdf.new_page(width=360, height=480)
+        mixed.insert_image(pymupdf.Rect(35, 30, 315, 270), stream=raster)
+        mixed.insert_text((30, 405), "The pronouns in this table")
+        mixed.insert_text((265, 462), "75")
+        mixed.set_rotation(rotation)
+        margin = pdf.new_page(width=360, height=480)
+        margin.draw_line((30, 161), (320, 161))
+        margin.insert_text((100, 401), "Short page")
+        pdf.new_page()
+        body = pdf.tobytes()
+    monkeypatch.setattr(public_text, "download", lambda url, **kw: (url, "application/pdf", body))
+    doc = saved(**public_text.acquire(URL)["value"])
+    original = doc["data"]["value"]
+    assert original["missing_text_pages"] == [3]
+    assert original["visual_gap_pages"] == [1]
+    assert original["passages"] == ["The pronouns in this table\n", "75\n", "Short page\n"]
+    overview = compact(doc)["data"]["value"]
+    assert overview["visual_gap_pages"] == [1] and "visual_gap_note" in overview
+    assert "visual_gap" not in overview["passages"][-1]
+    empty = find(doc, page=1, text="Group three")
+    assert empty["matching_ranges"] == 0 and empty["visual_gap_pages"] == [1]
+    assert find(doc, text="Group three")["visual_gap_pages"] == [1]
+    found = find(doc, text="pronouns")
+    assert found["locations"][0]["visual_gap"]
+    pointer = found["matched_passages"][0].split("#", 1)[1]
+    assert web_excerpt(doc, pointer)["location"]["visual_gap"]
+    assert "visual_gap_pages" not in find(doc, page=2)
+
+
+def test_unreadable_areas_are_not_declared_absent_on_empty_upload_search():
+    def upload(**fields):
+        doc = saved(format="pdf", file={"purpose": "literature"}, **fields)
+        doc["tool"] = "research.files"
+        return doc
+
+    empty = upload(view="search", total=0, items=[], visual_gap_page_count=41)
+    preview = compact(empty)["data"]["value"]
+    assert preview["visual_gap_page_count"] == 41
+    assert "visual_gap_note" in preview and "visual_gap_pages" not in preview
+    hit = dict(page=5, passage_id="p5-b1", visual_gap=True, text="Caption")
+    readings = [
+        upload(view="search", items=[hit, dict(page=6, text="Text", passage_id="p6-b1")]),
+        upload(view="passage", source={"page_start": 5}, text="Caption", visual_gap=True),
+    ]
+    for doc in readings:
+        reply = find(doc, text="lost table")
+        assert reply["matching_ranges"] == 0 and reply["visual_gap_pages"] == [5]
+        assert find(doc, text="lost table", page=5)["visual_gap_pages"] == [5]
+        assert "visual_gap_pages" not in find(doc, text="lost table", page=6)
+        assert "visual_gap_note" in compact({
+            "tool": "evidence.find_passages", "result_ref": "result:hit",
+            "data": {"value": reply}, "status": "ok",
+        })["data"]["value"]
 
 
 def test_title_is_not_a_source_passage(monkeypatch):
@@ -212,6 +281,30 @@ def test_title_is_not_a_source_passage(monkeypatch):
     )
     doc = saved(**public_text.acquire(URL)["value"])
     assert public_document_reading(doc, "")["reading"]["scope"] == "title_only"
+
+
+def test_scan_retains_page_identity_without_becoming_text_evidence(monkeypatch):
+    import pymupdf
+
+    from grammosaic.assistant.tasks.writing_sources import source_entries
+
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.draw_rect((20, 20, 200, 200), fill=(0, 1, 0))
+        body = pdf.tobytes()
+    monkeypatch.setattr(public_text, "download", lambda url, **kw: (url, "application/pdf", body))
+    doc = saved(**public_text.acquire(URL)["value"])
+    info = compact(doc)["data"]["value"]
+    assert info["reading_scope"] == "citation_only"
+    assert "returned_text_ref" not in info and info["missing_text_pages"] == [1]
+    assert info["page_count"] == 1
+    assert public_document_reading(doc, "")["reading"]["scope"] == "citation_only"
+    assert not source_entries({ROOT: doc})
+    assert public_text.saved_pdf_bytes(doc, allowed=lambda: True) == body
+    body += b"changed edition"
+    with pytest.raises(ToolFailure) as exc:
+        public_text.saved_pdf_bytes(doc, allowed=lambda: True)
+    assert exc.value.code == "stale_version"
 
 
 def test_browser_verification_page_is_not_a_saved_reading(tools, monkeypatch):  # noqa: F811
@@ -358,6 +451,9 @@ def test_article_has_individual_scope_for_abstract_and_following_method(monkeypa
 
 @pytest.mark.parametrize("status,headers,reason", [
     (404, {}, "http_404"),
+    (403, {}, "http_403"),
+    (429, {}, "http_429"),
+    (503, {}, "http_503"),
     (200, {"Content-Length": str(51 * 1024**2)}, "transfer_limit"),
     (200, {"Content-Encoding": "br"}, "encoding"),
     (200, {"Content-Type": "application/zip"}, "content_type"),
@@ -377,6 +473,28 @@ def test_fetch_failure_does_not_supply_source_wording(monkeypatch, status, heade
         public_text.acquire(URL)
     assert exc.value.reason == reason
     assert exc.value.code == "page_unavailable"
+
+
+def test_web_failure_reaches_the_actual_tool_feedback_without_an_issued_reading(
+    tools, monkeypatch,  # noqa: F811
+):
+    host = ResearchTools(tools.service, tools.config.model_copy(update={"web_provider": "codex"}))
+    try:
+        ctx = begin(host)
+        for reason, wording in (
+            ("http_403", "限制访问"), ("http_410", "地址"), ("http_503", "稍后重试"),
+            ("timeout", "连接"), ("transfer_limit", "上限"), ("identity_conflict", "DOI"),
+        ):
+            def fail(*args, reason=reason, **kwargs):
+                raise public_text.PageUnavailable(reason, "No content saved.")
+
+            monkeypatch.setattr(public_text, "download", fail)
+            result = compact(host.call(ctx, "web.fetch", {"url": URL}).model_dump())
+            assert result["status"] == "error" and result["result_ref"] is None
+            assert result["error"]["web_failure"] == reason
+            assert wording in result["error"]["user_message"]
+    finally:
+        host.close()
 
 
 def test_public_download_rechecks_redirects(monkeypatch):

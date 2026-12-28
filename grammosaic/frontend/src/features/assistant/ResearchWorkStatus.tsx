@@ -14,6 +14,8 @@ import type { Study } from "../../shared/study";
 import { interruptedOriginal } from "./pairedReadings";
 import {
   useAssistantPhase,
+  WorkBrief,
+  timestamp,
   LastConfirmation,
   AssistantOperationHistory,
   AssistantWebSources,
@@ -26,6 +28,7 @@ import { FloatingWorkHud } from "./FloatingWorkHud";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import {
   activeTask,
+  deliveredAnswerText,
   labels,
   readableWorkLabel,
   type Event,
@@ -121,7 +124,8 @@ function retiredWorker(item: Task, workers: Task[]) {
 }
 
 function latestMessage(task: Task | undefined, events: Event[], stage?: ReturnType<typeof stageReplies>[number]) {
-  if (task?.result?.text?.trim()) return { text: task.result.text, links: task.reply_links };
+  const answer = deliveredAnswerText(task, events);
+  if (answer?.trim()) return { text: answer, links: task?.reply_links };
   for (const event of interimActivityEvents(task, events).reverse()) {
     if (event.kind !== "model_completed" || !Array.isArray(event.data.messages))
       continue;
@@ -130,7 +134,7 @@ function latestMessage(task: Task | undefined, events: Event[], stage?: ReturnTy
       .find((value) => typeof value === "string" && value.trim());
     if (typeof message === "string") return { text: message, links: undefined };
   }
-  return stage;
+  return stage?.revision ? undefined : stage;
 }
 
 function taskSummary(
@@ -157,7 +161,7 @@ function taskSummary(
     return "研究遇到阻碍，尚未完成";
   if (task?.result?.report_review_wait) return "报告草稿已保存，等待独立审阅";
   if (task?.result?.disposition === "wait_background")
-    return "等待后台反馈接续";
+    return "助手正在等后台结果";
   if (task?.status === "succeeded" && delegation?.status === "active" &&
       delegation.requested_outputs?.includes("report"))
     return "已有阶段成果，研究报告尚未交付";
@@ -168,7 +172,7 @@ function taskSummary(
     task.result?.disposition !== "wait_researcher"
   )
     return "本段已完成";
-  if (delegation?.status === "waiting") return "研究等待后台工作接续";
+  if (delegation?.status === "waiting") return "助手正在等后台结果";
   if (delegation && ["active", "delivering"].includes(delegation.status))
     return "研究尚未交付，等待接续";
   return task ? labels[task.status] : "暂无研究工作记录";
@@ -411,7 +415,12 @@ export function ResearchWorkStatus({
     })),
   ];
   const backgroundCount = backgroundWork.length;
-  const summary = outcome ?? taskSummary(task, currentDelegation);
+  const awaited = waitingOnRuns && promised.length > 0 && promised.length === expected.size
+    ? settled.length === expected.size
+      ? "本轮等待的计算已完成，等待助手继续"
+      : `本轮等待 ${expected.size} 项计算，已完成 ${settled.length} 项`
+    : undefined;
+  const summary = outcome ?? awaited ?? taskSummary(task, currentDelegation);
   const activeBackground =
     backgroundWork.find((item) => item.status === "running") ??
     backgroundWork.at(0);
@@ -438,12 +447,13 @@ export function ResearchWorkStatus({
     ["model_progress", "tool_started", "tool_completed", "code_work"].includes(
       phase.event.kind,
     );
+  const receivedEnd = phase?.event && ["result", "error", "stopped"].includes(phase.event.kind);
   const primary = workUnknown
     ? "暂时无法确认工作状态"
     : pendingSubmission
       ? "正在确认发送"
       : foreground
-        ? (!activePhase && !phase?.quietSince &&
+        ? (!receivedEnd && !activePhase && !phase?.quietSince &&
             !discussionVisible &&
             readableWorkLabel(foreground)) ||
           foregroundSummary
@@ -563,9 +573,7 @@ export function ResearchWorkStatus({
     }
   };
   const stopTarget =
-    (phase?.event && ["result", "error", "stopped"].includes(phase.event.kind)
-      ? undefined
-      : foreground) ??
+    (receivedEnd ? undefined : foreground) ??
     (task?.status === "waiting_for_input" ? task : undefined) ??
     runningWorkers.find(
       (item) => activeBackground?.key === `worker:${item.id}`,
@@ -649,7 +657,7 @@ export function ResearchWorkStatus({
   const waitingHere = waitingForExpert && !activeBackground && pending.find(question =>
     question.origin.task_id === task?.id && question.origin.generation === task?.generation && question.blocking,
   );
-  const showSummary = workUnknown || pendingSubmission || !!showQueue ||
+  const showSummary = workUnknown || pendingSubmission || receivedEnd || !!showQueue ||
     (!waitingHere && !(discussionVisible && foreground?.status === "running"));
   // The conversation already shows the live operation. Keep the outstanding
   // agreement visible when a readable first answer could look like the end.
@@ -657,12 +665,14 @@ export function ResearchWorkStatus({
     stage && !awaitingHandoff && currentDelegation?.status !== "completed"
     ? currentDelegation?.requested_outputs?.includes("report")
       ? "阶段答复已发，研究报告待交付"
-      : "阶段答复已发，正在继续研究"
+      : phase?.quietSince ? "阶段答复已发，等待后续进展" : "阶段答复已发，正在继续研究"
     : undefined;
   const discussionStatus = !showSummary && !stageStatus && foreground?.status === "running"
     ? state === "waiting" ? "等待下一步进展" : "本轮处理中"
     : undefined;
-  const startedAt = discussionStatus && foreground?.created_at;
+  const latest = phase?.progress.latest;
+  const connectionAt = phase?.progress.connectionAt;
+  const startedAt = discussionStatus && !latest && foreground?.created_at;
   const openProduct = onOpenProduct && ((target: PathTarget) => {
     flushSync(() => closeDetails(false));
     onOpenProduct(target);
@@ -678,6 +688,15 @@ export function ResearchWorkStatus({
               ? foregroundSummary
               : summary}
       </p>
+      {phase && !queuedQuestion && !discussionVisible && (
+        <WorkBrief progress={phase.progress} onOpenProduct={openProduct} />
+      )}
+      {(latest || connectionAt) && (
+        <div className="research-work-times">
+          {latest && <span>{latest.label} {timestamp(latest.at)}</span>}
+          {connectionAt && <span>最近连接记录 {timestamp(connectionAt)}</span>}
+        </div>
+      )}
       {knownQuestions.length > 0 && (
         <div
           className="research-work-questions"
@@ -834,11 +853,19 @@ export function ResearchWorkStatus({
         </details>
       )}
       {settled.length > 0 && (
-        <ul aria-label="本次等待的计算结果">
+        <ul aria-label="本次等待的计算结果" className="research-work-runs">
           {settled.map((run) => (
             <li key={run.id}>
-              {run.title}　{calculationState(run)}
-              {run.error ? "。" + run.error : ""}
+              <span>{run.title}</span>
+              <div>
+                <span>{calculationState(run)}{run.error ? "。" + run.error : ""}</span>
+                {openProduct && run.status === "succeeded" && (
+                  <button type="button" className="text-button" aria-label={`查看计算结果《${run.title}》`}
+                    onClick={() => openProduct({kind: "code", id: run.id})}>
+                    查看结果
+                  </button>
+                )}
+              </div>
             </li>
           ))}
         </ul>
@@ -857,14 +884,17 @@ export function ResearchWorkStatus({
               .join("、")}
             。
           </p>
-          <ul>
+          <ul className="research-work-runs">
             {backgroundWork.map((item) => (
               <li key={item.key}>
-                {`${item.title}　${item.text}`}
-                {"runId" in item && item.runId && onRefreshRuns && (
-                  <StopCalculation research={research} id={item.runId}
-                    title={item.title} refresh={onRefreshRuns} />
-                )}
+                <span>{item.title}</span>
+                <div>
+                  <span>{item.text}</span>
+                  {"runId" in item && item.runId && onRefreshRuns && (
+                    <StopCalculation research={research} id={item.runId}
+                      title={item.title} refresh={onRefreshRuns} />
+                  )}
+                </div>
               </li>
             ))}
           </ul>
@@ -930,6 +960,9 @@ export function ResearchWorkStatus({
       <div className="research-work-primary">
         <span className="research-work-dot" aria-hidden="true" />
         {discussionStatus && <span className="research-work-summary">{discussionStatus}</span>}
+        {discussionStatus && latest && (
+          <span className="research-work-name">{timestamp(latest.at)} {latest.label}</span>
+        )}
         {startedAt && Number.isFinite(Date.parse(startedAt)) && (
           <time className="research-work-name" dateTime={startedAt}>
             {new Date(startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} 发起

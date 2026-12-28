@@ -34,16 +34,18 @@ class EvidenceTools:
 
         artifact = load(root)
         scope = ctx.worker_scope
+        original = artifact
+        if (scope and scope.get("review")) or artifact.get("tool") == "evidence.result":
+            try:
+                original, _ = original_evidence_location(artifact, load, root)
+            except ValueError as exc:
+                raise ToolFailure("invalid_reference", str(exc)) from exc
         if scope and scope.get("review"):
             from grammosaic.assistant.tools.worker_scope import (
                 review_report_ids,
                 review_saved_source_allowed,
             )
 
-            try:
-                original, _ = original_evidence_location(artifact, load, root)
-            except ValueError as exc:
-                raise ToolFailure("invalid_reference", str(exc)) from exc
             source_tool = original["tool"]
             if source_tool == "workspace.reference":
                 # Discussion attachments may wrap the same restricted author readers.
@@ -64,6 +66,12 @@ class EvidenceTools:
                     "This source is outside the current scientific review reading. "
                     "Cite the available definition, input, result or review summary.",
                 )
+        if original and (original.get("tool") or "").startswith("code.") and self.service:
+            from grammosaic.research.code_images import evidence_dependencies
+
+            dependencies = evidence_dependencies(self.service, ctx.owner, ctx.research_id, original)
+            if dependencies and (pages := getattr(self, "pages", None)) is not None:
+                pages.include_documents(dependencies)
         if root not in ctx.results:
             ctx.results[root] = artifact
             ctx.loaded_evidence_refs.add(root)
@@ -113,7 +121,10 @@ class EvidenceTools:
                 f"{artifact['tool']} failed{reason}. No source observation was obtained.",
             )
         try:
-            return resolve_owned(self.service, ctx.owner, ctx.research_id, artifact, ref)
+            return resolve_owned(
+                self.service, ctx.owner, ctx.research_id, artifact, ref,
+                lookup=lambda key: self.saved_result(ctx, key),
+            )
         except (KeyError, IndexError, ValueError, TypeError) as error:
             # Point at an existing payload location; never widen a reviewer's scoped grant.
             hint = ""
@@ -218,11 +229,13 @@ class EvidenceTools:
                     "when its full scope is available.",
                 ) from error
 
-    def validate_claim(self, ctx, claim):
+    def validate_claim(self, ctx, claim, *, frozen=None):
         # Provenance is a property of the located data, not of a tool's name or generated prose.
         refs = list(dict.fromkeys(claim.evidence_refs))
         claim.citation_issues = []
         for ref in refs:
+            if frozen and ref in frozen:
+                continue
             try:
                 self._resolve_reference(ctx, ref)
             except (NotFoundError, ToolFailure):

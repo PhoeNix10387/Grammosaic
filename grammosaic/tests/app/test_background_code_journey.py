@@ -345,3 +345,110 @@ def test_real_background_code_native_tools_resume_original_request_once(
         restarted.close()
         runtime.close()
         service.numerical_executor.shutdown()
+
+
+def test_saved_foreground_table_survives_lost_receipt_and_rejected_chart(clients, monkeypatch):
+    """Lose the tool reply, resume from the original CSV and fix only the chart's field."""
+    from grammosaic.assistant.tasks.store import TaskCommand
+    from tests.fixtures.assistant.native import current_frame
+
+    client, _, _ = clients
+    research = create(client)
+    owner, rid = client.get("/api/auth/me").json()["id"], research["id"]
+    runtime = client.app.state.assistant
+    store = runtime.store
+    service = store.service
+    table = "group,count\na,3\n"
+    seen = {}
+    calls = []
+
+    class LostConnection(BaseException):
+        pass
+
+    def lose_receipt(task_id, generation, kind, data, **kwargs):
+        if kind == "tool_completed" and data["tool"] == "code.execute":
+            assert data["status"] == "ok"
+            raise LostConnection
+        return write(task_id, generation, kind, data, **kwargs)
+
+    class Client:
+        client = None
+
+        async def respond(self, **request):
+            step = len(calls)
+            calls.append(step)
+            if step == 0:
+                call = native_call("tools", {"names": ["code.execute"]}, "open")
+            elif step == 1:
+                call = native_call("code.execute", {
+                    "title": "Saved table", "language": "python",
+                    "code": f"open('outputs/sizes.csv', 'w').write({table!r})",
+                }, "execute")
+            elif step == 2:
+                [recovered] = current_frame(request["input"])["completed_code_runs"]
+                assert recovered["status"] == "succeeded"
+                seen["run"] = recovered["read"]["arguments"]["run_id"]
+                call = native_call("tools", {"names": ["code.artifact", "chart.save"]}, "reads")
+            elif step == 3:
+                call = native_call("code.artifact", {
+                    "run_id": seen["run"], "name": "sizes.csv",
+                }, "csv")
+            elif step in (4, 5):
+                if step == 4:
+                    assert feedback(request, "csv")["content"] == table
+                else:
+                    # Only the plotting command should need repair.
+                    assert "wrong" in json.dumps(request["input"])
+                call = native_call("chart.save", {
+                    "run_id": seen["run"], "title": "类别数量", "primary": True,
+                    "chart": {
+                        "kind": "bar", "source": {"artifact_name": "sizes.csv"},
+                        "x": "group", "y": "wrong" if step == 4 else "count",
+                    },
+                }, f"chart-{step}")
+            else:
+                assert step == 6
+                seen["chart"] = feedback(request, "chart-5")["artifact"]["name"]
+                call = native_call(
+                    "finish", {"disposition": "answer", "text": "a 组有 3 项。"}, "end"
+                )
+            return call, {}
+
+        async def close(self):
+            pass
+
+    runtime.client_factory = Client
+    row = store.command(owner, rid, "start", StartTask(
+        operation_id=uuid4().hex, expected_version=research["version"],
+        question="请只计算一次，保存分组表，然后制图并说明结果。",
+    ))
+    try:
+        write = store.write
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "write", lose_receipt)
+            with pytest.raises(LostConnection):
+                runtime._execute(owner, rid, row)
+        assert store.recover() == []
+        interrupted = store.get(owner, rid, row["id"])
+        assert interrupted["status"] == "interrupted"
+        resumed = store.command(owner, rid, "continue", TaskCommand(
+            operation_id=uuid4().hex, expected_version=interrupted["version"],
+        ), row["id"])
+        runtime._execute(owner, rid, resumed)
+        result = store.get(owner, rid, row["id"])
+        assert result["status"] == "succeeded", result["error"]
+        events = store.events(owner, rid, row["id"])
+        assert [e["data"]["status"] for e in events if e["kind"] == "tool_completed"
+                and e["data"]["tool"] == "chart.save"] == ["error", "ok"]
+        assert len(calls) == 7
+        assert sum(e["kind"] == "result" for e in events) == 1
+        with service.database.session() as session:
+            [run] = session.scalars(select(CodeRunRow).where(CodeRunRow.research_id == rid))
+            assert run.id == seen["run"] and not run.payload["background"]
+        original, _ = read_artifact(service, owner, rid, seen["run"], "sizes.csv")
+        assert original.read_text() == table
+        plot = client.get(f"/api/researches/{rid}/code-runs/{seen['run']}/views/{seen['chart']}")
+        assert plot.status_code == 200 and plot.json()["rows"] == [["a", "3"]]
+    finally:
+        runtime.close()
+        service.numerical_executor.shutdown()

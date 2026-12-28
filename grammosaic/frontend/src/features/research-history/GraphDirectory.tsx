@@ -3,6 +3,7 @@ import type { CodeRunSummary } from "../../shared/api/code";
 import { Icon, type IconName } from "../../shared/Icon";
 import type { PathNode, PathTarget, ReportDelivery, ResearchAnalysis } from "../../shared/api/workspace";
 import { ResearchDelivery } from "../report/ResearchDelivery";
+import { byWork, editionCaption } from "../report/reportEdition";
 import { activityWork, savedWork, type Catalog } from "./activityWork";
 import { analysisName, analysisQuestions, branchesOf } from "./inquiryLayout";
 import { readingsByPurpose } from "./inquiryReadings";
@@ -75,7 +76,13 @@ export function graphDirectory(
     }
   }
   const seenAnalyses = new Set<string>();
-  const seenReports = new Set([delivery?.report_id]);
+  const reports = new Map<string, { id: string; title: string; edition?: PathNode["edition"] }>();
+  for (const report of inquiry?.reports ?? []) reports.set(report.id, report);
+  if (delivery) {
+    reports.set(delivery.report_id, { ...delivery, id: delivery.report_id });
+    const later = delivery.latest_report;
+    if (later && !reports.has(later.id)) reports.set(later.id, later);
+  }
   function addAnalysis(node: PathNode, id: string) {
     if (seenAnalyses.has(id)) return;
     seenAnalyses.add(id);
@@ -91,8 +98,7 @@ export function graphDirectory(
     const t = node.target;
     if (t?.kind === "analysis") addAnalysis(node, t.id);
     else if (t?.kind === "report") {
-      if (!seenReports.has(t.id)) add("reports", node);
-      seenReports.add(t.id);
+      if (!reports.has(t.id)) reports.set(t.id, { id: t.id, title: node.title, edition: node.edition });
     } else if (t?.kind === "code") {
       if (node.category === "table" || files.has(node.id)) files.set(node.id, node);
       else if (node.category === "figure" || figures.has(node.id)) figures.set(node.id, node);
@@ -101,9 +107,13 @@ export function graphDirectory(
     else if (t?.kind === "evidence" && t.location) add("originals", node);
     else add("results", node, node.status === "saved" ? undefined : node.status);
   }
-  for (const report of inquiry?.reports ?? []) {
-    if (!seenReports.has(report.id))
-      add("reports", savedWork({ kind: "report", id: report.id }, report.title));
+  const editions = byWork([...reports.values()]);
+  for (const report of editions) {
+    if (report.id === delivery?.report_id) continue;
+    add("reports", {
+      ...savedWork({ kind: "report", id: report.id }, report.title),
+      role: "report", edition: report.edition,
+    }, editionCaption(editions, report));
   }
   for (const analysis of inquiry?.analyses ?? []) {
     addAnalysis(savedWork({ kind: "analysis", id: analysis.id }, analysis.title), analysis.id);

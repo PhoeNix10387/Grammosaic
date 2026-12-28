@@ -513,3 +513,120 @@ def test_only_complete_embedded_arrays_can_be_presented_by_reference():
     nested = preview["rows"][0][-1]["original_read"]["arguments"]["result_ref"]
     assert nested.startswith("E1#") and handles.decode(nested) == ref
     assert record == before
+
+
+def test_selected_artifact_aliases_the_array_read_but_never_a_literal_cell():
+    import json
+
+    members = json.dumps(list(range(100)))
+    selection = {
+        "columns": ["result:artifact", "members"], "row_indices": [7, 3],
+        "rows": [["result:artifact", members], ["result:artifact#/data/value", "[]"]],
+    }
+    record = {
+        "result_ref": "result:artifact", "tool": "code.artifact", "status": "ok",
+        "data": {"value": {"run_id": "r", "name": "result.csv", "selection": selection}},
+    }
+    handles = EvidenceHandles()
+    handles.register(record)
+    view = handles.encode_receipt(compact(record))["data"]["value"]["selection"]
+    assert view["columns"] == selection["columns"]
+    assert view["rows"][0][0] == "result:artifact"
+    assert view["rows"][1] == selection["rows"][1]
+    ref = view["rows"][0][1]["original_read"]["arguments"]["result_ref"]
+    assert ref == "E1#/data/value/selection/rows/0/1"
+    assert resolve({"result:artifact": record}, handles.decode(ref)) == members
+
+
+def test_csv_column_name_is_literal_in_the_overview_and_a_cited_quantity():
+    handles = EvidenceHandles()
+    handles.register({"tool": "research.files", "status": "ok", "result_ref": "result:prior"})
+    column = "result:prior#/data/value"
+    artifact = {"run_id": "run", "name": "values.csv"}
+    overview = {
+        "tool": "code.artifact", "status": "ok", "result_ref": "result:overview",
+        "data": {"value": {**artifact, "content": column + "\n" + "15.1\n" * 34}},
+    }
+    handles.register(overview)
+    view = handles.encode_receipt(compact(overview))["data"]["value"]
+    assert view["columns"] == list(view["numeric_column_ranges"]) == [column]
+    assert view["content_ref"] == "E2#/data/value/content"
+
+    selection = {"columns": [column], "rows": [["15.1"]], "row_indices": [9]}
+    original = {
+        "tool": "code.artifact", "status": "ok", "result_ref": "result:selection",
+        "data": {"value": {**artifact, "selection": selection}},
+    }
+    handles.register(original)
+    saved = {original["result_ref"]: original}
+    ref = "result:selection#/data/value/selection/rows/0/0"
+    read = {
+        "tool": "evidence.result", "status": "ok", "result_ref": "result:cell",
+        "object_ref": ref, "data": {"value": resolve(saved, ref)},
+    }
+    handles.register(read)
+    cell = handles.encode_receipt(compact(read, result_lookup=saved.get))
+    quantity, = cell["quantity_readings"]
+    assert quantity["reference"] == cell["object_ref"] == "E3#/data/value/selection/rows/0/0"
+    assert quantity["values"]["value"] == cell["data"]["value"] == "15.1"
+    assert quantity["semantics"] == {"label": column, "fields": {"value": column}}
+    assert quantity["context"]["target"]["column"] == column
+
+
+def test_saved_quantity_separates_scientific_labels_from_evidence_addresses():
+    handles = EvidenceHandles()
+    ref = "result:prior"
+    handles.register({"tool": "research.files", "status": "ok", "result_ref": ref})
+    quantity = {
+        "kind": "sample_contrast", "reference": ref,
+        "values": {"point": "0.25"}, "semantics": {"reference": ref, "focal": "E1"},
+        "context": {"target": {"kind": "common_sample", "id": "sample:original"}},
+    }
+    record = {
+        "tool": "research.record.read", "status": "ok", "result_ref": "result:record",
+        "data": {"value": {"quantity_readings": [quantity]}},
+    }
+    handles.register(record)
+    memory = {"entries": [{"id": "comparison", "text": "Contrast", **record["data"]["value"]}]}
+    directory = {
+        "tool": "research.memory", "status": "ok", "result_ref": "result:memory",
+        "data": {"value": memory},
+    }
+    handles.register(directory)
+    for entry in (
+        handles.encode_receipt(record)["data"]["value"],
+        handles.encode_receipt(directory)["data"]["value"]["entries"][0],
+        handles.encode({"research_memory": memory})["research_memory"]["entries"][0],
+        handles.encode(memory)["entries"][0],
+    ):
+        shown, = entry["quantity_readings"]
+        assert shown["reference"] == "E1"
+        assert shown["context"]["target"]["id"] == "sample.1"
+        assert shown["semantics"] == quantity["semantics"]
+    address = "result:record#/data/value/quantity_readings/0/semantics/reference"
+    reread = {
+        "tool": "evidence.result", "status": "ok", "result_ref": "result:label",
+        "object_ref": address, "data": {"value": resolve({"result:record": record}, address)},
+    }
+    assert handles.encode_receipt(reread)["data"]["value"] == ref
+
+
+@pytest.mark.parametrize("tool,field", [
+    ("code.artifact", "selection"), ("code.read", "saved_tables"),
+])
+def test_unprojected_table_values_cannot_issue_aliases(tool, field):
+    table = {"rows": [[{"sample_ref": "sample:literal", "result_ref": "result:table"}]]}
+    value = {field: table if field == "selection" else [table]}
+    record = {
+        "tool": tool, "status": "ok", "result_ref": "result:table", "data": {"value": value},
+    }
+    handles = EvidenceHandles()
+    handles.register(record)
+    assert handles.encode(record)["data"]["value"] == value
+    pointer = f"/data/value/{field}" + ("/0" if field == "saved_tables" else "") + "/rows/0/0"
+    read = {
+        "tool": "evidence.result", "status": "ok", "result_ref": "result:detail",
+        "object_ref": "result:table#" + pointer, "data": {"value": table["rows"][0][0]},
+    }
+    assert handles.encode(read)["data"] == read["data"]
+    assert not handles.thread_addresses()["objects"]

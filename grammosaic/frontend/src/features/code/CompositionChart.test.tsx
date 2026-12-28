@@ -3,6 +3,7 @@ import { render, fireEvent, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { NativeView } from "../../shared/api/code";
 import { CompositionChart, compositionLayout } from "./CompositionChart";
+import { figureReading } from "./FigureCaption";
 import { chartReading } from "./chartMeasure";
 
 const view: NativeView = {
@@ -39,6 +40,13 @@ const view: NativeView = {
     ],
   },
 };
+
+it("keeps the chart key without repeating an explanation already in the caption", () => {
+  const description = "段长表示组内比例，数字表示成员数。计数单位为语言。";
+  expect(figureReading({ ...view, description }, "full")).toBe(description);
+  expect(figureReading(view, "full")).toContain("每行合计为 100%");
+  expect(figureReading(view, "aligned")).toContain("计数单位为 语言");
+});
 
 it("lays out the original segments in the chosen order, including a zero and a common baseline", () => {
   const layout = compositionLayout(view, 820, {})!;
@@ -103,4 +111,20 @@ it("keeps tenths of percentage points readable on a fractional bar axis", () => 
     .mark(442 / 473)).toBe("0.9345");
   expect(chartReading({ ...chart, measure: { unit: "value", decimals: 1 } })
     .mark(442 / 473)).toBe("0.9");
+});
+
+it("uses percentage points only for a specified subtraction of two contribution groups", () => {
+  const contributions = {
+    artifact_name: "members.csv", scenario: "case", key: "id", label: "name",
+    group: "band", groups: { X: "甲", Y: "乙" }, category: "value", target: "yes",
+    scale: "percent" as const,
+  };
+  const chart = { ...view.chart, measure: null, contributions };
+  expect(chartReading(chart).title).toBe("value（%）");
+  expect(chartReading(chart).mark(75)).toBe("75.0%");
+  const delta = chartReading({ ...chart, group: null, contributions: { ...contributions, focal: "Y" } });
+  expect(delta.title).toBe("乙 − 甲　value（百分点）");
+  expect(delta.mark(-25)).toBe("-25.0");
+  const fraction = chartReading({ ...chart, contributions: { ...contributions, scale: "fraction" } });
+  expect(fraction.mark(0.99999)).toBe("<1");
 });

@@ -16,14 +16,9 @@ from research_methods.results import save_results
 from grammosaic.research.completion_views import write_completions
 
 from .snapshot import frame, prepared, raw
-from .social_background import _bibliography
+from .social_background import _bibliography, ethnographic_atlas
 
 REFERENCES = [
-    dict(
-        citation="Murdock et al. (2025). D-PLACE Ethnographic Atlas v3.2.1.",
-        url="https://doi.org/10.5281/zenodo.17602181",
-        supports="EA011-1 包括妻迁入夫方群体或丈夫的舅父家。2、3、9 为其他实质编码。",
-    ),
     dict(
         citation="Skirgård et al. (2023). Grambank v1.0.3.",
         url="https://doi.org/10.5281/zenodo.7844558",
@@ -155,7 +150,7 @@ def freeze(root):
     return list(rows.values())
 
 
-def estimate(visible, out):
+def estimate(visible, out, dataset):
     p = Population.from_rows(visible, kind="binary", levels=[0, 1])
     print("固定名单的界限与过半条件", event_frontier(p, event=1))
     base = analyze(
@@ -210,7 +205,7 @@ def estimate(visible, out):
             threshold=0.5,
             directory=out,
             notes=dict.fromkeys(analyses, detail),
-            references=REFERENCES,
+            references=[dataset, *REFERENCES],
             **evidence,
         )
         entries.update({item.key: item for item in report.items})
@@ -308,7 +303,11 @@ def run(root, output):
     sources = _sources(root)
     _save(output / "sources.json", sources)
     _save(visible, freeze(root))
-    p, predictions = estimate(json.loads(visible.read_text(encoding="utf-8")), out)
+    dataset = dict(
+        **ethnographic_atlas(root),
+        supports="EA011-1 包括妻迁入夫方群体或丈夫的舅父家。2、3、9 为其他实质编码。",
+    )
+    p, predictions = estimate(json.loads(visible.read_text(encoding="utf-8")), out, dataset)
     if sources != _sources(root):
         raise ValueError("Public inputs changed before scoring")
     score(root, p, predictions, out)

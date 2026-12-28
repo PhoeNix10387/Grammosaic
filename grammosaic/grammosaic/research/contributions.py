@@ -1,12 +1,14 @@
 """Trace a plotted proportion or two-group difference to its actual language rows."""
 
 import math
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import Field
 
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.chart_reading import same_rate
 
 GROUP_INSTRUCTION = (
     "Exact group codes and labels. For separate proportions, chart.group must carry these "
@@ -172,7 +174,15 @@ def resolve_contributions(spec, chart, columns, rows, table):
         plotted = groups[0].rate - (groups[1].rate if len(groups) == 2 else 0)
         if spec.scale == "percent":
             plotted *= 100
-        if not math.isclose(plotted, float(rows[position][y]), abs_tol=1e-9, rel_tol=1e-9):
+        value = Decimal(rows[position][y])
+        if difference:
+            agrees = math.isclose(plotted, float(value), abs_tol=1e-9, rel_tol=1e-9)
+        else:
+            agrees = same_rate(
+                value, 100 if spec.scale == "percent" else 1,
+                Decimal(str(groups[0].positive_weight)), Decimal(str(groups[0].weight_sum)),
+            )
+        if not agrees:
             raise InvalidInputError(
                 f"Member records yield {plotted!r} at plot row_indices [{position}]. Check the "
                 "scope, scale, weights and direction against the unrounded plotted value."

@@ -317,7 +317,7 @@ _OWNED_EVIDENCE_OBJECTS = text("""
 
 def task_citation_index(session, research_id, task_id, output, issued=None):
     """Resolve the actual citations once at delivery. Never fetch unrelated observations."""
-    from grammosaic.research.evidence_readings import original_evidence_location, resolve
+    from grammosaic.research.evidence_readings import passage_location, resolve
 
     claims = [claim for _, claim in reply_findings(output)]
     refs = dict.fromkeys(
@@ -358,7 +358,7 @@ def task_citation_index(session, research_id, task_id, output, issued=None):
         if not artifact or artifact.get("status") != "ok":
             continue
         try:
-            original, address = original_evidence_location(artifact, load, ref)
+            original, address = passage_location(artifact, load, ref)
             if not original:
                 continue
             pointer = address.partition("#")[2]
@@ -369,9 +369,12 @@ def task_citation_index(session, research_id, task_id, output, issued=None):
             amounts = cited_quantities(ref, original, pointer)
             if targets or amounts:
                 # An existing envelope alone does not establish that the cited row exists.
-                resolve({root: artifact}, ref)
-                if original is not artifact or address != ref:
-                    resolve({address.partition("#")[0]: original}, address)
+                # Displayed lookup hits were checked against the exact source above.
+                # Only the parallel locations and word map exist in the saved receipt.
+                if artifact.get("tool") != "evidence.find_passages" or original is artifact:
+                    resolve({root: artifact}, ref)
+                    if original is not artifact or address != ref:
+                        resolve({address.partition("#")[0]: original}, address)
                 if targets:
                     locations[ref] = targets
                 if amounts:
@@ -415,7 +418,7 @@ def project_evidence_objects(session, research_id, entries, *, object_ids=None, 
     for entry in selected:
         if entry.id.startswith(f"task:{entry.source_task}:"):
             index = indices.get(entry.source_task) or {}
-            for ref in entry.evidence_refs:
+            for ref in [entry.id, *entry.evidence_refs]:
                 for location in index.get(ref, []):
                     target = RecordTarget.model_validate(location)
                     if target not in entry.evidence_objects:
@@ -434,7 +437,7 @@ def read_record_relations(session, research, *, targets=None):
     """
     searchable = {
         target.id for target in targets or ()
-        if target.kind in {"code", "common_sample"} or target.source_record
+        if target.kind in {"code", "common_sample", "upload", "knowledge"} or target.source_record
     }
     entries = read_records(
         session,
@@ -575,6 +578,7 @@ def read_records(
     extra_entries=(),
     include_citations=False,
     decisions=None,
+    reads=None,
 ):
     from grammosaic.app.research.user_messages import request_event_id
     from grammosaic.research import judgment_evolution
@@ -801,7 +805,7 @@ def read_records(
         if pending:
             item.status = "needs_review"
             item.review_reasons = list(dict.fromkeys([*item.review_reasons, *pending]))
-    from grammosaic.research.judgment_dependencies import _FrozenReads, enrich_dependencies
+    from grammosaic.research.judgment_dependencies import FrozenReads, enrich_dependencies
     from grammosaic.research.judgment_impacts import project_impacts
 
     # A finding that originally described a fixed sample may subsequently be
@@ -809,7 +813,7 @@ def read_records(
     from grammosaic.research.judgment_state import QuestionApplication
     live_uses = {e.decision.record_id for e in decisions if isinstance(e.decision, QuestionApplication)
                  and e.decision.scope_basis in {"current", "unspecified"}}
-    reads = _FrozenReads(session, research)
+    reads = reads or FrozenReads(session, research)
     enrich_dependencies(session, research, entries, live_uses=live_uses, reads=reads)
     from grammosaic.research.measurement_interpretations import store_for
 
@@ -1105,7 +1109,7 @@ def _save_feedback(entries, item, feedback, previous=()):
 
 def _cited_observations(session, research_id, evidence, references):
     """Locate the immutable original behind each owned whole or fragment read."""
-    from grammosaic.research.evidence_readings import original_evidence_location
+    from grammosaic.research.evidence_readings import passage_location
 
     cache = dict(evidence)
 
@@ -1118,7 +1122,7 @@ def _cited_observations(session, research_id, evidence, references):
         return cache[root]
 
     for ref in references:
-        original, location = original_evidence_location(evidence[ref.partition("#")[0]], lookup, ref)
+        original, location = passage_location(evidence[ref.partition("#")[0]], lookup, ref)
         if original and original.get("status") == "ok":
             yield ref, original, location.partition("#")[2]
 

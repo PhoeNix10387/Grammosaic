@@ -1,5 +1,7 @@
 {
   "methods": [
+    "one-at-a-time",
+    "partial-identification",
     "cluster-variance",
     "multiway-clustering",
     "spherical-exponential",
@@ -56,6 +58,8 @@
   ],
   "diagnostics": [
     "mcmc-diagnostics",
+    "empirical-quantile",
+    "inla",
     "ppc-discrepancy",
     "predictive-check",
     "ppc-statistics",
@@ -63,6 +67,8 @@
     "loo",
     "psis",
     "blocked-validation",
+    "prediction-leakage",
+    "nested-selection",
     "probability-score"
   ],
   "inclusion": [

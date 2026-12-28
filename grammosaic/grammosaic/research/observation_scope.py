@@ -67,6 +67,7 @@ def scope_evidence(root, sample, records):
             k: record[k]
             for k in (
                 "object_key",
+                "source_groups",
                 "observation_id",
                 "value",
                 "kind",
@@ -94,7 +95,13 @@ def scope_evidence(root, sample, records):
     for (source, version), keys in sorted(works.items()):
         path = snapshot_bibliography(root, source, version)
         for key, title in cited_works(path, sorted(keys)).items():
-            references.append(dict(source=source, version=version, key=key, **title))
+            work = dict(source=source, version=version, key=key, **title)
+            if query := (title.get("doi") or title.get("title") or "").strip():
+                work["catalogue_read"] = {
+                    "tool": "literature.catalogue",
+                    "arguments": {"query": query, "include_study": True},
+                }
+            references.append(work)
     return {"observations": observed, "works": references}
 
 

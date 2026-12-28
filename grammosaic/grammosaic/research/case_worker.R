@@ -1,13 +1,13 @@
 # Executed only in a single authorized sandbox. The entry may prepare shared data.
 source(commandArgs(trailingOnly=TRUE)[1], local=.GlobalEnv)
 local({
-  failed <- FALSE
+  failures <- 0L
   cases <- jsonlite::fromJSON("/work/cases.json", simplifyVector=FALSE)
   for (position in seq_along(cases)) {
     case <- cases[[position]]
     try({
       unlink("/work/.calculation-progress.json")
-      jsonlite::write_json(c(position, length(cases)), "/work/.current-case.tmp")
+      jsonlite::write_json(c(position, length(cases), failures), "/work/.current-case.tmp")
       file.rename("/work/.current-case.tmp", "/work/.current-case.json")
     }, silent=TRUE)
     key <- case$key
@@ -28,7 +28,7 @@ local({
     status <- if (ok) "succeeded" else "failed"
     jsonlite::write_json(list(key=key, status=status, elapsed_ms=elapsed),
                          record, auto_unbox=TRUE)
-    failed <- failed || !ok
+    if (!ok) failures <- failures + 1L
   }
-  if (failed) quit(status=1)
+  if (failures > 0L) quit(status=1)
 })

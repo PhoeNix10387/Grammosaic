@@ -13,7 +13,30 @@ export type ObjectSelection = { visualization_id: string; keys: string[] };
 export type ExecutionRecord = components["schemas"]["ExecutionRecord"];
 export type ScientificReading = components["schemas"]["ScientificReading"];
 export type ResultSource = components["schemas"]["ResultSource"];
+export type CodeTablePage = components["schemas"]["CodeTablePage"];
+export type ReadTablePage = components["schemas"]["ReadTablePage"];
+export type ProjectTable = components["schemas"]["ProjectTable"];
+const tablePath = (research: string, run: string, operation: "table" | "columns", name: string) =>
+  `${root(research)}/${encodeURIComponent(run)}/${operation}/${name.split("/").map(encodeURIComponent).join("/")}`;
+export function readTablePage(path: string, query: ReadTablePage, signal?: AbortSignal) {
+  return request<CodeTablePage>(path, {
+    method: "POST", body: JSON.stringify(query), readOnly: true, signal,
+  });
+}
+export function projectColumns(path: string, query: ProjectTable, signal?: AbortSignal) {
+  return request<Blob>(path, {
+    method: "POST", body: JSON.stringify(query), headers: { Accept: "text/csv" }, readOnly: true, signal,
+  }, response => {
+    if (response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "text/csv")
+      throw new Error("无法确认返回的数表格式。");
+    return response.blob();
+  });
+}
 export const codeApi = {
+  table: (research: string, run: string, name: string, query: ReadTablePage, signal?: AbortSignal) =>
+    readTablePage(tablePath(research, run, "table", name), query, signal),
+  columns: (research: string, run: string, name: string, query: ProjectTable, signal?: AbortSignal) =>
+    projectColumns(tablePath(research, run, "columns", name), query, signal),
   revision: (research: string, id: string, fromRevision: string | undefined, signal?: AbortSignal) =>
     request<components["schemas"]["ScriptRevision" | "ScriptComparison"]>(
       `/researches/${encodeURIComponent(research)}/script-revisions/${encodeURIComponent(id)}` +

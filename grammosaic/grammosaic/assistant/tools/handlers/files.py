@@ -17,6 +17,8 @@ class ResearchFilesRead(Model):
     limit: int = Field(default=30, ge=1, le=200)
     page: int = Field(default=1, ge=1)
     sheet: str | None = Field(default=None, min_length=1)
+    lookup_column: str | None = Field(default=None, min_length=1)
+    lookup_values: list[str] | None = Field(default=None, min_length=1, max_length=200)
     view: Literal["preview", "status", "contents", "search", "passage"] = "preview"
     query: str | None = Field(default=None, min_length=1, max_length=500)
     passage_id: str | None = Field(default=None, min_length=1, max_length=80)
@@ -25,6 +27,15 @@ class ResearchFilesRead(Model):
     def validate_view(self):
         if self.archive_id and self.file_id:
             raise ValueError("Select an archive_id to list members or a file_id to read one.")
+        if self.lookup_column is not None or self.lookup_values is not None:
+            if not (self.file_id and self.lookup_column and self.lookup_values):
+                raise ValueError(
+                    "For an exact lookup supply file_id, lookup_column and lookup_values."
+                )
+            if self.view != "preview" or self.sheet is not None or self.page != 1:
+                raise ValueError(
+                    "Use a CSV/TSV preview for exact lookup, without a sheet or PDF page."
+                )
         if self.view != "preview" and not self.file_id:
             raise ValueError("Select an exact file_id for a prepared PDF view.")
         if (self.view == "search") != (self.query is not None):
@@ -34,11 +45,14 @@ class ResearchFilesRead(Model):
         return self
 
 
-def upload_reading(value):
+def upload_reading(value, *, documents=()):
     """Persist reusable addresses on the reading that issued them, before projection."""
     if "files" in value:
         return {**value, "files": [
-            {**item, "complete_file": upload_mount(item)} for item in value["files"]
+            item if item.get("media_type") in {"application/pdf", "image/png", "image/jpeg"}
+            and (item["id"], item["sha256"]) not in documents
+            else {**item, "complete_file": upload_mount(item)}
+            for item in value["files"]
         ]}
     if not (item := value.get("file")):
         return value
@@ -80,7 +94,16 @@ def research_files(host, ctx, args):
             value.update(
                 total=len(items), offset=args.offset, next_offset=end if end < len(items) else None
             )
-        return {"value": upload_reading(value)}
+        documents = set()
+        if any(f.get("media_type") in {"application/pdf", "image/png", "image/jpeg"}
+               for f in value["files"]):
+            from grammosaic.research.page_images import grants
+
+            documents = {
+                (g.source.id, g.version) for g in grants(host.service, ctx.owner, ctx.research_id)
+                if g.source.kind == "upload" and g.scope == "document"
+            }
+        return {"value": upload_reading(value, documents=documents)}
     if args.view != "preview":
         from grammosaic.research.files import prepared_file
 
@@ -110,6 +133,18 @@ def research_files(host, ctx, args):
                 ),
             )
         return {"value": result}
+    lookup = {}
+    if args.lookup_column is not None:
+        # The file ID is immutable within its study. Pin to the sent version when known,
+        # without asking the model to reproduce a checksum or guess a record position.
+        files = ctx.research.get("files") or []
+        lookup = {
+            "lookup_column": args.lookup_column,
+            "lookup_values": args.lookup_values,
+            "expected_sha256": next(
+                (f["sha256"] for f in files if f["id"] == args.file_id), None
+            ),
+        }
     value = read_content(
         host.service,
         ctx.owner,
@@ -119,6 +154,7 @@ def research_files(host, ctx, args):
         limit=args.limit,
         page=args.page,
         sheet=args.sheet,
+        **lookup,
     )
     if declarations := value.pop("table_declarations", None):
         items = list_files(host.service, ctx.owner, ctx.research_id)

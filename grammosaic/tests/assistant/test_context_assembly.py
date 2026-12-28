@@ -364,6 +364,7 @@ def test_current_state_preserves_distinct_adopted_scopes_and_ignores_old_receipt
         "grammosaic.research.measurement_interpretations.adopted_context",
         lambda service, identity, entries: readings,
     )
+    monkeypatch.setattr("grammosaic.research.report_editions.selected_reading", lambda *args: None)
     state = model_research_state(None, "owner", "study", research)
     assert [m["scope"] for m in state["materials"]] == [material["scope"], None]
     assert [m["in_bag"] for m in state["materials"]] == [False, True]

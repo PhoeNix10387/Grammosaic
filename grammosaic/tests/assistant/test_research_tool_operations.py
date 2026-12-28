@@ -78,7 +78,8 @@ def test_report_tools_keep_original_and_use_shared_generation(monkeypatch):
         == "original prose"
     )
     read.assert_called_once_with(
-        reader.service, "owner", "research", "saved", discussion=True, include_drafts=True
+        reader.service, "owner", "research", "saved", discussion=True, include_drafts=True,
+        include_html=True,
     )
     report.model_dump.assert_called_with(mode="json")
 

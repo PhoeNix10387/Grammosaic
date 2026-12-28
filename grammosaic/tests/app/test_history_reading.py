@@ -640,6 +640,8 @@ def test_background_delivery_resumes_original_turn_but_follow_up_stays_independe
 
 
 def test_turns_bind_the_report_to_its_generation_and_omit_replaced_messages_and_drafts(clients):
+    from grammosaic.research.delivery import research_deliveries
+
     client, _, _ = clients
     study = create(client)
     path = f"/api/researches/{study['id']}/history"
@@ -659,6 +661,10 @@ def test_turns_bind_the_report_to_its_generation_and_omit_replaced_messages_and_
             session.add(ReportRow(id=identity, research_id=study["id"], payload={
                 "title": identity, "source_task_id": task.id, "source_task_generation": generation,
                 "publication": publication, "created_at": "2026-11-18T02:00:00Z",
+                "edition": {
+                    "work_id": "paper", "number": generation,
+                    "delivered_at": f"2026-11-18T0{2 + generation}:00:00Z",
+                },
             }))
         session.flush()
         later = new_message.id
@@ -669,6 +675,21 @@ def test_turns_bind_the_report_to_its_generation_and_omit_replaced_messages_and_
                 for s in t["sources"] if s["ref"]["kind"] == "report"}
 
     assert editions() == {"earlier": f"message:{user}", "edition": f"message:{later}"}
+    reports = {
+        s["ref"]["id"]: s for t in ok(client.get(path + "/turns"))["turns"]
+        for s in t["sources"] if s["ref"]["kind"] == "report"
+    }
+    with database.session() as session:
+        delivered = research_deliveries(session, session.get(ResearchRecord, study["id"]))
+        products = {item.target.id: item for item in delivered.by_task[task_id]
+                    if item.target.kind == "report"}
+    assert products.keys() == reports.keys()
+    for identity, number in (("earlier", 1), ("edition", 2)):
+        source = reports[identity]
+        assert source["edition"]["work_id"] == "paper"
+        assert source["edition"]["number"] == number
+        assert products[identity].edition.model_dump() == source["edition"]
+        assert source["created_at"] == source["edition"]["delivered_at"]
     with database.session() as session:
         task = session.get(TaskRow, task_id)
         task.payload = {**task.payload, "withdrawn_from_generation": 2}

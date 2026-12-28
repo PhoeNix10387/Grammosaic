@@ -58,6 +58,13 @@ it("marks the weighted comparison only when the selected rows and its exact calc
   expect(current()).toBeNull();
   rerender(show({...chart,chart:{...chart.chart,denominator_columns:["alternative"]}}));
   expect(current()).toBeNull();
+  rerender(show({...chart,chart:{...chart.chart,numerator_columns:["alternative"]}}));
+  expect(current()).toBeNull();
+  rerender(show({...chart,chart:{...chart.chart,numerator_columns:["cases"]}}));
+  expect(current()?.textContent).toContain("加权结果");
+  rerender(show({...chart,chart:{...chart.chart,numerator_columns:["cases"],
+    measure:{unit:"percent",weighting:"按语系平分"}}}));
+  expect(current()).toBeNull();
   rerender(show({...chart,rows:chart.rows.map((row,i)=>i===2 ? ["4.5","33.33","甲","1.5","1.5"] : row)}));
   expect(current()).toBeNull();
   // Matching row indices and even identical numbers do not distinguish two different outcomes.
@@ -73,6 +80,72 @@ it("only identifies an empty numerator when the recorded unweighted comparison a
   expect(pairedBarReading(zero, "host")?.emptyNumerators).toEqual(new Map([[11, 3]]));
   expect(pairedBarReading({...zero, rows: view.rows}, "host")).toBeUndefined();
   expect(pairedBarReading({...zero, resolved_key_comparisons: []}, "host")).toBeUndefined();
+});
+
+it("keeps clipped or merely near-endpoint percentages out of the selection and the bar labels", () => {
+  const example = (raw: string, n: number, d: number): NativeView => ({
+    ...view, chart: {...view.chart, numerator_columns:["cases"], measure:{unit:"percent"}},
+    rows: [view.rows[0], [String(d), raw, "甲", String(n)]],
+    resolved_key_comparisons: [{...comparison, focal: group("甲", 11, n, d), difference: n / d - 2 / 7}],
+  });
+  const caption = (data: NativeView) => <FigureCaption view={data} annotated={false}
+    draft={false} selection={{runId:"host",rows:[7,11]}}/>;
+  const {rerender} = render(caption(example("0e-9", 0, 3)));
+  expect(screen.getByText("当前选区")).toBeTruthy();
+  for (const data of [
+    example("1e-14", 0, 3), example("1e-400", 0, 3), example("-1e-14", 0, 3),
+    example("99.99999999999999", 3, 3), example("100.00000000000000001", 3, 3),
+    example("1.0001e-10", 1, 1e12), example("0", 1, 1e16),
+  ]) {
+    expect(pairedBarReading(data, "host")).toBeUndefined();
+    rerender(caption(data));
+    expect(screen.queryByText("当前选区")).toBeNull();
+  }
+  expect(pairedBarReading(example("1e-10", 1, 1e12), "host")?.counts.get("甲")).toBe("1/1000000000000");
+  expect(pairedBarReading(example("1.00e2", 3, 3), "host")?.counts.get("甲")).toBe("3/3");
+});
+
+it("uses the checked row's own counts and scale when the chart supplies group rates", () => {
+  const data: NativeView = {
+    ...view,
+    rows: [view.rows[0], ["3", "33.33333333333", "甲", "1"]],
+    group_rates: {unit:"语言", scale:100, partition:false, cells:[{count:2,total:7},{count:1,total:3}]},
+  };
+  expect(pairedBarReading(data, "host")?.counts.get("甲")).toBe("1/3");
+  const rates = data.group_rates!;
+  for (const group_rates of [
+    {...rates, scale: 1 as const},
+    {...rates, cells:[rates.cells[0], {count:2,total:6}]},
+  ]) expect(pairedBarReading({...data, group_rates}, "host")).toBeUndefined();
+});
+
+it("checks each selected weighted group against its own original fractional share", () => {
+  const weighted = (row: number, label: string, n: string) => ({
+    label, numerator: [{...cell(row,"cases"), value:n}], denominator: [{...cell(row,"eligible"), value:"1.0"}],
+    numerator_weight:n, denominator_weight:"1.0", rate:Number(n),
+  });
+  const caption = (p: string, n: string, full = "1", numerator_columns = ["cases"]) => {
+    const data: NativeView = {
+      ...view, columns:[...view.columns, "group"],
+      chart: {...view.chart, group:"group", y_label:"占比", numerator_columns, contributions:{
+        artifact_name:"members.csv", scenario:"region", key:"id", label:"name", group:"group",
+        groups:{A:"甲",B:"乙"}, category:"form", target:"yes", scale:"fraction", weight:"w",
+      }},
+      rows:[["1.0", "1", "X", full, "B"], ["1.0", p, "X", n, "A"]],
+      resolved_key_comparisons:[{...comparison, weighting:"按语言平分", difference:Number(n)-Number(full),
+        focal:weighted(11,"甲",n), reference:weighted(7,"乙",full)}],
+    };
+    return <FigureCaption view={data} annotated={false} draft={false} selection={{runId:"host", rows:[7,11]}}/>;
+  };
+  const {rerender} = render(caption("1e-16","1e-16"));
+  expect(screen.getByText("当前选区")).toBeTruthy();
+  for (const next of [
+    caption("0","1e-16"), caption("0","1e-400"), caption("0","0","0.999999999999999999"),
+    caption("1e-16","1e-16","1",["cases","eligible"]),
+  ]) {
+    rerender(next);
+    expect(screen.queryByText("当前选区")).toBeNull();
+  }
 });
 
 it("reads denominators from bound source rows and presents the saved difference in either layout", () => {
@@ -107,11 +180,15 @@ it("states the ordered gap without drawing interval whiskers for a comparison", 
 
 it("never binds matching values from a different source, row, column, unit or selected outcome", () => {
   expect(pairedBarReading(view, "host")?.counts.get("甲")).toBe("1/3");
+  expect(pairedBarReading({...view, chart: {...view.chart, numerator_columns: ["cases"]}}, "host")
+    ?.counts.get("甲")).toBe("1/3");
   for (const patch of [
     { source: { ...view.chart.source, run_id: "other" } },
     { source: { ...view.chart.source, artifact_name: "other.csv" } },
     { y_label: "比例" }, { y_label: "差（百分点）" },
     { denominator_columns: ["other"] }, { group: "family" },
+    { numerator_columns: ["eligible"] }, { numerator_columns: ["cases", "eligible"] },
+    { measure: {unit: "percent" as const, weighting: "语系等权"} },
   ]) expect(pairedBarReading({ ...view, chart: { ...view.chart, ...patch } }, "host")).toBeUndefined();
   expect(pairedBarReading({ ...view, row_indices: [7, 12] }, "host")).toBeUndefined();
   expect(pairedBarReading({ ...view, rows: [view.rows[0], ["3", "33.32", "甲", "1"]] }, "host")).toBeUndefined();

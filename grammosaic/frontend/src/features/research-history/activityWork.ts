@@ -1,5 +1,6 @@
 import { runStatus } from "../code/runStatus";
 import type { PathNode, workspaceApi } from "../../shared/api/workspace";
+import { editionCaption } from "../report/reportEdition";
 
 export type Catalog = Awaited<ReturnType<typeof workspaceApi.activityWork>>;
 type Entry = PathNode & {
@@ -91,10 +92,16 @@ export function activityWork(catalog?: Catalog) {
       run.activity_ids,
     );
   }
+  const reports = catalog?.inquiry?.reports ?? [];
   for (const item of catalog?.items ?? []) {
+    const report = item.target.kind === "report" && reports.find(r => r.id === item.target.id);
+    const title = report
+      ? [item.title, editionCaption(reports, report)].filter(Boolean).join("　")
+      : item.title;
     place(
       {
-        ...savedWork(item.target, item.title),
+        ...savedWork(item.target, title),
+        ...(report && { role: "report" as const, edition: report.edition }),
         category: item.artifact_category,
       },
       item.activity_ids,

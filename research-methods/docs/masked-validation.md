@@ -120,6 +120,8 @@ A multi-valued relation belongs in `purge_links`. For example, `Holdout(name="ne
 
 Purging uses the original holdout before requiring a training peer. For each scored fold, `part.test` contains the actual targets for prediction. `part.no_training_peer` records originally held-out positions that could have caused a purge but lost their training peers. They are excluded from this fold's training and prediction inputs. Consult `Splits.ineligible` across all folds, including any with no scorable targets.
 
+For [refitting with explicit training data](prediction.md#refit-with-explicit-training-data), pass the complete `Splits` object to `refit_folds`. It binds input positions to the original unit identifiers. A test-fold label alone loses exclusions. `Splits.skipped` records folds with no supported test case for auditing without scheduling a prediction worker.
+
 ## An externally scored prediction procedure
 
 ```python

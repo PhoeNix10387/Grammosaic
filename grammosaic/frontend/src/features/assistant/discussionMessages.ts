@@ -1,3 +1,4 @@
+import type { components } from "../../shared/api/generated";
 import type { Event, Task } from "./taskState";
 
 /** Use the persisted event, never reconstruct a message or its attachments from the task. */
@@ -20,4 +21,32 @@ export function assistantMessageId(task: Task, events: Event[]) {
     (kind === "result" || kind === "reply") && generation === task.generation && !data.report_review_wait &&
     (typeof data.text === "string" && data.text || typeof data.question === "string" && data.question),
   )?.id;
+}
+
+/** A continuation carries delivery instructions. Use the researcher's request at every entry. */
+export function questionForTask(
+  item: Task,
+  tasks: readonly Task[],
+  delegations?: readonly Pick<components["schemas"]["ResearchDelegation"], "id" | "request" | "source_task_id">[],
+): { source: Task; text: string } {
+  if (item.origin !== "host_continuation") return { source: item, text: item.question };
+  const delegation = delegations?.find(
+    (value) => value.id === item.delegation_id,
+  );
+  const delegatedFrom = delegation?.source_task_id &&
+    tasks.find((candidate) => candidate.id === delegation.source_task_id &&
+      candidate.research_id === item.research_id && candidate.origin !== "host_continuation");
+  if (delegatedFrom)
+    return { source: delegatedFrom, text: delegation?.request || delegatedFrom.question };
+  const seen = new Set<string>();
+  let parent = item;
+  while (parent.parent_id && !seen.has(parent.id)) {
+    seen.add(parent.id);
+    const previous = tasks.find((value) => value.id === parent.parent_id && value.research_id === item.research_id);
+    if (!previous) break;
+    if (previous.origin !== "host_continuation")
+      return { source: previous, text: delegation?.request || previous.question };
+    parent = previous;
+  }
+  return { source: item, text: delegation?.request || "继续原研究" };
 }

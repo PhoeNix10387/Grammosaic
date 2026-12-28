@@ -23,7 +23,12 @@ from grammosaic.research.report_evidence import (
     published_link_labels,
     visible_report,
 )
-from grammosaic.research.source_excerpts import SourceExcerpt, selected_excerpt
+from grammosaic.research.source_excerpts import (
+    SourceExcerpt,
+    selected_excerpt,
+    selected_source_object,
+    source_text_span,
+)
 from grammosaic.research.source_locations import SourceReference, located_source
 from grammosaic.research.table_locations import unique_column
 
@@ -150,7 +155,7 @@ def declared_products(session, research_id):
 
 def _comparisons(ctx, comparisons, requested=None):
     """Group by original column and comparison role. Never group by numerical equality."""
-    from grammosaic.research.code import read_artifact, read_table_selection
+    from grammosaic.research.code import artifact_rows
 
     for comparison in comparisons:
         if source := comparison.get("member_source"):
@@ -171,8 +176,7 @@ def _comparisons(ctx, comparisons, requested=None):
                     if requested and not _code(run, file).overlaps(requested):
                         continue
                     if "where" in cell:
-                        path, _ = read_artifact(*ctx, run, file)
-                        table = read_table_selection(path, None)
+                        table = artifact_rows(*ctx, run, file, None)
                         for i, row in zip(table.row_indices, table.rows, strict=True):
                             if all(
                                 row[table.columns.index(c["column"])] == c["value"]
@@ -206,14 +210,12 @@ def _chart_inputs(ctx, trace):
                 yield EvidenceLink(
                     role="bound",
                     label=focus.role_label(),
-                    target=_code(focus.run_id, focus.artifact_name, row_indices=focus.row_indices),
+                    target=focus.target(focus.row_indices),
                 )
             if focus.reference_rows:
                 yield EvidenceLink(
                     role="bound", label="本次比较的分母",
-                    target=_code(
-                        focus.run_id, focus.artifact_name, row_indices=focus.reference_rows
-                    ),
+                    target=focus.target(focus.reference_rows),
                 )
         for mark in selection.items:
             for source in mark.sources:
@@ -226,7 +228,7 @@ def _chart_inputs(ctx, trace):
                 yield EvidenceLink(
                     role="bound",
                     label=f"{mark.label} 的{role}" if len(selection.items) > 1 else role,
-                    target=_code(ref.run_id, ref.artifact_name, row_indices=ref.row_indices),
+                    target=ref.target(),
                     # A plotted language may be backed by many contexts or examples.
                     # Its unit says nothing about the unit of an unlabelled source row.
                     detail=source.member_group or source.member_unit,
@@ -239,7 +241,7 @@ def _chart_inputs(ctx, trace):
                     label=(
                         f"{mark.label} 的计算原记录" if len(selection.items) > 1 else "计算原记录"
                     ),
-                    target=_code(link.run_id, link.artifact_name, row_indices=link.row_indices),
+                    target=link.target(link.row_indices),
                     detail=f"按 {link.source_rows_column} 对应到原表，未指定样本角色。",
                 )
     else:
@@ -262,17 +264,18 @@ def _cited(session, rid, replaced, *, reading_task=None):
     for row in session.execute(
         select(
             note.id, note.title, note.payload["sources"], note.payload["criterion_id"].as_string(),
-            note.payload["table_origin"],
+            note.payload["table_origin"], note.revision,
         ).where(note.research_id == rid)
     ):
         edition = RecordTarget(kind="knowledge", id=row[0])
+        label = f"{row[1]}（第 {row[5]} 版）"
         for anchor in row[2] or ():
             if anchor.get("target"):
                 if anchor["target"] == row[4] and row[4]["kind"] in {"upload", "code", "knowledge"}:
                     continue  # A coding projection has exact row and column links below.
-                yield edition, RecordTarget.model_validate(anchor["target"]), "cited", row[1]
+                yield edition, RecordTarget.model_validate(anchor["target"]), "cited", label
         if row[3]:
-            yield edition, RecordTarget(kind="knowledge", id=row[3]), "declared", row[1]
+            yield edition, RecordTarget(kind="knowledge", id=row[3]), "declared", label
     memory = db.MemoryRow
     for row in session.execute(
         select(
@@ -350,8 +353,15 @@ def _cited(session, rid, replaced, *, reading_task=None):
                     "cited",
                     captions.get(href) or answer,
                 )
-        for targets in (locations or {}).values():
+        for reference, targets in (locations or {}).items():
             for source in targets:
+                if reference.startswith(f"task:{identity}:claim:"):
+                    yield (
+                        RecordTarget(kind="record", id=reference),
+                        RecordTarget.model_validate(source),
+                        "cited",
+                        "判断所依据的研究笔记",
+                    )
                 yield (
                     RecordTarget(kind="task", id=identity),
                     RecordTarget.model_validate(source),
@@ -679,7 +689,7 @@ def _trace_links(ctx, trace, *, member_offset=0):
 
 
 def _trace_code(ctx, trace):
-    from grammosaic.research.code import read_artifact, read_run_fields, read_table_selection
+    from grammosaic.research.code import calculation_input, read_run_fields, read_table_selection
 
     t = trace.target
     run = read_run_fields(
@@ -690,6 +700,7 @@ def _trace_code(ctx, trace):
         "science_choices",
         "status",
         *(["stdout"] if t.pointer == "/stdout" and not t.artifact_name else []),
+        include_stdout_flag=not t.pointer and not t.artifact_name,
     )
     trace.title = run["title"] or "代码运行"
     trace.original = {
@@ -701,6 +712,8 @@ def _trace_code(ctx, trace):
     }
     if t.pointer == "/stdout" and not t.artifact_name:
         trace.original["text"] = run["stdout"]
+    elif run["status"] == "succeeded" and run.get("has_stdout"):
+        trace.original["has_stdout"] = True
     if not t.artifact_name:
         return
     file = next((f for f in run["artifacts"] if f["name"] == t.artifact_name), None)
@@ -711,9 +724,9 @@ def _trace_code(ctx, trace):
     if t.pointer:
         from grammosaic.research.code_results import at_pointer, read_results
 
-        path, _ = read_artifact(*ctx, t.id, t.artifact_name)
+        data, _ = calculation_input(*ctx, t.id, t.artifact_name)
         try:
-            raw = at_pointer(json.loads(path.read_bytes()), t.pointer)
+            raw = at_pointer(json.loads(data), t.pointer)
         except (ValueError, RecursionError) as error:
             raise InvalidInputError("无法解析所指的 JSON 原件。") from error
         trace.original["value"] = raw
@@ -749,11 +762,11 @@ def _trace_code(ctx, trace):
         trace.title = file["view"]["title"]
         trace.inputs.extend(_chart_inputs(ctx, trace))
         return
-    path, _ = read_artifact(*ctx, t.id, t.artifact_name)
+    data, _ = calculation_input(*ctx, t.id, t.artifact_name)
     if t.selection_ids:
         raise InvalidInputError("这份文件没有可定位的图元。")
     elif t.row_indices:
-        table = read_table_selection(path, t.row_indices)
+        table = read_table_selection(t.artifact_name, t.row_indices, data=data)
         if t.column:
             if not unique_column(table.columns, t.column):
                 raise InvalidInputError("原表中没有唯一对应的列。")
@@ -786,6 +799,11 @@ def _trace_sample(ctx, trace):
         )
         if k in value
     }
+    if not (value.get("match_filter") or value.get("estimate") or value.get("diagnosis")):
+        stages = (value.get("formation") or {}).get("stages", ())
+        joint = next((s for s in stages if s["stage"] == "joint_usable"), None)
+        if joint and joint.get("language_object_levels"):
+            trace.original["language_object_levels"] = joint["language_object_levels"]
     if value.get("estimate"):
         trace.title = t.sample_reading.title(exact=bool(value["match_filter"]))
         trace.original["column_names"] = {
@@ -853,6 +871,36 @@ def _trace_frozen_record(ctx, trace):
         )
 
 
+def _member_list_title(saved, pointer):
+    """Label the saved page without rereading or expanding the list."""
+    value = saved["data"]["value"]
+    generated = saved["tool"] == "exploration.lists.save"
+    summary = value if generated else value.get("summary")
+    title = (
+        f'{summary["title"]}（第 {summary["edition"]} 版）'
+        if summary else "名单目录"
+    )
+    if generated:
+        return title + "　保存摘要"
+    args = saved.get("input") or {}
+    view = args.get("view", "members") if summary else "lists"
+    label = {"members": "成员", "removed": "移除", "added": "新增", "lists": ""}[view]
+    offset, count, total = args.get("offset", 0), len(value[view]), value["total"]
+    section = pointer.removeprefix("/data/value/").split("/")
+    if section[0] == view and len(section) > 1 and section[1].isdigit():
+        return f"{title}　{label}第 {offset + int(section[1]) + 1} 项"
+    if section[0] in {"rule_columns", "summary", "total", "next_offset"}:
+        return title + "　名单信息"
+    if not total:
+        return f"{title}　{label}共 0 项"
+    if not count:
+        return f"{title}　{label}共 {total} 项，这页无记录"
+    if count == total:
+        return f"{title}　{label}共 {total} 项"
+    page = str(offset + 1) if count == 1 else f"{offset + 1}–{offset + count}"
+    return f"{title}　{label}第 {page} 项，共 {total} 项"
+
+
 def _trace_source(ctx, trace, *, include_page):
     from grammosaic.research.evidence_readings import (
         read_saved_evidence,
@@ -901,6 +949,31 @@ def _trace_source(ctx, trace, *, include_page):
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise NotFoundError("这处原文或读数不存在。") from exc
     trace.original = unit or {"text" if isinstance(selected, str) else "value": selected}
+    if saved.get("tool") in {"exploration.lists", "exploration.lists.save"}:
+        trace.title = _member_list_title(saved, t.pointer)
+        trace.original["reading_tool"] = saved["tool"]
+        return
+    if (
+        saved.get("tool") == "evidence.page"
+        and t.pointer in {"/data", "/data/value", "/data/value/page_image"}
+        and (page := saved["data"]["value"].get("page_image"))
+    ):
+        trace.title = f"{page['title']}，原件第 {page['page']} 页"
+        trace.original = {"page_image": page}
+        return
+    # A reader can distinguish a saved tool response from similarly shaped user data.
+    pairing_rows = (
+        saved.get("tool") == "exploration.pairing"
+        and t.pointer in {"/data/value/rows", "/data/value/items"}
+        and isinstance(selected, list)
+    )
+    if not unit and (pairing_rows or isinstance(selected, dict) and saved.get("tool") in {
+        "workspace.read", "measurement.read", "exploration.sample", "exploration.diagnose",
+        "exploration.pairing",
+    }):
+        trace.original["reading_tool"] = saved["tool"]
+    if obj := selected_source_object(saved, t.pointer, selected):
+        trace.original["source_object"] = obj
     if saved.get("tool") in {"knowledge.contrast","knowledge.compare"}:
         data=saved["data"]["value"]
         if data.get("collection")=="study":
@@ -944,6 +1017,16 @@ def _trace_source(ctx, trace, *, include_page):
                 target=_code(value["run_id"], pointer="/stdout"), role="bound", label="完整脚本输出"
             ))
         return
+    if span := source_text_span(saved, t.pointer, selected):
+        trace.excerpt, parent, trace.original["source_span"] = span
+        trace.title = trace.excerpt.label
+        # The saved chapter identifies the publication, but the citation
+        # still refers to the selected text, never the whole chapter.
+        if publication := located_source(saved, t.id + "#" + parent):
+            trace.publication = SourceReference.model_validate({
+                **publication, "result_ref": t.id + "#" + t.pointer,
+            })
+        return
     if recorded := located_source(saved, t.id + "#" + t.pointer):
         from grammosaic.research.publication import publication_preview
 
@@ -965,6 +1048,16 @@ def _trace_source(ctx, trace, *, include_page):
         if excerpt := web_excerpt(saved, t.pointer, include_page=include_page):
             trace.original["web_excerpt"] = excerpt
             trace.title = " ".join(excerpt["title"].split())
+            source = (saved.get("data") or {}).get("value") or {}
+            number = excerpt["location"].get("page")
+            if (saved.get("tool") == "web.fetch" and source.get("format") == "pdf"
+                    and source.get("sha256") and source.get("page_count")
+                    and type(number) is int and 1 <= number <= source["page_count"]):
+                trace.original["page_image"] = {
+                    "source": {"kind": "web", "id": saved["result_ref"]},
+                    "title": trace.title, "version": source["sha256"], "page": number,
+                    "total_pages": source["page_count"],
+                }
 
 
 def _read_other(ctx, trace):

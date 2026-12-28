@@ -101,9 +101,7 @@ function Original({
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
-    const task = csv
-      ? codeApi.text(url, signal)
-      : name.toLowerCase().endsWith(".json")
+    const task = name.toLowerCase().endsWith(".json")
         ? codeApi
             .part(research, id, name, source.pointer ?? "", signal)
             .then((part) => JSON.stringify(part.value, null, 2))
@@ -134,12 +132,13 @@ function Original({
       </div>
       {error ? (
         <p role="alert">未能打开原件。</p>
-      ) : csv && value !== undefined ? (
+      ) : csv ? (
         <CodeArtifactPreview
           name={name}
           mediaType="text/csv"
           url={url}
-          text={value}
+          paged
+          sha256={source.sha256}
           researchId={research}
           runId={id}
           locateSelection
@@ -148,7 +147,7 @@ function Original({
         />
       ) : value !== undefined ? (
         <pre>{value}</pre>
-      ) : csv || name.toLowerCase().endsWith(".json") ? (
+      ) : name.toLowerCase().endsWith(".json") ? (
         <p role="status">正在读取原件…</p>
       ) : (
         <p>可下载原件，使用生成它的软件打开。</p>

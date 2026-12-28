@@ -543,6 +543,42 @@ it("restores the cited member scope and keeps repeated languages on separate ori
   });
 });
 
+it("restores uploaded members from the saved version and requests exact original rows only on demand", async () => {
+  const upload={file_id:"survey",filename:"sample.tsv",sha256:"a".repeat(64)};
+  const other={...upload,sha256:"b".repeat(64)};
+  const member_focus={upload,role:"records" as const,row_indices:[0],reference_rows:[0,9]};
+  const snapshot: Extract<ReferenceSnapshot,{kind:"code"}> = {
+    kind:"code",
+    request:{kind:"code",run_id:"figure",artifact_name:"rates.view.json",selection_ids:["x"],member_focus},
+    value:{scope:"selection",id:"figure",title:"比例",status:"succeeded",artifacts:[]},
+    visual_selection:{title:"比例",items:[{id:"x",label:"一组",unit:"语言",sources:[upload,other].map((file,i)=>({
+      sample_members:true,member_role:"denominator",reference:{kind:"upload",upload:file,row_indices:[0,9]},
+      selection:{columns:["语言"],row_indices:[0,9],rows:[[i ? "同名异版" : "当时所选"],["参照"]]},
+    }))}]},
+  };
+  vi.spyOn(codeApi,"read").mockResolvedValue({id:"figure"} as CodeRun);
+  const read=vi.spyOn(client,"request").mockResolvedValue({
+    original:{table:{columns:["语言"],row_indices:[0,9],rows:[["原件读回"],["参照"]]}},
+  });
+  render(<ReferenceReading research="study" snapshot={snapshot}/>);
+  const saved=within(screen.getByRole("region",{name:"随问题带入的名单"}));
+  expect(saved.getByRole("heading",{name:"原表第 2 行，参照 2 行"})).toBeTruthy();
+  expect(saved.queryByText("同名异版")).toBeNull();
+  fireEvent.click(saved.getByText("查看参照范围的原始记录"));
+  expect(saved.getAllByRole("cell",{name:"当时所选"})).toHaveLength(2);
+  expect(saved.getByRole("rowheader",{name:"11"})).toBeTruthy();
+  expect(JSON.parse((await screen.findByLabelText("原计算定位")).textContent!).memberFocus).toEqual(member_focus);
+  expect(read).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("所选对象与原始记录来源"));
+  fireEvent.click(screen.getAllByText(/组内全部 2 条/)[0]);
+  fireEvent.click(screen.getByText(/打开上传原件.*aaaaaaaa/));
+  await screen.findByText("原件读回");
+  expect(read).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(read.mock.calls[0][1]?.body))).toEqual({
+    kind:"upload",id:"survey",version:upload.sha256,row_indices:[0,9],
+  });
+});
+
 it.each(["family:Atlantic-Congo", "contrast:c:a", "pca:3", "region:asia"])(
   "keeps the selected mark %s and its original saved reading when a calculation is inspected",
   async (key) => {

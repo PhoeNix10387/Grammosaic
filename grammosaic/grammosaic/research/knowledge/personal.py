@@ -16,7 +16,7 @@ from grammosaic.errors import (
     InvalidInputError,
     NotFoundError,
 )
-from grammosaic.research.knowledge import assets
+from grammosaic.research.knowledge import assets, confirmations
 from grammosaic.research.knowledge.models import CopyReading, EditNote, Retain, Withdraw
 from grammosaic.research.knowledge.store import index_text, local, remember, replay, summary
 from grammosaic.research.operation_receipts import request_digest
@@ -77,6 +77,18 @@ def _project(session, original, include):
     return original.kind, original.title, result
 
 
+def revision_base(session, owner, identity, kind):
+    prev = edition(session, owner, identity)
+    current = session.scalar(
+        select(func.max(PersonalKnowledgeRow.revision)).filter_by(
+            owner_id=owner, series=prev.series
+        )
+    )
+    if current != prev.revision or kind != prev.kind:
+        raise ConflictError("个人笔记已有不同版本，请核对本次要修订的对象。")
+    return prev
+
+
 def _retain(session, owner, study, choice, task, prepared):
     original = local(session, study, choice.id)
     kind, title, payload = _project(session, original, choice.include)
@@ -84,14 +96,7 @@ def _retain(session, owner, study, choice, task, prepared):
     if table:
         payload["table"] = table
     if choice.revises:
-        prev = edition(session, owner, choice.revises)
-        current = session.scalar(
-            select(func.max(PersonalKnowledgeRow.revision)).filter_by(
-                owner_id=owner, series=prev.series
-            )
-        )
-        if current != prev.revision or kind != prev.kind:
-            raise ConflictError("个人笔记已有不同版本，请核对本次要修订的对象。")
+        prev = revision_base(session, owner, choice.revises, kind)
         removed = session.scalar(
             select(func.max(KnowledgeWithdrawal.revision)).filter_by(series=prev.series)
         )
@@ -124,12 +129,19 @@ def _retain(session, owner, study, choice, task, prepared):
     return summary(item)
 
 
-def retain(service, owner, study, command: Retain, *, task_context=None):
+def retain(service, owner, study, command: Retain, *, task_context=None, confirmation=None):
+    previous = [item.revises for item in command.entries if item.revises]
+    if len(set(previous)) != len(previous):
+        raise ConflictError("一次只能为同一个人版本保存一份修订。")
     digest = request_digest("knowledge.retain", study, None, command.model_dump(mode="json"))
     with service.database.session() as session:
+        if task_context:
+            session.execute(text("BEGIN IMMEDIATE"))
         service.require_owner(session, owner, study)
         task = service.check_task(session, study, task_context)
         user_authority(session, task, command.instruction)
+        if task and (items := confirmations.retain_items(session, study, command, task)):
+            return confirmations.propose(session, task, "retain", command, items)
         if ids := replay(session, owner, command.operation_id, digest):
             return [summary(edition(session, owner, i)) for i in ids]
         prepared = [
@@ -141,11 +153,11 @@ def retain(service, owner, study, command: Retain, *, task_context=None):
         service.require_owner(session, owner, study)
         task = service.check_task(session, study, task_context)
         user_authority(session, task, command.instruction)
+        confirmations.accept(session, study, confirmation, command)
         if ids := replay(session, owner, command.operation_id, digest):
             return [summary(edition(session, owner, i)) for i in ids]
-        previous = [item.revises for item in command.entries if item.revises]
-        if len(set(previous)) != len(previous):
-            raise ConflictError("一次只能为同一个人版本保存一份修订。")
+        if task:
+            confirmations.supersede_retention(task, command)
         result = [
             _retain(session, owner, study, item, task, contents)
             for item, contents in zip(command.entries, prepared, strict=True)
@@ -155,7 +167,9 @@ def retain(service, owner, study, command: Retain, *, task_context=None):
         return result
 
 
-def copy_to_study(service, owner, study, command: CopyReading | EditNote, *, task_context=None):
+def copy_to_study(
+    service, owner, study, command: CopyReading | EditNote, *, task_context=None, confirmation=None,
+):
     """An independent copy is an explicit decision, not a side effect of opening a note."""
     from grammosaic.research.knowledge.store import predecessor
 
@@ -167,6 +181,7 @@ def copy_to_study(service, owner, study, command: CopyReading | EditNote, *, tas
         session.execute(text("BEGIN IMMEDIATE"))
         service.require_owner(session, owner, study)
         task = service.check_task(session, study, task_context)
+        confirmations.accept(session, study, confirmation, command)
         if ids := replay(session, owner, command.operation_id, digest):
             return summary(local(session, study, ids[0]))
         if edit:
@@ -182,9 +197,21 @@ def copy_to_study(service, owner, study, command: CopyReading | EditNote, *, tas
                 **command.model_dump(exclude={"id", "title", "operation_id"}),
             }
             payload.pop("review", None)
+            # A researcher's own written interpretation is a new local edition.
+            # It never changes what the personal collection is allowed to retain.
+            if (
+                payload.get("retention") == "locations"
+                and payload["statement"] != original.payload["statement"]
+            ):
+                payload.pop("retention")
         else:
             user_authority(session, task, command.instruction)
             original = edition(session, owner, command.id)
+            if task and (items := confirmations.copy_items(original)):
+                from grammosaic.research.knowledge.access import record_use
+
+                record_use(session, study, [original.id], task.id, task.generation)
+                return confirmations.propose(session, task, "copy", command, items)
             series, revision = str(uuid4()), 1
             title = original.title
             payload = {

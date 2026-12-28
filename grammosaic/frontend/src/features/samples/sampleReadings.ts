@@ -111,8 +111,8 @@ export function correspondence(reason: string) {
     (
       {
         exact_glottocode: "语言标识相同",
-        language_to_dialect: "语言对应方言",
-        dialect_to_language: "方言对应语言",
+        language_to_dialect: "社会资料记方言，语言资料记所属语言",
+        dialect_to_language: "社会资料记语言，语言资料记下属方言",
       } as Record<string, string>
     )[reason] ?? reason
   );

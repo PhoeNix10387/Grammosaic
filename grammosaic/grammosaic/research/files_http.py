@@ -1,19 +1,17 @@
 """Authenticated binary uploads, original downloads and explicit content previews."""
 
-import os
 import tempfile
-from contextlib import ExitStack
 from datetime import datetime
 from email.utils import format_datetime
-from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from grammosaic.errors import InvalidInputError
-from grammosaic.research import files
+from grammosaic.research import code_table, files
+from grammosaic.research.downloads import download_snapshot
 
 
 def install_routes(app, research, user):
@@ -93,6 +91,37 @@ def install_routes(app, research, user):
     def detail(research_id: str, file_id: str, current: CurrentUser):
         return files.read_file(research, current.id, research_id, file_id)
 
+    @app.post(
+        base + "/{file_id}/table",
+        response_model=code_table.CodeTablePage,
+        response_model_exclude_none=True,
+    )
+    def upload_table_page(
+        research_id: str, file_id: str, body: code_table.ReadTablePage, current: CurrentUser,
+    ):
+        return code_table.read_upload_page(research, current.id, research_id, file_id, body)
+
+    @app.post(
+        base + "/{file_id}/columns", response_class=Response,
+        responses={
+            200: {"content": {"text/csv": {"schema": {"type": "string", "format": "binary"}}}}
+        },
+    )
+    def project_upload_columns(
+        research_id: str, file_id: str, body: code_table.ProjectTable, current: CurrentUser,
+    ):
+        return Response(
+            content=code_table.export_upload_columns(
+                research, current.id, research_id, file_id, body
+            ),
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": 'attachment; filename="grammosaic-columns.csv"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @app.get(base + "/{file_id}/content", response_model=files.FileContent)
     def content(
         research_id: str,
@@ -141,18 +170,7 @@ def install_routes(app, research, user):
         item, data = files.verified_original(
             research, current.id, research_id, file_id, include_archive=True
         )
-        # FileResponse reopens its path when serving byte ranges. Give it a
-        # request-scoped snapshot of the verified bytes rather than the upload path.
-        with ExitStack() as stack:
-            if hasattr(os, "memfd_create") and Path("/proc/self/fd").is_dir():
-                fd = os.memfd_create("grammosaic-original")
-                snapshot = stack.enter_context(os.fdopen(fd, "wb"))
-                path = f"/proc/self/fd/{fd}"
-            else:
-                snapshot = stack.enter_context(tempfile.NamedTemporaryFile(delete_on_close=False))
-                path = snapshot.name
-            snapshot.write(data)
-            snapshot.flush()
+        with download_snapshot(data) as path:
             del data
             yield (
                 item,

@@ -87,19 +87,24 @@ def recovery_reads(session, task):
     )
     run = CodeRunRow.payload
     task_id, generation = responsibility_columns()
-    direct = session.scalars(select(CodeRunRow.id).where(
+    # Publication can also commit before the foreground tool receipt or the
+    # assistant's wait acknowledgement. A saved success is already readable.
+    status = run["status"].as_string()
+    orphaned = (status == "stopped") & run["interrupted_at"].as_string().is_not(None)
+    saved = (status == "succeeded") & run["continuation_task_id"].as_string().is_(None)
+    direct = session.execute(select(CodeRunRow.id, status).where(
         CodeRunRow.research_id == task.research_id,
         task_id == task.id,
         generation.between(floor, task.generation),
-        run["status"].as_string() == "stopped",
-        run["interrupted_at"].as_string().is_not(None),
+        orphaned | saved,
     ).order_by(run["created_at"].as_string(), CodeRunRow.id))
-    reads.extend(_run_read(identity, "stopped", True) for identity in direct)
+    reads.extend(_run_read(identity, state, state == "stopped") for identity, state in direct)
     return reads
 
 
 def can_resume_delivery(session, task):
     """Recheck the original request and its saved, still outstanding products at startup."""
+    from grammosaic.assistant.tasks.session import before_dispatch
     from grammosaic.research.background_work import (
         inherited_background_link,
         latest_background_turn,
@@ -138,10 +143,7 @@ def can_resume_delivery(session, task):
             return False
     except ConflictError:
         return False
-    if session.scalar(select(EventRow.id).where(
-        EventRow.task_id == task.id, EventRow.generation == task.generation,
-        EventRow.payload["kind"].as_string().in_(("tool_started", "tool_completed", "result")),
-    ).limit(1)) is not None:
+    if not before_dispatch(session, task):
         return False
     # A saved notification may contain both a confirmed result and another run
     # whose outcome is unknown. Only a confirmed result can wake the assistant.

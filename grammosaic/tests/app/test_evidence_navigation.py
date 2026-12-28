@@ -162,6 +162,153 @@ def test_saved_object_evidence_opens_original_pointer_with_owned_return(
         navigation.resolve(owner, research["id"], command)
 
 
+def test_feature_trace_names_only_the_object_returned_with_its_selected_rows(monkeypatch):
+    from grammosaic.research.evidence_trace import read_original
+    from grammosaic.research.objects import RecordTarget
+
+    identity = {"object_id": "source:123", "name": "Language or society"}
+    items = [
+        {"measurement_id": "a", "object_id": "source:123", "observations": []},
+        {"measurement_id": "b", "object_id": "source:123", "observations": [{"value": "1"}]},
+    ]
+    value = {
+        "kind": "object_features", "items": items,
+        "summary": {"object": {**identity, "geography": "unselected"}},
+    }
+    saved = {
+        "tool": "data.connections", "research_id": "rid", "result_ref": "result:original",
+        "status": "ok", "data": {"value": value},
+    }
+    monkeypatch.setattr(
+        "grammosaic.research.evidence_readings.read_saved_evidence", lambda *_: saved
+    )
+
+    def original(suffix):
+        target = RecordTarget(
+            kind="observation", id=saved["result_ref"], pointer="/data/value/items" + suffix
+        )
+        return read_original(None, None, "rid", target).original
+
+    assert original("") == {"value": items, "source_object": identity}
+    assert original("/1") == {"value": items[1], "source_object": identity}
+    assert original("/1/observations/0") == {"value": {"value": "1"}}
+    items[0]["object_id"] = "another:123"
+    assert original("") == {"value": items}
+    assert original("/0") == {"value": items[0]}
+    assert original("/1")["source_object"] == identity
+
+
+def test_feature_observation_keeps_only_its_saved_object_and_variable_names(monkeypatch):
+    from grammosaic.research.evidence_trace import read_original
+    from grammosaic.research.objects import RecordTarget
+
+    identity = {"object_id": "dplace:dplace-dataset-binford:B332", "name": "Northern Saulteaux"}
+    rows = [
+        {
+            "raw_value": raw, "raw_code": "", "raw_record": {"year": year, "comment": note},
+            "source_location": {"ordinal": 5059 + index},
+        }
+        for index, (raw, year, note) in enumerate([
+            ("6.82", "1965", "Mean"),
+            ("6.82", "1870", "Welfare House"),
+            ("4.4", "1870", "Native House"),
+        ])
+    ]
+    item = {
+        "object_id": identity["object_id"], "measurement_id": "dplace:B015",
+        "name": "Household size", "observations": rows, "usable": False,
+    }
+    page = {
+        "kind": "object_features", "summary": {"object": {**identity, "latitude": 50}},
+        "items": [
+            {**item, "measurement_id": "dplace:B019", "name": "Polygyny", "observations": []},
+            item,
+        ],
+    }
+    saved = {
+        "tool": "data.connections", "research_id": "rid", "result_ref": "result:periods",
+        "status": "ok", "data": {"value": page},
+    }
+    monkeypatch.setattr(
+        "grammosaic.research.evidence_readings.read_saved_evidence", lambda *_: saved
+    )
+
+    def original(suffix=""):
+        target = RecordTarget(
+            kind="observation", id=saved["result_ref"],
+            pointer="/data/value/items/1/observations/1" + suffix,
+        )
+        return read_original(None, None, "rid", target).original
+
+    assert original() == {
+        "value": rows[1], "source_object": {
+            **identity, "measurement_id": "dplace:B015", "measurement_name": "Household size",
+        },
+    }
+    assert original("/raw_record/year") == {"text": "1870"}
+    item["object_id"] = "dplace:dplace-dataset-binford:B333"
+    assert original() == {"value": rows[1]}
+    item["object_id"] = identity["object_id"]
+    page["kind"] = "objects"
+    assert original() == {"value": rows[1]}
+
+
+@pytest.mark.parametrize("field", ["section", "document"])
+def test_saved_measurement_span_keeps_original_range_and_own_chapter(monkeypatch, field):
+    from grammosaic.errors import NotFoundError
+    from grammosaic.research.evidence_trace import read_original
+    from grammosaic.research.objects import RecordTarget
+    from grammosaic.research.source_excerpts import selected_excerpt
+
+    text = "前😀\n**marked**\r\n后文"
+    details = {
+        "source": {"database": "wals", "version": "archived"},
+        "variable": {"variable_id": "98A", "name": "Case marking"},
+        "bibliography": {"citation": "Saved citation"},
+        field: {"text": text, "heading_path": ["A section"]},
+        "publication": {
+            "release": "saved", "work_id": "wals", "file_sha256": "sha", "document_id": "doc",
+            "title": "Atlas", "year": 2013, "chapter_unit_id": "chapter", "unit_id": "section",
+            "chapter": {"title": "Case marking", "authors": "B. Comrie", "id": "98"},
+        },
+    }
+    other = deepcopy(details)
+    other["publication"]["chapter"]["authors"] = "Other author"
+    saved = {
+        "tool": "variables.source", "research_id": "rid", "result_ref": "result:original",
+        "status": "ok", "data": {"items": [{"source_details": d} for d in (other, details)]},
+    }
+    monkeypatch.setattr(
+        "grammosaic.research.evidence_readings.read_saved_evidence", lambda *_: saved
+    )
+    base = f"/data/items/1/source_details/{field}/text"
+
+    def read(pointer):
+        target = RecordTarget(kind="measurement", id=saved["result_ref"], pointer=pointer)
+        return read_original(None, None, "rid", target)
+
+    pointer = base + "/@3:15"
+    trace = read(pointer)
+    assert trace.target.pointer == pointer
+    assert trace.publication.result_ref == saved["result_ref"] + "#" + pointer
+    assert trace.publication.chapter["authors"] == "B. Comrie"
+    assert trace.original["text"] == "**marked**\r\n"
+    assert trace.original["source_span"] == {
+        "field": field, "variable": "WALS 98A", "version": "archived",
+        "citation": "Saved citation", "start": 3, "end": 15,
+    }
+    assert "Other author" not in trace.model_dump_json() and "后文" not in trace.model_dump_json()
+    assert trace.excerpt == selected_excerpt(saved, pointer, trace.original["text"])
+    assert trace.title == "WALS 98A　A section"
+    assert read("/data/items/1").original == {"value": {"source_details": details}}
+    assert read("/data/items/1/source_details/variable/name").original == {"text": "Case marking"}
+    with pytest.raises(NotFoundError):
+        read(base + "/@0:999")
+    details.pop("publication")
+    assert read(pointer).publication is None
+    assert read(pointer).original["source_span"]["citation"] == "Saved citation"
+
+
 def test_variable_read_opens_the_saved_measurement_reference(clients):
     from grammosaic.app.storage import ResearchRecord
     from tests.fixtures.workspace import create

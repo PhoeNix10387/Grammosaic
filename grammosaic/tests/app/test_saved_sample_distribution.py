@@ -11,7 +11,9 @@ from grammosaic.research.sample_distribution import table_distribution
 @pytest.fixture
 def saved_table(monkeypatch, tmp_path):
     table = tmp_path / "sample.csv"
-    monkeypatch.setattr("grammosaic.research.code.read_artifact", lambda *args: (table, "text/csv"))
+    monkeypatch.setattr(
+        "grammosaic.research.code.calculation_input", lambda *args: (table.read_bytes(), None)
+    )
 
     @contextmanager
     def open_database(*args, **kwargs):

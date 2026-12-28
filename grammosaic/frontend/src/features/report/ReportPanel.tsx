@@ -1,6 +1,8 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { reportDate as shortDate } from "./reportEdition";
+import { currentEdition, defaultReport, deliveredOn, reportDate as shortDate, versionLabel } from "./reportEdition";
+import { ReportEditing } from "./ReportEditing";
+import { ReportRevision, revisionView, type RevisionView } from "./ReportRevision";
 import { useReadingWindow } from "../../shared/useReadingWindow";
 import { Icon } from "../../shared/Icon";
 import { ResearchElement } from "../../shared/ResearchElement";
@@ -31,6 +33,7 @@ export function ReportPanel({
   request,
   onLeave,
   onReportChange,
+  onEdit,
   onOriginal,
   checking,
   onEscape,
@@ -47,6 +50,7 @@ export function ReportPanel({
   initialPlace?: NonNullable<ViewState["reading_place"]>["report"];
   request?: { manual: boolean };
   onLeave?: () => void;
+  onEdit?: () => void;
   onReportChange?: (report: ProgressReport | null) => void;
   onOriginal?: (target: FindingOriginal, report: ProgressReport, enter?: boolean) => void;
   checking?: boolean;
@@ -101,6 +105,7 @@ export function ReportPanel({
   const [failedReport, setFailedReport] = useState("");
   const [stage, setStage] = useState<"generate" | "read">("read");
   const [retry, setRetry] = useState(0);
+  const [comparison, setComparison] = useState<RevisionView>();
   const deliveredReports = JSON.stringify(
     (study.server.delegations ?? [])
       .map((item) =>
@@ -192,15 +197,32 @@ export function ReportPanel({
     return () => controller.abort();
   }, [active, research, needsList, retry, deliveredReports, savedEvent]);
 
-  const latest = listedResearch.current === research ? reports[0] : undefined;
+  const preferred = listedResearch.current === research ? defaultReport(reports) : undefined;
+  const listed = reports.find(item => item.id === current?.id) ?? current;
+  const latest = currentEdition(reports, listed);
+  const newer = current && latest && latest.id !== current.id ? latest : undefined;
   useEffect(() => {
     setPinned(null);
+    setComparison(undefined);
   }, [research, reportId, request]);
   const automaticReportId =
     pinned && pinned.research === research && pinned.request === reportId && pinned.opening === request
       ? pinned.id
-      : (reportId ?? (keepReading && current ? current.id : latest?.id));
+      : (reportId ?? (keepReading && current ? current.id : preferred?.id));
   const choose = (id: string) => setPinned({ research, request: reportId, opening: request, id });
+  const changes = listed && revisionView(listed);
+  const openChanges = (focus?: string) => {
+    if (!changes || !listed) return;
+    choose(listed.id);
+    setComparison({ ...changes, focus });
+  };
+  const saved = (id: string) => {
+    if (identity.current !== research) return;
+    setComparison(undefined);
+    choose(id);
+    onEdit?.();
+    setRetry(value => value + 1);
+  };
   const intent = pinned && pinned.id === automaticReportId && pinned.opening === request
     ? pinned : request?.manual ? request : undefined;
   const acknowledged = useRef<typeof intent>(undefined);
@@ -300,10 +322,15 @@ export function ReportPanel({
   }, [current?.id, onReportChange]);
   // A directly opened edition can be outside the latest list. Keep the
   // selector tied to the visible document while another request is pending.
-  const choices = current && latest && !reports.some(item => item.id === current.id)
+  const choices = current && preferred && !reports.some(item => item.id === current.id)
     ? [...reports, current] : reports;
   const editionName = (item: ReportSummary) =>
-    [shortDate(item.created_at), publicationLabel(item), item.title || "研究报告"].join("　");
+    [
+      versionLabel(choices, item),
+      item.title || "研究报告",
+      !item.edition && publicationLabel(item),
+      shortDate(deliveredOn(item)),
+    ].filter(Boolean).join("　");
   const editionNames = choices.map(editionName);
   const distinguish = (index: number) => index >= 0 &&
     editionNames.indexOf(editionNames[index]) !== editionNames.lastIndexOf(editionNames[index])
@@ -399,23 +426,22 @@ export function ReportPanel({
               <option
                 key={item.id}
                 value={item.id}
-                title={`${item.title}　${item.created_at}`}
+                title={`${item.title}　${deliveredOn(item)}`}
               >
-                {item.id === latest?.id ? "最新" : "历史版本"}
-                {distinguish(index) && "（" + distinguish(index) + "）"}　{editionNames[index]}
+                {[distinguish(index), editionNames[index]].filter(Boolean).join("　")}
               </option>
             ))}
           </select>
         )}
-        {current && choices.length <= 1 && (
-          <time className="report-saved-time" dateTime={current.created_at} title={current.created_at}>
-            {publicationLabel(current)}　{shortDate(current.created_at)}
+        {current && listed && choices.length <= 1 && (
+          <time className="report-saved-time" dateTime={deliveredOn(current)} title={deliveredOn(current)}>
+            {versionLabel(choices, listed) || publicationLabel(current)}　{shortDate(deliveredOn(current))}
           </time>
         )}
-        {keepReading && current && latest && latest.id !== current.id && (
+        {newer && (
           <button className="text-button" type="button" disabled={busy || listBusy}
-            onClick={() => choose(latest.id)}>
-            查看最新报告
+            onClick={() => choose(newer.id)}>
+            查看第 {newer.edition?.number} 版
           </button>
         )}
         {current && (
@@ -436,7 +462,20 @@ export function ReportPanel({
             <span>独立窗口</span>
           </button>
         )}
-        {current && <ReportDownload report={current} key={research}
+        {listed?.edition && (
+          <ReportEditing item={listed} reports={reports} key={listed.id} superseded={!!newer}
+            onOpen={() => choose(listed.id)} onSaved={saved} />
+        )}
+        {!changes && listed?.edition?.previous_id && (
+          <button type="button" className="text-button"
+            onClick={() => choose(listed.edition!.previous_id!)}>阅读上一版</button>
+        )}
+        {changes && <button type="button" className="text-button report-review-change"
+          aria-haspopup="dialog" onClick={() => openChanges()}>
+          {changes.pending ? "查看修订建议" : "对照上一版"}
+        </button>}
+        {current && <ReportDownload report={current} key={research} newer={newer}
+          suggestion={!!listed?.suggestion}
           distinction={distinguish(choices.findIndex(item => item.id === current.id))} />}
         {!current && !choices.length && !busy && !listBusy && !error &&
           !listError && !work?.text && !submitted && (
@@ -466,17 +505,27 @@ export function ReportPanel({
         <button className="text-button" onClick={() => setBlocked(false)}>知道了</button>
       </p>}
       {current && (
-        <SavedReportPreview report={current} active={inWorkbench} positions={positions} onOriginal={onOriginal}
+        <SavedReportPreview report={current} summary={listed ?? current}
+          onReview={listed?.edition ? openChanges : undefined} active={inWorkbench} positions={positions} onOriginal={onOriginal}
           onRead={place => remember(current.id, place)}
           checking={checking} onEscape={onEscape} />
       )}
+      {comparison && current && (comparison.pending ? comparison.base : comparison.revision) === current.id &&
+        <ReportRevision view={comparison} report={current} onOriginal={onOriginal}
+          onSaved={saved} onClose={() => { setComparison(undefined); setRetry(value => value + 1); }} />}
       {current && view && <>
         {createPortal(<>
           <Icon name="book" size={18} />
           <strong title={current.title}>{current.title}</strong>
+          {listed?.edition && <span>第 {listed.edition.number} 版　{shortDate(deliveredOn(listed))}</span>}
+          {newer && <button className="text-button" type="button" onClick={() => choose(newer.id)}>
+            查看第 {newer.edition?.number} 版</button>}
+          {changes?.pending && <button className="text-button" type="button"
+            onClick={() => { window.focus(); openChanges(); }}>查看修订建议</button>}
           <button type="button" className="text-button" onClick={() => { window.focus(); separate.release(); }}>关闭独立窗口</button>
         </>, view.header)}
-        {createPortal(<SavedReportPreview report={current} positions={new Map(positions)}
+        {createPortal(<SavedReportPreview report={current} summary={listed ?? current} positions={new Map(positions)}
+          onReview={listed?.edition ? path => { window.focus(); openChanges(path); } : undefined}
           onRead={place => remember(current.id, place)}
           onOriginal={onOriginal && ((target, version) => {
             onOriginal(target, version, true);

@@ -2,15 +2,15 @@
 
 为消费者提供预处理好的分析数据、来源定义和必要的结构信息，并提供面向 Agent 的数据工具接口。
 
-六个来源已提供预处理与 Python 只读访问，Agent 工具和 CLI 复用同一读取。当前能力如下：
+六个来源的 Python 只读接口、Agent 工具和 CLI 共用预处理后的资料。[公开来源清单](research_data/preprocessing/public_sources.json)记录各版本、提交与归档校验值。下表对应同一组已核对的资料。
 
 | 来源 | 提供内容 | 真实资料规模 |
 |---|---|---|
-| [D-PLACE](docs/dplace.md) | dataset、社会、变量、观察、数值解析、覆盖和宽表 | 七张原表 704,401 行 |
+| [D-PLACE](docs/dplace.md) | dataset、社会、变量、观察、数值解析、覆盖和宽表 | 七张原表 704,393 行 |
 | [Grambank](docs/grambank.md) | 原对象、定义、编码、观察、覆盖和宽表 | 2,467 个对象、195 个变量、441,663 条观察 |
 | [WALS](docs/wals.md) | 原表、完整可读章节、编码、覆盖和宽表 | 2,662 个语言对象、192 个变量、152 章 |
 | [AUTOTYP](docs/autotyp.md) | Register、原 Area 定义与原地理参照点 | 3,054 个 LID、24 个 Area 定义 |
-| [Glottolog](docs/glottolog.md) | 完整节点属性、分类边、祖先和子树 | 27,254 个节点、26,827 条边 |
+| [Glottolog](docs/glottolog.md) | 完整节点属性、分类边、祖先和子树 | 27,275 个节点、26,847 条边 |
 | [EDGE](docs/edge.md) | 两棵来源汇总树、叶标签、注释、精确枝长和根路径 | 每棵 6,636 叶、13,271 节点 |
 
 来源快照位于各数据库的 `original/`，预处理库位于 `prepared/`。表中规模对应各自固定的发布快照。
@@ -59,7 +59,7 @@ Agent 工具注册、完整导出和命令行使用见[接口说明](docs/agent-
 
 ## 变量发现资料
 
-[适用于变量发现的结构化资料](docs/measurement-discovery.md)已接通 D-PLACE、Grambank、WALS 的3,728项测量、17,699条编码及8,941个正文分节。新 `prepared/discovery.sqlite` 仅保存位置、分节与关联，定义、编码和正文直接复用原库。原有三个 Agent 工具及 CLI 支持简短目录、按需正文和完整导出。
+[适用于变量发现的结构化资料](docs/measurement-discovery.md)已接通 D-PLACE、Grambank、WALS 的3,728项测量、17,691条编码及8,941个正文分节。新 `prepared/discovery.sqlite` 仅保存位置、分节与关联，定义、编码和正文直接复用原库。原有三个 Agent 工具及 CLI 支持简短目录、按需正文和完整导出。
 
 编码、分片、向量与排序由消费者维护。Grammosaic 的选择见[变量检索设计](../grammosaic/docs/implementation/variable-retrieval.md)。数据包的取数与关联规则见[设计](docs/design.md)。
 

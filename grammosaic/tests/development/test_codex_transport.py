@@ -19,22 +19,44 @@ def wire(thread, text, *items):
     return b"\n".join(json.dumps(event).encode() for event in events)
 
 
-def test_only_opening_action_exposes_a_separate_work_intent(monkeypatch):
-    client = CodexClient()
+@pytest.mark.parametrize("continuous", [False, True])
+def test_stable_step_schema_preserves_changed_intent_during_work(monkeypatch, continuous):
+    client = ContinuousCodexClient() if continuous else CodexClient()
     client.executable = "codex"
     schemas = []
+    thread = str(uuid4())
+    if continuous:
+        class Binding:
+            prompt_state = {}
+            tool_catalog = None
+
+            def claim(self):
+                return None
+
+            def save(self, identifier, **kwargs):
+                assert identifier == thread
+
+        client.bind_research_thread(Binding())
 
     async def reply(prompt, schema, timeout):
-        schemas.append(schema)
+        schemas.append(json.dumps(schema))
         return {"text": "", "calls": [{"name": "read", "arguments": "{}"}],
-                "work_intent": "给出两组的比例。"}, {}
+                "work_intent": "检查分母。" if len(schemas) == 2 else "给出两组的比例。"}, {
+                    "codex_thread_id": thread
+                }
 
     monkeypatch.setattr(client, "_run", reply)
     request = {"owner_id": "a", "input": [], "tools": [{"type": "function", "name": "read"}]}
     opening, _ = asyncio.run(client.respond(**request, name="research_opening"))
     later, _ = asyncio.run(client.respond(**request, name="research_step"))
-    assert "work_intent" in schemas[0]["required"] and "work_intent" not in schemas[1]["properties"]
-    assert opening["work_intent"] == "给出两组的比例。" and "work_intent" not in later
+    followup, _ = asyncio.run(client.respond(**request, name="research_opening"))
+    assert len(schemas) == 3 and len(set(schemas)) == 1
+    schema = json.loads(schemas[0])
+    assert "work_intent" in schema["required"]
+    assert "null" in schema["properties"]["work_intent"]["type"]
+    assert opening["work_intent"] == "给出两组的比例。"
+    assert later["work_intent"] == "检查分母。"
+    assert followup["work_intent"] == opening["work_intent"]
     assert [item["type"] for item in opening["output"]] == ["function_call"]
 
 
@@ -585,6 +607,7 @@ def test_quiet_accepted_turn_checks_liveness_without_resubmission(monkeypatch, p
     session = CodexSession()
     session.thread = str(uuid4())
     probes = []
+    progress = []
     notices = deque()
 
     async def read():
@@ -615,14 +638,16 @@ def test_quiet_accepted_turn_checks_liveness_without_resubmission(monkeypatch, p
 
     monkeypatch.setattr(session, "_send", probe)
     monkeypatch.setattr(session, "_read", read)
-    run = session._completion("t", deque(), 0.01)
+    run = session._completion("t", deque(), 0.01, on_progress=progress.append)
     if probe_state == "active":
         assert asyncio.run(run)[0] == {"ok": True} and len(probes) == 2
+        assert progress == ["waiting"]
     else:
         error = {"no_reply": TimeoutError, "idle": TimeoutError, "cancel": asyncio.CancelledError}
         with pytest.raises(error.get(probe_state, ModelResponseError)):
             asyncio.run(run)
         assert len(probes) == 1
+        assert not progress
 
 
 @pytest.mark.parametrize(
@@ -648,7 +673,8 @@ def test_confirmed_turn_overtakes_health_check_without_losing_the_next_reply(mon
             incoming.append({"id": request["id"], "result": {"turn": {"id": "second"}}})
             return
         assert calls == ["thread/read"]
-        thread = {"id": "here", "status": {"type": "idle"}}
+        state = "idle" if late == "idle_before_completion" else "active"
+        thread = {"id": "here", "status": {"type": state}}
         reply = {"id": request["id"], "result": {"thread": thread}}
         if late == "idle_before_completion":
             incoming.append(reply)
@@ -669,7 +695,10 @@ def test_confirmed_turn_overtakes_health_check_without_losing_the_next_reply(mon
 
     monkeypatch.setattr(session, "_read", read)
     monkeypatch.setattr(session, "_send", send)
-    assert asyncio.run(session._completion("first", deque(), 300))[0] == {"ok": True}
+    progress = []
+    run = session._completion("first", deque(), 300, on_progress=progress.append)
+    assert asyncio.run(run)[0] == {"ok": True}
+    assert not progress
     assert calls == ["thread/read"]
     assert asyncio.run(session._rpc("turn/start", {})) == {"turn": {"id": "second"}}
     assert calls == ["thread/read", "turn/start"]
@@ -735,8 +764,10 @@ def test_waits_for_current_output_not_receipts_or_repeated_retries(monkeypatch):
     ))
     assert result[0] == {"ok": True}
     assert probes == list(range(60, 1189, 60))
-    assert progress[:2] == [(1, "retrying", "provider_connection"), (1188.96, "resumed")]
-    assert progress[2:] == [(n, "responding") for n in range(1219, 1795, 30)]
+    assert progress[:3] == [
+        (1, "retrying", "provider_connection"), (60, "waiting"), (1188.96, "resumed"),
+    ]
+    assert progress[3:] == [(n, "responding") for n in range(1219, 1795, 30)]
     assert "private" not in json.dumps(progress)
 
 

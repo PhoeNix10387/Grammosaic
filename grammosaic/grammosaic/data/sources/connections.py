@@ -53,6 +53,7 @@ class ObservationEndpoint:
     glottocode: str | None
     area: str | None
     point: tuple[float, float] | None
+    source_level: str | None = None
 
 
 class FoundationConnections:
@@ -277,6 +278,7 @@ class FoundationConnections:
                         collection_id=row["collection_id"], name=row.get("name"),
                         glottocode=row.get("glottocode") or None,
                         area=geo.get("area"), point=point,
+                        source_level=(row.get("language_reference") or {}).get("source_level"),
                     ))
                 self._observation_endpoints[source] = tuple(endpoints)
             return self._observation_endpoints[source]

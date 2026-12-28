@@ -145,6 +145,136 @@ def test_filtered_catalogue_keeps_every_identity_and_exact_metadata_access(filte
     )
 
 
+def broad_catalogue(term):
+    result = catalogue_result(query=term, include_study=True)
+    base = result["data"]["items"][0]
+    result["data"]["items"] = [
+        {
+            **base, "work_id": f"work:{i}", "document_id": f"document:{i}",
+            "metadata": {"title": f"{term} in context {i}", "year": 2000 + i},
+        }
+        for i in range(25)
+    ]
+    result["data"]["study_matches"] = [{"title": term, "kind": "upload"}]
+    return result
+
+
+def test_broad_catalogue_exact_titles_keep_original_paths_and_explicit_full_read():
+    original = broad_catalogue("Contact")
+    rows = original["data"]["items"]
+    rows[16]["metadata"]["title"] = "CONTACT"
+    rows[19]["metadata"]["title"] = "Contact"
+    rows[19]["readable"] = False
+    rows[20]["matched_chapters"] = [{
+        "chapter_id": "ch-one", "chapter": {"title": "Contact"}
+    }]
+    before = copy.deepcopy(original)
+    view = compact(original)["data"]
+    assert original == before
+    assert view["items_shown"] == "exact_title_or_doi"
+    assert view["work_count"] == 25 and view["remaining_work_count"] == 22
+    assert view["study_match_count"] == 1
+    first, second, volume = view["items"]
+    assert first["read"]["arguments"]["document_id"] == "document:16"
+    assert "read" not in second and second["work_id"] == "work:19"
+    assert volume["matched_chapters"][0]["read"]["arguments"]["chapter_id"] == "ch-one"
+    assert first["metadata_read"] == "result:catalogue#/data/items/16/metadata"
+    assert catalogue_reread(original, "/data/items/16/metadata") == rows[16]["metadata"]
+    assert catalogue_reread(original, "")["data"] == catalogue_reread(original, "/data") == view
+    read = view["all_items_read"]
+    assert read["tool"] == "evidence.result"
+    complete = catalogue_reread(original, read["arguments"]["result_ref"].split("#")[1])
+    assert [row["work_id"] for row in complete] == [row["work_id"] for row in rows]
+    assert complete[16] == first and complete[19] == second and complete[20] == volume
+
+
+def test_catalogue_broad_matches_and_selected_works_preserve_access_without_false_identity():
+    original = broad_catalogue("Contact")
+    view = compact(original)["data"]
+    assert view["items_shown"] == "first_matches"
+    assert len(view["items"]) == 12 and view["remaining_work_count"] == 13
+    assert len(catalogue_reread(original, "/data/items")) == 25
+    original["input"]["work_ids"] = [item["work_id"] for item in original["data"]["items"]]
+    selected = compact(original)["data"]
+    assert "items_shown" not in selected and len(selected["items"]) == 25
+
+
+def test_catalogue_broad_doi_matches_ignore_longer_identifiers_and_preserve_conflicts():
+    original = broad_catalogue("https://doi.org/10.1234/Book")
+    rows = original["data"]["items"]
+    rows[0]["metadata"]["doi"] = "10.1234/book5"
+    rows[20]["metadata"]["doi"] = "10.1234/book"
+    rows[21]["metadata"]["bibliographic_url"] = "https://doi.org/10.1234/book"
+    rows[21]["doi_conflict"] = True
+    view = compact(original)["data"]
+    assert [row["work_id"] for row in view["items"]] == ["work:20", "work:21"]
+    assert view["items"][1]["doi_conflict"] is True
+
+
+@pytest.mark.parametrize("separator", [": ", "：", " — "])
+def test_subtitle_search_offers_scoped_main_title_despite_an_unrelated_substring(separator):
+    from grammosaic.assistant.tools.contracts import CatalogueQuery
+
+    title = f"Voice and focus{separator}An introduction"
+    original = catalogue_result(
+        query=title, include_study=True, priority="P2", categories=["linguistic-concepts"]
+    )
+    rows = original["data"]["items"]
+    rows[0]["metadata"]["title"] = f"Field methods in {title} to this issue"
+    rows[1]["metadata"]["title"] = "Voice and focus"
+    rows[1]["matched_by"] = ["source_abstract"]
+    original["data"]["study_matches"] = []
+    before = copy.deepcopy(original)
+    view = compact(original)["data"]
+    assert before == original
+    assert [row["title_match"] for row in view["items"]] == ["substring", "main_title_candidate"]
+    action = view["main_title_candidates"]
+    assert action["tool"] == "literature.catalogue"
+    assert CatalogueQuery.model_validate(action["arguments"]).model_dump() == {
+        **original["input"], "query": "Voice and focus",
+    }
+    assert catalogue_reread(original, "/data/items") == view["items"]
+    rows.clear()
+    assert compact(original)["data"]["main_title_candidates"] == action
+    original["data"]["library_status"] = "unavailable"
+    assert "main_title_candidates" not in compact(original)["data"]
+
+
+def test_same_title_chapter_is_distinct_from_the_work_and_preserves_original_locations():
+    original = broad_catalogue("Voice: An Introduction")
+    rows = original["data"]["items"]
+    rows[18]["matched_chapters"] = [{
+        "chapter_id": "ch-two", "chapter": {"title": "Voice:  An introduction"},
+    }]
+    view = compact(original)["data"]
+    volume, = view["items"]
+    assert volume["title_match"] == "substring"
+    assert volume["matched_chapters"][0]["title_match"] == "exact"
+    assert volume["metadata_read"] == "result:catalogue#/data/items/18/metadata"
+    assert view["main_title_candidates"]["arguments"]["query"] == "Voice"
+    rows[24]["metadata"]["title"] = "VOICE: an introduction"
+    view = compact(original)["data"]
+    assert view["items"][1]["title_match"] == "exact"
+    assert "main_title_candidates" not in view
+
+
+def test_main_title_is_only_a_candidate_for_an_edition_with_a_subtitle():
+    original = catalogue_result(query="Voice")
+    rows = original["data"]["items"]
+    rows[0]["metadata"]["title"] = "VOICE: New perspectives"
+    rows[1]["metadata"]["title"] = "Voice"
+    view = compact(original)["data"]
+    assert [r["title_match"] for r in view["items"]] == ["main_title_candidate", "exact"]
+    assert "main_title_candidates" not in view
+
+
+@pytest.mark.parametrize("query", ["doi:10.1234/book:part", "https://doi.org/10.1234/book", "https://example.org/book"])
+def test_identifier_and_url_lookups_do_not_offer_a_title_search(query):
+    original = catalogue_result(query=query)
+    original["data"]["items"] = []
+    assert "main_title_candidates" not in compact(original)["data"]
+
+
 def test_exact_work_catalogue_preserves_full_abstract_and_defers_curation_history():
     original = catalogue_result(work_ids=["work:one", "work:two"])
     view = compact(original)["data"]

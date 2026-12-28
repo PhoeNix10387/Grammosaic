@@ -100,6 +100,16 @@ it("admits zero-count chart cells but rejects malformed member coordinates at dr
     expect(drop({...chart, member_focus:{...focus,...bad}})).toBeNull();
 });
 
+it("accepts one verified upload for a chart focus and rejects mixed original identities", () => {
+  const upload={file_id:"first",sha256:"c".repeat(64),filename:"survey.tsv"};
+  const chart={kind:"code",run_id:"run",artifact_name:"summary.view.json",selection_ids:["bar"]};
+  const member_focus={upload,role:"numerator",row_indices:[],reference_rows:[0,8]};
+  expect(drop({...chart,member_focus})?.references).toEqual([{...chart,member_focus}]);
+  for (const bad of [{run_id:"run"},{artifact_name:upload.filename},{upload:{...upload,filename:""}},
+    {upload:{...upload,sha256:"bad"}},{upload:{...upload,file_id:""}},{upload:null}])
+    expect(drop({...chart,member_focus:{...member_focus,...bad}})).toBeNull();
+});
+
 it("retains an exact family comparison and refuses ambiguous result selections", () => {
 const ref = {kind:"code",run_id:"saved",artifact_name:"contrasts.view.json",selection_ids:["a:b:x→y"]};
 expect(drop(ref)?.references).toEqual([ref]);

@@ -3,11 +3,12 @@
 import base64
 import csv
 import hashlib
+import json
 from html import escape
 from io import StringIO
 
 from grammosaic.app.report_narrative import ReportContentError
-from grammosaic.research.code import artifact_replacements, read_artifact, read_run
+from grammosaic.research.code import artifact_replacements, calculation_input, read_run
 
 FIGURE_MEDIA_TYPES = frozenset(
     {
@@ -65,11 +66,9 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
             run = read_run(service, owner, research_id, item.run_id)
             if run.status != "succeeded":
                 raise ReportContentError("报告中的代码产物需来自成功完成的运行。")
-            path, media = read_artifact(service, owner, research_id, item.run_id, item.name)
-            artifact = next(a for a in run.artifacts if a.name == item.name)
-            content = path.read_bytes()
+            artifact = next((a for a in run.artifacts if a.name == item.name), None)
             source_metadata = {}
-            if artifact.view:
+            if artifact and artifact.view:
                 from grammosaic.research.code_figures import render_view_svg
                 from grammosaic.research.code_views import chart_source_rows, read_view
 
@@ -80,13 +79,14 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
                 content = render_view_svg(plot).encode()
                 media = "image/svg+xml"
                 chart_source = resolved.chart.source
-                source_run = read_run(service, owner, research_id, chart_source.run_id)
+                source_run = (
+                    run if chart_source.run_id == run.id
+                    else read_run(service, owner, research_id, chart_source.run_id)
+                )
                 table = next(
                     a for a in source_run.artifacts if a.name == chart_source.artifact_name
                 )
-                source_key = hashlib.sha256(
-                    f"{source_run.id}:{table.name}:{table.sha256}".encode()
-                ).hexdigest()
+                interval = resolved.chart.measure if resolved.interval_guide else None
                 fields = list(
                     dict.fromkeys(
                         field
@@ -97,36 +97,25 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
                             resolved.chart.lower,
                             resolved.chart.upper,
                             resolved.chart.point_key,
+                            *resolved.chart.numerator_columns,
                             *resolved.chart.denominator_columns,
+                            interval.fit_count_column if interval else None,
+                            interval.average_count_column if interval else None,
                         )
                         if field
                     )
                 )
+                source_key, selected = _plot_table(resolved, source_run.id, table, fields)
                 if source_key not in chart_tables:
-                    chart_tables[source_key] = {
-                        "run_id": source_run.id,
-                        "name": table.name,
-                        "sha256": table.sha256,
-                        "columns": [],
-                        "records": {},
-                    }
-                    # One selected-data table per original CSV, even when several
-                    # views use different columns from that source.
-                    source_metadata["chart_data"] = chart_tables[source_key]
-                selected_data = chart_tables[source_key]
-                selected_data["columns"] = list(dict.fromkeys([*selected_data["columns"], *fields]))
-                for index, row in zip(resolved.row_indices, resolved.rows, strict=True):
-                    record = selected_data["records"].setdefault(index, {})
-                    # Views may select different rows and plotted fields from
-                    # this CSV. Retain original resolved columns transiently so
-                    # the final union can be projected without fabricated cells.
-                    record.update(dict(zip(resolved.columns, row, strict=True)))
+                    chart_tables[source_key] = selected
+                    source_metadata["chart_data"] = selected
                 source_metadata = {
                     **source_metadata,
                     "chart_data_key": source_key,
                     "chart_data_columns": fields,
                     "chart_marks": {
-                        mark.id: chart_source_rows(resolved.chart, mark) for mark in resolved.selections
+                        mark.id: chart_source_rows(resolved.chart, mark)
+                        for mark in resolved.selections
                     },
                     "view_manifest": resolved.original_manifest(),
                     "source_sha256": artifact.sha256,
@@ -136,6 +125,11 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
                     source_metadata["chart_comparisons"] = [
                         c.model_dump(mode="json") for c in resolved.resolved_key_comparisons
                     ]
+            else:
+                content, saved_artifact = calculation_input(
+                    service, owner, research_id, item.run_id, item.name
+                )
+                media = saved_artifact.media_type
             saved.append(
                 {
                     "run_id": run.id,
@@ -197,13 +191,62 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
                     "content_base64": base64.b64encode(content).decode(),
                 }
             )
-    for data in chart_tables.values():
-        records = data.pop("records")
-        data["row_indices"] = sorted(records)
-        data["rows"] = [
-            [records[index][field] for field in data["columns"]] for index in data["row_indices"]
-        ]
+    _name_plot_downloads(chart_tables.values(), reserved=(item["name"] for item in saved))
     return saved
+
+
+def _plot_table(view, run_id, table, fields):
+    """Share only identical projections. Never cross one plot's rows with another's fields."""
+    from grammosaic.research.chart_reading import linked_group_sizes
+
+    positions = [view.columns.index(field) for field in fields]
+    selected = sorted(zip(view.row_indices, view.rows, strict=True))
+    indices = [index for index, _ in selected]
+    rows = [[row[i] for i in positions] for _, row in selected]
+    data = {
+        "run_id": run_id, "name": table.name, "sha256": table.sha256,
+        "columns": fields, "row_indices": indices, "rows": rows,
+    }
+    # Membership and a validated fraction are distinct claims. In particular,
+    # a free-text weighting note cannot certify the arithmetic of a rate.
+    counts = []
+    count_kind = None
+    if view.group_rates:
+        cells = view.group_rates.cells
+        count_kind = "count_columns"
+        extra = ["verified_numerator", "verified_denominator"]
+    elif cells := linked_group_sizes(view):
+        count_kind = "member_columns"
+        extra = ["linked_numerator_rows", "linked_denominator_rows"]
+    if count_kind:
+        for index in indices:
+            cell = cells[index]
+            counts.append((str(cell.count), str(cell.total)))
+        names = {field.casefold() for field in fields}
+        while names.intersection(extra):
+            extra = ["_" + name for name in extra]
+        data[count_kind] = extra
+        data["columns"] = [*fields, *extra]
+        for row, pair in zip(rows, counts, strict=True):
+            row.extend(pair)
+    # Identical source cells may represent different verified counts (1/2 vs 2/4).
+    identity = [run_id, table.name, table.sha256, sorted(fields), indices, count_kind, counts]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest(), data
+
+
+def _name_plot_downloads(tables, *, reserved=()):
+    used = {name.rsplit("/", 1)[-1].casefold() for name in reserved}
+    for number, data in enumerate(tables, 1):
+        name = data["name"].rsplit("/", 1)[-1]
+        filename = "plotted-" + name
+        if filename.casefold() in used or len(filename.encode()) > 240:
+            stem = name.rsplit(".", 1)[0].encode()[:200].decode(errors="ignore")
+            filename = f"plotted-{number}-{stem}.csv"
+            while filename.casefold() in used:
+                number += 1
+                filename = f"plotted-{number}-{stem}.csv"
+        data["download_name"] = filename
+        used.add(filename.casefold())
 
 
 def render_saved_artifact(
@@ -268,12 +311,28 @@ def render_saved_artifact(
         # Chart-level column roles are declarations. An aggregate can give
         # groups equal weight even when its source lists counts of languages.
         reading = ["；".join(axes)] if axes else []
-        weighting = ((chart.get("measure") or {}).get("weighting") or "").strip()
+        measure = chart.get("measure") or {}
+        weighting = (measure.get("weighting") or "").strip()
         if weighting:
             reading.append("计权方式　" + escape(weighting))
-        fields = chart.get("denominator_columns") or []
-        if fields:
-            reading.append("制图时标为分母的列　" + "、".join(map(escape, fields)))
+        if contributions := chart.get("contributions"):
+            if weight := contributions.get("weight"):
+                reading.append(
+                    "按成员表的「" + escape(weight) + "」列加权。成员数与权重和分别计算。"
+                )
+            elif not weighting:
+                reading.append("组内每种语言等权")
+        for field, label in (("numerator_columns", "分子"), ("denominator_columns", "分母")):
+            if fields := chart.get(field):
+                reading.append("制图时标为" + label + "的列　" + "、".join(map(escape, fields)))
+        if chart.get("kind") == "point_interval":
+            for role, label in (
+                ("fit_count_column", "拟合样本数所在列"),
+                ("average_count_column", "取平均的样本数所在列"),
+            ):
+                column = measure.get(role)
+                if column and column in data["columns"]:
+                    reading.append(label + "　" + escape(column))
         source = '<p class="plot-origin">绘图原表　' + escape(data["name"]) + "</p>"
         description = "<br>".join(reading)
         if rendered_chart_tables is not None and key in rendered_chart_tables:
@@ -296,7 +355,8 @@ def render_chart_data(data, anchor, description=""):
     stream = StringIO(newline="")
     writer = csv.writer(stream)
     row_column = "source_row_index"
-    while row_column in data["columns"]:
+    names = {column.casefold() for column in data["columns"]}
+    while row_column in names:
         row_column = "_" + row_column
     writer.writerow([row_column, *data["columns"]])
     writer.writerows(
@@ -304,6 +364,17 @@ def render_chart_data(data, anchor, description=""):
     )
     encoded = base64.b64encode(stream.getvalue().encode()).decode()
     headers = ["原数据行索引（从0开始）", *data["columns"]]
+    counts = ""
+    if fields := data.get("count_columns"):
+        counts = (
+            f"<p>{escape(fields[0])} 和 {escape(fields[1])} 分别是核验后的分子和分母计数，"
+            "由图表绑定的记录或单元格得到。</p>"
+        )
+    elif fields := data.get("member_columns"):
+        counts = (
+            f"<p>{escape(fields[0])} 和 {escape(fields[1])} 分别是分子和分母关联的原表行数。"
+            "两列用于核对成员范围。零行只表示关联的分子记录为空。加权结果仍须按原计算方法读取。</p>"
+        )
     return (
         f'<details id="{anchor}"><summary>本图实际绘图数据与下载</summary>'
         + (f"<p>{description}</p>" if description else "")
@@ -311,9 +382,11 @@ def render_chart_data(data, anchor, description=""):
         + escape(data["name"])
         + "；原运行："
         + escape(data["run_id"])
-        + "。仅收录报告所选图使用的原始行与列；共用来源只保存一份。"
-        + '</p><p><a download="'
-        + escape("plotted-" + data["name"], quote=True)
+        + "。原表只摘录报告所选图使用的行和列。"
+        + "</p>"
+        + counts
+        + '<p><a download="'
+        + escape(data.get("download_name", "plotted-" + data["name"]), quote=True)
         + '" href="data:text/csv;charset=utf-8;base64,'
         + encoded
         + '">下载实际绘图数据 CSV</a></p>'

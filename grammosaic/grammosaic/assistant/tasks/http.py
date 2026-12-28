@@ -134,8 +134,10 @@ def install_routes(app, runtime, user, config):
             elif event["kind"] == "evidence_inherited":
                 event["data"] = {"count": len(event["data"]["result_refs"])}
             elif event["kind"] == "model_progress":
-                event["data"] = {key: event["data"][key] for key in ("state", "code")
-                                 if key in event["data"]}
+                data = event["data"]
+                event["data"] = {key: data[key] for key in ("state", "code") if key in data}
+                if data.get("state") == "responding" and data.get("writing") is True:
+                    event["data"]["writing"] = True
             elif event["kind"] == "tool_started" and event["data"].get("tool") in {
                 "code.edit", "code.workspace",
             }:

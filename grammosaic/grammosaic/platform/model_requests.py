@@ -1,7 +1,31 @@
 """Provider-independent request sizes, usage readings and model errors."""
 
 import json
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+
+MAX_MODEL_IMAGE_BYTES = 8 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class ModelImage:
+    """A host-rendered page or crop, never a model-supplied path or URL."""
+
+    label: str
+    png: bytes = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class IncompleteImages:
+    """Only host-issued labels and actionable reasons, never a filesystem error."""
+
+    images: Sequence[ModelImage]
+    missing: dict[str, str]
+
+
+# Resolve the current research's grants at dispatch, outside the journal.
+# None checks a previously used grant without requesting another image.
+ImageLoader = Callable[[], Sequence[ModelImage] | IncompleteImages | None]
 
 
 class ModelResponseError(RuntimeError):

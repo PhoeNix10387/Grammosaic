@@ -66,14 +66,19 @@ export function DeskEvidence({
   const uncertain = trace?.inputs?.filter((item) => item.role === "unknown") ?? [];
   const members = target.member_focus;
   const multiple = (target.selection_ids?.length ?? 0) > 1;
-  const rows = (where: NonNullable<Location["member_focus"]>, indices: number[], label: string) =>
-    indices.length ? (
-      <button type="button" onClick={() => inspect({
-        kind: "code", id: where.run_id, artifact_name: where.artifact_name, row_indices: indices,
-      })}>
+  const rows = (where: NonNullable<Location["member_focus"]>, indices: number[], label: string) => {
+    if (!indices.length) return <span>{label}记录 0 行</span>;
+    const original: Location | undefined = where.upload
+      ? {kind:"upload", id:where.upload.file_id, version:where.upload.sha256, row_indices:indices}
+      : where.run_id && where.artifact_name
+        ? {kind:"code", id:where.run_id, artifact_name:where.artifact_name, row_indices:indices}
+        : undefined;
+    return original && (
+      <button type="button" onClick={() => inspect(original)}>
         {label}记录 {indices.length} 行
       </button>
-    ) : <span>{label}记录 0 行</span>;
+    );
+  };
   return (
     <section className="desk-evidence" aria-label="当前内容的依据">
       <div className="desk-evidence-actions">

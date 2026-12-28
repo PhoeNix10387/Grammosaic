@@ -88,7 +88,7 @@ def test_reject_two_versions_in_either_order_and_keep_parallel_materials(foundat
 
 def test_preview_and_both_edit_paths_share_effective_selection(foundation_app):
     client, service = foundation_app
-    study, root, _, materials = setup_study(client, service, [GB])
+    study, root, owner, materials = setup_study(client, service, [GB])
     original = materials[GB]
     mid = original["id"]
     scoped = {**original, "scope": INDO}
@@ -110,11 +110,18 @@ def test_preview_and_both_edit_paths_share_effective_selection(foundation_app):
         elif draft is limited:
             assert preview["descriptive"]["common_units"] == 961
     assert client.get(root).json()["materials"] == [original]
+    assert read(service, owner, study, mid, include_current_material=True).material == read(
+        service, owner, study, mid, adoption_digest=original["adoption"]["digest"]
+    ).material
     # Both edits applied to the same retained reading produce the very same adoption.
     first = _save(client, root, "scope", material_ids=[mid], input_materials=[limited], scope=INDO)
     assert first["adoption"] != original["adoption"]
     assert first["included_codes"] == PRESENT
     assert first["scope"]["family_roots"] == ["indo1319"]
+    current = read(service, owner, study, mid, include_current_material=True)
+    assert current == read(service, owner, study, mid, adoption_digest=first["adoption"]["digest"])
+    assert current.material.included_codes == PRESENT
+    assert "indo1319" in current.scope_labels
     restored = _save(client, root, "categories", material_id=mid, included_codes=None)
     restored = _save(
         client,
@@ -267,6 +274,8 @@ def test_discussion_copy_promoted_only_by_explicit_save_and_replay_keeps_edits(f
     assert state["bag"] == [mid]
     copy = retained(state)
     assert copy["reference_only"]
+    discussed = read(service, owner, study, retained_id, include_current_material=True)
+    assert discussed.material.reference_only
     explicit = _read(client, root, [retained_id], input_materials=[copy])
     assert explicit["descriptive"]["common_units"] == 2031
     _save(client, root, "categories", material_id=mid, included_codes=PRESENT)

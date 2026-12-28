@@ -10,7 +10,7 @@ The same module provides the following scale-specific operations:
 - `ordinal_probabilities(eta, thresholds)` returns a draws-by-observations-by-categories array under the cumulative-logit convention `logit P(Y <= k) = threshold[k] - eta`. Thresholds can be fixed or draw-specific.
 - `bernoulli_log_likelihood`, `gaussian_log_likelihood` and `ordinal_log_likelihood` return log likelihoods per draw and observation. The Gaussian helper takes a residual standard deviation. The ordinal helper uses thresholds and ordered labels. For other families, use the fitted model's likelihood. Held-out scores require an actual or approximate leave-out calculation.
 
-`research_methods.comparison.paired_elpd_difference(old_points, new_points, old_task=..., new_task=...)` compares scores for the same predictive task. Each row supplies `observation_key`, observed `y`, `elpd_loo` and optionally Pareto k. Specify the outcome definition, scale, unit and holdout scheme in the task identities, and verify common support and weights. The result contains new-minus-old log predictive density differences by observation, their sum and a paired standard error of the sum. Pass the holdout unit in `observation_unit` (for example, `language`). The returned `score_semantics` records the aggregation, direction, unit, number of matched observations and uncertainty measure. With one matched observation the sum is defined and its paired standard error is unavailable. Dependence across observations can affect that standard error.
+`research_methods.comparison.paired_elpd_difference(old_points, new_points, old_task=..., new_task=...)` compares unit-weighted leave-one-out scores for the same predictive task. Each row supplies `observation_key`, observed `y`, `elpd_loo` and optionally Pareto k. Specify the outcome definition, scale, unit and holdout scheme in the task identities, and verify common support and weights. The result contains new-minus-old log predictive density differences by observation, their sum and a paired standard error of the sum. Pass the holdout unit in `observation_unit` (for example, `language`). The returned `score_semantics` records the aggregation, direction, unit, number of matched observations and uncertainty measure. With one matched observation the sum is defined and its paired standard error is unavailable. Dependence across observations can affect that standard error.
 
 ## Predictive checks and held-out evaluation
 
@@ -26,13 +26,38 @@ The saved language-level diagnostic flags each non-finite Pareto k and each valu
 
 Use `research_methods.evaluation.PredictionTask(outcome, scale, observation_unit, holdout, population)` to state what is to be predicted, including the event and measurement scale, the population, and the information withheld together. For different measurement definitions or prediction targets, construct separate tasks. `Scores.from_loo(result, task=task, key=...)` reads a dictionary of pointwise leave-one-out log scores. Its `pointwise` entries identify the observation, its observed `y`, `elpd_loo` and any `pareto_k` and `psis_ess` values. Pass the actual `pareto_k_threshold` for these draws. Missing diagnostics stay unresolved.
 
-For external scores use `Scores(task, points, method)`. Each point has `key`, `y`, `fold`, `log_score` and any available `diagnostic`. `compare_scores(baseline, candidates)` accepts a mapping from names to available candidates. It pairs keys after checking the observed responses, task and test partition, even when fold labels change. It preserves both sides of every subtraction, including unresolved diagnostics. Incompatible results appear under `side_by_side` without a difference. The summed difference uses natural log scores, candidate minus baseline. The paired standard error uses variation among the paired units and assumes independent units. Shared ancestry, spatial dependence or overlap among training folds can invalidate that interpretation.
+For external scores use `Scores(task, points, method)`. Each point has `key`, `y`, `fold`, `log_score` and any available `diagnostic`. `compare_scores(baseline, candidates)` accepts a mapping from names to available candidates. It pairs observations by key after checking their responses, task and test partition, even when fold labels change. It preserves both sides of every subtraction, including unresolved diagnostics. For explicit splits it also checks training membership, including any outcomes used only for training, and the blocked, required and purged axes. Keep the original `Scores.refit_support` when saving scores. A test-fold label cannot establish that an additional exclusion was respected.
+
+The total is a sum of one marginal natural log score per unit. A positive candidate-minus-baseline difference favors the candidate. A joint group density requires a different scoring function and an explicit group as the observation. Incompatible tasks, unverifiable pairings of explicit with unaudited scores, non-unit weights and absent evaluations appear under `side_by_side` without a difference. A missing total is not a score of zero. For pointwise leave-one-out, the standard error of the sum assumes independent contributions. Shared ancestry, spatial dependence and overlapping training sets can invalidate that interpretation. Grouped refits omit the observation-level standard error.
 
 Keys, responses and folds must be known scalar values or nonempty tuples of known values. Blank strings, missing table values and nonfinite numbers fail validation. The comparison preserves string, integer, floating and boolean codes, including their NumPy equivalents. Python dictionaries merge keys such as `1` and `True` before a function can inspect them. Use unambiguous observation identifiers from the start. Assign a common coding explicitly if two response scales are equivalent.
 
-`regroup_scores(comparison, groups)` reuses one comparison's original points. It returns the ordinary unit mean and the mean of the group means. Changing this weighting leaves the training sets unchanged. For new-group prediction, `refit_folds(features, observed, folds, fit=..., predict=..., log_score=..., task=...)` invokes the supplied fitter on the complement of each test fold and scores predictions keyed to held-out units. It returns both `Scores` and the actual train/test memberships. The current callback contract scores marginal predictions. A joint group density requires a different scoring function and an explicit group as the observation. Learn preprocessing, variable selection and any imputation inside training folds. Include any buffer or linked entities in the split before fitting. The helper cannot inspect information captured in Python closures.
+### Refit with explicit training data
 
-The refitter validates all assignments before the first fit. Each unit appears in one test fold. Even in leave-one-out refits, each score retains the supplied fold label. `training_units`, `test_units` and `train_test_overlap` count distinct observation keys in that fold. A shared family or source across different keys requires a separate [holdout design](masked-validation.md#defining-an-application-independently-of-the-algorithm). Save the returned memberships alongside the scores. External scores without these counts leave the corresponding workbench columns blank. In the workbench's pointwise CSV, `observation_json` keeps the scalar types of the key, response and fold labels. Composite labels use JSON arrays.
+Use `research_methods.holdouts.split_records` once for each [prediction design](masked-validation.md#defining-an-application-independently-of-the-algorithm). Supply the returned `Splits` as the third argument, keeping predictors and responses keyed by the same original identities. Row order in those mappings is immaterial.
+
+```python
+from research_methods.holdouts import Holdout, split_records
+from research_methods.evaluation import PredictionTask, refit_folds
+
+plan = split_records(
+    rows, unit="id", target="event",
+    design=Holdout(name="new area and family", blocks=["area", "family"]),
+)
+task = PredictionTask("event", "binary", "society", "new area and family", "survey")
+scores, folds = refit_folds(
+    {r["id"]: r["x"] for r in rows}, {r["id"]: r["event"] for r in rows},
+    plan, fit=fit, predict=predict, log_score=log_score, task=task,
+)
+```
+
+Here each test fold holds out one whole area. A society outside that area sharing a family with any original test member is removed from training. Blocking on area alone allows that overlap. Use `audit=["family"]` to measure it. In contrast, `within=["area"]` requires a training peer from the same area. A plain mapping from unit to fold label is suitable only when every non-test unit is allowed to train. With this mapping each unit needs a known fold label.
+
+The caller supplies `fit(training_features, training_outcomes)`, `predict(model, test_features)` returning one forecast per test key, and `log_score(forecast, observed)`. Fit preprocessing, feature selection and any imputation inside training. Keep outcomes out of predictors and callbacks' captured state. For separately isolated training and prediction see [masked validation](masked-validation.md#an-externally-scored-prediction-procedure).
+
+Each fold records actual `training`, `held_out` and, for explicit designs, `purged`, `no_training_peer` and `shared` keys. A fold lacking training data or supported test cases invokes neither callback. Inspect `status`, `scores.refit_support["ineligible"]` and `training_only`. A unit with no peers in its own fold can still be a training observation elsewhere. For completely skipped folds, `training_candidates` identifies potential sources, not actual training records. In the workbench, `observation_json` preserves key, response and fold types in pointwise CSVs. The folds file stores each distinct design and its membership once.
+
+`regroup_scores(comparison, groups)` takes one paired comparison and a unit-to-group mapping. It returns the ordinary unit mean and the mean of the group means on exactly the same forecasts. Changing the weighting leaves training sets unchanged. To evaluate transfer under different information, refit both the baseline and candidate within each design. Keep tuning and independent evaluation distinct.
 
 ## Diagnose the process and the outcome
 
@@ -45,6 +70,8 @@ In R, source `models/bayesian_regression/prior.R` with the [regression component
 Use `loo_scores(log_lik, observations, observation_unit, chain_id=NULL, r_eff=NULL)` in `validation.R` to retain aligned pointwise scores, relative efficiencies, effective sample sizes and Pareto diagnostics. Supply named observations and columns with the same keys. The function looks up observed responses by name, so they may be in a different order. Include the task definition and draw provenance with the exported result. `Scores.from_loo` reads this table. Missing Pareto values remain unavailable. Values at or above the sample-dependent threshold warrant a check, for example an explicit leave-out refit. Changing only the aggregation of saved scores does not perform such a refit.
 
 ## Method references
+
+Choose splits to match the intended transfer task and audit training information at the time of prediction. [Roberts et al. (2017)](https://doi.org/10.1111/ecog.02881), [Kapoor & Narayanan (2023)](https://doi.org/10.1016/j.patter.2023.100804). For proper probability scores see [Gneiting & Raftery (2007)](https://doi.org/10.1198/016214506000001437).
 
 Posterior predictive assessment compares selected observed features with replicated outcomes. The statistic and replication design specify what the check can detect. [Gelman, Meng & Stern (1996)](https://www3.stat.sinica.edu.tw/statistica/j6n4/j6n41/j6n41.htm), [Stan User’s Guide](https://mc-stan.org/docs/stan-users-guide/posterior-predictive-checks.html).
 

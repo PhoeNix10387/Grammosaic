@@ -23,6 +23,7 @@ from grammosaic.research.memory_contracts import ClosureReview
 from grammosaic.research.objects import VisualizationReference
 from grammosaic.research.path import PathTarget
 from grammosaic.research.records import read_records
+from grammosaic.research.report_editions import ReportEditionRef
 from grammosaic.research.report_evidence import visible_report
 
 TABLE_MEDIA_TYPES = (
@@ -35,6 +36,7 @@ TABLE_MEDIA_TYPES = (
 class DeliveryArtifact(Model):
     label: str
     target: PathTarget
+    edition: ReportEditionRef | None = Field(default=None, exclude_if=lambda v: v is None)
     artifact_category: Literal["figure", "table", "work"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -351,11 +353,13 @@ def research_deliveries(
         )
 
     def add(
-        task, label, kind, identity, artifact_name=None, *, generation=None, artifact_category=None
+        task, label, kind, identity, artifact_name=None, *,
+        generation=None, artifact_category=None, edition=None,
     ):
         if task and label and current_task(task, generation):
             value = DeliveryArtifact(
                 label=label,
+                edition=edition,
                 artifact_category=artifact_category,
                 target=PathTarget(
                     kind=kind,
@@ -366,15 +370,19 @@ def research_deliveries(
             products.setdefault(task, {})[(kind, identity, artifact_name)] = value
 
     if not products_only:
-        for identity, task, title, generation in session.execute(
+        for identity, task, title, generation, edition in session.execute(
             select(
                 ReportRow.id,
                 ReportRow.payload["source_task_id"].as_string(),
                 ReportRow.payload["title"].as_string(),
                 ReportRow.payload["source_task_generation"].as_integer(),
+                ReportRow.payload["edition"],
             ).where(ReportRow.research_id == research_id, visible_report())
         ):
-            add(task, title, "report", identity, generation=generation)
+            add(
+                task, title, "report", identity, generation=generation,
+                edition=ReportEditionRef.project(edition),
+            )
 
     def origin(model):
         return func.coalesce(
@@ -514,11 +522,12 @@ def requested_products(session, research, delegation, task, result, *, narrative
 
 
 class LaterSavedReport(Model):
-    """A later published report that is separate from the mandate's delivery."""
+    """The latest delivered edition of the same work, separate from this mandate."""
 
     id: str
     title: str
     created_at: str
+    edition: ReportEditionRef
 
 
 class ReportDelivery(Model):
@@ -528,6 +537,7 @@ class ReportDelivery(Model):
     report_id: str
     title: str
     created_at: str
+    edition: ReportEditionRef | None = None
     closure_record_id: str | None
     closure: ClosureReview | None
     closure_status: Literal["active", "needs_review", "superseded", "retired", "unavailable"]
@@ -535,7 +545,7 @@ class ReportDelivery(Model):
     artifacts: list[DeliveryArtifact] = Field(default_factory=list)
     latest_report: LaterSavedReport | None = Field(
         default=None,
-        description="Latest published report saved after the bound delivery in this research; "
+        description="Latest later edition of the same work as the bound delivery; "
         "does not inherit the delivery mandate, closure, or final-delivery status.",
     )
 
@@ -568,6 +578,7 @@ def read(service, owner, research_id):
                 ReportRow.payload["title"].as_string(),
                 ReportRow.payload["created_at"].as_string(),
                 ReportRow.payload["materials"]["closure_record_id"].as_string(),
+                ReportRow.payload["edition"],
                 array_fields(
                     ReportRow,
                     "materials.science.results",
@@ -586,20 +597,23 @@ def read(service, owner, research_id):
         ).one_or_none()
         if projected is None:
             return None
-        report_id, title, created_at, closure_id, results = projected
+        report_id, title, created_at, closure_id, raw_edition, results = projected
+        edition = ReportEditionRef.project(raw_edition)
         # Report revisions published independently never replace the bound delivery.
-        later_report = session.execute(
+        later_report = edition and session.execute(
             select(
                 ReportRow.id,
                 ReportRow.payload["title"].as_string(),
                 ReportRow.payload["created_at"].as_string(),
+                ReportRow.payload["edition"],
             )
             .where(
                 ReportRow.research_id == research_id,
-                ReportRow.payload["created_at"].as_string() > created_at,
+                ReportRow.payload["edition"]["work_id"].as_string() == edition.work_id,
+                ReportRow.payload["edition"]["number"].as_integer() > edition.number,
                 visible_report(),
             )
-            .order_by(ReportRow.payload["created_at"].as_string().desc(), ReportRow.id.desc())
+            .order_by(ReportRow.payload["edition"]["number"].as_integer().desc())
             .limit(1)
         ).first()
         records = func.json_each(ReportRow.payload, "$.materials.records").table_valued(
@@ -680,6 +694,7 @@ def read(service, owner, research_id):
             report_id=report_id,
             title=title,
             created_at=created_at,
+            edition=edition,
             closure_record_id=closure_id,
             closure=ClosureReview.model_validate(saved_closure) if saved_closure else None,
             closure_status=status,
@@ -687,7 +702,8 @@ def read(service, owner, research_id):
             artifacts=artifacts,
             latest_report=(
                 LaterSavedReport(
-                    id=later_report[0], title=later_report[1], created_at=later_report[2]
+                    id=later_report[0], title=later_report[1], created_at=later_report[2],
+                    edition=ReportEditionRef.project(later_report[3]),
                 )
                 if later_report
                 else None

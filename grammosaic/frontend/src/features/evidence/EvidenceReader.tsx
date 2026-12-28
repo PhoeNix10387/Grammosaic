@@ -4,7 +4,7 @@ import { ParallelWindow } from "./ParallelWindow";
 import { chapterLabel, PublicationTable, type Chapter, type PublishedTable } from "../sources/PublicationReading";
 import { samplingDesignText } from "../../shared/samplingArtifacts";
 import { sourceNumber } from "../../shared/materials";
-import { sampleReason } from "../samples/sampleReasons";
+import { auditBasis, auditFocus, auditObjects, languageEntries, sampleReason, type AuditCounts } from "../samples/sampleReasons";
 import {
   RecordIdentity,
   type FormationRecord,
@@ -13,19 +13,23 @@ import { QuestionAdoptions } from "../measurements/AdoptionDetails";
 import { EstimateFigure } from "../samples/EstimateFigure";
 import { contributionWeight, denominators, locatedSampleTitle } from "../samples/sampleReadings";
 import { WebExcerpt } from "./WebExcerpt";
+import { ReferencedPage } from "../sources/PageImageButton";
 import { EditionText, LocateReadings, PersonalDetail, type Edition } from "../knowledge/Readings";
 import {useEditionChanges} from "../knowledge/editions";
 import {ContrastFigure,type Comparison} from "../knowledge/ContrastFigure";
 import {PairView,type Paired} from "../knowledge/CompareEditions";
 import { CitedMessage, CitedRows } from "./SourceReadings";
+import { databaseReading } from "./DatabaseReading";
+import { OriginalValue } from "./OriginalValue";
 import {
   MaskedPrediction,
   type ValidationSummary,
 } from "../samples/MaskedPrediction";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { components } from "../../shared/api/generated";
 import { request } from "../../shared/api/client";
 import { codeApi } from "../../shared/api/code";
+import { filesApi } from "../../shared/api/files";
 import { formatNumber } from "../../shared/formatNumber";
 import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
@@ -63,7 +67,8 @@ const names: Partial<Record<Location["kind"], string>> = {
   record: "研究判断",
   report: "研究报告",
   input: "运行时输入",
-  upload: "上传原件",
+  // A link alone cannot distinguish uploaded files from public imports.
+  upload: "原文件",
   knowledge: "研究笔记",
 };
 const roles = {
@@ -82,6 +87,7 @@ const direct: Partial<Record<Location["kind"], string>> = {
 };
 
 export function describe(item: Location, omitLabel?: string) {
+  if (item.kind === "code" && !item.artifact_name && item.pointer === "/stdout") return "脚本输出";
   const part = item.row_indices?.length
     ? (item.kind === "code" && item.row_indices.length === 1 ? codePart(item) : `${item.row_indices.length} 行`) +
       (item.column ? "，" + item.column + " 列" : "")
@@ -134,11 +140,56 @@ export function TraceButton({
   );
 }
 
-function OriginalRows({ table, target }: { table: S["CodeTableSelection"]; target: Location }) {
+export function OriginalRows({ table, target, research, rowSelector }: {
+  table: S["CodeTableSelection"]; target: Location; research: string;
+  rowSelector?: (index: number) => ReactNode;
+}) {
   const scroll = useRef<HTMLDivElement>(null);
   const uploaded = target.kind === "upload";
-  const compare = table.rows.length > 0 && table.rows.length <= 3 && table.columns.length > 4;
+  const compare = !rowSelector && table.rows.length > 0 && table.rows.length <= 3 && table.columns.length > 4;
   const rowNumber = (i: number) => table.row_indices[i] + (uploaded ? 2 : 1);
+  const label = (i: number) => `${uploaded ? "原表" : "数据"}第 ${rowNumber(i)} 行`;
+  const column = (j: number) => table.columns[j] || `第 ${j + 1} 列`;
+  // Page the rendered rows only. The saved selection may be sparse or in a
+  // deliberate order, and its original coordinates must survive every page.
+  const [page, setPage] = useState(0);
+  const size = table.columns.length > 16 ? 50 : 100;
+  const pages = Math.ceil(table.rows.length / size);
+  const start = page * size;
+  const visible = table.rows.slice(start, start + size);
+  const download = uploaded ? filesApi.download(research, target.id)
+    : target.kind === "code" && target.artifact_name
+      ? codeApi.fileUrl(research, target.id, target.artifact_name) : undefined;
+  const tools = (download || pages > 1 || (compare && table.rows.length === 1)) && (
+    <div className="original-table-tools">
+      {compare && table.rows.length === 1 && <span>{label(0)}</span>}
+      {pages > 1 && <nav aria-label="原表选区分页">
+        <span aria-live="polite">选区第 {start + 1}–{start + visible.length} 条，共 {table.rows.length} 条</span>
+        <button type="button" className="text-button" disabled={page === 0}
+          onClick={() => setPage(page - 1)}>上一页</button>
+        <label>第 <input type="number" min={1} max={pages} key={page}
+          aria-label="原表选区页码" defaultValue={page + 1}
+          onKeyDown={event => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.currentTarget.blur();
+            }
+          }}
+          onBlur={event => {
+            const next = event.currentTarget.valueAsNumber;
+            if (Number.isInteger(next) && next >= 1 && next <= pages) setPage(next - 1);
+            else event.currentTarget.value = String(page + 1);
+          }} /> / {pages} 页</label>
+        <button type="button" className="text-button" disabled={page + 1 >= pages}
+          onClick={() => setPage(page + 1)}>下一页</button>
+      </nav>}
+      {download && <a href={download} download={target.artifact_name ?? true}
+        title="下载保存的完整原表，不受选区和分页影响">下载完整原表</a>}
+    </div>
+  );
+  useLayoutEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [page]);
   useEffect(() => {
     const viewport = scroll.current;
     const focus = viewport?.querySelector<HTMLElement>("td[data-focus=true]");
@@ -159,13 +210,12 @@ function OriginalRows({ table, target }: { table: S["CodeTableSelection"]; targe
         viewport.scrollLeft += (cell.left + cell.right - bounds.left - bounds.right - gutter) / 2;
       }
     }
-  }, [table, target.column, compare]);
+  }, [table, target.column, compare, page]);
   if (compare) {
-    const label = (i: number) => `${uploaded ? "原表" : "数据"}第 ${rowNumber(i)} 行`;
     const count = Math.max(table.columns.length, ...table.rows.map(row => row.length));
     return (
       <div className="evidence-record">
-        {table.rows.length === 1 && <p>{label(0)}</p>}
+        {tools}
         <div ref={scroll} className="evidence-table">
           <table>
             {table.rows.length > 1 && (
@@ -181,9 +231,11 @@ function OriginalRows({ table, target }: { table: S["CodeTableSelection"]; targe
                 const focus = !!target.column && table.columns[j] === target.column;
                 return (
                   <tr key={j}>
-                    <th scope="row" data-focus={focus}>{table.columns[j] || `第 ${j + 1} 列`}</th>
+                    <th scope="row" data-focus={focus}>{column(j)}</th>
                     {table.rows.map((row, i) => (
-                      <td key={table.row_indices[i]} data-focus={focus}>{row[j]}</td>
+                      <td key={table.row_indices[i]} data-focus={focus}>
+                        <OriginalValue value={row[j]} column={column(j)} row={label(i)} />
+                      </td>
                     ))}
                   </tr>
                 );
@@ -195,6 +247,8 @@ function OriginalRows({ table, target }: { table: S["CodeTableSelection"]; targe
     );
   }
   return (
+    <>
+    {tools}
     <div ref={scroll} className="evidence-table">
       <table>
         <thead>
@@ -206,12 +260,14 @@ function OriginalRows({ table, target }: { table: S["CodeTableSelection"]; targe
           </tr>
         </thead>
         <tbody>
-          {table.rows.map((row, i) => (
-            <tr key={table.row_indices[i]}>
-              <th scope="row">{rowNumber(i)}</th>
+          {visible.map((row, i) => (
+            <tr key={table.row_indices[start + i]} data-row-index={table.row_indices[start + i]}>
+              <th scope="row">{rowSelector
+                ? <label>{rowSelector(table.row_indices[start + i])} {rowNumber(start + i)}</label>
+                : rowNumber(start + i)}</th>
               {row.map((cell, j) => (
                 <td key={j} data-focus={!!target.column && table.columns[j] === target.column}>
-                  {cell}
+                  <OriginalValue value={cell} column={column(j)} row={label(start + i)} />
                 </td>
               ))}
             </tr>
@@ -219,6 +275,7 @@ function OriginalRows({ table, target }: { table: S["CodeTableSelection"]; targe
         </tbody>
       </table>
     </div>
+    </>
   );
 }
 
@@ -272,14 +329,58 @@ function SelectedPassages({ parts, position, inspect }: {
   );
 }
 
-function EvidenceBody({ value, research, inspect }: {
+function AuditSummary({ audit, diagnosis }: {
+  audit: S["AuditPosition"]; diagnosis?: S["JsonValue"];
+}) {
+  const { selected, base, matching } = (diagnosis ?? {}) as {
+    selected?: AuditCounts; base?: AuditCounts; matching?: S["SampleMatchingBinding"];
+  };
+  if (!selected || !base)
+    return <p className="evidence-note">缺少选区计数，请打开样本核查。</p>;
+  const selectedObjects = auditObjects(selected);
+  const baseObjects = auditObjects(base);
+  const columnName = (id: string) => sourceNumber(id) ?? id;
+  const focus = auditFocus(audit, columnName);
+  const conditions = auditBasis(audit, columnName, matching);
+  const frame = {
+    candidates: "候选记录", corresponding: "已有对应的记录", joint: "共同可用的记录",
+  }[audit.base ?? "candidates"];
+  return (
+    <section aria-label="样本核查范围">
+      {focus && <p>{audit.complement ? "排除以下记录后取其余部分" : "选取条件"}　{focus}</p>}
+      <p>
+        <strong>{audit.complement ? "其余" : "选中"} {selected.units} 条记录</strong>
+        {selectedObjects && "，涉及 " + selectedObjects}。
+        {selected.units > 0 && audit.base !== "joint" && (selected.joint === 0
+          ? "这组记录均未进入共同样本。"
+          : <>其中 {selected.joint} 条记录的各项测量共同可用。</>)}
+      </p>
+      <p className="evidence-weight">
+        {conditions}
+        本次核查以 {base.units} 条{frame}为分母{baseObjects && "，涉及 " + baseObjects}。
+      </p>
+    </section>
+  );
+}
+
+function EvidenceBody({ value, research, inspect, database }: {
   value: Trace; research: string; inspect: (target: Location) => void;
+  database?: ReactNode;
 }) {
   const original = value.original ?? {};
   const table = original.table as S["CodeTableSelection"] | undefined;
   const text = typeof original.text === "string" ? original.text : undefined;
   const result = original.scientific_result as ScientificReading | undefined;
   const detail = original.value ?? original.preview ?? original.content;
+  if (value.target.kind === "passage" && original.page_image) {
+    if (original.web_excerpt)
+      return <WebExcerpt key={JSON.stringify(value.target)} research={research} target={value.target} original={original} />;
+    const excerpt = value.excerpt?.text || text;
+    return <>
+      <ReferencedPage research={research} image={original.page_image} />
+      {excerpt && <p className="evidence-text">{excerpt}</p>}
+    </>;
+  }
   if (value.target.kind === "passage" && text != null && !text.trim()) {
     return <p className="evidence-note">原文此处为空行</p>;
   }
@@ -312,6 +413,26 @@ function EvidenceBody({ value, research, inspect }: {
   const quantities = original.quantities as string[] | undefined;
   if (value.excerpt?.row) return <CitedRows research={research} items={[{row:value.excerpt.row,index:0}]}/>;
   if (value.excerpt?.message_id) return <CitedMessage research={research} excerpt={value.excerpt} index={0}/>;
+  const span = original.source_span as {
+    field: "section" | "document"; start: number; end: number;
+    variable?: string; version?: string; citation?: string;
+  } | undefined;
+  if (span && text != null && value.target.kind === "measurement") {
+    const unit = span.field === "section" ? "节" : "文档";
+    return <>
+      <p className="evidence-note">
+        {span.variable && span.variable + "　"}本{unit}第 {span.start + 1}–{span.end} 个字符
+      </p>
+      <div className="source-chapter" lang="und"><MarkdownReading text={text} /></div>
+      {span.citation && <p className="evidence-note" lang="und">{span.citation}</p>}
+      <details>
+        <summary>原始文本与定位</summary>
+        {span.version && <p>来源版本　{span.version}</p>}
+        <code>{value.target.pointer}</code>
+        <pre>{text}</pre>
+      </details>
+    </>;
+  }
   if (value.excerpt && value.target.kind==="measurement") {
     const source=(original.value as {source_details?:{
       section?:{text:string}; document?:{text:string}; bibliography?:{citation?:string};
@@ -355,11 +476,18 @@ function EvidenceBody({ value, research, inspect }: {
       )}
       {text && original.web_excerpt ? (
         <WebExcerpt key={JSON.stringify(value.target)} research={research} target={value.target} original={original} />
-      ) : text && original.text_field ? (
+      ) : text && (original.text_field || (value.target.kind === "code" && value.target.pointer === "/stdout")) ? (
         <pre>{text}</pre>
       ) : (
         text &&
         value.target.kind !== "task" && <p className="evidence-text">{text}</p>
+      )}
+      {value.target.kind === "code" && original.has_stdout === true &&
+        !value.target.artifact_name && !value.target.pointer && (
+        <button type="button" className="text-button"
+          onClick={() => inspect({ kind: "code", id: value.target.id, pointer: "/stdout" })}>
+          查看脚本输出
+        </button>
       )}
       {design && <p className="evidence-text">{design}</p>}
       {value.target.kind === "inquiry" && Array.isArray(original.material_uses) &&
@@ -392,7 +520,7 @@ function EvidenceBody({ value, research, inspect }: {
           <p>
             {value.target.id.endsWith("/exact_glottocode") ? "仅精确匹配" : "全表"}共 {String(original.count)} 条记录，
             两组实际比较 {estimate.compared_rows} 条
-            {original.unit === "language_society_pair" && <>，涉及 {estimate.language_count} 种语言
+            {original.unit === "language_society_pair" && <>，涉及 {languageEntries(estimate.language_count)}
               {!!estimate.shared_languages && <>，其中 {estimate.shared_languages} 种跨组</>}</>}。
             {position.retain_parent_weights
               ? "沿用收窄样本前分配的份额。"
@@ -415,18 +543,20 @@ function EvidenceBody({ value, research, inspect }: {
           )}
         </section>
       )}
-      {!estimate && original.count != null && (
+      {reading?.audit ? (
+        <AuditSummary audit={reading.audit} diagnosis={original.diagnosis} />
+      ) : !estimate && original.count != null && (
         <p>
           共 {String(original.count)} 条记录
-          {original.language_count != null && (
-            <>，覆盖 {String(original.language_count)} 种语言</>
+          {typeof original.language_count === "number" && original.language_count > 0 && (
+            <>，覆盖 {languageEntries(original.language_count, original.language_object_levels as AuditCounts["language_object_levels"])}</>
           )}
-          {original.society_count != null && (
-            <>、{String(original.society_count)} 个社会</>
+          {typeof original.society_count === "number" && original.society_count > 0 && (
+            <>{original.language_count ? "、" : "，覆盖 "}{original.society_count} 个社会</>
           )}
           ，总权重为 {formatNumber(Number(original.total_weight))}。
           {original.weighting === "equal_language"
-            ? "同一种语言对应的多条记录合计占一份。"
+            ? "同一语言侧对象对应的多条记录合计占一份。"
             : "每条记录各占一份。"}
         </p>
       )}
@@ -493,7 +623,7 @@ function EvidenceBody({ value, research, inspect }: {
         </p>
       )}
       {choices?.rationale && <p className="evidence-text">{choices.rationale}</p>}
-      {table && <OriginalRows table={table} target={value.target} />}
+      {table && <OriginalRows table={table} target={value.target} research={research} />}
       {result && (
         <>
           {result.items.map((item) => (
@@ -522,6 +652,11 @@ function EvidenceBody({ value, research, inspect }: {
         ) : value.target.kind === "observation" &&
           (value.target.source_record || /^\/data\/value\/observation_evidence(?:\/(?:observations|matches)\/\d+)?$/.test(value.target.pointer ?? "")) ? (
           <ObservationReading value={detail} />
+        ) : database ? (
+          <>
+            {database}
+            <details><summary>完整原件</summary><pre>{JSON.stringify(detail, null, 2)}</pre></details>
+          </>
         ) : (
           <Reading value={detail} />
         ))}
@@ -756,10 +891,10 @@ function passageHeading(trace?: Trace) {
   };
 }
 
-export function useTrace(research: string, target: Location,refreshKey?:string,memberOffset = 0) {
+export function useTrace(research: string, target: Location | null,refreshKey?:string,memberOffset = 0) {
   const body = JSON.stringify(target);
   const page = memberOffset ? "?member_offset=" + memberOffset : "";
-  return useObjectRead(research + body + page, (signal) =>
+  return useObjectRead(target && research + body + page, (signal) =>
     request<Trace>(`/researches/${research}/evidence/trace` + page, {
       method: "POST", body, signal, readOnly:true,
     }),refreshKey,
@@ -772,7 +907,7 @@ export function OriginalSelection({ research, target }: { research: string; targ
   return (
     <section className="reference-reading">
       <ReadFeedback label="原始记录" {...read} />
-      {table && <OriginalRows table={table} target={target} />}
+      {table && <OriginalRows table={table} target={target} research={research} />}
       {read.value && !table && <p>这份原件没有可显示的选区。</p>}
     </section>
   );
@@ -883,19 +1018,23 @@ export function EvidenceReader({
   const uncertain = inputs.filter((link) => link.role === "unknown");
   const marks = trace?.original?.marks as string[] | undefined;
   const passage = passageHeading(trace);
+  const database = trace && !passage && !trace.excerpt ? databaseReading(trace, research) : undefined;
   const publicFile = item.kind === "upload" && !!trace?.original?.public_source;
   const title =
-    passage?.title ?? (marks?.length === 1 ? marks[0] : trace?.title);
-  const subtitle = item.kind === "common_sample" && item.sample_reading?.estimate
+    passage?.title ?? database?.title ?? (marks?.length === 1 ? marks[0] : trace?.title);
+  const subtitle = database?.subtitle ?? (trace?.original?.source_span && passage?.subtitle
+    ? passage.subtitle
+    : item.kind === "common_sample" && item.sample_reading?.estimate
     ? "共同样本"
     : item.row_indices?.length
-    ? "原表选区　" + item.row_indices.length + " 行"
+    ? (publicFile ? "从公开网站导入的文件　" : "") + "原表选区　" + item.row_indices.length + " 行"
     : marks?.length === 1
       ? trace?.title
       : item.artifact_name === title
         ? "运行产物"
         : publicFile ? "从公开网站导入的文件"
-        : current.caption || passage?.subtitle || (trace?.excerpt && item.kind==="measurement" ? "来源原文" : describe(item));
+        : item.kind === "upload" ? "上传原件"
+        : current.caption || passage?.subtitle || (trace?.excerpt && item.kind==="measurement" ? "来源原文" : describe(item)));
   const available = inputs.filter((link) => link.role === "available");
   const uses = (trace?.uses ?? []).filter((link) => link.role !== "available");
   const possible = (trace?.uses ?? []).filter((link) => link.role === "available");
@@ -987,7 +1126,7 @@ export function EvidenceReader({
                         ...old.slice(0, -1), {...current, position}, {item, offsets: [0], caption},
                       ])}
                     />
-                  ) : <EvidenceBody value={trace} research={research} inspect={target => {
+                  ) : <EvidenceBody value={trace} research={research} database={database?.body} inspect={target => {
                     if (!visit || target.kind !== "common_sample") return select(target);
                     close();
                     visit(target);

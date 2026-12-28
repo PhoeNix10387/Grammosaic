@@ -432,11 +432,10 @@ def resolve_key_comparisons(comparisons, read_table):
 
 
 def read_key_comparisons(service, owner, research_id, comparisons):
-    from grammosaic.research.code import read_artifact, read_table_selection
+    from grammosaic.research.code import artifact_rows
 
     def read_table(run_id, name, indices):
-        path, _ = read_artifact(service, owner, research_id, run_id, name)
-        return read_table_selection(path, indices)
+        return artifact_rows(service, owner, research_id, run_id, name, indices)
 
     return resolve_key_comparisons(comparisons, read_table)
 

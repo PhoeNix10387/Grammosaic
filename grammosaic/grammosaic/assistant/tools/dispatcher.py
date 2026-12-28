@@ -197,6 +197,9 @@ class ResearchTools(
         parsed = tool.input.model_validate(arguments, strict=True).model_dump()
         if name == "web.fetch" and parsed["refresh"]:
             return None
+        if name == "literature.catalogue" and parsed["include_study"]:
+            # New uploads and discoveries may appear within a single turn.
+            return None
         saved_source = name == "literature.read" and parsed.get("source_ref")
         versions = self.resource_versions()
 
@@ -400,7 +403,10 @@ class ResearchTools(
             else:
                 identity = [ctx.research_id, ctx.research, name]
             ref = "result:" + digest([*identity, identity_input, data])
-            overview = name == "literature.catalogue" and data.get("holdings") is not None
+            overview = name == "literature.catalogue" and (
+                data.get("holdings") is not None
+                or data.get("study_matches") or data.get("library_status")
+            )
             status = "no_matches" if data.get("items") == [] and not overview else "ok"
             if status == "ok" and effect == "read" and object_ref is None:
                 object_ref = snapshot_location(ref, data)
@@ -413,7 +419,12 @@ class ResearchTools(
             )
         except ToolFailure as e:
             result = c.ToolResult(
-                **base, status="error", error=c.ToolError(code=e.code, message=e.message)
+                **base, status="error", error=c.ToolError(
+                    code=e.code, message=e.message,
+                    web_failure=(
+                        getattr(e, "reason", None) if e.code == "page_unavailable" else None
+                    ),
+                )
             )
         except LiteratureDocumentNotFound:
             result = c.ToolResult(

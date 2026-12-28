@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { fileReading, readingKey } from "../evidence/codeLocator";
 import type { InquiryOverview } from "../../shared/api/workspace";
 import type { ReadingUpdate } from "../../shared/api/report";
+import { editionCaption } from "../report/reportEdition";
 import { readerPlaceKey } from "../../shared/readerPlace";
 import {
   analysisName,
@@ -211,9 +212,13 @@ function compare(
     }
   }
   const ready = new Set(old.reports);
-  for (const { id: report, title } of graph.reports ?? []) {
-    if (!ready.has(report))
-      changes.push({ kind: "report", label: "报告已完成", report, title });
+  for (const item of graph.reports ?? []) {
+    if (ready.has(item.id)) continue;
+    const caption = editionCaption(graph.reports ?? [], item);
+    changes.push({
+      kind: "report", label: "报告已完成", report: item.id,
+      title: [item.title, caption].filter(Boolean).join("　"),
+    });
   }
   return changes;
 }

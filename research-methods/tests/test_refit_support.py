@@ -1,7 +1,7 @@
 """External folds, callback axes and imported score tables use the same identities."""
 
 import math
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import numpy as np
 import pytest
@@ -14,8 +14,10 @@ from research_methods.evaluation import (
     refit_folds,
     regroup_scores,
 )
+from research_methods.holdouts import Holdout, split_records
 
 LOO = PredictionTask("y", "coded", "society", "leave_one_out", "observed")
+BLOCK = replace(LOO, holdout="leave_area_out")
 
 
 def refit(outcomes, folds, *, order="abc", task=LOO, **overrides):
@@ -140,3 +142,169 @@ def test_typed_units_and_responses_align_across_callbacks_and_both_score_adapter
     assert (
         paired_elpd_difference([a], [typed], old_task=LOO, new_task=LOO)["elpd_new_minus_old"] == 0
     )
+
+
+def test_original_key_axis_preserves_training_removals_across_mapping_orders():
+    outcomes = dict(AX=1, AY=1, BX=0, BZ=1, CW=0, CV=0)
+    rows = [dict(id=k, area=k[0], family=k[1], y=v) for k, v in outcomes.items()]
+    design = Holdout(name="new area", blocks=["area"])
+
+    def plan(data):
+        return split_records(data, unit="id", target="y", design=design, audit=["family"])
+
+    ordinary = plan(rows)
+    design.blocks.append("family")
+    strict = plan(rows)
+    trained = []
+
+    def fit(x, y):
+        assert x.keys() == y.keys()
+        trained.append(set(y))
+        return y
+
+    first, _ = refit(outcomes, ordinary, order=outcomes, task=BLOCK)
+    score, log = refit(outcomes, strict, order=reversed(outcomes), task=BLOCK, fit=fit)
+    twin, _ = refit(outcomes, plan(rows[::-1]), order=outcomes, task=BLOCK)
+    assert first.refit_support["design"]["blocks"] == ["area"]
+    assert {f["fold"]: keys for f, keys in zip(log, trained, strict=True)} == {
+        "A": {"BZ", "CW", "CV"},
+        "B": {"AY", "CW", "CV"},
+        "C": {"AX", "AY", "BX", "BZ"},
+    }
+    assert {f["fold"]: f["purged"] for f in log} == {"A": ["BX"], "B": ["AX"], "C": []}
+    assert not any(f["shared"]["family"] for f in log)
+    log[0]["training"].clear()
+    assert score.refit_support["folds"][0]["training"]
+    result = compare_scores(score, {"same": twin, "other": first})
+    assert result["comparisons"]["same"]["paired_se"] is None
+    assert set(result["side_by_side"]["other"]["differences"]) == {
+        "information",
+        "training_members",
+    }
+    with pytest.raises(ValueError, match="evaluation units"):
+        refit(outcomes, strict, order=[*outcomes, "new"], task=BLOCK)
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_prediction_sees_local_peers_only_in_stratified_folds(local):
+    y = dict(AX=1, AY=0, BX=1, BZ=0, CW=0, CV=1)
+    rows = [dict(id=k, y=v, area=k[0]) for k, v in y.items()]
+
+    design = (
+        Holdout(name="within", within=["area"])
+        if local
+        else Holdout(name="transfer", blocks=["area"])
+    )
+    task = replace(BLOCK, holdout=design.name)
+    split = split_records(rows, unit="id", target="y", design=design, audit=["area"])
+
+    def predict(observed, x):
+        seen = {k[0] for k in observed}
+        assert all((k[0] in seen) == local for k in x)
+        return dict.fromkeys(x, 0.5)
+
+    scores, folds = refit(y, split, order=y, task=task, predict=predict)
+    assert set(scores.index()) == set(y)
+    assert sum(len(f["shared"]["area"]) for f in folds) == (6 if local else 0)
+
+
+def test_no_peer_is_local_and_changes_to_training_only_responses_are_visible():
+    def trial(c):
+        outcomes = dict(a=0, b=0, c=c, d=None)
+        rows = [
+            dict(id=k, y=v, area=k, family="X" if k in "ab" else "Y") for k, v in outcomes.items()
+        ]
+        plan = split_records(
+            rows,
+            unit="id",
+            target="y",
+            design=Holdout(
+                name="known family",
+                blocks=["area"],
+                within=["family"],
+            ),
+        )
+        return refit(outcomes, plan, order=outcomes, task=BLOCK)
+
+    scores, folds = trial(1)
+    assert scores.index().keys() == {"a", "b"}
+    assert scores.refit_support["training_only"] == [{"key": "c", "y": 1}]
+    assert scores.refit_support["ineligible"] == [
+        {"key": "c", "reason": "no_training_peer"},
+        {"key": "d", "reason": "target_unobserved"},
+    ]
+    assert {f["fold"]: f["training"] for f in folds} == {
+        "a": ["b", "c"],
+        "b": ["a", "c"],
+        "c": [],
+    }
+    alternate, _ = trial(0)
+    side = compare_scores(scores, {"changed": alternate})["side_by_side"]
+    assert side["changed"]["differences"] == ["observations"]
+
+
+def test_wholly_unsupported_folds_retain_the_reason_and_never_call_fit():
+    outcomes = dict(a=1, b=0, c=1)
+    rows = [dict(id=k, y=v, family="X", area=k) for k, v in outcomes.items()]
+    for within, reason in [([], "no_training"), (["family"], "no_training_peer")]:
+        rows2 = [dict(r, works=["shared"]) for r in rows]
+        plan = split_records(
+            rows2,
+            unit="id",
+            target="y",
+            design=Holdout(
+                name="new sources",
+                blocks=["area"],
+                within=within,
+                purge_links=["works"],
+            ),
+        )
+        scores, folds = refit(outcomes, plan, task=BLOCK, fit=lambda *_: pytest.fail("empty fit"))
+        assert not scores.points and len(folds) == 3
+        for f in folds:
+            assert f["status"] == reason and not f["training"]
+            assert set(f["purged"]) == outcomes.keys() - {f["fold"]}
+        r = compare_scores(scores, {"other": scores})
+        assert r["baseline_total"] is None
+        assert r["side_by_side"]["other"]["differences"] == ["no_evaluation"]
+
+
+def test_saved_scores_cannot_silently_drop_weights_leakage_or_grouped_design():
+    a = dict(observation_key="a", y=0, elpd_loo=-1.2)
+
+    def read(**kw):
+        return Scores.from_loo(dict(pointwise=[dict(a, **kw)]), task=LOO)
+
+    r = compare_scores(read(training_units=3), {"a": read(weight=0.5), "b": read(training_units=4)})
+    assert r["side_by_side"]["a"]["differences"] == ["weights"]
+    assert r["side_by_side"]["b"]["differences"] == ["training_members"]
+    with pytest.raises(ValueError, match="disjoint"):
+        read(train_test_overlap=1)
+    with pytest.raises(ValueError, match="weighted"):
+        paired_elpd_difference([a], [dict(a, weight=0.2)], old_task=LOO, new_task=LOO)
+    with pytest.raises(ValueError, match="training counts"):
+        paired_elpd_difference(
+            [dict(a, training_units=3)], [dict(a, training_units=4)], old_task=LOO, new_task=LOO
+        )
+    for incompatible in ({"test_units": 2}, {"purged_units": 1}):
+        with pytest.raises(ValueError, match="actual training"):
+            read(**incompatible)
+        with pytest.raises(ValueError, match="actual training"):
+            paired_elpd_difference([a], [dict(a, **incompatible)], old_task=LOO, new_task=LOO)
+    for task in (BLOCK, asdict(BLOCK)):
+        with pytest.raises(ValueError, match="grouped"):
+            paired_elpd_difference([a], [a], old_task=task, new_task=task)
+
+
+def test_leave_one_out_uses_the_eligible_sample_and_never_reintroduces_missing_targets():
+    y = dict(a=0, b=1, c=None)
+    split = split_records(
+        [dict(unit=k, y=v) for k, v in y.items()],
+        unit="unit",
+        target="y",
+        design=Holdout(name="observed"),
+    )
+    scores, steps = refit(y, split)
+    assert set(scores.index()) == {"a", "b"}
+    assert all(set(step["held_out"] + step["training"]) == {"a", "b"} for step in steps)
+    assert scores.refit_support["ineligible"] == [dict(key="c", reason="target_unobserved")]

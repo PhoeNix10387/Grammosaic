@@ -13,10 +13,10 @@
 | 读库 | 格式 | 来源版本或关联输入 | 主要记录 |
 |---|---|---|---|
 | Grambank | `grambank-prepared-v2` | `37f73da55cf8` | 2,467 个对象，195 个变量，441,663 条观察 |
-| WALS | `wals-prepared-v2` | `f97440d6edba` | 3,573 条名录记录，含 2,662 个语言对象。192 个变量，76,475 条观察 |
-| D-PLACE | `dplace-prepared-v2` | `d82fbb6e955d` | 2,599 个社会，3,341 个变量，677,862 条观察。`datasets` 视图从 128 条贡献记录中选出 14 个数据集 |
+| WALS | `wals-prepared-v2` | `81298aa26d01` | 3,573 条名录记录，含 2,662 个语言对象。192 个变量，76,475 条观察 |
+| D-PLACE | `dplace-prepared-v2` | `6c2008c187a2` | 2,599 个社会，3,341 个变量，677,862 条观察。`datasets` 视图从 128 条贡献记录中选出 14 个数据集 |
 | AUTOTYP | `autotyp-register-prepared-v1` | `a8f294f4810e` | Register 的 3,054 个 LID 分别投影到 `languages` 视图，另存 24 个 Area 定义 |
-| Glottolog | `glottolog-prepared-v1` | `8fdbc6f13473` | 27,254 个节点，26,827 条分类边 |
+| Glottolog | `glottolog-prepared-v1` | `03d53ffb4fb1` | 27,275 个节点，26,847 条分类边 |
 | EDGE | `edge-summary-prepared-v1` | `v2.0.0` | 两棵汇总树，每棵 6,636 叶，保存完整原树文件 |
 | 语言—社会 | `language-society-v1` | Grambank、WALS、D-PLACE、Glottolog，种子 0 | 14 组对应，5,198 条逐社会决定，含未配记录 |
 | 地理 Area | `geographic-areas-v2` | Grambank、WALS、D-PLACE、AUTOTYP，种子 0 | 10,782 个对象，3,041 个原参照点 |

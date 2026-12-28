@@ -14,7 +14,7 @@ export const kinds = {
 export const kept = {
   locations: "仅出处",
   note: "笔记和出处",
-  excerpts: "笔记、出处和选中的原文",
+  excerpts: "笔记、出处和本版所附的原文",
 };
 export function base(research: string) {
   return "/researches/" + encodeURIComponent(research) + "/knowledge";

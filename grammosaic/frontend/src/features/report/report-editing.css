@@ -1,0 +1,47 @@
+.report-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+}
+dialog.modal.report-editor { width: min(600px, 95vw); }
+.edition-options { display: grid; gap: 12px; padding: 18px 26px; font-size: var(--text-body); }
+.edition-options p { margin: 0; color: var(--color-text-secondary); line-height: 1.65; overflow-wrap: anywhere; }
+.edition-options > label { display: grid; gap: 6px; min-width: 0; }
+.edition-options > label:has(input) { display: flex; align-items: center; margin-top: 6px; }
+.edition-options select,
+.edition-options textarea { width: 100%; min-width: 0; padding: 8px 10px; line-height: 1.6; }
+.edition-options textarea { resize: vertical; }
+.edition-modes { display: flex; gap: 1rem; border-bottom: 1px solid var(--color-border); }
+.edition-modes button { padding: 6px 2px; border: 0; border-bottom: 2px solid transparent; background: transparent; }
+.edition-modes button[aria-pressed=true] { color: var(--color-primary); border-bottom-color: currentColor; }
+.edition-options [role=alert] { padding-inline-start: 12px; border-inline-start: 2px solid var(--color-primary); }
+@container report-panel (width < 820px) {
+  .report-edit span, .report-window-action span { display: none; }
+  .report-picker { min-width: min(10rem, 100%); flex-basis: 10rem; }
+}
+@container report-panel (width < 555px) {
+  .report-toolbar .report-picker { width: 100%; max-width: 100%; flex-basis: 100%; }
+}
+dialog.modal.report-revision { width: min(960px, 92vw); max-height: min(88vh, 1000px); }
+.revision-references { color: var(--color-primary); }
+.revision-references summary { width: fit-content; padding-block: .2rem; cursor: pointer; }
+.revision-references summary:hover { text-decoration: underline; }
+.revision-references > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: .2rem 1rem; margin-top: .32rem; }
+.revision-references > div:has(small) { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+.revision-references > div:has(small) > :not(small) { grid-column: 2; justify-self: start; }
+.revision-references small, .revision-unchanged small { color: var(--color-text-secondary); }
+.revision-references span { color: var(--color-text); }
+.revision-unchanged p { white-space: pre-line; margin: 0 0 .45rem; }
+.edition-changes { line-height: 1.75; padding: 18px 26px 8px; font-size: var(--text-body); overflow-wrap: anywhere; }
+.edition-changes > p { margin: 0 0 .6rem; color: var(--color-text-secondary); }
+.edition-changes > .revision-reason { color: inherit; }
+.edition-changes section { padding: 1rem 0; border-top: 1px solid var(--color-border); }
+.edition-changes h3 { font: inherit; font-weight: 600; margin: 0 0 .4rem; }
+.revision-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: .5rem; }
+.revision-pair p { white-space: pre-line; margin: 0; }
+.revision-pair > div + div { border-inline-start: 2px solid var(--color-border); padding-inline-start: 1.25rem; }
+.revision-pair small { color: var(--color-text-secondary); }
+.revision-pair > div + div small { color: var(--color-primary); }
+.revision-references button { padding-inline: 0; text-align: start; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .revision-pair { grid-template-columns: 1fr; gap: 1rem; } }

@@ -140,6 +140,7 @@ import {
   currentConversationTask,
   type RecommendationDraft,
 } from "../features/assistant/Assistant";
+import { questionForTask } from "../features/assistant/discussionMessages";
 import { useAssistant } from "../features/assistant/useAssistant";
 import { ReplyReading, type UploadReading } from "../features/assistant/ReplyReading";
 import { FileReader } from "../features/files/FileShelf";
@@ -925,6 +926,7 @@ export function Workspace({
     ]),
     viewedCenter === "analysis" || activeTab === "reading",
     assistance.productSettled,
+    assistance.latestWorkbenchPoll,
   );
   const interpretationTargets = pendingInterpretations(
     currentTask ?? undefined,
@@ -1848,10 +1850,12 @@ export function Workspace({
           savedStandalone.artifact_name ||
           codeRuns.runs.find((run) => run.id === savedStandalone.run_id)?.title
         : undefined;
+  const discussionTitle = (task: typeof working) =>
+    task && questionForTask(task, assistance.tasks, study.server.delegations).text?.trim();
   const entries: WorkPage[] = [
     ...openCoverageIds.map((id) => ({
       id: "coverage:" + id,
-      title: assistance.tasks.find((t) => t.id === id)?.question?.trim() || "共同样本",
+      title: discussionTitle(assistance.tasks.find((t) => t.id === id)) || "共同样本",
       tooltip: "共同样本",
       group: "materials" as const,
     })),
@@ -2671,7 +2675,7 @@ export function Workspace({
             onResource={openResource}
             recentPages={recentPages}
             onClosePage={closeWorkPage}
-            running={working ? {label: working.question || "助手正在处理", open: () => openDiscussion(working.id)} : undefined}
+            running={working ? {label: discussionTitle(working) || "助手正在处理", open: () => openDiscussion(working.id)} : undefined}
             assistantOpen={assistantOpen || !!asking}
             progress={
               headerChanges.length > 0 && (
@@ -2796,6 +2800,7 @@ export function Workspace({
                       reportId={requestedEdition.id}
                       request={requestedEdition}
                       onLeave={leaveReport}
+                      onEdit={() => setResearchActionVersion(value => value + 1)}
                       keepReading
                       onOriginal={openReportOriginal}
                       checking={!!citation || !!evidence?.reportId || !!commonSample || !!upload || history.isOpen}

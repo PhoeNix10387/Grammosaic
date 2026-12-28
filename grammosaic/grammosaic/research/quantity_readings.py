@@ -378,6 +378,10 @@ def _code_quantities(reference, artifact, owned, pointer):
     source = visual["items"][int(loc[1])]["sources"][int(loc[2])] if loc[1] else owned
     table = source["selection"]
     row, index = int(loc[3]), int(loc[4])
+    # A CSV record can extend beyond the header. That cell is still available
+    # by position, but it cannot supply a named scientific quantity.
+    if row >= len(table["rows"]) or index >= min(len(table["columns"]), len(table["rows"][row])):
+        return []
     column = table["columns"][index]
     if table["columns"].count(column) != 1:
         return []
@@ -454,8 +458,9 @@ def _plotted_quantity(reference, visual, item, target, owned):
             **_present(support, "focal", "reference"),
         }
         fields.update(support.get("fields", {}))
-    if chart.get("denominator_columns"):
-        terms["denominator_columns"] = _present(row, *chart["denominator_columns"])
+    for role in ("numerator_columns", "denominator_columns"):
+        if chart.get(role):
+            terms[role] = _present(row, *chart[role])
     original = {
         **binding,
         "row_indices": [index],
@@ -520,8 +525,11 @@ def quantity_text(reading):
         point = percent_text(proportion) + "%"
     else:
         point = f"{values['point']}{unit}"
-    label = "，".join(filter(None, [meaning.get("label"), estimate]))
+    # The user-supplied estimate can describe a whole calculation, not just name a statistic.
+    label = str(meaning.get("label") or "读数").strip().rstrip("。")
     text = [f"{label}为 {point}"]
+    if estimate and estimate != label:
+        text.append(f"计算口径为{estimate}")
     if meaning.get("rounded"):
         text.append("图中读数与原表计算结果在所存小数位上一致")
     if meaning.get("scope"):
@@ -551,11 +559,12 @@ def quantity_text(reading):
 
         sums = f"{weight('numerator_weight')}/{weight('denominator_weight')}"
         text.append(f"分子与分母的权重和为 {sums}")
-    elif meaning.get("denominator_columns"):
-        text.extend(
-            f"制图时标为分母的列 {key} 为 {value}"
-            for key, value in meaning["denominator_columns"].items()
-        )
+    else:
+        for role, label in (("numerator_columns", "分子"), ("denominator_columns", "分母")):
+            text.extend(
+                f"制图时标为{label}的列 {key} 为 {value}"
+                for key, value in (meaning.get(role) or {}).items()
+            )
     for field, role in (("fit_count", "用于拟合"), ("average_count", "用于计算平均值")):
         if field in values:
             text.append(f"{values[field]} {meaning.get('count_unit') or '个单位'}{role}")
@@ -570,7 +579,7 @@ def quantity_text(reading):
         }.get(meaning.get("interval"), "图示范围")
         level = f"{meaning['level'] * 100:g}% " if meaning.get("level") else ""
         text.append(f"{level}{method}为 {values['lower']}{unit} 至 {values['upper']}{unit}")
-    return "，".join(text) + "。"
+    return "，".join(part.rstrip().rstrip("。，；") for part in text) + "。"
 
 
 def quantity_notes(readings):

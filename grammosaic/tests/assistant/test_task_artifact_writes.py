@@ -1,6 +1,7 @@
 """Large tool reads must not rewrite the task's frozen research snapshot."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from threading import Event
 from uuid import uuid4
 
@@ -114,6 +115,32 @@ def test_journal_costs_include_small_writes_without_interleaving_side_questions(
     assert f"{first} generation=1 writes=2" in logs[1].message
     assert "wait_seconds=0.200 hold_seconds=1.200 commit_seconds=0.800" in logs[1].message
     assert "private" not in logs[0].message
+
+
+def test_reader_inherits_only_meter_and_restores_pool_after_failure():
+    from grammosaic.assistant.tasks.store import _journal_timings, journal_reader, observe_journal
+
+    unrelated = ContextVar("unrelated", default="unset")
+
+    def failed_read():
+        assert _journal_timings.get() is current
+        assert unrelated.get() == "worker"
+        raise RuntimeError("source unavailable")
+
+    with ThreadPoolExecutor(max_workers=1) as pool, observe_journal("research", 1):
+        pool.submit(unrelated.set, "worker").result()
+        current = _journal_timings.get()
+        token = unrelated.set("caller")
+        try:
+            with pytest.raises(RuntimeError, match="source unavailable"):
+                pool.submit(journal_reader(failed_read)).result()
+            assert pool.submit(_journal_timings.get).result() is None
+            assert pool.submit(unrelated.get).result() == "worker"
+            assert _journal_timings.get() is current
+            assert unrelated.get() == "caller"
+        finally:
+            unrelated.reset(token)
+    assert journal_reader(failed_read) is failed_read
 
 
 def test_ongoing_output_advances_last_confirmation_without_repeated_commits(tools, monkeypatch):

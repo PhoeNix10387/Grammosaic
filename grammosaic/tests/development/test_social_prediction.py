@@ -20,6 +20,8 @@ from scripts.experiments.sample_evaluation.social_prediction import SPLITS, comp
 def test_freeze_keeps_row_level_language_sources(public_data_root, tmp_path):
     rows, _ = freeze(public_data_root, tmp_path)
     info = json.loads((tmp_path / "catalogue.json").read_text())
+    assert "(v3.3)" in info["ethnographic_atlas"]["citation"]
+    assert info["ethnographic_atlas"]["url"] == "https://doi.org/10.5281/zenodo.17984267"
     assert set(info["negative_controls"]) == set(TARGETS) == {"EA011", "EA043", "EA072"}
     assert all("derivative" in c for c in info["negative_controls"].values())
     assert not set(TARGETS).intersection(info["nominations"])

@@ -18,6 +18,14 @@ TARGETS = ("EA011", "EA043", "EA072")
 FIXED = "EA005"
 
 
+def ethnographic_atlas(root):
+    """Read the EA release cited by the selected D-PLACE aggregate."""
+    (entry,) = (r for r in raw(root, "dplace", "contributions") if r["ID"] == "dplace-dataset-ea")
+    url = f"https://doi.org/{entry['DOI']}"
+    # The second line cites the original printed codebook.
+    return dict(citation=entry["Citation"].splitlines()[0].removesuffix(url).strip(), url=url)
+
+
 def seed(name):
     return int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big")
 
@@ -84,6 +92,7 @@ def freeze(root: Path, out: Path, *, reference: Path | None = None):
             spoken[r["Language_ID"]][r["Parameter_ID"]] = r
     candidates = nominations(meta)
     receipt = dict(
+        ethnographic_atlas=ethnographic_atlas(root),
         snapshots={
             db: next((root / "databases" / db / "original").glob("snapshot-*")).name
             for db in ("dplace", "grambank")

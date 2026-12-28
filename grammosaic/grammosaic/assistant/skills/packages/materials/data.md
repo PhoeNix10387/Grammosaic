@@ -14,6 +14,10 @@ An attached processing draft records the ordered inputs and settings the researc
 
 Distinguish absent source records, original missingness, unknown/mixed coding, transformation-domain failures, and method exclusions. Missingness reasons can overlap; do not subtract marginal missing counts to infer a joint sample, code unknown as 0, or silently impute. A scope of `null` differs from an empty collection: unrestricted is not zero objects. Use actual reader counts and denominators rather than predicting the membership used in a calculation.
 
+## When a code is disputed
+
+Read the source value, definition, coding instructions, individual comment and cited evidence separately. A rule about typical position or frequency may allow exceptions. If the rule and its application differ, describe both. A coded absence is not proof of an explicit negative statement in the language description. Consider other records governed by the same mapping or source. For an aggregate, trace both contributors and exclusions, including changes in eligibility of their groups. `analysis/methods` describes how to try alternative readings without rewriting an observation. Keep a consequential source check with its exact scope and unresolved point (`materials/reuse`).
+
 ## Identify the input that actually reached a calculation
 
 For an existing analysis use code.read and the named inputs of the relevant run. Each saved input has an exact remount address. Use the original inputs and any saved eligibility, member and exclusion artifacts to distinguish what was available from what the estimator used. A script can restrict or weight its input after loading it. Read the program or its saved revision where needed.

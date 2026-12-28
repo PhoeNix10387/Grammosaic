@@ -11,6 +11,7 @@ import {
   useAssistantEvents,
 } from "./AssistantActivity";
 import { AssistantMessageActions } from "./AssistantMessageActions";
+import { KnowledgeConfirmations } from "./KnowledgeConfirmations";
 import {
   AssistantPageLinks,
   ReplyEvidence,
@@ -31,6 +32,8 @@ export type DiscussionRound = { request: Task; answer: Task };
 
 export function AssistantHistoryRound({
   round: { request, answer },
+  refresh,
+  runsById,
   selectedSteps = [],
   fulfillmentTask,
   onFocusTask,
@@ -44,6 +47,8 @@ export function AssistantHistoryRound({
   ...context
 }: {
   round: DiscussionRound;
+  refresh: () => Promise<unknown>;
+  runsById?: ComponentProps<typeof AssistantPageLinks>["runsById"];
   selectedSteps?: number[];
   fulfillmentTask?: Task;
   onFocusTask?: (id: string) => void;
@@ -134,6 +139,7 @@ export function AssistantHistoryRound({
           />
         </div>
       )}
+      <KnowledgeConfirmations task={answer} refresh={refresh} />
       {fulfillmentTask && onFocusTask && (
         <button
           type="button"
@@ -174,6 +180,7 @@ export function AssistantHistoryRound({
       )}
       <AssistantPageLinks
         task={answer}
+        runsById={runsById}
         onOpenDelivery={onOpenDelivery}
         onOpenCandidates={onOpenCandidates}
         onOpenCoverage={onOpenCoverage}

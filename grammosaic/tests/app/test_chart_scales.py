@@ -63,7 +63,7 @@ def test_posterior_rows_require_one_source_and_do_not_change_a_prediction_interv
     chart.measure.posterior_draws = [record]
     source = tmp_path / "samples.csv"
     source.write_text("draw,difference\n93,0\n")
-    monkeypatch.setattr(code, "read_artifact", lambda *args: (source, "text/csv"))
+    monkeypatch.setattr(code, "calculation_input", lambda *args: (source.read_bytes(), None))
     run = type("Run", (), {"id": "fit"})
     _check_draw_sources(None, None, None, run, chart, [[1]], False)
     chart.measure.posterior_draws.append(record)

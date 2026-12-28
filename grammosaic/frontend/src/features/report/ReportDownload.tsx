@@ -3,11 +3,11 @@ import { createPortal } from "react-dom";
 import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
 import { ModalAssistantContext } from "../../shared/ModalAssistant";
-import type { ProgressReport } from "../../shared/api/report";
+import type { ProgressReport, ReportSummary } from "../../shared/api/report";
 import { fileSize } from "../files/FileUpload";
 import { contentsOf, readingCopy } from "./readingCopy";
 import { standaloneReportHtml } from "./SavedReportPreview";
-import { reportDate } from "./reportEdition";
+import { deliveredOn, reportDate } from "./reportEdition";
 import "./report-download.css";
 
 function saveFile(html: string, report: ProgressReport, kind: string, distinction: string) {
@@ -19,19 +19,20 @@ function saveFile(html: string, report: ProgressReport, kind: string, distinctio
       ?.replace(/[\\/:*?"<>|]/g, "_")
       .trim()
       .slice(0, 54);
-    const time = report.created_at.replace(/\D/g, "").slice(0, 14);
+    const time = deliveredOn(report).replace(/\D/g, "").slice(0, 14);
     link.download =
-      [title || "研究报告", time, distinction, kind].filter(Boolean).join("-") + ".html";
+      [title || "研究报告", report.edition && `第${report.edition.number}版`, time, distinction, kind].filter(Boolean).join("-") + ".html";
     link.click();
   } finally {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
 
-type Selection = { report: ProgressReport; distinction: string };
+type Selection = { report: ProgressReport; distinction: string; newer?: ReportSummary; suggestion?: boolean };
 
-function EditionDownload({ report, distinction, close }: Selection & { close: () => void }) {
-  const label = reportDate(report.created_at);
+function EditionDownload({ report, distinction, newer, suggestion, close }: Selection & { close: () => void }) {
+  const version = report.edition && `第 ${report.edition.number} 版`;
+  const label = reportDate(deliveredOn(report));
   const name = useId();
   const [full, setFull] = useState(false);
   const [prepared, setPrepared] = useState<string>();
@@ -49,7 +50,7 @@ function EditionDownload({ report, distinction, close }: Selection & { close: ()
   useEffect(() => {
     if (!edition) return;
     let live = true;
-    readingCopy(edition.html, label).then(
+    readingCopy(edition.html, [version, label].filter(Boolean).join("　")).then(
       (text) => {
         if (live) setPrepared(text);
       },
@@ -60,7 +61,7 @@ function EditionDownload({ report, distinction, close }: Selection & { close: ()
     return () => {
       live = false;
     };
-  }, [edition, label]);
+  }, [edition, label, version]);
   const count = edition?.attachments.length ?? 0;
   const omitted = [
     count ? count + " 份附件" : "",
@@ -104,10 +105,13 @@ function EditionDownload({ report, distinction, close }: Selection & { close: ()
     >
       <section className="report-download-body">
         <p className="edition-date">
-          <time dateTime={report.created_at}>{label}</time> 交付　
+          {version && version + "　"}<time dateTime={deliveredOn(report)}>{label}</time>{" 交付　"}
           {distinction && distinction + "　"}HTML 文件
         </p>
         <h3>{report.title}</h3>
+        {newer?.edition && <p role="note">已有第 {newer.edition.number} 版。这里下载的是当前打开的{version}。</p>}
+        {suggestion && <p>修订建议尚未采用，下载文件不包含建议稿。</p>}
+        {!!Object.keys(report.edition?.manual_fields ?? {}).length && <p>本版含研究者直接改写的文字。请核对引用能否支持相应说法。</p>}
         {!edition ? (
           <p role="alert">无法读取这版报告的原件。请关闭窗口，重新打开这份报告。</p>
         ) : (
@@ -199,9 +203,13 @@ function EditionDownload({ report, distinction, close }: Selection & { close: ()
 export function ReportDownload({
   report,
   distinction = "",
+  newer,
+  suggestion,
 }: {
   report: ProgressReport;
   distinction?: string;
+  newer?: ReportSummary;
+  suggestion?: boolean;
 }) {
   const [selected, setSelected] = useState<Selection>();
   return (
@@ -211,7 +219,7 @@ export function ReportDownload({
         className="report-download text-button"
         title="核对这版报告和随附内容"
         aria-haspopup="dialog"
-        onClick={() => setSelected({ report, distinction })}
+        onClick={() => setSelected({ report, distinction, newer, suggestion })}
       >
         <Icon name="download" />
         下载报告

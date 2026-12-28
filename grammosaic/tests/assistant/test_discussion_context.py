@@ -1,94 +1,18 @@
 """Exercise the durable thread cursor and the actual model input, without a provider."""
 
-import json
 
 import pytest
 
 from grammosaic.assistant.tasks.replacement import replace_message
 from grammosaic.assistant.tasks.store import ReplaceUserMessage, TaskCommand
-from grammosaic.platform.codex_cli import ContinuousCodexClient
-from grammosaic.platform.model_requests import ModelResponseError
 from grammosaic.research.choices import RemoveRequirement, SaveRequirement
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.actions import choose, start, task
-from tests.fixtures.assistant.native import response
+from tests.fixtures.assistant.discussion import Discussion, context
 from tests.fixtures.inquiry import answers, decide, ok, save, seed
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import op
-
-
-def context(request):
-    return request["input"][1]["content"]["research_context"]
-
-
-class Discussion:
-    """Replace only the provider. Tool discovery, dispatch and storage are real."""
-
-    def __init__(self, lab, study=None):
-        self.lab = lab
-        if study:
-            lab.research = {"id": study}
-            lab.root = "/api/researches/" + study
-        self.requests = []
-        self.threads = []
-        self.steps = []
-        self.read = None
-        self.compact = self.lose = False
-        log = self
-
-        class Recorder(ContinuousCodexClient):
-            async def respond(self, **request):
-                log.threads.append(self.thread_id)
-                if log.lose:
-                    log.lose = False
-                    raise ModelResponseError("lost thread", code="conversation_not_found")
-                if not self.thread_id:
-                    self.thread_id = f"isolated-{len(log.threads)}"
-                    self.binding.save(self.thread_id)
-                log.requests.append(request)
-                if log.steps:
-                    step = log.steps.pop(0)
-                elif log.read:
-                    reader = log.read(request)
-                    log.read = None
-                    step = {
-                        "kind": "tool",
-                        "name": reader["tool"],
-                        "arguments": reader["arguments"],
-                    }
-                else:
-                    step = {"kind": "answer", "text": f"答复编号{len(log.requests)}"}
-                return response({"step": step}), {"codex_context_compacted": log.compact}
-
-            async def close(self):
-                pass
-
-        lab.runtime.client_factory = Recorder
-
-    def run(self, row):
-        lab = self.lab
-        lab.runtime._execute(lab.owner, lab.research["id"], row)
-        result = task(lab, row["id"])
-        assert result["status"] == "succeeded", result.get("error")
-        return row["id"]
-
-    def ask(self, text, **kwargs):
-        return self.run(start(self.lab, text, **kwargs))
-
-    def body(self, index):
-        return json.dumps(self.requests[index]["input"], ensure_ascii=False)
-
-    def assert_original(self, run):
-        first, second = self.requests[-2:]
-        assert "code__artifact" in {item["name"] for item in first["tools"]}
-        [reading] = [
-            message["output"] for message in second["input"]
-            if message.get("type") == "function_call_output"
-        ]
-        assert reading["status"] == "ok", reading
-        assert run.id in str(reading)
-        assert "g1" in str(reading) and "g2" not in str(reading), reading
 
 
 @pytest.mark.parametrize("route", ["choice", "command"])
@@ -283,13 +207,18 @@ def test_shared_analysis_exposes_only_the_selected_use_and_its_original_row(acti
         basis=dict(kind="code", id=run.id, artifact_name="data.csv", row_indices=[0]),
     )
 
-    def check(question, identity, status):
+    def check(question, identity, status, other_status="current"):
         index = len(log.requests)
         log.ask("现在是什么结论", inquiry_id=question)
         frame = context(log.requests[index])
         inquiry = frame["inquiry"]
         [use] = inquiry["findings"]
         assert (use["id"], use["status"]) == (identity, status)
+        questions = {q["id"]: q for q in inquiry["questions"]}
+        assert "finding_counts" not in questions[question]
+        other = right if question == left else left
+        assert questions[other]["finding_counts"] == {other_status: 1}
+        assert questions[other]["read"]["arguments"]["question_id"] == other
         [record] = [e for e in frame["research_memory"]["entries"] if e["id"] == identity]
         assert record["reading_role"] == status
         assert record["status"] == ("needs_review" if status == "pending" else "active")
@@ -305,7 +234,7 @@ def test_shared_analysis_exposes_only_the_selected_use_and_its_original_row(acti
         "run_id": run.id,
         "name": "data.csv",
     }
-    assert "adopted" not in check(right, old, "current")
+    assert "adopted" not in check(right, old, "current", other_status="pending")
     new = finding("修订解释", "缩小适用范围后的新判断")
     decide(
         client,

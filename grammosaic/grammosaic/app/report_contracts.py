@@ -18,6 +18,7 @@ from grammosaic.research.objects import (
     MaterialExclusion,
     ResearchRequirement,
 )
+from grammosaic.research.report_editions import ReportEdition, ReportPreference, RevisionNotice
 
 
 class ReportSummary(BaseModel):
@@ -29,6 +30,9 @@ class ReportSummary(BaseModel):
     final_for_delegation_id: str | None = None
     publication: Literal["snapshot", "draft", "published"]
     request_id: int | None = None
+    edition: ReportEdition | None = None
+    primary: ReportPreference | None = Field(default=None, exclude_if=lambda v: v is None)
+    suggestion: RevisionNotice | None = Field(default=None, exclude_if=lambda v: v is None)
     final_review_limitations: list[str] = Field(default_factory=list)
 
 class ReportRequirement(ResearchRequirement):
@@ -88,6 +92,7 @@ class ReportPreview(ReportSummary):
 
 
 class ReportDiscussion(_ReportWithEvidence):
+    awaiting_researcher: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     judgment_citations: list[ReportCitation] = Field(
         default_factory=list, exclude_if=lambda v: not v
     )

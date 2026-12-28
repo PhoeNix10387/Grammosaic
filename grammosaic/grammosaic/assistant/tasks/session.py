@@ -173,6 +173,101 @@ def _later_remarks(session, task, parent_id):
     ]
 
 
+def before_dispatch(session, row):
+    """Only host bookkeeping and the read-only context bootstrap may precede a retry."""
+    from grammosaic.research.knowledge.access import withdrawn
+
+    if withdrawn(session, row.research_id, row.id, row.generation):
+        return False
+    events = session.execute(select(
+        EventRow.payload["kind"].as_string(),
+        EventRow.payload["data"]["tool"].as_string(),
+        EventRow.payload["data"]["status"].as_string(),
+        EventRow.payload["data"]["disposition"].as_string(),
+        EventRow.payload["data"]["state"].as_string(),
+    ).where(EventRow.task_id == row.id, EventRow.generation == row.generation))
+    for kind, tool, status, disposition, state in events:
+        if kind in {"message", "evidence_inherited"} or (kind == "progress" and not disposition):
+            continue
+        if kind == "model_progress" and state == "queued":
+            continue
+        if (kind in {"tool_started", "tool_completed"} and tool == "research.context"
+                and (kind == "tool_started" or status == "ok")):
+            continue
+        # Finding the same still-queued notice twice is harmless. A second
+        # interruption after a worker picked it up must not start a retry loop.
+        if kind == "queued" and row.status == "queued":
+            continue
+        return False
+    return True
+
+
+def recover_unsent(session, row, current_resources):
+    """Restart one still-current user request before any provider dispatch or action.
+
+    The caller has ruled out model activity under the writer lock. Keep the
+    frozen input and retire the old attempt just as for an explicit Continue.
+    """
+    from grammosaic.app.research.user_messages import (
+        bound_user_message,
+        latest_research_user_event,
+        preserve_user_request,
+    )
+    from grammosaic.app.storage import CodeRunRow, ResearchRecord, TaskThreadRow
+    from grammosaic.assistant.tasks.surrogate_threads import reserve_reply_thread
+    from grammosaic.errors import ConflictError
+    from grammosaic.research.background_work import responsibility_columns
+    from grammosaic.research.workspace import now
+
+    payload = row.payload
+    if (
+        row.kind != "assistant" or row.generation != 1 or row.status not in {"queued", "running"}
+        or payload.get("origin") not in {"user", "initial_question"}
+        or not payload.get("user_message_event_id")
+        or any(payload.get(key) for key in (
+            "interrupted_work", "work_resolution", "delegation_id", "worker",
+            "withdrawn", "result", "error", "parent_turn",
+        ))
+    ):
+        return False
+    research = session.get(ResearchRecord, row.research_id)
+    if (
+        not research or research.owner_id != payload.get("owner")
+        or research.version != (payload.get("input") or {}).get("version")
+        or payload.get("resources") != current_resources
+        or payload["user_message_event_id"] != latest_research_user_event(session, research.id)
+    ):
+        return False
+    try:
+        message = bound_user_message(session, row)
+    except ConflictError:
+        return False
+    if not message or message.text != payload["question"] or not before_dispatch(session, row):
+        return False
+    source, attempt = responsibility_columns()
+    if session.scalar(select(CodeRunRow.id).where(
+        CodeRunRow.research_id == research.id, source == row.id, attempt == row.generation,
+    ).limit(1)):
+        return False
+    cursor = session.get(TaskThreadRow, row.id)
+    if cursor and (cursor.generation != row.generation or cursor.consumed
+                   or cursor.lending or cursor.borrowed_from):
+        return False
+    preserve_user_request(session, row)
+    row.status = "queued"
+    row.version += 1
+    row.generation += 1
+    row.payload = {**row.payload, "updated_at": now(), "user_message_event_id": None}
+    if cursor:
+        reserve_reply_thread(session, cursor, row)
+    initialize_turn(
+        session, research, row, source="host_continuation", message="接续尚未发出的原请求。",
+        refresh_input=False, new_references=False,
+        continuation_from={"task_id": row.id, "reason": "continue"},
+    )
+    return True
+
+
 def initialize_turn(
     session,
     research,
@@ -1031,6 +1126,13 @@ class ResearchPrompt:
         self.frame, self.history, self.registry = frame, history, registry
         self.scope = None
         self._resource_versions = {}
+        self._judgment_reads = {}
+
+    @property
+    def direction_seen(self):
+        from grammosaic.assistant.tasks.discussion_scope import include_judgment_reads
+
+        return include_judgment_reads(self._frame_direction, self._judgment_reads)
 
     def reference_resources(self, call_id, result):
         # An immutable receipt records the installed resources at observation time.
@@ -1215,11 +1317,11 @@ class ResearchPrompt:
                 frame.pop("memory_refresh_note", None)
         _link_selected_recommendation(frame, text)
         if prior := frame.get("previous_subject"):
-            from grammosaic.research.cited_objects import original_reader
+            from grammosaic.assistant.tasks.discussion_scope import prior_readers
 
             frame["previous_subject"] = {
-                **{k: v for k, v in prior.items() if k != "targets"},
-                "readers": [original_reader(target) for target in prior["targets"]],
+                **{k: v for k, v in prior.items() if k not in {"targets", "sheets", "_table_refs"}},
+                "readers": prior_readers(prior),
             }
         if frame.get("delegated_request") or frame.get("delegation"):
             from grammosaic.assistant.tasks.continuation import continuation_frame
@@ -1228,7 +1330,7 @@ class ResearchPrompt:
         if (frame.get("inquiry") or {}).get("findings"):
             frame["inquiry"] = link_findings(frame["inquiry"], frame.get("research_memory") or {})
         self._locate_evidence(frame)
-        self.direction_seen = visible_direction(frame)
+        self._frame_direction = visible_direction(frame)
         return self.render(frame, guidance, text, continuation)
 
 
@@ -1249,6 +1351,7 @@ class SessionPrompt(ResearchPrompt):
         from grammosaic.assistant.workflows.working_evidence import EvidenceWindow
 
         self.readings = EvidenceWindow()
+        self._judgment_candidates = {}
         self._read_segment = ReadSegment()
         self._native_web_history = [
             native for item in history for native in item.get("native_web_output", [])
@@ -1324,6 +1427,12 @@ class SessionPrompt(ResearchPrompt):
                 frame.pop("evidence_scopes")
 
     def render(self, frame, guidance, text, continuation):
+        # Freeze the versions supplied for this decision. A later receipt from
+        # the same batch, or a condensed locator, cannot authorize a change.
+        self._judgment_reads = {
+            qid: read for qid, read in self._judgment_candidates.items()
+            if self.readings.body_visible(read.call_id)
+        }
         # Compare serialized projections, not aliases of mutable research objects.
         # Native exchanges remain in host order; ReadSegment builds the outgoing representation.
         current = json.loads(json.dumps(frame, ensure_ascii=False, sort_keys=True))
@@ -1529,6 +1638,10 @@ class SessionPrompt(ResearchPrompt):
         surviving = {item["call_id"] for item in self.exchanges
                      if item.get("type") == "function_call_output"}
         self.readings.handoff(surviving)
+        self._judgment_candidates = {
+            qid: read for qid, read in self._judgment_candidates.items()
+            if read.call_id in surviving
+        }
         for catalogues in (self._new_navigation, self._seen_navigation):
             for call in catalogues.keys() - surviving:
                 del catalogues[call]
@@ -1576,7 +1689,10 @@ class SessionPrompt(ResearchPrompt):
                 {"role": "developer", "content": json.dumps(result, ensure_ascii=False)}
             )
         else:
+            from grammosaic.assistant.tasks.discussion_scope import observe_judgments
+
             result = self._search_overlap.project(result)
+            observe_judgments(self._judgment_candidates, call_id, result)
             serialized = json.dumps(result, ensure_ascii=False)
             if navigation and result.get("catalogue"):
                 # The next native request shows the full directory once. The current

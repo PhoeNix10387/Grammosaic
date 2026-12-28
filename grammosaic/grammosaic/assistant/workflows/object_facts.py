@@ -1,8 +1,6 @@
 """Scientific facts that remain useful when a detailed reading leaves the current turn."""
 
-import json
-
-from .tabular_feedback import COMPLETE_TABLE_CHARACTERS, COMPLETE_TABLE_ROWS
+from .tabular_feedback import compact_table
 
 
 def fields(value, *names):
@@ -48,11 +46,13 @@ def artifact_access(run_id, name, row_indices=None):
     }
 
 
-def compact_table(rows):
-    return (
-        len(rows) <= COMPLETE_TABLE_ROWS
-        and len(json.dumps(rows, ensure_ascii=False)) <= COMPLETE_TABLE_CHARACTERS
-    )
+def large_table_position(target):
+    """A chart member and a directly selected source both need an ordered reader."""
+    if target.get("kind") == "upload":
+        if (rows := target.get("row_indices")) and not compact_table(rows):
+            return {**{k: v for k, v in target.items() if k != "row_indices"}, "records": len(rows)}
+        return None
+    return large_code_position(target)
 
 
 def large_code_position(target):
@@ -77,7 +77,7 @@ def large_code_position(target):
             position["marks"] = len(marks)
     if group:
         position["role"] = group["role"]
-        position["source"] = fields(group, "run_id", "artifact_name")
+        position["source"] = fields(group, "run_id", "artifact_name", "upload")
     if reference:
         position["reference_records"] = len(reference)
     return position
@@ -91,6 +91,54 @@ def condition_value(value):
 
 def sample_scope(selection):
     return {k: condition_value(v) for k, v in (selection or {}).items() if v not in (None, [], {})}
+
+
+def frozen_sample_read(receipt, pointer=""):
+    """Identify a frozen population only at positions owned by its issuing reader."""
+    if receipt.get("status") != "ok":
+        return None
+    tool = receipt.get("tool")
+    data = receipt.get("data") or {}
+    if tool == "evidence.result":
+        return receipt.get("frozen_sample")
+    value = data.get("value")
+    base = "/data/value"
+    if tool == "workspace.read":
+        target = (data.get("evidence") or {}).get("target") or {}
+        if target.get("kind") != "common_sample":
+            return None
+        base = "/data/evidence/original"
+        value = {"sample_ref": target["id"]}
+    elif not isinstance(value, dict):
+        return None
+    elif tool == "workspace.reference":
+        if "kind" in data:
+            if data["kind"] != "common_sample":
+                return None
+        else:
+            if value.get("kind") != "common_sample":
+                return None
+            value = value.get("value")
+            base += "/value"
+    elif tool == "exploration.pairing":
+        if value.get("view") not in {"quality", "evidence", "languages"}:
+            return None  # A scenario or a comparison has its own basis.
+    elif tool == "exploration.read":
+        value = value.get("descriptive")
+        base += "/descriptive"
+    elif tool == "data.connections":
+        value = (value.get("summary") or {}).get("matched_sample")
+        base += "/summary/matched_sample"
+    elif tool not in {"exploration.sample", "exploration.diagnose"} or not value.get("matching"):
+        return None
+    if pointer and not ((base + "/").startswith(pointer + "/") or pointer.startswith(base + "/")):
+        return None
+    if not isinstance(value, dict) or not value.get("sample_ref"):
+        return None
+    if tool == "exploration.pairing" and value.get("selected_scenario"):
+        return {"sample_ref": value["sample_ref"], "scenario_ref": value["selected_scenario"]}
+    prior = (value.get("matching") or {}).get("reused_from") or {}
+    return {"sample_ref": value["sample_ref"], **fields(prior, "scenario_ref")}
 
 
 def common_sample_locator(tool, value):
@@ -150,6 +198,13 @@ def common_sample_locator(tool, value):
         count = sample.get(unit_count, sample.get(source_count))
         if count is not None:
             result[unit_count] = count
+    # A source may include dialects and families. Only the joint population
+    # describes these counts, never the candidate population or a parent set.
+    if not any(sample.get(k) for k in ("match_filter", "estimate", "diagnosis")):
+        stages = (sample.get("formation") or {}).get("stages", ())
+        joint = next((s for s in stages if s["stage"] == "joint_usable"), None)
+        if joint and joint.get("language_count") == result.get("language_count"):
+            result.update(fields(joint, "language_object_levels"))
     if match := sample.get("matching"):
         result["matching"] = fields(
             match, "society_collection_id", "language_source", "matching_id"
@@ -405,7 +460,10 @@ def scientific_facts(receipt):
                 if key in {"kind", "offset", "limit"} or selected is None or selected is False:
                     continue
                 field = condition_value(selected)
-                if isinstance(selected, list) and isinstance(field, dict) and receipt.get("result_ref"):
+                if (
+                    isinstance(selected, list) and isinstance(field, dict)
+                    and receipt.get("result_ref")
+                ):
                     field["detail_ref"] = receipt["result_ref"] + "#/input/" + key
                 scope[key] = field
             scope.update(fields(value.get("summary") or {}, "glottocode", "scope", "unit"))

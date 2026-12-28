@@ -78,6 +78,11 @@ def test_reuse_fixed_and_alternative_correspondences_without_response_chasing(fo
     source = {"sample_ref": ref, "scenario_ref": saved["scenario_ref"]}
     alt = freeze([b, c, d], pairing_from=source)
     r, omitted = awuna(alt)
+    # A decision on the parent never silently changes its denominator. A newly frozen
+    # sample that uses that decision can identify the precise table it *did* apply.
+    for target, binding in [(left, p), (alt, r)]:
+        diagnostic = post("diagnose", sample_ref=target["sample_ref"])
+        assert diagnostic["matching"] == binding
     assert alt["members"] == 349
     assert omitted["language_key"] is None
     evidence = post(

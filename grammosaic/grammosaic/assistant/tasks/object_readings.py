@@ -4,13 +4,13 @@ import json
 
 from grammosaic.assistant.workflows.object_facts import (
     artifact_access,
-    compact_table,
     fields,
     upload_access,
 )
 from grammosaic.assistant.workflows.tabular_feedback import (
     COMPLETE_TABLE_CHARACTERS,
     COMPLETE_TABLE_ROWS,
+    compact_table,
 )
 from grammosaic.errors import GrammosaicError
 
@@ -21,7 +21,10 @@ def plotted_values(view):
         return None
     chart = view.chart
     columns = list(
-        dict.fromkeys(c for c in (chart.x, chart.y, chart.group, chart.lower, chart.upper) if c)
+        dict.fromkeys(c for c in (
+            chart.x, chart.y, chart.group, chart.lower, chart.upper,
+            *chart.numerator_columns, *chart.denominator_columns,
+        ) if c)
     )
     indices = [view.columns.index(c) for c in columns]
     values = {"columns": columns, "rows": [[row[i] for i in indices] for row in view.rows]}
@@ -132,18 +135,22 @@ def code_chart(service, ctx, ref, captured):
                 "Each mark has its own verified numerator and denominator. Do not sum the shares."
             ),
         }
-    if chart.denominator_columns:
+    for role, columns in (
+        ("numerators", chart.numerator_columns), ("denominators", chart.denominator_columns),
+    ):
+        if not columns:
+            continue
         from grammosaic.assistant.workflows.tabular_feedback import column_ranges
 
-        indexes = [view.columns.index(col) for col in chart.denominator_columns]
+        indexes = [view.columns.index(col) for col in columns]
         _, ranges = column_ranges(
-            chart.denominator_columns, ([row[i] for i in indexes] for row in view.rows)
+            columns, ([row[i] for i in indexes] for row in view.rows)
         )
-        reading["denominators"] = {
-            "declared_columns": chart.denominator_columns,
+        reading[role] = {
+            "declared_columns": columns,
             "source_ranges": ranges,
         }
-    else:
+    if not chart.denominator_columns:
         reading["denominators"] = {"status": "no declared denominator columns"}
     # When the whole encoding is supplied the reader can compare intermediate
     # values too. Large charts retain a summary and an exact source address.
@@ -233,7 +240,10 @@ def bind_screen_selection(ctx, screen, readings):
     from grammosaic.assistant.tasks.actions import register_reference
     from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 
-    if not screen or screen.get("kind") != "code" or ctx.references or len(readings) != 1:
+    if (
+        not screen or screen.get("kind") not in {"code", "upload"}
+        or ctx.references or len(readings) != 1
+    ):
         return None
     reading = readings[0]
     if reading.get("source") != "screen" or reading.get("status") == "unavailable":
@@ -246,6 +256,39 @@ def bind_screen_selection(ctx, screen, readings):
     observed = register_reference(ctx, {"kind": "screen", "request": screen})
     reading["request_read"] = evidence_read(observed["result_ref"] + "#/data/value/request")
     return observed
+
+
+def bind_previous_tables(ctx, prior):
+    """Keep the inherited row order, independently of any newly focused screen."""
+    from grammosaic.assistant.tasks.actions import register_reference
+    from grammosaic.assistant.workflows.object_facts import large_table_position
+
+    for index, target in enumerate(prior["targets"]):
+        if large_table_position(target):
+            address = {"kind": "previous_subject", "request": target}
+            yield str(index), register_reference(ctx, address)
+
+
+def visualization_reader(request):
+    """Use the frozen selection and the same denominator on screen and on a later turn."""
+    args = fields(
+        request,
+        "visualization_id",
+        "reading",
+        "coverage",
+        "observation_material_id",
+        "matrix_base",
+        "selection_mode",
+        "site_indices",
+        "missing_scope",
+    )
+    if (pattern := request.get("missing_pattern")) is not None:
+        args["missing_pattern"] = [
+            {"column_id": column, "reason": reason} for column, reason in pattern.items()
+        ]
+    elif request.get("coverage") is None and request.get("object_keys"):
+        args["object_keys"] = request["object_keys"]
+    return {"tool": "workspace.visualization.read", "arguments": args}
 
 
 def object_readings(service, ctx, screen):
@@ -324,15 +367,6 @@ def object_readings(service, ctx, screen):
             elif ref["kind"] == "visualization" and captured is None:
                 from grammosaic.research.visualizations import saved_reading
 
-                args = fields(
-                    ref,
-                    "visualization_id",
-                    "reading",
-                    "coverage",
-                    "missing_pattern",
-                    "observation_material_id",
-                    "object_keys",
-                )
                 if any(
                     ref.get(key) is not None
                     for key in ("object_keys", "coverage", "missing_pattern")
@@ -350,18 +384,11 @@ def object_readings(service, ctx, screen):
                         VisualizationReference.model_validate(ref),
                     )
                     reading = selected_exploration_reading(snapshot)
-                    if ref.get("missing_pattern") is not None:
-                        args["missing_pattern"] = [
-                            {"column_id": key, "reason": reason}
-                            for key, reason in ref["missing_pattern"].items()
-                        ]
-                    if ref.get("missing_pattern") is not None or ref.get("coverage") is not None:
-                        args.pop("object_keys", None)
                 else:
                     reading = saved_reading(
                         service, ctx.owner, ctx.research_id, ref["visualization_id"]
                     )
-                reading["read"] = {"tool": "workspace.visualization.read", "arguments": args}
+                reading["read"] = visualization_reader(ref)
             else:
                 continue  # Other explicit selections already have a captured requested_read.
         except (GrammosaicError, FileNotFoundError):

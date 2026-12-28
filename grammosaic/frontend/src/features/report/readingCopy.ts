@@ -226,6 +226,11 @@ function prune(doc: Document) {
     "a[download],a[href^='data:' i],a[href^='#report-chart-data-']",
   )) {
     const parent = link.parentElement;
+    if (parent?.matches("p.report-attachment") && link.matches("a[download]")) {
+      // Keep the author's visible scope note, never the download label or payload.
+      link.replaceWith("（副本未附此文件。请在工作台打开同版报告，点「下载报告」，选择「交付原件」。）");
+      continue;
+    }
     link.remove();
     if (parent?.matches("p") && !parent.textContent?.trim()) parent.remove();
   }
@@ -255,15 +260,21 @@ function prune(doc: Document) {
   }
 }
 
-function publicLink(raw: string) {
+export function publicLink(raw: string) {
   try {
     const link = new URL(raw);
+    const host = link.hostname.toLowerCase().replace(/\.$/, "");
     if (
       !["https:", "http:"].includes(link.protocol) ||
       link.username ||
       link.password ||
       link.origin === location.origin ||
-      link.pathname.startsWith("/api/")
+      !host.includes(".") ||
+      /\.(?:local|localhost|internal|lan|home)$/.test(host) ||
+      /^(?:0|10|127|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(host) ||
+      /^\/api\//i.test(decodeURIComponent(link.pathname)) ||
+      /(?:^|[?&])(?:token|auth|key|access_token|signature|x-amz-signature)=/i.test(link.search) ||
+      /(?:^|[#&])(?:study|report|basis)=/i.test(link.hash)
     )
       return;
     return link.href;

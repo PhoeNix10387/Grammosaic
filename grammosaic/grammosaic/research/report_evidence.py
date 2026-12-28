@@ -114,7 +114,7 @@ def report_link_labels(materials):
                 "passage": "查看来源原文",
                 "measurement": "查看测量定义",
                 "message": "查看研究原话",
-                "observation": "查看原始读件",
+                "observation": "查看原始资料",
             }[target.kind]
         if target.member_focus:
             return f"查看图中{target.member_focus.title()}"
@@ -134,10 +134,19 @@ def report_link_labels(materials):
 
 
 def published_link_labels(session, research_id, report_id):
-    """Project small label fields only. In particular never load images or table contents."""
+    data = link_materials(session, research_id, report_id)
+    return report_link_labels(data) if data is not None else None
+
+
+def link_materials(session, research_id, report_id, *, for_comparison=False):
+    """Use just the frozen link fields. Never load images, table bodies or the report HTML."""
     from grammosaic.research.code_basis import array_fields
 
     row = ReportRow
+    readable = visible_report()
+    if for_comparison:
+        # The comparison also presents links from the proposal on its maintained base.
+        readable |= row.payload["proposal"]["state"].as_string() == "pending"
     labels = session.execute(
         select(
             array_fields(
@@ -145,6 +154,8 @@ def published_link_labels(session, research_id, report_id):
                 "materials.evidence",
                 {
                     "tool": "tool",
+                    **({"reference": "reference", "citation": "value.source.citation"}
+                       if for_comparison else {}),
                     "workbench_objects": "workbench_objects",
                     "title": "value.source.title",
                     "observation_title": "value.observation_title",
@@ -163,6 +174,7 @@ def published_link_labels(session, research_id, report_id):
                     "id": "id",
                     "title": "title",
                     "key_comparisons": "key_comparisons",
+                    **({"question_uses": "question_uses"} if for_comparison else {}),
                 },
             ),
             array_fields(
@@ -175,7 +187,7 @@ def published_link_labels(session, research_id, report_id):
                     "chart": "view_manifest.title",
                 },
             ),
-        ).where(row.research_id == research_id, row.id == report_id, visible_report())
+        ).where(row.research_id == research_id, row.id == report_id, readable)
     ).one_or_none()
     if labels is None:
         return None
@@ -193,9 +205,7 @@ def published_link_labels(session, research_id, report_id):
     for item in artifacts:
         item["execution"] = {"title": item["title"]}
         item["view_manifest"] = {"title": item["chart"]}
-    return report_link_labels(
-        {"evidence": evidence, "records": records, "code_artifacts": artifacts}
-    )
+    return {"evidence": evidence, "records": records, "code_artifacts": artifacts}
 
 
 def located_claims(document):
@@ -218,7 +228,7 @@ def located_parts(document):
                 yield f"findings[{index}].{group}[{offset}]", figure
 
 
-def _sources(part, references):
+def part_targets(part, references):
     if part.get("run_id") and part.get("name"):
         yield RecordTarget(kind="code", id=part["run_id"], artifact_name=part["name"])
     for key in ("evidence_refs", "source_refs", "result_refs"):
@@ -264,7 +274,7 @@ def cited_passages(session, research_id, report_id=None):
     ):
         if narrative:
             for path, part in located_parts(narrative):
-                sources = list(_sources(part, by_report[identity]))
+                sources = list(part_targets(part, by_report[identity]))
                 if sources:
                     yield identity, title, created_at, path, sources
 

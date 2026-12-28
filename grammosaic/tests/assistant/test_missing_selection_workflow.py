@@ -4,10 +4,12 @@ import pytest
 
 from grammosaic.app.research.discussions import freeze_reference
 from grammosaic.assistant.tasks.actions import read_discussion
+from grammosaic.assistant.tasks.object_readings import object_readings
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.tools.native_bindings import direct_readers
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.objects import ExplorationReference, ResearchExplorationQuery
+from grammosaic.research.visualizations import CreateVisualization, create
 from tests.fixtures.foundation import foundation_app as foundation_app
 from tests.fixtures.foundation import setup_study
 
@@ -48,6 +50,57 @@ def test_reference_changes_denominator_and_macroarea_limits_actual_originals(fou
         members = tools.call(ctx, "exploration.missing_records", args)
         assert members.status == "ok", members.error
         assert members.data["value"]["total"] == 46
+    finally:
+        tools.close()
+
+
+def test_saved_view_reader_retains_the_displayed_area_denominator_and_exact_site(foundation_app):
+    client, service = foundation_app
+    rid, _, owner, materials = setup_study(client, service, ["wals:81A", "wals:85A"])
+    a, b = [m["id"] for m in materials.values()]
+    view = create(
+        service, owner, rid,
+        CreateVisualization(operation_id="wals-area", title="语序", material_ids=[a, b]),
+    )
+    focus = {"kind": "visualization", "visualization_id": view.id}
+    screen = {
+        **focus, "missing_pattern": {b: "no_observation"},
+        "missing_scope": {
+            "base": "column", "column_id": a,
+            "group": {"dimension": "wals.languages.macroarea", "key": "Australia"},
+        },
+    }
+    tools = ResearchTools(service, service.config)
+    try:
+        ctx = tools.begin(owner, rid)
+        [reading] = object_readings(service, ctx, screen)
+        assert reading["selected_objects"] == 46
+        reader = reading["read"]
+        result = tools.call(ctx, reader["tool"], reader["arguments"])
+        assert result.status == "ok", result.error
+        members = result.data["value"]["members"]
+        assert len(members["object_keys"]) == reading["selected_objects"]
+        comparison = members["missing_diagnosis"]["displayed_comparison"]
+        assert (comparison["selected_in_base"], comparison["denominator"]) == (46, 95)
+
+        sites = view.data.descriptive.sample_sites
+        index, site = next((i, s) for i, s in enumerate(sites) if s.common_usable)
+        screen = {
+            **focus, "matrix_base": "column", "selection_mode": "compare",
+            "object_keys": list(site.object_keys), "site_indices": [index],
+        }
+        [reading] = object_readings(service, ctx, screen)
+        reader = reading["read"]
+        result = tools.call(ctx, reader["tool"], reader["arguments"])
+        assert result.status == "ok", result.error
+        value = result.data["value"]
+        assert value["request"].items() >= screen.items()
+        stats = value["members"]["statistics"]
+        assert stats["selected"]["matrix"]["total_weight"] == 1
+        assert (
+            stats["full"]["matrix"]["total_weight"] - 1
+            == stats["remainder"]["matrix"]["total_weight"]
+        )
     finally:
         tools.close()
 

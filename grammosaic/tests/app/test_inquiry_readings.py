@@ -65,9 +65,9 @@ def test_same_analysis_distinct_purposes_rows_and_runs(saved_csv, monkeypatch):
         original = code.read_table_selection
         reads = []
 
-        def observe(path, rows):
+        def observe(path, rows, **kwargs):
             reads.append(rows)
-            return original(path, rows)
+            return original(path, rows, **kwargs)
 
         patch.setattr(code, "read_table_selection", observe)
         q = save(client, root, content)

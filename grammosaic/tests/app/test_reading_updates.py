@@ -40,7 +40,7 @@ def test_updates_require_a_published_edition_an_owned_question_and_current_succe
     decide(a, root, "apply", question_id=q, record_id=old)
     decide(a, root, "apply", question_id=other, record_id=old)
 
-    def deliver(title, question, record, draft=False):
+    def deliver(title, question, record, draft=False, *, work="paper", number=1):
         decision = answers(a, root, question)[record]["decision_id"]
         links = [
             {
@@ -60,6 +60,7 @@ def test_updates_require_a_published_edition_an_owned_question_and_current_succe
                     payload={
                         "title": title,
                         "publication": "draft" if draft else "published",
+                        "edition": {"work_id": work, "number": number},
                         "materials": {"judgment_citations": links},
                     },
                 )
@@ -68,7 +69,7 @@ def test_updates_require_a_published_edition_an_owned_question_and_current_succe
         return decision
 
     previous = deliver("first", q, old)
-    deliver("unrelated", other, old)
+    deliver("unrelated", other, old, work="other")
     url = root + "/reading-changes"
     assert ok(a.get(url, params={"report_id": "first"})) == []
     decide(
@@ -80,7 +81,9 @@ def test_updates_require_a_published_edition_an_owned_question_and_current_succe
         previous_id=previous,
         resulting_record_id=new,
     )
-    deliver("hidden", q, new, draft=True)
+    deliver("hidden", q, new, draft=True, number=2)
+    # Another paper adopts the same correction before this one is revised.
+    deliver("separate-paper", q, new, work="independent", number=3)
     assert a.get(url, params={"report_id": "hidden"}).status_code == 404
     assert b.get(url, params={"report_id": "first"}).status_code == 404
     assert ok(a.get(url, params={"report_id": "unrelated"})) == []
@@ -89,7 +92,8 @@ def test_updates_require_a_published_edition_an_owned_question_and_current_succe
     assert change["before"]["record_id"] == old
     assert change["after"]["record_id"] == new
     assert change["after"]["report_id"] is None
-    deliver("latest", q, new)
+    deliver("latest", q, new, number=2)
+    deliver("z-even-later", q, new, work="independent", number=4)
     (published,) = ok(a.get(url, params={"report_id": "first"}))
     assert published["after"]["report_id"] == "latest"
     assert published["id"] != change["id"]

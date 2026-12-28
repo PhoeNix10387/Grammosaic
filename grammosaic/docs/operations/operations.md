@@ -92,8 +92,8 @@ python -m scripts.ops.publish_internal
 export GRAMMOSAIC_SECRETS_FILE="$HOME/.config/grammosaic/verification.env"
 source grammosaic/scripts/dev/env.sh || exit 1
 cd grammosaic
-export GRAMMOSAIC_RESEARCH_DATA_ROOT="$HOME/grammosaic-assets/public-area-v2"
-export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$PWD/runtime/data/foundation-search"
+export GRAMMOSAIC_RESEARCH_DATA_ROOT="${GRAMMOSAIC_RESEARCH_DATA_ROOT:-$HOME/grammosaic-assets/public}"
+export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="${GRAMMOSAIC_VARIABLE_SEARCH_ROOT:-$PWD/runtime/data/foundation-search}"
 export GRAMMOSAIC_LITERATURE_ROOT="$HOME/grammosaic-assets/test-library"
 export GRAMMOSAIC_ENVIRONMENT=test
 export CUDA_VISIBLE_DEVICES=-1
@@ -174,7 +174,11 @@ CODEX_HOME="$cli_dir" codex login status
 
 工作台按研究记录实际用量，不设置研究配额或单次模型请求的字符、输出 token 上限。CLI 登录账户的额度、限流和模型上下文容量由服务提供方管理。若上游明确拒绝请求，按返回原因处理。仅缺少用量读数时，可以正常交付和追问。
 
+排查响应延迟时，按任务与执行代次查找 `Assistant journal` 日志。`writes` 统计[任务事件写入](../../grammosaic/assistant/tasks/store.py)已完成的提交，包含并行读件线程。等锁时间为 `wait_seconds`，持锁时间 `hold_seconds` 已包含提交时间 `commit_seconds`。这些数值会累加并发操作，不能直接当作用户等待时间。早期日志可能漏计并行读件的写入，核查操作是否完成请以任务事件和原件为准。
+
 使用 `python -m scripts.check.assistant_cost <数据库文件> --researches --tasks --codex-steps` 只读核查。持续线程以 `codex_thread_usage` 的累计值计算增量。加权量为未命中输入加四倍输出，仅供比较。相邻回执缺失时，若后续读数足以确定跨多次调用的总量，汇总将它计入一次，并在 `unattributed_by_research` 单独列出。没有可靠依据的用量保持未知。核对[研究计量实现](../implementation/assistant-runtime.md)时应将 CLI 与其他接口的回执分开。
+
+需要核对实际模型响应时，为上述命令逐个追加 `--rollout <研究线程的 JSONL 文件>`。只选取获准复核的项目线程。先核对可匹配的执行次数和未核实的读数，再比较输入、缓存命中、未命中及输出。一次 CLI 执行可对应多份模型响应。累计量和独立回执可能对压缩采用不同口径，见[检查工具的计量说明](../../scripts/check/README.md)。
 
 公开网页检索由服务配置 `GRAMMOSAIC_WEB_PROVIDER` 和本研究的“网页搜索”开关共同控制。服务在发布时把配置写入 `deployment.json`。CLI 的登录、模型授权和服务端提供的网页能力决定了实际可用性。
 

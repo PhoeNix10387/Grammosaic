@@ -8,7 +8,7 @@ from pathlib import Path
 
 from research_data.glottolog import GlottologReader
 from research_data.preprocessing.glottolog import prepare
-from snapshot_paths import original_source
+from snapshot_paths import original_source, pinned_upstream
 
 SOURCE = original_source("glottolog")
 
@@ -22,17 +22,19 @@ class GlottologTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "prepared"
             manifest = prepare(SOURCE, output)
-            if (
-                manifest["source"].get("snapshot_commit")
-                == "8fdbc6f1347328f0bdb3333f7cf8a6fffe586ced"
-            ):
+            if SOURCE == pinned_upstream("glottolog"):
+                self.assertEqual(manifest["source"]["provenance"]["version"], "v5.4")
                 self.assertEqual(
-                    manifest["counts"], {"nodes": 27254, "edges": 26827, "roots": 427}
+                    manifest["source"]["snapshot_commit"],
+                    "03d53ffb4fb14b135bc2f4001b001232a1a417ed",
                 )
-                self.assertEqual(
-                    manifest["levels"],
-                    {"language": 8625, "dialect": 13758, "family": 4871},
-                )
+            self.assertEqual(
+                manifest["counts"], {"nodes": 27275, "edges": 26847, "roots": 428}
+            )
+            self.assertEqual(
+                manifest["levels"],
+                {"language": 8623, "dialect": 13773, "family": 4879},
+            )
             with GlottologReader(output / "data.sqlite") as db:
                 source_files = list((SOURCE / "languoids/tree").rglob("md.ini"))
                 self.assertEqual(len(source_files), manifest["counts"]["nodes"])
@@ -63,6 +65,8 @@ class GlottologTests(unittest.TestCase):
                     [r["glottocode"] for r in db.ancestors("stan1293")],
                     english["ancestors"],
                 )
+                self.assertEqual(db.node("japa1258")["parent_id"], "hons1234")
+                self.assertIn("hons1234", db.node("aizu1241")["ancestors"])
                 subtree = db.subtree("berb1260")
                 self.assertIn("afro1255", subtree["ancestor_ids"])
                 self.assertEqual(len(subtree["edges"]), len(subtree["nodes"]) - 1)

@@ -74,6 +74,33 @@ it("opens a published reading and its actual conversation without inventing a sc
   ]);
 });
 
+it("keeps independent works distinct, and opens an older edition by its own id", () => {
+  const open = vi.fn();
+  const document = (id: string, work_id: string, number: number, day: number) => ({
+    id, title: "同名报告", passages_to_review: 0,
+    edition: { work_id, number, delivered_at: `2026-12-${day}T10:00:00Z` },
+  });
+  const first = document("first", "study", 1, 13);
+  const second = document("revision", "study", 2, 15);
+  const other = document("handout", "different", 1, 14);
+  const overview: InquiryOverview = {
+    interest: { text: "这批语言的语序如何？" }, items: [], analyses: [], measurements: [],
+    reports: [first, other, second],
+  };
+  render(<InquiryMap overview={overview} onSelect={vi.fn()} onOpen={open} onEdit={vi.fn()} />);
+  const cards = within(screen.getByRole("region", { name: "研究报告" })).getAllByRole("article");
+  expect(cards.map(c => c.textContent)).toMatchObject([
+    expect.stringMatching(/第 2 版/), expect.stringMatching(/旧版\s+第 1 版/),
+    expect.stringMatching(/2026/),
+  ]);
+  expect(cards[2].textContent).not.toMatch(/旧版|第 1 版|最新报告|较早报告/);
+  for (const card of cards) fireEvent.click(within(card).getByText("同名报告"));
+  expect(open.mock.calls.map(([node]) => node.target.id)).toEqual(["revision", "first", "handout"]);
+  expect(graphChanges({ ...overview, reports: [first, other] }, overview)).toEqual([
+    expect.objectContaining({ report: "revision", title: expect.stringMatching(/第 2 版/) }),
+  ]);
+});
+
 it("moves focus without replacing the shared work, opens one exact original and preserves homonyms", () => {
   const open = vi.fn();
   const save = vi.spyOn(workspaceApi, "saveInquiry");

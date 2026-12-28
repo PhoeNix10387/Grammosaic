@@ -27,6 +27,7 @@ from grammosaic.research.evidence_parts import EvidencePart, SampleReading
 from grammosaic.research.materials import material_identity, same_material
 from grammosaic.research.memory_contracts import JudgmentCheck, JudgmentImpact, JudgmentKind
 from grammosaic.research.objects import RecordTarget, VisualizationReference
+from grammosaic.research.report_editions import ReportEditionRef
 from grammosaic.research.report_evidence import visible_report
 
 # Force the compact covering index: otherwise SQLite may choose the primary key
@@ -83,7 +84,7 @@ class PathNode(Model):
     group_title: str | None = None
     created_at: str | None = None
     record_id: str | None = None
-    report_group: str | None = None
+    edition: ReportEditionRef | None = Field(default=None, exclude_if=lambda v: v is None)
     judgment_checks: list[JudgmentCheck] = Field(default_factory=list)
     pending_impacts: list[JudgmentImpact] = Field(default_factory=list)
 
@@ -150,27 +151,6 @@ def _unpack(row):
     return value
 
 
-def _report_group(report, adopted_artifacts):
-    def canonical(values):
-        return sorted(
-            {json.dumps(value, sort_keys=True, ensure_ascii=False) for value in values}
-        )
-
-    return _key(
-        {
-            "results": canonical(report["science_refs"]),
-            "records": canonical(value["id"] for value in report["records"] or []),
-            "evidence": canonical(report["evidence_refs"] or []),
-            "artifacts": canonical(adopted_artifacts),
-            "visualizations": canonical(
-                {key: value.get(key) for key in ("visualization_id", "reading", "object_keys")}
-                for finding in report["findings"] or []
-                for value in finding.get("visualizations", [])
-            ),
-        }
-    )
-
-
 def read(service, owner, research_id):
     with service.database.session() as session:
         session.execute(text("BEGIN"))
@@ -182,7 +162,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
     rid = record.id
     # All source identities must participate: an incoming relation can originate in
     # later work. Only materialize the requested neighborhood and its merged reasons.
-    nodes, edges, report_groups = {}, {}, {}
+    nodes, edges = {}, {}
     groups = {
         (kind, identity): (analysis["id"], analysis["title"])
         for analysis in record.payload.get("analyses", [])
@@ -202,6 +182,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
         created=None,
         role=None,
         record_id=None,
+        edition=None,
     ):
         analysis, group_title = group or (None, None)
         item = dict(
@@ -216,6 +197,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
             analysis_id=analysis,
             group_title=group_title,
             created_at=created,
+            edition=edition,
         )
         nodes[identity] = item
         return identity
@@ -559,6 +541,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
                 {
                     "title": "title",
                     "created_at": "created_at",
+                    "edition": "edition",
                     "records": "materials.records",
                     "findings": "materials.narrative.findings",
                 },
@@ -577,15 +560,17 @@ def _read(session, record, *, node_id=None, edge_id=None):
     ).mappings()
     for projected in report_rows:
         report = _unpack(projected)
+        edition = ReportEditionRef.project(report["edition"])
         identity = node(
             "report:" + report["id"],
             "work",
             report["title"],
-            "综合已保存结果与判断；打开原报告",
+            "综合已保存的结果与判断",
             "saved",
             role="report",
             target=PathTarget(kind="report", id=report["id"]),
-            created=report["created_at"],
+            created=(edition and edition.delivered_at) or report["created_at"],
+            edition=edition,
         )
         adopted_artifacts = [
             {"run_id": artifact.get("run_id"), "name": artifact.get("name")}
@@ -593,7 +578,6 @@ def _read(session, record, *, node_id=None, edge_id=None):
             for artifact in finding.get("artifacts", [])
         ]
 
-        report_groups[identity] = (report, adopted_artifacts)
         for saved in [*report["science_refs"], *adopted_artifacts]:
             run_id = saved["run_id"]
             name = saved.get("name") or saved.get("manifest")
@@ -797,8 +781,6 @@ def _read(session, record, *, node_id=None, edge_id=None):
                     limitations=entry.limitations, judgment_checks=entry.judgment_checks,
                     pending_impacts=entry.pending_impacts,
                 )
-        if identity in report_groups:
-            fields["report_group"] = _report_group(*report_groups[identity])
         return PathNode(**fields)
 
     def ordered(identities):

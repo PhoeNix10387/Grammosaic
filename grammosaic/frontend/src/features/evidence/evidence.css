@@ -167,10 +167,20 @@
   vertical-align: top;
   line-height: 1.55;
 }
-.evidence-record > p {
-  margin-bottom: 0.4rem;
+.original-table-tools,
+.original-table-tools nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
   color: var(--color-text-secondary);
+  font-size: var(--text-control);
+  font-variant-numeric: tabular-nums;
 }
+.evidence-record .original-table-tools { margin-block-end: .4rem; }
+.original-table-tools a { margin-inline-start: auto; }
+.original-table-tools label { margin: 0; white-space: nowrap; }
+.original-table-tools input { width: 5em; padding: 3px 5px; text-align: center; }
 .evidence-record .evidence-table {
   max-height: none;
   overflow: visible;

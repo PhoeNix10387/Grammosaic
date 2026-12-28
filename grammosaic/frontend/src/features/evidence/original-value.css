@@ -1,0 +1,41 @@
+button.original-value-link {
+  max-inline-size: min(100%, 16rem);
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.original-value-link > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--color-text);
+}
+.original-value-dialog .modal-body { padding: 16px 24px 24px; }
+.original-value-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  color: var(--color-text-secondary);
+  margin-block-end: 10px;
+}
+.original-value-dialog textarea {
+  display: block;
+  width: 100%;
+  height: min(48vh, 25rem);
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  background: var(--color-plot-surface);
+  line-height: 1.65;
+  font-size: var(--text-reading);
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: vertical;
+}

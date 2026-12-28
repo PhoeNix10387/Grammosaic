@@ -36,6 +36,8 @@ from grammosaic.app.storage import (
     TaskRow,
 )
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.platform.time import utc_now
+from grammosaic.research.report_editions import add_preferences, next_edition, require_current
 from grammosaic.research.report_evidence import evidence_updates, report_origin, visible_report
 
 
@@ -43,10 +45,17 @@ def _report_projection(model):
     fields = [
         field
         for field in model.model_fields
-        if field not in {"judgment_updates", "affected_passages", "evidence_updates"}
+        if field not in {
+            "judgment_updates", "affected_passages", "evidence_updates",
+            "primary", "suggestion", "awaiting_researcher",
+        }
     ]
     if model is ReportPreview:
         fields.append("judgment_citations")
+    if model is not ReportSummary:
+        # Use the same SQLite projection for the decision state as for the text.
+        # A preview must never decode the full proposal or materials in Python.
+        fields.append("proposal.state")
     paths = [
         f"$.materials.{field}"
         if field in {"narrative", "records", "closure_record_id", "judgment_citations"}
@@ -61,9 +70,17 @@ def list_reports(researches, owner, research_id, *, include_drafts=True):
     with researches.database.session() as session:
         researches.owned(session, owner, research_id)
         query = select(projection).where(ReportRow.research_id == research_id)
-        rows = session.scalars(query if include_drafts else query.where(visible_report()))
+        # An unaccepted suggestion is available on its base, never as a draft
+        # that the assistant could resume, publish or list as a separate work.
+        readable = visible_report()
+        if include_drafts:
+            readable |= ReportRow.payload["proposal"]["state"].as_string().is_(None)
+        rows = session.scalars(query.where(readable))
         values = [ReportSummary.model_validate(dict(zip(fields, row, strict=True))) for row in rows]
-    return sorted(values, key=lambda item: (item.created_at, item.id), reverse=True)
+        add_preferences(session, research_id, values)
+    return sorted(values, key=lambda item: (
+        (item.edition and item.edition.delivered_at) or item.created_at, item.id
+    ), reverse=True)
 
 
 def _annotated(session, report):
@@ -75,13 +92,22 @@ def _annotated(session, report):
     return report
 
 
-def read_report(researches, owner, research_id, report_id):
+def read_report(researches, owner, research_id, report_id, *, as_base=False):
     with researches.database.session() as session:
         researches.owned(session, owner, research_id)
         row = session.get(ReportRow, report_id)
         if row is None or row.research_id != research_id:
             raise NotFoundError("研究中找不到这份报告。")
-        return _annotated(session, ProgressReport.model_validate(row.payload))
+        report = ProgressReport.model_validate(row.payload)
+        if as_base and report.materials.judgment_citations:
+            origin = session.scalar(
+                select(TaskRow.id).select_from(ReportRow).join(TaskRow, report_origin())
+                .where(ReportRow.id == row.id)
+            )
+            report.materials.judgment_citations = DeliveredCitations(session, research_id).read(
+                report.materials.judgment_citations, origin,
+            )
+        return _annotated(session, report)
 
 
 def _report_changes(session, research, citations):
@@ -141,6 +167,15 @@ def read_report_preview(
             raise NotFoundError("研究中找不到这份报告。")
         projected, origin = row
         value = dict(zip(fields, projected, strict=True))
+        proposal = value.pop("proposal.state")
+        if proposal and value["publication"] == "draft":
+            if proposal != "pending":
+                raise NotFoundError("这项修订已撤回。请从已交付的报告继续。")
+            from grammosaic.research.report_editions import ReportEdition
+
+            require_current(session, research_id, ReportEdition.model_validate(value["edition"]))
+            if discussion:
+                value["awaiting_researcher"] = True
         citations = DeliveredCitations(session, research_id).read(
             value.pop("judgment_citations"), origin
         )
@@ -157,7 +192,9 @@ def read_report_preview(
             }
         else:
             value["affected_passages"] = passages
-        return model.model_validate(value)
+        result = model.model_validate(value)
+        add_preferences(session, research_id, [result])
+        return result
 
 
 def collect_materials(
@@ -363,7 +400,9 @@ def _require_latest_draft(session, row):
         .where(
             ReportRow.research_id == row.research_id,
             scope == identity,
-            ReportRow.payload["materials"]["narrative"].as_string().is_not(None),
+            ReportRow.payload["edition"]["work_id"].as_string() == payload["edition"]["work_id"],
+            ReportRow.payload["publication"].as_string() == "draft",
+            ReportRow.payload["proposal"]["state"].as_string().is_(None),
         )
         .order_by(created.desc(), ReportRow.id.desc())
         .limit(1)
@@ -420,7 +459,22 @@ def confirmed_handover(session, task):
         match = (
             (ReportRow.payload["request_id"].as_integer() == request_id)
             & ReportRow.payload["authored_for_delegation_id"].as_string().is_(None)
+            # A maintenance suggestion, even if accepted by the reader, is
+            # not the requested handover by the assistant.
+            & ReportRow.payload["proposal"]["state"].as_string().is_(None)
         )
+        # The host can confirm only one work. Include drafts left by earlier
+        # attempts at this request. Superseded drafts share (or precede) the
+        # delivered edition number, whereas an unfinished revision advances it.
+        edition = ReportRow.payload["edition"]
+        number = edition["number"].as_integer()
+        works, latest = session.execute(
+            select(func.count(edition["work_id"].as_string().distinct()), func.max(number))
+            .where(ReportRow.research_id == task.research_id, match)
+        ).one()
+        if works != 1:
+            return None
+        match &= number == latest
     else:
         return None
     editions = session.scalars(select(ReportRow.id).where(
@@ -452,6 +506,8 @@ def publish_saved_report(
         row = session.get(ReportRow, report_id)
         if row is None or row.research_id != research_id:
             raise NotFoundError("研究中找不到这份报告。")
+        if row.payload.get("proposal"):
+            raise ConflictError("修订建议由研究者对照原文后采用，助手不能直接发布。")
         report = ProgressReport.model_validate(row.payload)
         if delegation_id is None:
             _require_bounded_report_request(session, current, task, row, report)
@@ -475,6 +531,7 @@ def publish_saved_report(
                 )
 
         _require_latest_draft(session, row)
+        require_current(session, research_id, report.edition)
         # A checked draft can precede the same turn's explicit application.
         # Validate the reading shown in preview without editing the saved edition.
         same_turn = (
@@ -505,6 +562,7 @@ def publish_saved_report(
             "source_task_id": task.id,
             "source_task_generation": task.generation,
             "publication": "published",
+            "edition": {**row.payload["edition"], "delivered_at": utc_now().isoformat()},
             "final_review_limitations": list(dict.fromkeys(limitations)),
         }
         if delegation_id is not None:
@@ -594,6 +652,10 @@ def generate_report(
     narrative: ReportDraft | None = None,
     evidence: list[ReportEvidence] | None = None,
     caption_revision: tuple[str, str, str] | None = None,
+    revision_of: str | None = None,
+    suggestion: str | None = None,
+    retain_paths: bool = False,
+    wording_from: ReportMaterials | None = None,
     complete: bool = False,
     closure_record_id: str | None = None,
     report_id: str | None = None,
@@ -601,7 +663,7 @@ def generate_report(
     from grammosaic.research.operation_receipts import read_receipt, request_digest
 
     if complete:
-        if report_id is None or narrative is not None:
+        if report_id is None or narrative is not None or revision_of is not None or suggestion:
             raise ConflictError(
                 "Save the authored report with complete=false, read and review its saved body, "
                 "then finalize with complete=true and report_id (without report prose)."
@@ -652,7 +714,7 @@ def generate_report(
     cited_record_ids = cited_record_ids | {
         item.judgment_id for item in evidence or [] if item.judgment_id is not None
     }
-    materials = collect_materials(
+    materials = wording_from or collect_materials(
         researches,
         owner,
         research_id,
@@ -674,16 +736,19 @@ def generate_report(
             delivery_basis = _closure_delivery_basis(
                 current, read_records(session, current), review
             )
-    materials.evidence = list(evidence or [])
     if narrative is not None:
+        if wording_from is None:
+            from grammosaic.app.report_narrative import cited_method_evidence
+
+            materials.evidence = [*(evidence or ()), *cited_method_evidence(narrative)]
+        # Resolve source-only citations before freezing even a wording-only revision.
+        report_source_issues(narrative, materials.evidence, annotate=True)
+        materials.narrative = narrative.model_dump(mode="json")
+    if narrative is not None and wording_from is None:
         from grammosaic.app import report_science
         from grammosaic.app.code_reports import collect_artifacts
-        from grammosaic.app.report_narrative import cited_method_evidence
 
-        materials.evidence.extend(cited_method_evidence(narrative))
-        report_source_issues(narrative, materials.evidence, annotate=True)
         materials.judgment_citations = bind_citations(narrative, materials)
-        materials.narrative = narrative.model_dump(mode="json")
         materials.code_artifacts = collect_artifacts(
             researches, owner, research_id, narrative, evidence=materials.evidence
         )
@@ -748,6 +813,21 @@ def generate_report(
                     )
         report.authored_for_delegation_id = delegation_id if narrative is not None else None
         report.publication = "snapshot" if narrative is None else "draft"
+        proposal = None
+        if narrative is not None:
+            report.edition = next_edition(session, research_id, revision_of)
+            if report.edition.previous_id:
+                from grammosaic.app.report_revisions import record_changes
+
+                record_changes(session, report)
+        if suggestion is not None:
+            from grammosaic.app.report_revisions import prepare_suggestion
+
+            if task is None or not retain_paths or not revision_of or not report.edition:
+                raise InvalidInputError("修订建议需针对已交付版本中的具体段落。")
+            proposal = prepare_suggestion(session, report, revision_of, suggestion, task.id)
+            if isinstance(proposal, ProgressReport):
+                return _annotated(session, proposal)
         if narrative is not None and task is not None:
             report.request_id = _report_request(session, task)
         if caption_revision is not None and task is not None and delegation_id is None:
@@ -764,6 +844,8 @@ def generate_report(
                     ),
                     "source_task_id": task_context["task_id"] if task_context else None,
                     "source_task_generation": task_context["generation"] if task_context else None,
+                    **({"revision_of": revision_of} if revision_of else {}),
+                    **({"proposal": proposal} if proposal else {}),
                     **({"closure_delivery_basis": delivery_basis} if delivery_basis else {}),
                     **({"checked_caption_changes": report._checked_caption_changes}
                        if report._checked_caption_changes else {}),

@@ -3,7 +3,7 @@
 import json
 from typing import Annotated, Literal
 
-from pydantic import BeforeValidator, Field, StrictInt, model_validator
+from pydantic import BeforeValidator, ConfigDict, Field, StrictInt, model_validator
 
 from grammosaic.platform.contracts import Model
 from grammosaic.research.comparison_target import DesignUse
@@ -99,11 +99,51 @@ class SampleReading(Model):
         return prefix + sample + ("（每种语言等权）" if self.weighting == "equal_language" else "")
 
 
-class ChartMemberFocus(Model):
+class ChartUpload(Model):
+    """An original table, independent of the name under which it was mounted."""
+
+    model_config = ConfigDict(frozen=True)
+    file_id: str = Field(min_length=1)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    filename: str = Field(min_length=1)
+
+    def target(self, rows):
+        from grammosaic.research.objects import RecordTarget
+
+        return RecordTarget(kind="upload", id=self.file_id, version=self.sha256, row_indices=rows)
+
+
+class ChartTable(Model):
+    """Exactly one original, either an output or a verified upload."""
+
+    run_id: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+    artifact_name: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+    upload: ChartUpload | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def original(self):
+        if self.upload is None:
+            if not self.run_id or not self.artifact_name:
+                raise ValueError("Identify the original table by run and filename or by upload.")
+        elif self.run_id is not None or self.artifact_name is not None:
+            raise ValueError("An uploaded table is not a calculation artifact.")
+        return self
+
+    def table_key(self):
+        return self.upload or (self.run_id, self.artifact_name)
+
+    def target(self, rows):
+        from grammosaic.research.objects import RecordTarget
+
+        if self.upload:
+            return self.upload.target(rows)
+        return RecordTarget(kind="code", id=self.run_id, artifact_name=self.artifact_name,
+                            row_indices=rows)
+
+
+class ChartMemberFocus(ChartTable):
     """The selected records and their precise reference set in a chart's source."""
 
-    run_id: str = Field(min_length=1)
-    artifact_name: str = Field(min_length=1)
     row_indices: list[Annotated[StrictInt, Field(ge=0)]]
     role: Literal["numerator", "remainder", "denominator", "records", "excluded"]
     reference_rows: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(
@@ -114,7 +154,7 @@ class ChartMemberFocus(Model):
     def key(self):
         # The order of a displayed list may differ without changing its membership.
         return (
-            self.run_id, self.artifact_name, self.role,
+            self.table_key(), self.role,
             tuple(sorted(self.row_indices)), tuple(sorted(self.reference_rows or ())),
         )
 

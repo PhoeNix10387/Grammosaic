@@ -896,13 +896,22 @@ class ResearchService:
         except FrozenAssetChangedError as error:
             raise AssetChangedError(str(error)) from error
 
-    def measurement_reading(self, owner, research_id, material_id, *, adoption_digest=None):
+    def measurement_reading(
+        self, owner, research_id, material_id, *,
+        adoption_digest=None, include_current_material=False,
+    ):
         from grammosaic.research.measurement_interpretations import read
         from grammosaic.research.publication import linked_reading
 
-        return linked_reading(
-            self, read(self, owner, research_id, material_id, adoption_digest=adoption_digest)
+        reading = read(
+            self,
+            owner,
+            research_id,
+            material_id,
+            adoption_digest=adoption_digest,
+            include_current_material=include_current_material,
         )
+        return linked_reading(self, reading)
 
     def source_measurement_reading(self, identifier):
         from grammosaic.errors import InvalidInputError

@@ -185,9 +185,18 @@ const unrelated: [string, Partial<ResultSource>][] = [
 ];
 it.each(unrelated)("does not join an unrelated or partial %s source to the full design", async (role, conflict) => {
   const { read } = openReading(src => src.role === role ? { ...src, ...conflict } : src);
+  const page = vi.spyOn(codeApi, "table").mockImplementation(async (_, __, ___, query) => {
+    const indices = query.row_indices ?? [0, 1, 2];
+    return {
+      columns:["draw"], rows:indices.map(i => [String(i)]), row_indices:indices,
+      sha256:query.sha256, total_rows:3, count:indices.length, offset:0, deferred:[],
+    };
+  });
   fireEvent.click(await screen.findByRole("button", { name: "查看抽样原表" }));
   expect(await screen.findByRole("link", { name: "下载 " + draws.name })).toBeTruthy();
-  expect(read).toHaveBeenCalledOnce();
-  expect(read).toHaveBeenCalledWith(draws.url, expect.any(AbortSignal));
+  expect(read).not.toHaveBeenCalled();
+  expect(page).toHaveBeenCalledOnce();
+  expect(page).toHaveBeenCalledWith("s", "r", draws.name,
+    expect.objectContaining({sha256: draws.sha256, row_indices: conflict.row_indices}), expect.any(AbortSignal));
   expect(screen.queryByLabelText("抽样结果")).toBeNull();
 });

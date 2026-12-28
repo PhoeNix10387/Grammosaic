@@ -81,6 +81,40 @@ print('completed')
         code.read_artifact(service, owner, research_id, result.id, "result.json")
 
 
+def test_rows_and_partial_downloads_use_exact_bytes_even_during_restore(coding, monkeypatch):
+    service, owner, rid, client, *_ = coding
+    original = 'a,b\r\n1,"first\r\nline"\r\n\r\n2,3\r\n'.encode("utf-8-sig")
+    run = code.execute(
+        service, owner, rid, command(f"open('outputs/table.csv', 'wb').write({original!r})")
+    )
+    artifact, = run.artifacts
+    target = service, owner, rid, run.id, artifact.name
+    path, _ = code.read_artifact(*target)
+    verify = code._verified_product
+
+    def swap_after_verification(*args):
+        checked = verify(*args)
+        replacement = path.with_suffix(".restore")
+        replacement.write_bytes(b"a,b\n1,9\n\n2,8\n")
+        replacement.replace(path)
+        return checked
+
+    monkeypatch.setattr(code, "_verified_product", swap_after_verification)
+    rows = code.artifact_rows(*target, [2, 1, 0])
+    assert rows.columns == ["a", "b"]
+    assert rows.rows == [["2", "3"], [""], ["1", "first\r\nline"]]
+    with pytest.raises(ConflictError):
+        code.artifact_rows(*target, [0])
+    path.write_bytes(original)
+    etag = f'"{artifact.sha256}"'
+    response = client.get(artifact.url, headers={"Range": "bytes=3-12", "If-Range": etag})
+    assert response.status_code == 206
+    assert response.content == original[3:13]
+    assert response.headers["etag"] == etag
+    assert response.headers["content-range"] == f"bytes 3-12/{len(original)}"
+    assert client.get(artifact.url).status_code == 409
+
+
 def test_restore_checks_saved_code_artifacts_before_exposing_the_copy(coding, tmp_path):
     from scripts.ops.restore_workspace import restore_runtime
 

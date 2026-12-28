@@ -69,6 +69,56 @@ def test_predictions_retain_two_populations_and_curve_is_not_a_scalar():
     assert not cited_quantities("ref", artifact, pointer)
 
 
+def test_repeated_reading_of_same_mark_keeps_both_links_and_distinct_scopes():
+    from types import SimpleNamespace
+
+    from grammosaic.app.report_science import cited_values
+    from grammosaic.research.quantity_readings import CitedQuantity
+
+    base = {"kind": "code", "id": "r", "artifact_name": "a.view.json", "selection_ids": ["a"]}
+    mark = CitedQuantity(
+        reference="judgment", kind="plotted_value", values={"point": "44.23"},
+        semantics={
+            "label": "A", "unit": "percent", "estimate": "先取组内平均，再乘以 100。",
+            "scope": "有记录的语言。", "weighting": "按语言等权。",
+        },
+        context={
+            "original": {
+                "run_id": "r", "artifact_name": "bars<1>.csv", "row_indices": [0],
+                "column": "share", "sha256": "1" * 64,
+            },
+            "target": base,
+        },
+    )
+    focused = mark.model_copy(deep=True)
+    focused.reference = "selected"
+    focused.context["target"]["member_focus"] = {
+        "run_id": "r", "artifact_name": "members.csv", "row_indices": [0],
+        "role": "numerator", "reference_rows": [0, 1],
+    }
+    other = mark.model_copy(deep=True)
+    other.semantics["scope"] = "以地区为组。"
+    other.context["target"]["selection_ids"] = ["b"]
+    claim = SimpleNamespace(
+        evidence_refs=["selected"], judgment_uses=[SimpleNamespace(record_id="j")]
+    )
+    evidence = {"selected": SimpleNamespace(quantities=[focused])}
+    records = {"j": SimpleNamespace(quantity_readings=[mark, other])}
+    seen = []
+
+    def link(target, label, *, reading=None):
+        seen.append((target.selection_ids[0], bool(target.member_focus)))
+        return reading or label
+
+    html = cited_values(claim, evidence, records, link, {})
+    assert sorted(seen) == [("a", False), ("a", True), ("b", False)]
+    assert html.count("44.2%") == 2 and html.count("有记录的语言") == 1
+    assert "以地区为组" in html and "bars&lt;1&gt;.csv" in html
+    assert "。，" not in html and "。。" not in html and "100为" not in html
+    other.context["original"]["run_id"] = "different run"
+    assert "数值取自" not in cited_values(claim, evidence, records, link, {})
+
+
 def test_free_table_uses_original_row_and_never_invents_units_or_scope():
     value = {
         "run_id": "r",

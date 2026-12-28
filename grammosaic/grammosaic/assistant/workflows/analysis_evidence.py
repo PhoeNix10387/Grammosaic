@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from grammosaic.research.evidence_readings import reading_target, resolve
+from grammosaic.research.table_locations import upload_row_indices
 
 # These argument roles carry evidence locators. A chart's comparison
 # "reference" is a label, whereas input_refs[].reference mounts an original.
@@ -22,6 +23,8 @@ _OBJECT_REFS = {
 
 
 def _object_ref_field(key, value):
+    if key == "selected_scenario":
+        return "scenario_ref"
     if key == "id" and (
         value.get("kind") == "common_sample"
         or value.get("kind") == "observation" and value.get("source_record")
@@ -34,6 +37,18 @@ def _object_ref_field(key, value):
 # subtree policy follows a pointer into an original, including a selected scalar.
 _PREVIEW_ROWS = object()  # Literal CSV cells plus host links in place of long arrays.
 _TABLE_CONTENT = {"columns": True, "rows": True}
+_PREVIEW_TABLE = {"columns": True, "rows": _PREVIEW_ROWS}
+# These are exact column names in targets, readers, lookup directories and
+# receipts. Replacing one with a handle can silently select a different column.
+_COLUMN_NAMES = {"column", "lookup_column"}
+# A quantity's reference identifies evidence. Its comparison labels, reported
+# values and original column names can contain those same strings as data.
+_QUANTITY_CONTENT = {
+    "values": True, "semantics": True,
+    "context": {"basis": True},
+}
+_RECORD_CONTENT = {"quantity_readings": _QUANTITY_CONTENT}
+_MEMORY_CONTENT = {"entries": _RECORD_CONTENT}
 _ADJUSTMENTS = {"key": True, "values": True}
 _CODING_TABLE = {
     "fields": True, "unknown": True, "key": True, "adjustments": _ADJUSTMENTS,
@@ -42,6 +57,7 @@ _CODING_TABLE = {
 _EDITION = {"table": _CODING_TABLE, "sources": {"excerpt": True, "quote": True}}
 _INPUT_CONTENT = {
     "match": True, "entries": _EDITION, "json_fields": True,
+    "lookup_values": True,
     "left": {"where": True}, "right": {"where": True},
 }
 _ORIGINAL_CONTENT = {
@@ -50,14 +66,20 @@ _ORIGINAL_CONTENT = {
 }
 _EVIDENCE_CONTENT = {"original": _ORIGINAL_CONTENT}
 _VALUE_CONTENT = {
-    **_EDITION, "part": True, "fields": True,
+    **_EDITION, **_RECORD_CONTENT, **_MEMORY_CONTENT, "part": True, "fields": True,
     "records": {
         "values": True, "left": {"values": True}, "right": {"values": True},
     },
-    "selection": _TABLE_CONTENT, "saved_tables": {"columns": True, "rows": _PREVIEW_ROWS},
+    "selection": _TABLE_CONTENT, "saved_tables": _TABLE_CONTENT,
     "visual_selection": {"items": {"sources": {"selection": _TABLE_CONTENT}}},
     "evidence": _EVIDENCE_CONTENT,
 }
+
+
+def _literal_field(scope, key):
+    if key in _COLUMN_NAMES:
+        return True
+    return scope.get(key) if scope else None
 
 
 def _literal_content(receipt):
@@ -67,7 +89,11 @@ def _literal_content(receipt):
     # a host-generated directory containing links to the original observations.
     value = _VALUE_CONTENT
     if issuer in (None, "research.files"):
-        value = {**value, **_TABLE_CONTENT}
+        value = {**value, **_TABLE_CONTENT, "lookup": True}
+    elif issuer == "code.artifact":
+        value = {**value, "columns": True, "selection": _PREVIEW_TABLE}
+    elif issuer in ("code.execute", "code.read"):
+        value = {**value, "saved_tables": _PREVIEW_TABLE}
     elif issuer == "knowledge.rows":
         value = {**value, "columns": True}
     content = {
@@ -83,8 +109,8 @@ def _literal_content(receipt):
         if selected is True or selected is _PREVIEW_ROWS:
             break
         if not token.isdecimal():
-            selected = selected.get(token, {})
-    return {"data": {"value": selected}}
+            selected = _literal_field(selected, token)
+    return {"data": {"value": selected}, **_RECORD_CONTENT}
 
 
 class EvidenceHandles:
@@ -174,6 +200,8 @@ class EvidenceHandles:
                 return [visit(entry, literal) for entry in item]
             if isinstance(item, dict):
                 output = {}
+                if literal is _PREVIEW_TABLE and "rows_ref" not in item:
+                    literal = _TABLE_CONTENT
                 if (isinstance(item.get("tool"), str) and isinstance(item.get("result_ref"), str)
                         and isinstance(item.get("data"), dict)):
                     literal = _literal_content(item)
@@ -196,11 +224,12 @@ class EvidenceHandles:
                             self.object_addresses[field][handle] = entry
                         output[key] = handle
                     else:
-                        output[key] = visit(entry, literal.get(key) if literal else None)
+                        output[key] = visit(entry, _literal_field(literal, key))
                 return output
             return item
 
-        return visit(value)
+        # Opening context embeds the same records as a later memory refresh.
+        return visit(value, {**_MEMORY_CONTENT, "research_memory": _MEMORY_CONTENT})
 
     def decode_object(self, parent, key, value):
         field = _object_ref_field(key, parent)
@@ -222,7 +251,9 @@ class EvidenceHandles:
         if isinstance(value, dict):
             output = {}
             for key, item in value.items():
-                if key == "source_record" and value.get("kind") == "observation":
+                if key in _COLUMN_NAMES or (
+                    key == "source_record" and value.get("kind") == "observation"
+                ):
                     output[key] = deepcopy(item)
                 elif (
                     _object_ref_field(key, value) in self.object_addresses and isinstance(item, str)
@@ -243,7 +274,7 @@ class EvidenceHandles:
         }
 
     def encode_receipt(self, receipt):
-        """Provide ready-to-use links for the actual rows in a short reading."""
+        """Link verified upload pages and individual records visible in short readings."""
         from .tabular_feedback import COMPLETE_TABLE_ROWS, warn_table_links
 
         view = self.encode(receipt)
@@ -252,27 +283,55 @@ class EvidenceHandles:
         if not handle or receipt.get("status") != "ok":
             return view
 
-        def link_rows(table, path, *, upload=False, prefix=handle):
+        def link_rows(table, path, *, upload=False, prefix=handle, indices=None):
             if not isinstance(table, dict):
                 return
             rows = table.get("rows")
-            if not isinstance(rows, list) or not 0 < len(rows) <= COMPLETE_TABLE_ROWS:
+            if indices is None:
+                indices = table.get("row_indices") or ()
+                if not isinstance(rows, list) or len(rows) != len(indices):
+                    return
+            if not indices:
                 return
-            numbers = table.get("row_numbers")
-            if not numbers:
-                indices = table.get("row_indices")
-                if not indices and upload:
-                    start = table.get("offset") or 0
-                    indices = range(start, start + len(rows))
-                numbers = [i + (2 if upload else 1) for i in indices or ()]
-            if len(numbers) != len(rows):
+            if upload:
+                label = "原表记录"
+                if "lookup" in table or "differing_columns" in table:
+                    complete = (
+                        table.get("offset") == 0 and not table.get("next_offset")
+                        and len(indices) == table.get("total_rows")
+                    )
+                    label = "匹配记录" if complete else "本页匹配记录"
+                table["reply_rows_link"] = f"[{label}]({handle}#{path}/rows)"
+            if not isinstance(rows, list) or len(rows) > COMPLETE_TABLE_ROWS:
                 return
             links = []
-            for i, number in enumerate(numbers):
+            for i, index in enumerate(indices):
+                number = index + (2 if upload else 1)
                 alias = f"{prefix}.row{number}"
                 self.locations[alias] = f"{ref}#{path}/rows/{i}"
                 links.append(f"[{number}]({alias})")
             table["reply_row_links"] = links
+
+        def link_upload(table, path):
+            if not isinstance(table, dict) or table.get("format") not in {"csv", "tsv"}:
+                return
+            file = table.get("file") or {}
+            if not file.get("id") or not file.get("sha256"):
+                return
+            if isinstance(rows := table.get("rows"), list):
+                count = len(rows)
+            else:
+                # A large page's directory can point to its saved matches without
+                # implying that the assistant has seen the original cells.
+                count = table.get("page_rows")
+                citation = (table.get("source") or {}).get("row_citation") or {}
+                if (
+                    type(count) is not int or not table.get("page_rows_ref")
+                    or not table.get("row_numbers") or not citation.get("rows")
+                ):
+                    return
+            if indices := upload_row_indices(table, count):
+                link_rows(table, path, upload=True, indices=indices)
 
         data = view.get("data") or {}
         tool = view["tool"]
@@ -286,9 +345,26 @@ class EvidenceHandles:
         elif isinstance(value := data.get("value"), dict):
             if tool in {"code.execute", "code.read", "code.artifact"}:
                 warn_table_links(tool, value, self.locations)
-            if tool == "research.files" and value.get("format") in {"csv", "tsv"}:
-                if (value.get("file") or {}).get("sha256"):
-                    link_rows(value, "/data/value", upload=True)
+            if tool == "research.files":
+                link_upload(value, "/data/value")
+            elif tool == "evidence.result":
+                # Only a verified reader envelope can issue links on a re-read.
+                # A user cell or JSON fragment with similar keys is literal data.
+                root, _, path = reading_target(receipt).partition("#")
+                if receipt.get("reading_tool") == "research.files":
+                    if path == "/data/value":
+                        link_upload(value, "/data/value")
+                    elif path == "/data":
+                        link_upload(value.get("value"), "/data/value/value")
+                elif not path:
+                    saved = receipt["data"]["value"]
+                    if (
+                        saved.get("result_ref") == root and saved.get("tool") == "research.files"
+                        and saved.get("status") == "ok"
+                    ):
+                        link_upload(
+                            (value.get("data") or {}).get("value"), "/data/value/data/value"
+                        )
             elif tool == "code.artifact":
                 link_rows(value.get("selection"), "/data/value/selection")
             elif tool in {"code.execute", "code.read"}:
@@ -306,6 +382,15 @@ class EvidenceHandles:
                     key: self.decode_object(item, key, visit(v, field, key))
                     for key, v in item.items()
                 }
+                # A web PageSource addresses the whole fetch receipt, even
+                # when a file version is supplied. Keep any fragment intact
+                # so PageSource rejects partial references instead of widening them.
+                if (
+                    field == "source"
+                    and result.get("kind") == "web"
+                    and isinstance(result.get("id"), str)
+                ):
+                    result["id"] = self.decode(result["id"])
                 # RecordTarget stores the root ID and the JSON pointer separately.
                 # Only a typed evidence address may consume an E/H alias. The same
                 # strings can name languages, codes, examples or literal table cells.
@@ -339,7 +424,9 @@ class EvidenceHandles:
     def thread_addresses(self):
         return {
             "references": dict(self.references), "locations": dict(self.locations),
-            "objects": {field: dict(items) for field, items in self.object_handles.items() if items},
+            "objects": {
+                field: dict(items) for field, items in self.object_handles.items() if items
+            },
         }
 
     def restore_addresses(self, addresses):

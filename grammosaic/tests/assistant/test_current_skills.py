@@ -129,6 +129,20 @@ def test_measurement_format_examples_parse_with_the_current_declaration_contract
     [
         ("materials", "sample-validation", ("bootstrap", "cluster-variance")),
         ("analysis", "regression", ("phylogenetic-bm", "spde")),
+        (
+            "analysis",
+            "diagnostics",
+            (
+                "mcmc-diagnostics",
+                "empirical-quantile",
+                "inla",
+                "ppc-discrepancy",
+                "blocked-validation",
+                "prediction-leakage",
+                "nested-selection",
+                "probability-score",
+            ),
+        ),
         ("materials", "auxiliary-prediction", ("nested-selection", "probability-score")),
         (
             "materials",

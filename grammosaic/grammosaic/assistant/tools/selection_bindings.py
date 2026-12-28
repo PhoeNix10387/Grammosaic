@@ -3,22 +3,24 @@
 from .types import ToolFailure
 
 
-def allow_selection(schema):
-    """Offer the same argument at the file reader and on a mounted input."""
-    schema["properties"]["row_indices"]["anyOf"].append(
+def allow_selection(schema, field="row_indices"):
+    """Offer the same argument at the file reader, evidence reader and mounted input."""
+    schema["properties"][field]["anyOf"].append(
         {
             "type": "object",
             "properties": {"selection_ref": {"type": "string"}},
             "additionalProperties": False,
             "required": ["selection_ref"],
-            "description": "Copy the supplied row selection for this exact saved table.",
+            "description": (
+                "Copy the issued evidence target without changing its scope."
+                if field == "target"
+                else "Copy the supplied row selection for this exact saved table."
+            ),
         }
     )
 
 
-def resolve_selection(tools, ctx, file, filename):
-    if not isinstance(file, dict) or not isinstance(selector := file.get("row_indices"), dict):
-        return file
+def _issued(tools, ctx, selector):
     ref = selector.get("selection_ref")
     if set(selector) != {"selection_ref"} or not isinstance(ref, str):
         raise ValueError("Use an issued selection_ref or explicit zero-based row indices.")
@@ -28,6 +30,46 @@ def resolve_selection(tools, ctx, file, filename):
     except ToolFailure as error:
         raise ValueError(error.message) from error
     original = ctx.results[root]
+    if original.get("research_id") != ctx.research_id or original.get("status") != "ok":
+        raise ValueError("Use a successful selection from the current research.")
+    return original, path
+
+
+def resolve_basis(tools, ctx, target):
+    """A complete target was issued by the host. Do not accept replacement fields."""
+    if not isinstance(target, dict) or "selection_ref" not in target:
+        return target
+    original, path = _issued(tools, ctx, target)
+    value = (original.get("data") or {}).get("value")
+    if isinstance(value, dict):
+        if (
+            original["tool"] == "workspace.reference" and value.get("kind") == "previous_subject"
+            and path == "/data/value/request"
+        ):
+            return value["request"]
+        request = value.get("request") or {}
+        if (
+            original["tool"] == "workspace.reference" and value.get("kind") in {"upload", "screen"}
+            and path == "/data/value/request" and request.get("kind") == "upload"
+            and request.get("file_id") and request.get("sha256") and request.get("row_indices")
+        ):
+            return {
+                "kind": "upload", "id": request["file_id"], "version": request["sha256"],
+                "row_indices": request["row_indices"],
+                **({"column": request["column"]} if request.get("column") is not None else {}),
+            }
+        if (
+            original["tool"] == "code.artifact"
+            and path == "/data/value/basis_read/arguments/target"
+        ):
+            return value["basis_read"]["arguments"]["target"]
+    raise ValueError("Use the exact table target issued for workspace.read.")
+
+
+def resolve_selection(tools, ctx, file, filename):
+    if not isinstance(file, dict) or not isinstance(selector := file.get("row_indices"), dict):
+        return file
+    original, path = _issued(tools, ctx, selector)
     source, key = _source(original["tool"], original.get("data") or {}, path)
     if (
         not source.get(key)
@@ -77,7 +119,7 @@ def _source(tool, data, path):
                         base = f"/data/evidence/inputs/{index}/target"
         if request.get("kind") == "code":
             if path == base + "/row_indices":
-                if tool == "workspace.read":
+                if tool == "workspace.read" or value.get("kind") == "previous_subject":
                     request = {**request, "run_id": request["id"]}
                 return request, "row_indices"
             if path in {

@@ -5,12 +5,15 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, request } from "../../shared/api/client";
 import { CompareEditions } from "./CompareEditions";
 import { ContrastFigure, type Comparison } from "./ContrastFigure";
-import { EditionText, PersonalDetail } from "./Readings";
+import { EditionText, PersonalDetail, Readings } from "./Readings";
+import { EditionActions } from "./EditionActions";
+import { Decisions } from "./Decisions";
 import { RelatedReadings } from "./RelatedReadings";
 import { type Edition } from "./editions";
 
@@ -41,6 +44,178 @@ it("keeps private matches separate and clears stale results on a new lookup", as
 afterEach(() => {
   cleanup();
   fetchItem.mockReset();
+});
+
+function edition(id: string, revision: number): Edition {
+  return {
+    id,
+    series: "same-reading",
+    created_at: "2026-12-28T08:00:00Z",
+    revision,
+    collection: "study",
+    title: "缺席标记",
+    kind: "annotation",
+    source_count: 1,
+    sources: [{
+      key: "sheet-comment",
+      role: "original",
+      address: { type: "upload" },
+      label: "原行",
+      target: { kind: "upload", id: "sheet", column: "注释", row_indices: [0] },
+    }],
+    target: { kind: "knowledge", id },
+    statement: "原码为零，注释仍有疑问。",
+    recorded_by: "assistant",
+  };
+}
+
+it("shows the complete table, excerpts and selected files before a retained edition is saved", async () => {
+  const entry = edition("grid", 2);
+  entry.kind = "coding";
+  entry.sources = ["甲语", "乙语"].map(label => ({...entry.sources[0], label, excerpt: label}));
+  entry.table = {
+    rows: 23, fields: {lang: "语言"}, key: ["lang"], unit: "language", sha256: "hash",
+    origin: "artifact", linked_inputs: ["data.csv"],
+    recipe: {
+      language: "python", entry: "classify.py", output: "table.csv", scripts_available: true,
+      scripts: {"classify.py": "hash"}, parameters_required: true, parameters_available: true,
+      inputs: [{name: "data.csv", available: true, format:"csv", sha256: "hash", kind:"upload"}],
+    },
+  };
+  const view = render(<EditionActions entry={entry} research="r" select={vi.fn()} />);
+  fireEvent.click(screen.getByText("留给今后研究"));
+  const scope = () => screen.getByText(/^包含完整编码表/).textContent!;
+  expect(scope()).toContain("23 行）及来源行对应表");
+  expect(scope()).not.toMatch(/原文|classify.py|data.csv/);
+  fireEvent.change(screen.getByLabelText("保留内容"), {target:{value:"excerpts"}});
+  fireEvent.click(screen.getByText("另存复算资料（可选）"));
+  fireEvent.click(screen.getByLabelText("实际执行的脚本"));
+  fireEvent.click(screen.getByLabelText("运行参数与内嵌数据"));
+  fireEvent.click(screen.getByLabelText(/整份输入/));
+  fireEvent.click(screen.getByText("另存复算资料（可选）"));
+  expect(scope()).toMatch(/全部 2 处.*脚本 classify.py.*运行参数.*整份输入文件 data.csv/);
+  expect(fetchItem).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("保留内容"), {target:{value:"locations"}});
+  expect(screen.queryByText(/^包含完整编码表/)).toBeNull();
+  fetchItem.mockResolvedValueOnce([{retention:"locations"}]);
+  fireEvent.click(screen.getByText("确认保存"));
+  await screen.findByText(/已存入个人笔记/);
+  expect(JSON.parse(String(fetchItem.mock.calls[0][1]?.body)).entries).toEqual([
+    {id:entry.id, include:"locations", scripts:false, parameters:false, input_files:[]},
+  ]);
+  view.rerender(<EditionActions entry={{...entry, collection:"personal", retention:"excerpts"}} research="r" select={vi.fn()} />);
+  fireEvent.click(screen.getByText("另存到本研究"));
+  expect(scope()).toMatch(/全部 2 处.*脚本 classify.py.*运行参数.*整份输入文件 data.csv/);
+});
+
+it("suggests the displayed rows without marking them when only a source is confirmed", async () => {
+  const entry = {...edition("grid", 2), kind:"coding", table:{rows:24}} as Edition;
+  render(<Decisions entry={entry} research="r" select={vi.fn()}
+    selection={{kind:"knowledge", id:entry.id, row_indices:[3,8]}} />);
+  fireEvent.click(screen.getByText("标记核读"));
+  expect((screen.getByLabelText("亲自核过的记录序号") as HTMLInputElement).value).toBe("");
+  expect(screen.getByText("填入正在查看的 2 行")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText(/原行/));
+  fetchItem.mockResolvedValueOnce({});
+  fireEvent.click(screen.getByText("保存核读范围"));
+  await screen.findByText(/核读范围已保存/);
+  expect(JSON.parse(String(fetchItem.mock.calls[0][1]?.body)).entries).toEqual([
+    {id:entry.id, accept_rule:false, row_indices:[], source_indices:[0], undo:false},
+  ]);
+});
+
+it("keeps adoptions on their exact edition when another source has a newer revision", async () => {
+  const select = vi.fn();
+  const first = edition("one", 1);
+  const second = { ...edition("two", 2), scope: "仅调查点甲" };
+  fetchItem.mockResolvedValueOnce({
+    items: [second, first],
+    total: 2,
+    current_uses: [
+      { edition_id: first.id, question_id: "a", question: "原表取值", purpose: "复现原码" },
+      { edition_id: second.id, question_id: "b", question: "缺席的证据", purpose: "确定性" },
+    ],
+    newer_revisions: { one: 3, two: 3 },
+  });
+  render(<Readings research="r" source={first.sources[0].target!} select={select} />);
+  const original = await screen.findByRole("button", { name: /复现原码/ });
+  const revised = screen.getByRole("button", { name: /确定性/ });
+  expect(original.textContent).toContain("第 1 版");
+  expect(original.textContent).not.toContain("确定性");
+  expect(revised.textContent).toContain("仅调查点甲");
+  expect(revised.textContent).not.toContain("复现原码");
+  expect(screen.getAllByText("另有第 3 版")).toHaveLength(2);
+  fireEvent.click(original);
+  fireEvent.click(revised);
+  expect(select.mock.calls).toEqual([[first.target], [second.target]]);
+  expect(fetchItem).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(fetchItem.mock.calls[0][1]?.body)).source).toEqual(first.sources[0].target);
+});
+
+it("never treats a retained location as a local interpretation", () => {
+  const entry = { ...edition("local", 1), retention: "locations" as const };
+  const select = vi.fn();
+  render(<EditionText entry={entry} research="r" select={select} />);
+  expect(screen.queryByText("按问题采用")).toBeNull();
+  expect(screen.getByText(/要用于判读，请先修订笔记/)).toBeTruthy();
+  fireEvent.click(screen.getByText("记录与出处"));
+  fireEvent.click(screen.getByText("查看原件"));
+  expect(select).toHaveBeenCalledWith(entry.sources[0].target);
+  expect(fetchItem).not.toHaveBeenCalled();
+});
+
+it("opens only matching editions and changes a named purpose in the explicitly chosen question", async () => {
+  const select = vi.fn();
+  const first = edition("one", 1), second = edition("two", 2);
+  const other = { ...edition("other", 2), series: "another" };
+  const use = (id: string, purpose: string, edition?: Edition) => ({
+    id, decision: { purpose }, edition, reason: "判读依据 " + id,
+  });
+  const response = {
+    questions: [
+      { id: "a", version: 1, question: "原表取值", uses: [
+        use("first", "复现", first), use("parallel", "另一次核读", other),
+      ] },
+      { id: "b", version: 7, question: "缺席的证据", uses: [
+        use("second", "复现", second), use("undone", "已停止的用途"),
+      ] },
+    ],
+  };
+  render(<EditionText entry={first} research="r" select={select} />);
+  expect(fetchItem).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("记录与出处"));
+  fireEvent.click(screen.getByText("查看原件"));
+  expect(select).toHaveBeenCalledWith(first.sources[0].target);
+  fetchItem.mockResolvedValueOnce(response);
+  fireEvent.click(screen.getByText("按问题采用"));
+  const list = within(await screen.findByRole("list", { name: "各问题采用的版本" }));
+  expect(list.getAllByRole("listitem")).toHaveLength(2);
+  expect(list.queryByText(/另一次核读|已停止的用途/)).toBeNull();
+  expect(list.getByText("采用本版（第 1 版）")).toBeTruthy();
+  fireEvent.click(list.getByText("查看采用的第 2 版"));
+  expect(select).toHaveBeenLastCalledWith(second.target);
+  const choice = screen.getByLabelText("研究问题") as HTMLSelectElement;
+  expect(choice.value).toBe("");
+  expect(screen.queryByLabelText("判断依据")).toBeNull();
+  fireEvent.change(choice, { target: { value: "a" } });
+  fireEvent.click(screen.getByRole("button", { name: "复现" }));
+  expect(screen.getByText("撤回这项采用")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("判断依据"), { target: { value: "甲问题" } });
+  fireEvent.change(choice, { target: { value: "b" } });
+  fireEvent.click(screen.getByRole("button", { name: "复现" }));
+  expect((screen.getByLabelText("判断依据") as HTMLTextAreaElement).value).toBe("");
+  expect(fetchItem).toHaveBeenCalledTimes(1);
+  fetchItem.mockResolvedValueOnce({});
+  fireEvent.change(screen.getByLabelText("判断依据"), { target: { value: "乙问题" } });
+  fireEvent.click(screen.getByText("改用当前查看的版本"));
+  await screen.findByText(/缺席的证据.*复现.*已采用第 1 版/);
+  expect(JSON.parse(String(fetchItem.mock.calls[1][1]?.body))).toMatchObject({
+    decision: {
+      question_id: "b", purpose: "复现", expected_question_version: 7,
+      previous_id: "second", edition_id: "one",
+    },
+    reason: "乙问题",
+  });
 });
 
 it("offers the column selector without comparing every field with itself", async () => {

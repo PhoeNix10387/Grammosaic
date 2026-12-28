@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from grammosaic.app.research.contracts.research import EditResearch
-from grammosaic.assistant.tasks.store import StartTask
+from grammosaic.assistant.tasks.store import StartTask, observe_journal
 from grammosaic.assistant.tools.handlers import public_text
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.independent_calls import _group, independent_calls
@@ -300,7 +300,9 @@ def test_catalogues_have_own_connections_and_survive_failed_sibling_and_calculat
         tool.close()
 
 
-def test_independent_pages_keep_request_order_scope_and_each_failure(action_lab, monkeypatch):
+def test_independent_pages_keep_request_order_scope_and_each_failure(
+    action_lab, monkeypatch, caplog,
+):
     lab = action_lab
     row = start(lab)
     tool, ctx = tools(lab, row)
@@ -339,7 +341,11 @@ def test_independent_pages_keep_request_order_scope_and_each_failure(action_lab,
             kind="tool", name="web.fetch", arguments={"url": url},
         )), f"call{i}") for i, url in enumerate(urls)
     ]
-    receipts = asyncio.run(independent_calls(agent, calls, 0, len(calls), None))
+    with caplog.at_level("INFO"), observe_journal(row["id"], row["generation"]):
+        receipts = asyncio.run(independent_calls(agent, calls, 0, len(calls), None))
+    logs = [r.message for r in caplog.records if "Assistant journal" in r.message]
+    # All three starts and all three receipts, including the failed sibling.
+    assert len(logs) == 1 and f"task={row['id']} generation=1 writes=6 " in logs[0]
     assert sorted(requests) == urls
     assert list(receipts) == ["call0", "call1", "call2"]
     assert [r["arguments"]["url"] for r in ctx.trace] == urls

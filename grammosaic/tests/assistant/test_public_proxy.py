@@ -90,6 +90,36 @@ def test_project_proxy_pins_each_hop_and_isolates_host_tls_and_auth(network):
     assert b"GET /full?q=1 HTTP/1.1" in first.sent
 
 
+def test_visual_pdf_reopen_checks_authorization_before_transfer_at_redirect_and_on_return(network):
+    import hashlib
+
+    payload = b"%PDF-placeholder"
+    saved = {"tool": "web.fetch", "status": "ok", "data": {"value": {
+        "format": "pdf", "url": SITE, "sha256": hashlib.sha256(payload).hexdigest(),
+    }}}
+    for changes, grant, error in [
+        ({"status": "error"}, True, "invalid_reference"),
+        ({"tool": "literature.web"}, True, "invalid_reference"),
+        ({"data": {"value": {"url": SITE, "format": "pdf"}}}, True, "invalid_reference"),
+        ({}, False, "invalid_authorization"),
+    ]:
+        calls = network([])
+        with pytest.raises(ToolFailure) as failure:
+            public_text.saved_pdf_bytes({**saved, **changes}, allowed=lambda grant=grant: grant)
+        assert failure.value.code == error and not calls
+
+    for data in (
+        b"HTTP/1.1 302 Found\r\nLocation: https://other.example/a\r\nContent-Length: 0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(payload) + payload,
+    ):
+        wire = Wire(TUNNEL, data)
+        calls = network([[IP]], wire)
+        with pytest.raises(ToolFailure) as failure:
+            public_text.saved_pdf_bytes(saved, allowed=lambda calls=calls: not calls)
+        assert failure.value.code == "invalid_authorization"
+        assert calls == [("127.0.0.1", 7890)] and wire.closed
+
+
 class BrokenTLS(Wire):
     def __init__(self, error):
         super().__init__(TUNNEL)

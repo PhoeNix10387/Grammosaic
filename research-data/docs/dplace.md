@@ -1,19 +1,12 @@
 # D-PLACE：原始结构、预处理产物与读取接口
 
-2026-11-12 · 设计已采纳，三步已实现
-
-## 1. 目标与本次依据
+## 1. 目标与数据版本
 
 提供可以直接寻找变量、阅读定义、取出观察和形成分析表的数据基础。整理来源已有的定义与结构，集中完成格式解析和常用联接。研究中的变量解释、类别处理、观察选择、跨社会集研究设计由消费者决定。
 
-本次直接读取保留项目中的 D-PLACE 聚合 CLDF 快照 `d82fbb6e955d3b33317b80ddc49455fe8a8b1b68`，核查原说明、schema、七张 CSV 表和原聚合程序。以下数量是该快照的实际值，不代表最新线上版本。未修改原资料、准备库、应用代码或服务。
+以下统计基于 [D-PLACE 聚合库 v3.3.0](https://doi.org/10.5281/zenodo.18229037)，对应[提交 `6c2008c187a297d1955b41d8ae80d8e31d404f6c`](https://github.com/D-PLACE/dplace-cldf/tree/6c2008c187a297d1955b41d8ae80d8e31d404f6c)。聚合版本确定本次读取的一组原表。引用具体测量还应标明相应组成库的版本，见[贡献清单](https://github.com/D-PLACE/dplace-cldf/blob/v3.3.0/etc/contributions.csv)及各变量的 `dataset` 引文。
 
-来源文件：
-
-- [原项目说明](https://github.com/D-PLACE/dplace-cldf/blob/d82fbb6e955d3b33317b80ddc49455fe8a8b1b68/README.md)
-- [原表说明](https://github.com/D-PLACE/dplace-cldf/blob/d82fbb6e955d3b33317b80ddc49455fe8a8b1b68/cldf/README.md)
-- [CLDF schema](https://github.com/D-PLACE/dplace-cldf/blob/d82fbb6e955d3b33317b80ddc49455fe8a8b1b68/cldf/StructureDataset-metadata.json)
-- [原聚合程序](https://github.com/D-PLACE/dplace-cldf/blob/d82fbb6e955d3b33317b80ddc49455fe8a8b1b68/cldfbench_dplace.py)
+原件包括[项目说明](https://github.com/D-PLACE/dplace-cldf/blob/v3.3.0/README.md)、[原表说明](https://github.com/D-PLACE/dplace-cldf/blob/v3.3.0/cldf/README.md)、[CLDF schema](https://github.com/D-PLACE/dplace-cldf/blob/v3.3.0/cldf/StructureDataset-metadata.json) 和[聚合程序](https://github.com/D-PLACE/dplace-cldf/blob/v3.3.0/cldfbench_dplace.py)。
 
 ## 2. 已核实的原始结构
 
@@ -24,12 +17,12 @@
 | contributions.csv | 128 | 14 个 dataset，以及 114 个树相关 contribution |
 | societies.csv | 6,684 | 2,599 条 society 和 4,085 条用于树等资料的 languoid 记录 |
 | variables.csv | 3,341 | 变量名称、定义、来源 dataset、类型、单位、主题及备注 |
-| codes.csv | 16,158 | 变量的编码、标签、说明和 ord |
+| codes.csv | 16,150 | 变量的编码、标签、说明和 ord |
 | data.csv | 677,862 | 观察 ID、社会 ID、变量 ID、原值、编码及原附属字段 |
 | trees.csv | 114 | 树类型、枝长单位及媒体文件引用 |
 | media.csv | 114 | 本地树文件的 URI 与格式 |
 
-`sources.bib`、`trees/`、schema、许可和引用说明作为来源附件保留。读取接口提供入口，不在这一阶段展开独立的逐观察溯源系统。
+`sources.bib`、`trees/`、schema、许可和引用说明作为来源附件保留。每条观察保留来源给出的书目引用与备注，原始单元格可按记录 ID 和原表位置回读。
 
 ### 2.2 dataset 与社会集
 
@@ -72,11 +65,22 @@
 - CCMC1 的定义说明一条值代表一首歌，410 条社会记录对应 1,007 条观察。其来源 type 留空，但有歌曲类型编码。保留定义和编码即可，不补造社会级唯一值。
 - 172 条来源标为 Ordinal 的非空观察没有 Code_ID。读取保留原值及实际编码情况，不从字符串自行猜出类别。
 - EA066 被来源定义为 Categorical，编码也有 ord。因此 ord 可保留为来源顺序，不能仅凭 ord 将变量重判为 Ordinal 或连续数。
-- `file:/trees/...` 是来源媒体 URI。应保持可用的 URI 字符串并解析本地位置，修正旧读取中 URI 被序列化为内部数组的技术问题。
+- `file:/trees/...` 是来源媒体 URI。读取保留 URI 字符串，媒体文件可在来源目录定位。
 
-这些差异由读件表达，不作为停用某个 dataset 的理由。
+### 2.5 婚后居住的分类与覆盖
 
-## 3. 建议的预处理产物
+本版聚合库采用[民族志地图集 EA v3.3](https://doi.org/10.5281/zenodo.17984267) 和[标准跨文化样本 SCCS v3.3](https://doi.org/10.5281/zenodo.18223072)。两组变量分别描述婚后最初几年的居住方式（EA010、SCCS213）和通常的居住方式（EA012、SCCS215）。各自的编码表包含 1 至 10 共十个实质类别，另列一个缺失码。来源据此重新计算了迁居方向 EA011 和 SCCS214。详见 [EA 发布说明](https://github.com/D-PLACE/dplace-dataset-ea/blob/v3.3/CHANGELOG.md) 与 [SCCS 发布说明](https://github.com/D-PLACE/dplace-dataset-sccs/blob/v3.3/CHANGELOG.md)。
+
+EA012 的 `variables.csv` 中仍有一段关于偏向妻方或夫方的双边居住曾被单列的历史说明，保存在 `changes` 字段。当前原观察将两类分别并入代码 9 和 10。要判断可用于比较的分类，须同时读取该版 `codes.csv` 与 `data.csv`。仅依据 EA012 无法把偏向型双边居住从这两个类别中单独识别。
+
+| 变量 | 社会总数 | 非空观察 | 有观察但为空 | 无观察 | 代码 9 | 代码 10 |
+|---|---:|---:|---:|---:|---:|---:|
+| EA012 | 1,291 | 1,267 | 24 | 0 | 82 | 266 |
+| SCCS215 | 186 | 185 | 0 | 1 | 14 | 48 |
+
+这两个变量各自每个社会至多一条观察。EA 的 Aa5 社会在 `data.csv` 第 119,860 条记录（`ea-14206`）中取 `EA012-10`，该码的含义见 `codes.csv` 第 2,152 条记录（Virilocal）。第几条记录按跳过表头后的 CSV 记录计数，含换行的单元格不增加记录数。代码表、长表和宽表可通过各自的 ID 核对同一项编码。
+
+## 3. 预处理产物
 
 ```text
 databases/dplace/
@@ -84,10 +88,11 @@ databases/dplace/
 ├── original/                 # 来源发布资料与附件
 └── prepared/
     ├── data.sqlite           # 可直接查询的预处理数据库
+    ├── discovery.sqlite      # 变量发现使用的定位与关联
     └── manifest.json         # 来源快照、格式版本、生成信息与表规模
 ```
 
-建议先采用一份 SQLite：当前规模适合本地查询，Python 标准库即可读取，并可被 Pandas 等直接使用。CSV、Parquet 等在用户请求时导出，不预先维护每个 dataset、每种列组合的重复宽表。
+主库使用 SQLite，Python 标准库或 Pandas 可直接读取。宽表按研究所需的社会集、变量和表示方式生成。[变量发现索引](measurement-discovery.md)仅保存定位和关联，变量定义、原码与原观察从主库读取。
 
 按 dataset 组织预处理规则和查询，不为每个 dataset 建一套框架。首先复用来源 CLDF 声明；确有结构差异时在 D-PLACE 预处理模块中明确处理。所有 dataset 均开放读取。
 
@@ -109,7 +114,7 @@ databases/dplace/
 
 ### 3.2 观察长表
 
-主要字段建议为：
+长表包括以下字段。
 
 | 字段 | 含义 |
 |---|---|
@@ -154,9 +159,9 @@ dataset、社会集、编码标签和社会坐标通过索引联接读取。轻�
 
 宽表随结果提供列定义及观察行回查方式。缺失详情通过长表或查询概览取回，避免在每个单元格重复携带完整定义。
 
-## 4. Python 读取接口草案
+## 4. Python 读取接口
 
-以下为目标接口。三步已接通本节 Python 接口，`describe` 包含定义、编码、dataset、实际覆盖的社会集及覆盖统计。先由 `access.open_database("dplace", root=...)` 取得只读数据读取对象，所有方法使用同一份准备库。
+通过 `access.open_database("dplace", root=...)` 取得只读数据读取对象。所有方法使用同一份准备库。
 
 | 调用 | 用途与主要参数 |
 |---|---|
@@ -173,7 +178,7 @@ dataset、社会集、编码标签和社会坐标通过索引联接读取。轻�
 
 `variables(query=...)` 首先提供本地文本查询，不承诺语义搜索。语义索引另行确定，消费者也可使用现有检索能力。
 
-## 5. Agent 接口草案
+## 5. Agent 接口
 
 保留三类工具职责，工具说明和 schema 使用英文，项目说明使用中文：
 
@@ -199,7 +204,7 @@ dataset、社会集、编码标签和社会坐标通过索引联接读取。轻�
 4. 生成 EA066 与 BirdRichness 宽表时，默认保留 EA 的 1,291 条社会记录，空值原样保留。
 5. Agent 或分析代码决定如何选择共同样本、处理类别和开展分析，数据基础继续提供定义和原记录。
 
-本次实际扫描中，EA066 在 EA 上有 1,291 行、1,109 个非空值；BirdRichness 有 1,291 行、1,226 个非空值。两者的共同非空社会数须按实际联接查询，不能从两个边际数量推算。
+EA066 在 EA 上有 1,291 行、1,109 个非空值。BirdRichness 有 1,291 行、1,226 个非空值。按社会 ID 联接后，两者共同非空的社会有 1,049 个。该数量取决于具体社会的重合情况，无法从两个边际数量推算。
 
 示例原记录：
 
@@ -211,45 +216,15 @@ dataset、社会集、编码标签和社会坐标通过索引联接读取。轻�
 
 数值读取保留来源精度，三位小数等展示格式由消费者决定。
 
-## 7. 实施顺序与必要验证
+## 7. 原件核查与复算
 
-审阅通过后按三个小阶段实施：
+从[固定来源清单](../research_data/preprocessing/public_sources.json)指定的归档生成准备库。[预处理](../research_data/preprocessing/dplace.py)按 CLDF 声明保存原字段并检查标识与引用。[分析列](../research_data/preprocessing/dplace_analysis.py)在此基础上解析数值并生成覆盖统计。[读取器](../research_data/access.py)支持按原字段回读，具体调用见[使用说明](../databases/dplace/README.md)及[工具和命令行](agent-interface.md)。
 
-1. 建立目录、定义与原观察读取：核对所有 dataset、表规模、ID 和外键，保证 society 与 languoid 分开，来源补充字段可读取。
-2. 增加数值解析、编码联接、覆盖概览和宽表：用真实 EA066、Richness、Binford、SCCS 及 CCMC 记录验证不同形态。明确测试空 Value 但有 Code_ID、多观察、缺 Code_ID 和本地媒体 URI。
-3. 接通 Python、Agent 与 CLI：验证同一查询得到一致的资料，完整表能被开放代码取用，读取不修改准备库。该来源实现阶段不切换应用；后续 Grammosaic 消费者已完成替换。
+| 核对事项 | 本版结果及验证入口 |
+|---|---|
+| 记录与来源位置 | [原件往返测试](../tests/test_dplace.py)依次核对七张 CSV 的 704,393 条记录和每个原单元格，按来源记录序号分别检查社会及 languoid。 |
+| 编码与派生值 | [婚后居住测试](../tests/test_dplace.py)核对 EA、SCCS 组成库 DOI、四个原变量的码表及观察值，并从宽表回查 Aa5、Ec6 和 Af12 的居住与迁居编码。 |
+| 解析、覆盖与重复 | [长表与宽表测试](../tests/test_dplace_step2.py)核对来源缺失、数值解析、重复观察和共同非空社会的集合。3,413 个实际变量与社会集组合均有覆盖记录。95 个 Continuous 变量共解析 56,224 个值，无数值解析错误。 |
+| 查询与导出 | [工具测试](../tests/test_tools.py)从目录找到定义和观察，导出宽表，再用开放代码重读，核对所选范围和原始编码。 |
 
-每阶段均以来源实际记录作核对，并用少量合成边界例验证行为。保留全部原始资料和研究产物。三步已完成，实际读取方式见[使用说明](../databases/dplace/README.md)。
-
-## 8. 已采纳的方向与实施边界
-
-已采纳：一份 SQLite 作为主要预处理产物；完整长表作为基础读取；宽表提供便捷组装且不隐式合并多观察；缺失解释限于来源明确的结构事实；Agent 使用三类数据工具并可把完整资料交给自由代码。
-
-D-PLACE 的三个工具与 CLI 已按本设计接通，其他来源的实际字段随各来源实现确定。配对、跨社会集合并的科学方法和研究层编码决定分别留待其对应工作。
-
-## 9. 第一步实现记录
-
-- `preprocessing/dplace.py` 从原 CLDF CSV 生成 `data.sqlite` 与 manifest，按来源 type 分开社会和 languoid。全部字段直接保存原单元格文字，schema 保留字段映射与表级声明。
-- `access.py` 提供只读目录、定义、社会和观察访问。普通读取解码来源 null、列表、元数据数字和 JSON；`table(raw=True)` 可逐字段还原 CSV。数值派生与覆盖统计见下节第二步实现。
-- 七表 704,401 条记录逐字段核对通过；14 个 dataset、2,599 条社会、3,341 个变量和 677,862 条观察均完整保留。原缺失编码、多观察和补充字段没有被删减。
-- 新准备库位于 `databases/dplace/prepared/`，原资料已归入 `databases/dplace/original/`，manifest 以相对路径引用。该第一步历史检查没有切换 Grammosaic 的依赖与数据读取路径；当前应用已完成接合。
-- 第一步后的数值解析、覆盖概览和宽表现已由第二步接通，见下一节。Agent 工具和 CLI 已由第三步接通。当前不维护重复的整行 JSON 或旧卡片。
-
-## 10. 第二步实现记录
-
-- 新增 `preprocessing/dplace_analysis.py`，在原观察上追加 value_number、number_error、source_missing。原字段与原单元格不变，派生字段在 schema 中单独列出；raw=True 默认仍只返回原字段和源行号。
-- 预生成 variable_coverage 的 3,413 个实际变量—社会集组合，分别统计社会、观察、来源空值、未记录和重复记录。显式查询无观察组合时按所选社会集补零。
-- 长表可直接联接编码标签、说明、顺序、测量 dataset 和社会集。新增 coverage 与 wide，宽表保留所选社会全集、列定义、查询条件、来源及解析问题。
-- 自动表示在所选范围内确定：Continuous 用数值，其余有完整编码时用 code_id，否则整列原值。类别 ord 不改变其变量类型，原值与标签表示均可显式选择。
-- 复用真实快照，56,224 个数值成功解析，189,477 条来源缺失保留。原七表逐单元格核对继续通过；EA066 与 BirdRichness 共同非空集合独立对照 CSV，CCMC1 多观察明确返回冲突。
-- 新项目生成库更新为 dplace-prepared-v2。该第二步历史检查没有改变原发布资料、当时应用依赖、读取路径、账户和研究；后续应用接合已完成。
-
-当前实现的数值解析支持来源声明的 decimal/integer/float/double/number，以及数字上下界。decimal 接受科学计数法；REAL 精度以原值回读补充，非有限、溢出及下溢有明确错误，不作为来源缺失。其余复杂 ColumnSpec 格式尚未作为通用 CSVW 解析器实现。
-
-## 11. 第三步实现记录
-
-`tools.py` 实现 data_catalog、data_describe、data_read 和统一调用入口，`cli.py` 复用同一工具调用。英文工具定义可供宿主注册；未引入 MCP 或模型客户端。详见[接口说明](agent-interface.md)。
-
-默认概览、显式分页、完整读取和 JSONL／CSV 导出均可用。完整数据连同列定义和来源交给开放代码，原始字符串、空值、嵌套字段和精确小数的编码均有说明。模型参数通过 JSON Schema 边界检查，预期错误提供可操作反馈，意外异常继续抛出。
-
-真实资料验证了目录发现、定义读取、宽表导出和代码重读的一致性，临时普通安装与 console entry 也已核查。该第三步历史验证没有替换 Grammosaic 的旧包、数据绑定或服务；当前应用已安装新包，保存研究保留原绑定。
+数值解析支持来源声明的 decimal、integer、float、double、number 和数值上下界。decimal 接受科学计数法，精确小数可回取原值。非有限数、溢出和下溢记为解析错误。其他复杂 ColumnSpec 不能预设为已支持，使用前应核对原声明和解析结果。

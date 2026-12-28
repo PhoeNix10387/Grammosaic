@@ -4,6 +4,7 @@ import csv
 import io
 import re
 
+from grammosaic.research.artifact_csv import csv_records
 from grammosaic.research.delivery import reply_citations
 
 _SESSION_LINK = re.compile(
@@ -13,9 +14,6 @@ _SESSION_LINK = re.compile(
     r"(?:\.(?:row[0-9]+|text|record|periods|states|candidates|facts|source|observations|languages))?)?"
 )
 _SIMPLE_LINK = re.compile(r"\[[^\\\[\]\r\n]*\]\(([EH][1-9][^\s()<>\\]*)\)")
-# Strict comma-delimited fields for the oversized-cell hint only. Matching one
-# complete field at a time keeps quoted commas and embedded newlines intact.
-_FIELD = re.compile(r'(?:"((?:[^"]++|"")*+)"|([^",\r\n]*+))(,|\r\n?|\n|\Z)')
 
 
 def _cell_links(text, locations):
@@ -50,23 +48,6 @@ def table_session_links(rows, locations=()):
     return columns, count
 
 
-def _oversized_csv_hint(text: str) -> int | None:
-    """Scan explicit links without changing the process-wide csv.field_size_limit."""
-    start = count = 0
-    header = True
-    while start < len(text):
-        field = _FIELD.match(text, start)
-        if field is None:
-            return None
-        if not header:
-            value = field[2] if field[1] is None else field[1].replace('""', '"')
-            count += _cell_links(value.strip(), ())
-        elif field[3] != ",":
-            header = False
-        start = field.end()
-    return count or None
-
-
 def csv_session_link_count(data: bytes) -> int | None:
     """Inspect the bytes already being sealed. A missing hint makes no claim of portability."""
     # Tables often contain entire arrays of source row numbers. Those cells
@@ -75,15 +56,10 @@ def csv_session_link_count(data: bytes) -> int | None:
         return None
     try:
         with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8-sig", newline="") as stream:
-            try:
-                rows = csv.reader(stream, strict=True)
-                next(rows, None)
-                _, count = table_session_links(rows)
-                return count or None
-            except csv.Error as error:
-                if "field larger than field limit" in str(error):
-                    return _oversized_csv_hint(data.decode("utf-8-sig"))
-                return None
-    except (UnicodeError, RecursionError):
+            rows = csv_records(stream)
+            next(rows, None)
+            _, count = table_session_links(rows)
+            return count or None
+    except (csv.Error, UnicodeError, RecursionError):
         # Arbitrary script files remain available for download even without a CSV preview.
         return None

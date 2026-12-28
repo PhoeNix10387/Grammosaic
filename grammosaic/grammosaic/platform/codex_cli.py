@@ -20,9 +20,9 @@ from grammosaic.platform.codex_session import (
     codex_failure_code,
 )
 from grammosaic.platform.codex_web import WebPermissionRevoked, WebSearch
-from grammosaic.platform.model_requests import ModelInput, ModelResponseError
+from grammosaic.platform.model_requests import ImageLoader, ModelInput, ModelResponseError
 
-ACTION_SCHEMA = {
+_REPLY_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
@@ -40,16 +40,18 @@ ACTION_SCHEMA = {
     "required": ["text", "calls"],
 }
 
-OPENING_ACTION_SCHEMA = {
-    **ACTION_SCHEMA,
+# A schema change can invalidate a warm prefix of the entire CLI thread. Keep
+# one shape across opening, tool continuation and the next researcher message.
+ACTION_SCHEMA = {
+    **_REPLY_SCHEMA,
     "properties": {
-        **ACTION_SCHEMA["properties"],
+        **_REPLY_SCHEMA["properties"],
         "work_intent": {"type": ["string", "null"]},
     },
-    "required": [*ACTION_SCHEMA["required"], "work_intent"],
+    "required": [*_REPLY_SCHEMA["required"], "work_intent"],
 }
 
-TERMINAL_SCHEMA = deepcopy(ACTION_SCHEMA)
+TERMINAL_SCHEMA = deepcopy(_REPLY_SCHEMA)
 TERMINAL_SCHEMA["properties"]["calls"]["items"]["properties"]["name"]["enum"] = ["finish"]
 TERMINAL_SCHEMA["properties"]["calls"]["maxItems"] = 1
 
@@ -81,11 +83,10 @@ _WEB_REVOKED = (
     "Use local sources and saved readings only."
 )
 _OPENING_INSTRUCTIONS = (
-    "Use null for work_intent on a plain reply or finish. When tool work is needed, "
-    "accompany the first operation "
-    "with work_intent: one plain sentence in the researcher's language saying what they will "
-    "be able to see or decide. Keep it to the requested deliverable, without internal steps, "
-    "assumed findings or optional extensions."
+    "With the first operation use work_intent for one plain sentence in the researcher's language "
+    "about what they will see or decide. No internal steps, assumed findings or optional extras. "
+    "On later operations use it only if new evidence changes the next check, to explain how "
+    "it affects the answer."
 )
 _CATALOG_INSTRUCTIONS = (
     "The tools array initializes the allowed catalog for action steps. Later tools objects "
@@ -193,12 +194,20 @@ class CodexClient:
     async def respond(
         self, *, owner_id, input, tools=None, schema=None, name="research_step",
         thinking=REASONING_EFFORT, timeout=300, native=None, prepared=None,
+        image_inputs: ImageLoader | None = None,
     ):
         if not self.executable:
             raise ModelResponseError("Codex CLI not installed", code="model_unavailable")
         request = prepared or self.prepare_request(input, tools, schema)
         request_tools = request.tools
         tool_step = schema is None
+        if image_inputs is not None and (
+            not self.persistent or not tool_step or native is not None
+        ):
+            raise ModelResponseError(
+                "Page images require a stepped research thread",
+                code="provider_invalid_prompt", metrics={"codex_not_sent": True},
+            )
         opening = tool_step and name == "research_opening"
         # Check after the model slot wait, before selecting a pooled process.
         revoked = self.native_web and tool_step and self.web_allowed and not self.web_allowed()
@@ -227,20 +236,21 @@ class CodexClient:
                     " For a restore entry with fields, switch to the previously supplied "
                     "definition with exactly those top-level parameters, including its constraints."
                 )
-        if opening and native is not None:
-            instructions += (
-                " Include work_intent on the first workbench call: one plain sentence in "
-                "the researcher's language saying what they will be able to see or decide."
-            )
-        elif opening:
+        if opening:
             instructions += " " + _OPENING_INSTRUCTIONS
+            instructions += (
+                " Otherwise omit work_intent, including on finish." if native is not None else
+                " Otherwise use null, including on plain replies and finish."
+            )
         content = "\n\nGrammosaic request:\n" + request.content
         output_schema = schema
         if tool_step:
-            output_schema = OPENING_ACTION_SCHEMA if opening else ACTION_SCHEMA
+            output_schema = ACTION_SCHEMA
         if native is not None:
             output_schema = TERMINAL_SCHEMA
         options = {"native": native} if native is not None else {}
+        if image_inputs is not None:
+            options["image_inputs"] = image_inputs
         prompt = instructions + web_hint + content
         try:
             body, transport = await self._run(prompt, output_schema, timeout, **options)
@@ -295,7 +305,7 @@ class CodexClient:
             # The CLI has already consumed these sources in its own thread. They
             # belong to the workbench journal, not to the next prompt's output.
             response["web_calls"] = sources
-        if opening and isinstance(intent := body.get("work_intent"), str) and intent.strip():
+        if tool_step and isinstance(intent := body.get("work_intent"), str) and intent.strip():
             response["work_intent"] = intent.strip()
         return response, metrics
 
@@ -452,13 +462,12 @@ class ContinuousCodexClient(CodexClient):
     async def close(self):
         await self.session.close()
 
-    async def _run(self, prompt, schema, timeout, *, native=None):
+    async def _run(self, prompt, schema, timeout, **turn_options):
         expected = self._get_thread()
         try:
             return await self.session.step(
                 self.executable, self.binding.cwd, cli_environment(self.codex_home), expected,
-                prompt, schema, timeout, on_progress=self.on_progress, web=self.web,
-                **({"native": native} if native is not None else {}),
+                prompt, schema, timeout, on_progress=self.on_progress, web=self.web, **turn_options,
             )
         except TimeoutError as exc:
             await self._close_failed_step()

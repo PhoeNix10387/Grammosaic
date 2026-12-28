@@ -10,6 +10,7 @@ from grammosaic.research.knowledge import adoption, assets, personal, review, st
 from grammosaic.research.knowledge.compare import CompareReadings, compare
 from grammosaic.research.knowledge.contrast import Contrast, calculate
 from grammosaic.research.knowledge.models import (
+    ConfirmKnowledge,
     CopyReading,
     EditNote,
     ExportEdition,
@@ -57,8 +58,12 @@ def install(app, service, user):
         return calculate(service, current.id, research_id, body)
 
     @app.get(base + "/editions/{edition_id}/public/{index}")
-    def public_record(research_id: str, edition_id: str, index: int, current: CurrentUser):
-        return store.public_source(service, current.id, research_id, edition_id, index)
+    def public_record(
+        research_id: str, edition_id: str, index: int, current: CurrentUser, compare: bool = False
+    ):
+        return store.public_source(
+            service, current.id, research_id, edition_id, index, compare=compare
+        )
 
     @app.post(base + "/compare")
     def compare_knowledge(research_id: str, body: CompareReadings, current: CurrentUser):
@@ -85,6 +90,14 @@ def install(app, service, user):
     @app.post(base + "/retain", response_model=list[Summary], response_model_exclude_none=True)
     def retain_knowledge(research_id: str, body: Retain, current: CurrentUser):
         return personal.retain(service, current.id, research_id, body)
+
+    @app.post(base + "/confirm")
+    def confirm_knowledge(
+        research_id: str, body: ConfirmKnowledge, current: CurrentUser
+    ) -> dict[str, bool]:
+        from grammosaic.research.knowledge.confirmations import confirm
+
+        return confirm(service, current.id, research_id, body)
 
     @app.post(base + "/rows")
     def coding_rows(research_id: str, body: TablePage, current: CurrentUser):

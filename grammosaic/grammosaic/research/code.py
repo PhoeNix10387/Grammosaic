@@ -2,6 +2,7 @@
 
 import csv
 import hashlib
+import io
 import json
 import logging
 import math
@@ -48,8 +49,10 @@ from grammosaic.research import (
     code_cases,
     code_completion,
     code_dependencies,
+    code_images,
     code_progress,
 )
+from grammosaic.research.artifact_csv import csv_records
 from grammosaic.research.code_cases import CalculationCase, CaseKey, CaseOutcome
 from grammosaic.research.code_inputs import (
     CodeFileInput,
@@ -315,6 +318,16 @@ def validate_reading(
     if member_focus is not None:
         # Saving a reading position needs only the two file identities. Exact
         # membership is checked against the saved marks when evidence is frozen.
+        if upload := member_focus.get("upload"):
+            from grammosaic.app.storage import ResearchRecord
+
+            files = session.get(ResearchRecord, research_id).payload.get("files", [])
+            if not any(
+                f["id"] == upload["file_id"] and f["sha256"] == upload["sha256"]
+                and f["filename"] == upload["filename"] for f in files
+            ):
+                raise NotFoundError("本研究中没有该版本的上传原表。")
+            return
         source_id = member_focus["run_id"]
         source = row if source_id == run_id else _row(session, research_id, source_id)
         _validate_artifact_location(
@@ -426,12 +439,15 @@ def pairing_directory(service, owner, research_id):
         ]
 
 
-def read_run_fields(service, owner, research_id, run_id, *fields):
+def read_run_fields(service, owner, research_id, run_id, *fields, include_stdout_flag=False):
     """Read selected frozen fields without decoding other inputs, logs or artifacts."""
     with service.database.session() as session:
         service.require_owner(session, owner, research_id)
+        columns = [CodeRunRow.payload[key].label(key) for key in fields]
+        if include_stdout_flag:
+            columns.append((CodeRunRow.payload["stdout"].as_string() != "").label("has_stdout"))
         result = session.execute(
-            select(*(CodeRunRow.payload[key].label(key) for key in fields)).where(
+            select(*columns).where(
                 CodeRunRow.research_id == research_id, CodeRunRow.id == run_id
             )
         ).mappings().one_or_none()
@@ -654,7 +670,7 @@ def stop(service, owner, research_id, run_id):
 
 
 def _sandbox(root, language, timeout_seconds=None, entry=None, *, grouped=False):
-    from .code_environment import FILE_LIMIT_BYTES
+    from .code_environment import FILE_LIMIT_BYTES, SANDBOX_TIMEZONE, TMPFS_LIMIT_BYTES
 
     executable = sys.executable if language == "python" else shutil.which("Rscript")
     if not executable:
@@ -664,7 +680,9 @@ def _sandbox(root, language, timeout_seconds=None, entry=None, *, grouped=False)
     path = Path(executable)
     executable = str(path.parent.resolve() / path.name if language == "python" else path.resolve())
     args = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
-    args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    args += [
+        "--proc", "/proc", "--dev", "/dev", "--size", str(TMPFS_LIMIT_BYTES), "--tmpfs", "/tmp",
+    ]
     for directory in ("/usr", "/bin", "/lib", "/lib64"):
         if Path(directory).exists():
             args += ["--ro-bind", directory, directory]
@@ -740,6 +758,10 @@ def _sandbox(root, language, timeout_seconds=None, entry=None, *, grouped=False)
         "--setenv",
         "LANG",
         "C.UTF-8",
+        # The host's /etc/localtime is deliberately outside the sandbox.
+        "--setenv",
+        "TZ",
+        SANDBOX_TIMEZONE,
         "--setenv",
         "MPLCONFIGDIR",
         "/tmp/matplotlib",
@@ -947,6 +969,8 @@ def execute(service, owner, research_id, command, task_context=None):
 
 def _execute(service, owner, research_id, command, task_context):
     fields, scripts = _execution_source(service, owner, research_id, command)
+    for ref in fields["source_refs"]:
+        code_images.check(service, owner, research_id, ref.get("image_dependencies"))
     # JSON is the explicit input boundary; never expose host files as inputs.
     try:
         serialized = json.dumps(fields["inputs"], ensure_ascii=False, allow_nan=False)
@@ -1307,6 +1331,7 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
             if status == "stopped":
                 raise ConflictError(error or "Code execution stopped")
             borrowing.check(session, owner, borrowed)
+            code_images.check_run(service, owner, run, session=session)
             _check_execution_task(service, session, research_id, task_context, background, assigned)
 
     try:
@@ -1340,6 +1365,7 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
             if not _accepts_result(row, run, task_context):
                 return _output(service.owned(session, owner, research_id), row.payload)
             _delivery_mode(run, row)
+            code_images.check_run(service, owner, run, session=session)
             _check_execution_task(
                 service, session, research_id, task_context, run.background,
                 row.payload.get("delivery_context"),
@@ -1413,8 +1439,7 @@ def _finish(service, owner, research_id, run, task_context):
             outputs = code_completion.collect(_root(service, run.research_id, run.id), run)
     except (OSError, ValueError) as error:
         run.status, run.error = "failed", f"无法核对计算原件，未采用这些结果。{diagnostic(error)}"
-        run.artifacts = []
-        run.recovery_files = []
+        code_completion.discard_unverified(run)
         outputs = {}
     try:
         with run.timing.measure("seal_ms"):
@@ -1496,6 +1521,7 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
         assigned = row.payload.get("delivery_context")
         try:
             borrowing.check(session, owner, borrowing.identities(run))
+            code_images.check_run(service, owner, run, session=session)
             responsible = _check_execution_task(
                 service, session, research_id, task_context, run.background, assigned
             )
@@ -1653,6 +1679,39 @@ def _safe_file(root, name):
     return path
 
 
+def _output_files(directory, run, completed_cases):
+    """Check an entire case before registering any of its files, regardless of name order."""
+    from grammosaic.research.code_environment import ARTIFACT_LIMIT_BYTES
+
+    limit = run.environment.get("artifact_limit_bytes", ARTIFACT_LIMIT_BYTES)
+    accepted, oversized = {}, []
+    for candidate in sorted(directory.rglob("*")):
+        name = candidate.relative_to(directory).as_posix()
+        try:
+            path = _safe_file(directory, name)
+        except NotFoundError:
+            continue
+        if path.stat().st_size > limit:
+            oversized.append(name)
+        else:
+            accepted[name] = path
+    if oversized:
+        run.status = "failed"
+        message = (
+            f"有 {len(oversized)} 个输出文件超过 {limit // 1024**2} MiB，"
+            f"包括 {oversized[0]}。请把结果分成小文件，临时文件放到 /tmp。"
+        )
+        if message not in (run.error or ""):
+            run.error = f"{run.error} {message}" if run.error else message
+        if completed_cases is not None:
+            affected = {name.partition("/")[0] for name in oversized if "/" in name}
+            completed_cases.difference_update(affected)
+            for case in run.case_results:
+                if case.key in affected and case.status == "succeeded":
+                    case.status = "failed"
+    return accepted, bool(oversized)
+
+
 def _artifacts(root, run, *, completed_cases=None):
     from grammosaic.research.table_links import csv_session_link_count
 
@@ -1665,9 +1724,10 @@ def _artifacts(root, run, *, completed_cases=None):
         or run.status not in {"succeeded", "failed"}
     ):
         return results
+    files, oversized = _output_files(directory, run, completed_cases)
     recoverable = (
         run.status == "failed" and run.started_at and run.exit_code is not None
-        and run.exit_code > 0 and run.assessment is None
+        and (run.exit_code > 0 or (run.exit_code == 0 and oversized)) and run.assessment is None
     )
     failed_cases = {c.key for c in run.case_results if c.status == "failed"}
     # Fold workers write only to isolated scratch directories. The host writes
@@ -1676,16 +1736,11 @@ def _artifacts(root, run, *, completed_cases=None):
         {f"assessment-{i}.json" for i in range(1, len(run.assessment.designs) + 1)}
         if run.assessment and run.status == "failed" else set()
     )
-    for path in sorted(directory.rglob("*")):
-        name = path.relative_to(directory).as_posix()
+    for name, path in files.items():
         key, sep, _ = name.partition("/")
         completed = run.status == "succeeded" if completed_cases is None else (
             sep and key in completed_cases
         )
-        try:
-            path = _safe_file(directory, name)
-        except NotFoundError:
-            continue
         if not completed and name not in audits:
             if recoverable and (completed_cases is None or (sep and key in failed_cases)):
                 with path.open("rb") as stream:
@@ -1754,6 +1809,12 @@ def calculation_input(service, owner, research_id, run_id, name):
     """Use the very bytes that passed verification, whether ready at submission or later."""
     _, artifact, data = _verified_product(service, owner, research_id, run_id, name)
     return data, artifact
+
+
+def artifact_rows(service, owner, research_id, run_id, name, row_indices):
+    """Select rows from one verified snapshot, even during file replacement."""
+    data, _ = calculation_input(service, owner, research_id, run_id, name)
+    return read_table_selection(name, row_indices, data=data)
 
 
 def _verified_product(service, owner, research_id, run_id, name):
@@ -2009,25 +2070,27 @@ def read_bound_assignment(service, run, name, society_id=None):
 
 
 @contextmanager
-def open_table_records(path, *, mounted_csv=False):
-    """Number CSV records after the header, including blanks and quoted multiline fields."""
+def open_table_records(path, *, mounted_csv=False, data: bytes | None = None):
+    """Read verified bytes when supplied, or a local table still being prepared."""
+    path = Path(path)
     if not mounted_csv and path.suffix.lower() != ".csv":
         raise InvalidInputError("只能在保存的 CSV 数表中选择记录。")
     try:
-        with path.open(encoding="utf-8-sig", newline="") as source:
-            reader = csv.reader(source, strict=True)
+        stream = path.open("rb") if data is None else io.BytesIO(data)
+        with io.TextIOWrapper(stream, encoding="utf-8-sig", newline="") as source:
+            reader = csv_records(source)
             columns = next(reader, [])
             yield columns, ((index, row or [""]) for index, row in enumerate(reader))
     except (csv.Error, UnicodeError) as error:
         raise InvalidInputError(f"无法读取原 CSV 数表：{error}") from error
 
 
-def read_table_selection(path, row_indices, *, mounted_csv=False):
+def read_table_selection(path, row_indices, *, mounted_csv=False, data: bytes | None = None):
     """Read exact original CSV records, or all records if row_indices is None."""
     from grammosaic.research.objects import CodeTableSelection
 
     selected = set(row_indices) if row_indices is not None else None
-    with open_table_records(path, mounted_csv=mounted_csv) as (columns, records):
+    with open_table_records(path, mounted_csv=mounted_csv, data=data) as (columns, records):
         rows = {index: row for index, row in records if selected is None or index in selected}
     if selected is not None and set(rows) != selected:
         if mounted_csv:

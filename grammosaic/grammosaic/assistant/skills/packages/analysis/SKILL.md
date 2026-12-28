@@ -10,9 +10,9 @@ Use only the guidance relevant to this decision. Cite method references for the 
 
 - Read analysis/design to define the contrast, unit, support and dependence assumptions.
 - Read analysis/computation to continue scripts, attach inputs, group variants, connect diagnostics, report progress or save results.
-- Read analysis/methods to choose or combine statistical components and examine sensitivity.
+- Read analysis/methods to combine statistical components or check how support, disputed readings and shared coding rules affect a result.
 - Read analysis/regression for language regression, geographic and tree evidence, and spatial mesh diagnostics.
 - Read analysis/interpretation for conditional responses, profiles, heterogeneity and joint contrasts.
-- Read analysis/diagnostics for replicated observations and out-of-sample prediction.
+- Read analysis/diagnostics to test a model against earlier findings, check precision or evaluate prediction on unseen units and groups.
 - Read analysis/inclusion to study who entered the comparison.
 - Read analysis/review to assess scientific limits and whether the evidence answers the question.

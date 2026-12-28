@@ -305,7 +305,7 @@ def withdraw(session, store, research, source, generation):
             if row.id not in dependent
             and any(
                 row.payload.get(field) in dependent
-                for field in ("replaces", "supersedes", "question_id", "proposal_id")
+                for field in ("replaces", "supersedes", "question_id", "proposal_id", "revision_of")
                 if isinstance(row.payload.get(field), str)
             )
         }
@@ -383,14 +383,37 @@ def withdraw(session, store, research, source, generation):
     fully_withdrawn = {tid for tid, n in thresholds.items() if n == 1}
     dependent.update(fully_withdrawn)
     restore_links(session, research.id, dependent, retired_artifacts)
-    for row in reports:
-        citations = (row.payload.get("materials") or {}).get("judgment_citations", [])
-        if any(
-            c.get(key) in dependent
-            for c in citations
-            for key in ("decision_id", "record_id", "question_id")
-        ):
-            dependent.add(row.id)
+    # Restoring question links can itself retire a citation. Follow every
+    # descendant of these editions, including title-only and complete rewrites.
+    while True:
+        lost = {
+            row.id for row in reports
+            if row.id not in dependent and (
+                row.payload.get("revision_of") in dependent
+                or any(
+                    c.get(key) in dependent
+                    for c in (row.payload.get("materials") or {}).get("judgment_citations", [])
+                    for key in ("decision_id", "record_id", "question_id")
+                )
+            )
+        }
+        if not lost:
+            break
+        dependent.update(lost)
+    retired_editions = {row.id for row in reports if row.id in dependent}
+    if retired_editions:
+        # A later human edit can also descend from a withdrawn turn.
+        published = {
+            (row.payload.get("edition") or {}).get("work_id") for row in reports
+            if row.id not in dependent and row.payload.get("publication") == "published"
+        }
+        for row in actions:
+            if row.kind == "report_choice" and row.payload.get("work_id") not in published:
+                dependent.add(row.id)
+        session.execute(delete(rows.ReceiptRecord).where(
+            rows.ReceiptRecord.result["research_id"].as_string() == research.id,
+            rows.ReceiptRecord.result["report_id"].as_string().in_(retired_editions),
+        ).execution_options(synchronize_session=False))
     for row in removals:
         if getattr(row, "id", getattr(row, "variable_id", None)) in dependent:
             session.delete(row)

@@ -153,7 +153,37 @@ def question_at_send(session, research_id, selected, parent):
     return question_id
 
 
-def discussion_frame(session, research, task_id, entries):
+def question_basis(question, decisions):
+    """Read links and effective choices for one question, independent of other uses."""
+    from grammosaic.research.judgment_evolution import latest_adoption
+    from grammosaic.research.pairing_authority import question_pairings
+
+    local = [e for e in decisions if getattr(e.decision, "question_id", None) == question.id]
+    content = question.content
+    value = {
+        key: [use.model_dump(mode="json", exclude_none=True) for use in uses]
+        for key, uses in (
+            ("analyses", content.uses),
+            ("evidence_uses", content.evidence_uses),
+            ("material_uses", content.material_uses),
+        )
+        if uses
+    }
+    if choice := latest_adoption(local):
+        value["adopted"] = {
+            **choice.decision.model_dump(
+                mode="json", include={"analysis_id", "basis", "condition"}, exclude_none=True
+            ),
+            "reason": choice.reason,
+            "by": "user" if choice.by_researcher else choice.origin.actor,
+            "decision_id": choice.id,
+        }
+    if pairings := question_pairings(local, question.id):
+        value["pairings"] = pairings
+    return value
+
+
+def discussion_frame(session, research, task_id, entries, *, decisions=None):
     """Compact, refreshable orientation. No duplicate evidence or graph reconstructed from prose."""
     items = inquiry.current_items(session, research.id)
     questions = {i.id: i for i in items if i.content.kind == "question"}
@@ -173,6 +203,14 @@ def discussion_frame(session, research, task_id, entries):
     reports = list(inquiry.published_reports(session, research.id, entries))
     if not questions and not reports and not initial:
         return {}
+    # A different branch can contain an observation worth checking. Advertise
+    # the local uses, never import its claims or their decision IDs into focus.
+    other_uses = {}
+    for entry in entries:
+        for use in entry.question_uses:
+            if use.question_id != focus and use.status != "history":
+                counts = other_uses.setdefault(use.question_id, {})
+                counts[use.status] = counts.get(use.status, 0) + 1
     value = {
         "original_interest": initial.text if initial else None,
         "focus": focus,
@@ -181,6 +219,9 @@ def discussion_frame(session, research, task_id, entries):
                 "id": i.id,
                 "version": i.version,
                 "text": i.content.text,
+                **({"finding_counts": other_uses[i.id]} if i.id in other_uses else {}),
+                **({"analysis_links": len(i.content.uses)}
+                   if i.id != focus and i.content.uses else {}),
                 **({"clarification": i.clarification} if i.clarification else {}),
                 **({"related": i.content.related_ids} if i.content.related_ids else {}),
             }
@@ -216,32 +257,11 @@ def discussion_frame(session, research, task_id, entries):
                 for i in items
                 if i.id in current.content.concept_ids
             ]
-        if current.content.uses:
-            value["analyses"] = [u.model_dump(exclude_none=True) for u in current.content.uses]
-        if current.content.evidence_uses:
-            value["evidence_uses"] = [
-                u.model_dump(exclude_none=True) for u in current.content.evidence_uses
-            ]
-        row = db.JudgmentChangeRow
-        choice = session.scalar(
-            select(row.payload)
-            .where(
-                row.research_id == research.id,
-                row.payload["decision"]["question_id"].as_string() == focus,
-                row.payload["decision"]["kind"].as_string() == "adopt",
-            )
-            .order_by(row.sequence.desc())
-            .limit(1)
-        )
-        if choice:
-            value["adopted"] = {
-                **{k: choice["decision"][k] for k in ("analysis_id", "basis")
-                   if choice["decision"].get(k)},
-                "condition": choice["decision"]["condition"],
-                "reason": choice["reason"],
-                "by": "user" if choice.get("instruction") else choice["origin"]["actor"],
-                "decision_id": choice["id"],
-            }
+        if decisions is None:
+            from grammosaic.research.judgment_evolution import changes
+
+            decisions = changes(session, research.id, question_id=focus)
+        value.update(question_basis(current, decisions))
         findings = [
             {
                 "id": e.id,

@@ -40,7 +40,17 @@ def function_parameters(schema, *, strict=True):
     result = {key: value for key, value in schema.items() if key != "$defs"}
     if reachable:
         result["$defs"] = {key: definitions[key] for key in sorted(reachable)}
-    return strict_schema(result, require_all=strict)
+    parameters = strict_schema(result, require_all=strict)
+    # Only the assistant transport expands reading handles. The HTTP domain
+    # contract already receives the separately resolved ID and pointer.
+    original = parameters.get("$defs", {}).get("DirectOriginal")
+    if original:
+        original["properties"]["id"]["description"] = (
+            "Copy the returned definition_ref (measurement) or source_ref (passage) "
+            "here intact, including its position. For a saved measurement supply "
+            "its id and version together. A variable code alone identifies no reading."
+        )
+    return parameters
 
 
 def control_parameters(model):
@@ -132,9 +142,39 @@ def projected_parameters(name, schema, mode):
         omit("target", "member_offset")
         fields["part"]["enum"].remove("evidence")
         text = (
-            "Read overview, inquiry (questions, concepts, analyses and tables), or judgments "
-            "(supply question_id, choose mode current/history/changes). For evidence tracing"
+            "Read overview, inquiry (research graph), or judgments (earlier findings and "
+            "their evidence by question_id, mode current/history/changes). For evidence tracing"
         )
+    elif name in {"knowledge.save", "knowledge.find"} and mode == "source":
+        # These targets accept issued references directly. Embedded chart, sample
+        # and table schemas describe other kinds of targets and dwarf the note.
+        target = defs["RecordTarget"]
+        target["properties"] = {
+            "kind": {
+                "type": "string",
+                "enum": ["observation", "passage", "measurement", "message"],
+            },
+            "id": target["properties"]["id"],
+        }
+        if name == "knowledge.find":
+            text = (
+                "Find study or explicitly retained notes by source target or search term. "
+                "For public records related=true includes other fields and versions. Check "
+                "scope and current_uses before reusing a reading. For other target types"
+            )
+        else:
+            note = defs["ReadingDraft"]["properties"]
+            note["kind"]["enum"] = ["observation", "annotation"]
+            note.pop("table")
+            note.pop("protocol")
+            defs["ReadingDraft"]["required"].append("sources")
+            defs["SourceChoice"]["properties"].pop("context")
+            text = (
+                "Keep a consequential source disagreement, limitation or scoped correction as "
+                "a study annotation. Cite a supplied observation target, the exact passage "
+                "source_ref as passage id, or the researcher's message. Separate what was "
+                "read from what was reported. No adoption or sharing. For other readings"
+            )
     elif name == "knowledge.save" and mode == "notes":
         note = defs["ReadingDraft"]["properties"]
         note["kind"]["enum"].remove("coding")
@@ -161,7 +201,7 @@ def projected_parameters(name, schema, mode):
             "comparisons with comparison_refs. For new comparisons or contribution views"
         )
     elif name == "workspace.report.generate" and mode == "draft":
-        omit("citation_edits", "text_edits", "report_id")
+        omit("citation_edits", "text_edits", "report_id", "suggestion")
         schema["required"] = ["report"]
         fields["complete"] = {"type": "boolean", "enum": [False], "default": False}
         text = (
@@ -170,11 +210,12 @@ def projected_parameters(name, schema, mode):
             "publication. For edits or publication"
         )
     elif name == "workspace.report.generate" and mode == "edition":
-        omit("report")
+        omit("report", "revision_of")
         schema["required"] = ["report_id"]
         text = (
-            "Revise a saved draft in place with complete=false. Read the new edition, then "
-            "publish by checked report_id with complete=true and no edits. For a new draft"
+            "Edit the specified edition with complete=false. For optional maintenance include "
+            "suggestion and leave adoption to the researcher. For authorized delivery, "
+            "publish with complete=true after reading the saved edition. For a new draft"
         )
     else:
         raise ValueError(f"Unknown projection for {name}: {mode}")

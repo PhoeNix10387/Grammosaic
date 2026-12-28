@@ -160,6 +160,20 @@ it("retains visible numbers, references and pixels without data, hidden fields o
   await expect(readingCopy(html, "日期", async () => "data:text/csv,X")).rejects.toThrow();
 });
 
+it("explains omitted attachments beside their captions without disclosing filenames", async () => {
+  const html =
+    '<section id="report-notes"><details><summary>附件 1</summary>' +
+    '<p class="report-attachment">两次比较共用的63种语言全名单。' +
+    '<a download="private.csv" href="data:text/csv,private-rows">下载 private.csv</a></p>' +
+    '<p class="report-attachment" hidden>private note<a download="x">下载</a></p>' +
+    '</details></section>';
+  const copy = await readingCopy(html, "日期");
+  const note = new DOMParser().parseFromString(copy, "text/html").querySelector(".report-attachment");
+  expect(note?.textContent).toMatch(/63种语言全名单.*副本未附.*同版报告.*下载报告.*交付原件/);
+  expect(copy).not.toMatch(/private|data:text|download=/);
+  expect(contentsOf(copy).attachments).toEqual([]);
+});
+
 it("keeps shared conditions reachable in both directions without carrying hidden text into the copy", async () => {
   const html =
     '<section><div class="judgment-basis" id="report-basis-1">' +

@@ -151,7 +151,7 @@ export function FileUpload({
             </select>
           </label>
           {archive && purpose === "auto" && (
-            <small>PDF 和 DOCX 作为参考文献，其余可用文件作为研究数据。</small>
+            <small>PDF、DOCX 和图片作为参考文献，其余可用文件作为研究数据。</small>
           )}
           {pdfLiterature && (
             <small className="upload-privacy">

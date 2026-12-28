@@ -123,3 +123,23 @@ body .reading-change[data-state=unresolved] {
   }
   .review-index button > span:first-child {font-size:.8rem;font-variant-numeric:tabular-nums;}
 }
+
+/* Reader controls live outside the citation markers that refresh independently. */
+body small.revision-note,
+body button.revision-note {
+  display: block;
+  width: fit-content;
+  margin: .45rem 0 .8rem;
+  padding: .12rem .12rem .12rem .65rem;
+  background: none;
+  color: #1b675c;
+  font: 500 .92rem/1.6 system-ui, sans-serif;
+  border: 0;
+  border-left: 2px solid #8bb8a1;
+  cursor: pointer;
+}
+body small.revision-note { cursor: auto; }
+body button.revision-note:is(:hover,:focus-visible) {
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}

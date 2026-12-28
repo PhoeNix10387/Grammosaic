@@ -16,6 +16,7 @@ from grammosaic.research.comparison_members import ContributionChange, contribut
 from grammosaic.research.inquiry_graph import GraphComparison, comparison_reading
 from grammosaic.research.member_changes import MembershipChange, compare_members
 from grammosaic.research.records import read_records
+from grammosaic.research.report_editions import ReportEditionRef
 from grammosaic.research.report_evidence import visible_report
 
 
@@ -199,7 +200,7 @@ def _pairs(entries, events, items, prior):
                 yield question, old, scope, new, use
 
 
-def _updates(session, study, report_id, target):
+def _updates(session, study, report_id, target, source_edition):
     events = judgment_evolution.changes(session, study.id)
     if not any(c.decision.kind in {"narrow", "revise"} for c in events):
         return
@@ -226,9 +227,16 @@ def _updates(session, study, report_id, target):
         return
     delivered = {}
     references = []
-    for identity, _, _, citations in inquiry.delivered_links(session, study.id):
+    for identity, _, _, edition, citations in inquiry.delivered_links(
+        session, study.id, work=source_edition
+    ):
         if identity == report_id:
             references = citations
+        # Reuse of a finding by another work isn't a revision of the open document.
+        if report_id and (
+            not source_edition or not edition or edition.number <= source_edition.number
+        ):
+            continue
         for citation in citations:
             if citation.use == "current" and citation.question_id and citation.decision_id:
                 key = (citation.question_id, citation.record_id, citation.decision_id)
@@ -248,9 +256,13 @@ def _updates(session, study, report_id, target):
             o.kind == "code" and (o.id, o.artifact_name) == target for o in old.evidence_objects
         ):
             continue
-        published = delivered.get((question.id, new.id, use.decision_id))
-        if published and published == report_id:
+        after = (question.id, new.id, use.decision_id)
+        if report_id and any(
+            c.use == "current" and (c.question_id, c.record_id, c.decision_id) == after
+            for c in references
+        ):
             continue
+        published = delivered.get(after)
         address = [question.id, scope.decision_id, use.decision_id, published]
         key = hashlib.sha256(json.dumps(address).encode()).hexdigest()
         yield (
@@ -277,23 +289,24 @@ def reading_updates(
         raise InvalidInputError("请选择一份报告或一项已保存的分析成果。")
     with service.database.session() as session:
         study = service.owned(session, owner, rid)
-        if report_id and not session.scalar(
-            select(ReportRow.id).where(
+        source_edition = None
+        if report_id:
+            published = session.execute(select(ReportRow.payload["edition"]).where(
                 ReportRow.research_id == rid, ReportRow.id == report_id, visible_report()
-            )
-        ):
-            raise NotFoundError("研究中找不到这份报告。")
-        results = list(_updates(session, study, report_id, (run_id, artifact_name)))
+            )).one_or_none()
+            if not published:
+                raise NotFoundError("研究中找不到这份报告。")
+            source_edition = ReportEditionRef.project(published[0])
+        results = list(_updates(session, study, report_id, (run_id, artifact_name), source_edition))
     if not detail:
         return [item for item, _, _ in results]
     for item, old, new in results:
         if detail == item.id:
-            from grammosaic.research.code import read_artifact, read_table_selection
+            from grammosaic.research.code import artifact_rows
 
             @cache
             def original(run, filename):
-                path, _ = read_artifact(service, owner, rid, run, filename)
-                table = read_table_selection(path, None)
+                table = artifact_rows(service, owner, rid, run, filename, None)
                 return (
                     {name: i for i, name in enumerate(table.columns)},
                     dict(zip(table.row_indices, table.rows, strict=True)),

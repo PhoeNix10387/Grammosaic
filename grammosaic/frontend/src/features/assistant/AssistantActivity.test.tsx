@@ -22,6 +22,8 @@ import {
 } from "./AssistantActivity";
 import { Assistant } from "./Assistant";
 import { AssistantPageLinks } from "./AssistantPageLinks";
+import { pairedReadings } from "./pairedReadings";
+import { ReplyReading } from "./ReplyReading";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import type { Event, Task } from "./taskState";
 import type { Study } from "../../shared/study";
@@ -132,6 +134,82 @@ it("shows grounded activity labels for web search, limited reads and unavailable
   expect(assistantPhase(task, [fetch, failure]).label).toBe("暂时无法取得网页，助手正在处理");
 });
 
+it("opens the counted population before a stage and uses the current step's own reason", () => {
+  const open = vi.fn();
+  const sample = {
+    sample_ref: "sample:frozen", unit: "language_society_pair", count: 176,
+    language_count: 162, society_count: 176,
+  };
+  const read = event(3, "tool_completed", {
+    tool: "data.connections", status: "ok", common_sample: sample,
+  });
+  const events = [
+    event(1, "work_intent", { text: "我会列出配对并比较村镇规模。" }),
+    event(2, "tool_started", { tool: "data.connections", arguments: { kind: "coverage" } }),
+    read,
+    event(4, "work_intent", { scope: "step", text: "要核查同一语言条目在表中出现了几次。" }),
+    event(5, "model_progress", { state: "responding" }),
+  ];
+  const work = (history: Event[]) => (
+    <AssistantActivity task={task} events={history} error={false} onOpenProduct={open} />
+  );
+  const view = render(work(events.slice(0, 2)));
+  expect(screen.getByRole("status").textContent).toContain("核查哪些记录可以共同使用");
+  expect(screen.queryByRole("button", { name: /查看样本/ })).toBeNull();
+  view.rerender(work(events));
+  expect(screen.getByRole("note").textContent).toBe("要核查同一语言条目在表中出现了几次。");
+  expect(screen.queryByText(/我会列出/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /176 项配对，涉及 176 个社会、162 个语言条目/ }));
+  expect(open).toHaveBeenCalledWith({ kind: "common_sample", id: "sample:frozen" });
+  expect(mock).not.toHaveBeenCalled();
+  view.rerender(work([...events, event(6, "progress", { disposition: "continue", text: "目前能确认配对数。" })]));
+  expect(screen.queryByText(/出现了几次/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /查看样本/ })).toBeNull();
+});
+
+it("keeps mixed levels and scoped populations distinct from a wider pairing read", () => {
+  const sample = {
+    sample_ref: "sample:two", unit: "language_society_pair", count: 3, language_count: 2,
+    language_object_levels: { language: 1, dialect: 1 }, society_count: 3,
+  };
+  const read = (extra = {}) => event(2, "tool_completed", {
+    tool: "exploration.sample", status: "ok", common_sample: { ...sample, ...extra },
+  });
+  const view = render(activity([read()]));
+  expect(screen.getByText(/3 项配对，涉及 3 个社会、2 个语言侧对象（语言 1、方言 1）/)).toBeTruthy();
+  for (const events of [
+    [read(), read({ match_filter: "exact_glottocode" })],
+    [read({ selected_cell: { row: 3 } })],
+    [{ ...read(), generation: 0 }],
+    [event(3, "tool_completed", { status: "error", common_sample: sample })],
+    [event(4, "tool_completed", { status: "ok", tool: "exploration.pairing", matched_societies: 934 })],
+    [read(), event(5, "stopped")],
+  ]) {
+    view.rerender(activity(events));
+    expect(screen.queryByText(/项配对|934/)).toBeNull();
+  }
+});
+
+it("marks only the earlier answer revised in this attempt and preserves the original wording", () => {
+  const first = event(4, "progress", { disposition: "continue", text: "样本内较多。" });
+  const other = event(5, "progress", { disposition: "continue", text: "同时核对了社会记录。" });
+  const revision = { event_id: 4, reason: "合并重复观察后，差异方向改变。" };
+  const later = event(6, "progress", { disposition: "continue", text: "样本内较少。", stage_revision: revision });
+  const view = render(<StageReplies task={task} events={[first, other, later]} />);
+  expect(screen.getByText("阶段答复 1（后续已修订）")).toBeTruthy();
+  expect(screen.getByText("阶段答复 2")).toBeTruthy();
+  expect(screen.getByText("阶段答复 3")).toBeTruthy();
+  const note = screen.getByText(revision.reason);
+  expect(within(note.closest("details")!).getByText("样本内较多。")).toBeTruthy();
+  const done = event(7, "result", { disposition: "deliver", stage_revision: revision });
+  view.rerender(<StageReplies task={{ ...task, status: "succeeded" }} events={[first, done]}
+    finalText="原话是样本内较多。重新计数后，这一判断需要修订。" />);
+  expect(screen.getByText("阶段答复（后续已修订）")).toBeTruthy();
+  expect(screen.getByText(revision.reason)).toBeTruthy();
+  view.rerender(<StageReplies task={task} events={[first, { ...done, generation: 0 }]} />);
+  expect(screen.queryByText(/后续已修订/)).toBeNull();
+});
+
 it("uses confirmed model and research operations for current progress", () => {
   vi.setSystemTime(new Date(event(10, "model_progress").at));
   const phases = [
@@ -141,6 +219,10 @@ it("uses confirmed model and research operations for current progress", () => {
     [event(3, "model_progress", { state: "resumed" }), "助手已恢复响应"],
     [event(3, "model_progress", { state: "web_active" }), "正在查阅公开网页"],
     [event(3, "model_progress", { state: "web_finished" }), "正在整理网页查证结果"],
+    [event(3, "model_progress", { state: "compacting" }), "助手正在整理前文"],
+    [event(3, "model_progress", { state: "compacted" }), "助手已整理前文"],
+    [event(3, "model_progress", { state: "responding" }), "助手正在处理本轮问题"],
+    [event(3, "model_progress", { state: "responding", writing: true }), "助手正在生成内容"],
     [event(4, "tool_started", { tool: "exploration.sample", arguments: { view: "formation" } }),
       "核查共同样本形成过程"],
     [event(5, "tool_started", { tool: "code.edit", arguments: { name: "analysis.py" } }),
@@ -1154,6 +1236,34 @@ it("times the same accepted step through polling and only announces an explicit 
   expect(current()).not.toMatch(/失败|重试/);
 });
 
+it("keeps a checked wait quiet and stoppable until the next real output", () => {
+  const start = event(1, "tool_completed", {tool: "code.artifact", status: "ok"});
+  const writing = event(2, "model_progress", {state: "responding", writing: true});
+  vi.setSystemTime(new Date(writing.at));
+  const stop = vi.fn();
+  const events = [start, writing];
+  const panel = () => <AssistantActivity task={task} events={[...events]} error={false} managed onStop={stop} />;
+  const view = render(panel());
+  const current = () => screen.getByRole("status").textContent;
+  expect(current()).toBe("已读取分析产物，助手正在生成内容");
+  act(() => vi.advanceTimersByTime(60_000));
+  expect(current()).toBe("已读取分析产物，暂时没有新进展");
+  const checked = {...event(3, "model_progress", {state: "waiting"}), at: new Date().toISOString()};
+  events.push(checked);
+  view.rerender(panel());
+  expect(current()).toBe("本轮尚未结束，仍在等待助手回应");
+  expect(screen.getByText("上次确认").querySelector("time")?.dateTime).toBe(checked.at);
+  expect(screen.getByRole("status").querySelector("[data-active]")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "停止本轮"}));
+  expect(stop).toHaveBeenCalledOnce();
+  act(() => vi.advanceTimersByTime(180_000));
+  expect(current()).toBe("本轮尚未结束，仍在等待助手回应");
+  events.push({...writing, id: 4, at: new Date().toISOString()});
+  view.rerender(panel());
+  expect(current()).toBe("已读取分析产物，助手正在生成内容");
+  expect(screen.queryByText("上次确认")).toBeNull();
+});
+
 it("recovers a long wait from the receipt time, then clears it on actual new activity", () => {
   const retry = event(2, "model_progress", { state: "retrying", code: "provider_connection" });
   vi.setSystemTime(new Date(Date.parse(retry.at) + 615_000));
@@ -1172,11 +1282,14 @@ it("recovers a long wait from the receipt time, then clears it on actual new act
   view.rerender(panel([retry]));
   expect(screen.getByText("上次确认")).toBeTruthy();
   for (let i = 0; i < 22; i++) {
-    const step = event(3 + i, "model_progress", {state: i === 0 ? "resumed" : "responding"});
+    const step = event(3 + i, "model_progress", {
+      state: i === 0 ? "resumed" : "responding", writing: i > 1,
+    });
     view.rerender(panel([retry, {...step, at: new Date().toISOString()}]));
     act(() => vi.advanceTimersByTime(30_000));
     expect(screen.queryByText("上次确认")).toBeNull();
     expect(screen.getByRole("status").textContent).not.toMatch(/失败|重试|没有新进展/);
+    if (i > 1) expect(screen.getByRole("status").textContent).toBe("助手正在生成内容");
   }
 });
 
@@ -1279,6 +1392,66 @@ it("lists whole files from the reply first and keeps same-named tables from othe
   expect(screen.queryByText(/答复引用/)).toBeNull();
 });
 
+it("identifies bare tables by their own calculation in both visible and folded groups", () => {
+  const tables = [["A", "counts"], ["A", "sample"], ["B", "counts"], ["B", "frame"]].map(
+    ([id, label]) => ({ label, artifact_category: "table",
+      target: { kind: "code", id, artifact_name: label + ".csv" } }),
+  );
+  const saved = { ...task, status: "succeeded", products: tables, reply_links: {} } as Task;
+  const open = vi.fn();
+  const titles = new Map([
+    ["A", { title: "比较两类居住习俗", artifacts: [] }],
+    ["B", { title: "核查地理覆盖", artifacts: [] }],
+  ]);
+  render(<AssistantPageLinks task={saved} historical runsById={titles} onOpenDelivery={open} />);
+  fireEvent.click(screen.getByText("其余 3 张数表"));
+  expect(screen.getAllByText("比较两类居住习俗")).toHaveLength(1);
+  expect(screen.getAllByText("核查地理覆盖")).toHaveLength(1);
+  for (const [i, button] of screen.getAllByRole("button").entries()) {
+    expect(button.getAttribute("aria-description")).toBe(titles.get(tables[i].target.id)?.title);
+    fireEvent.click(button);
+  }
+  expect(open.mock.calls).toEqual(tables.map(({ target }) => [target]));
+});
+
+it("retains directories when a single calculation emits two tables of the same name", () => {
+  const targets = ["pre/counts.csv", "post/counts.csv"].map(artifact_name =>
+    ({ kind: "code", id: "r", artifact_name }));
+  const saved = { ...task, status: "succeeded", reply_links: {},
+    products: targets.map(target => ({ label: "counts", artifact_category: "table", target })),
+  } as Task;
+  const titles = new Map([["r", { title: "核对调整前后的计数", artifacts: [] }]]);
+  const open = vi.fn();
+  render(<AssistantPageLinks task={saved} runsById={titles} onOpenDelivery={open} />);
+  fireEvent.click(screen.getByText("其余 1 张数表"));
+  for (const target of targets) {
+    fireEvent.click(screen.getByRole("button", { name: target.artifact_name }));
+    expect(open).toHaveBeenLastCalledWith(target);
+  }
+});
+
+it("keeps sampling pairs, normalized filenames and homonymous calculations distinguishable", () => {
+  const names = ["a.draws.csv", "a.members.csv", "b.draws.csv", "b.members.csv", "a b.csv", "a_b.csv"];
+  const targets = names.map(artifact_name => ({kind: "code", id: "a", artifact_name}));
+  targets.push({ ...targets[0], id: "b" });
+  const saved = { ...task, status: "succeeded", reply_links: {},
+    products: targets.map(target => ({
+      label: target.artifact_name.slice(0, -4).replaceAll("_", " "), artifact_category: "table", target,
+    })),
+  } as Task;
+  const runs = new Map(["a", "b"].map(id => [id, {
+    title: "抽样验证", artifacts: (id === "a" ? names : []).map(name => ({ name })),
+  }] as const));
+  render(<AssistantPageLinks task={saved} runsById={runs} onOpenDelivery={vi.fn()} />);
+  fireEvent.click(screen.getByText("其余 6 张数表"));
+  expect(screen.getByText("抽样验证（同名计算 1/2）")).toBeTruthy();
+  expect(screen.getByText("抽样验证（同名计算 2/2）")).toBeTruthy();
+  expect(screen.getByText("各轮抽样结果（b.draws.csv）")).toBeTruthy();
+  expect(screen.getByText("抽样成员表（a.members.csv）")).toBeTruthy();
+  expect(screen.getByText("a b.csv")).toBeTruthy();
+  expect(screen.getByText("a_b.csv")).toBeTruthy();
+});
+
 it("opens the cited edition once while leaving a different published report reachable", () => {
   const first = { kind: "report", id: "first" } as const;
   const second = { kind: "report", id: "second" } as const;
@@ -1299,6 +1472,43 @@ it("opens the cited edition once while leaving a different published report reac
   expect(screen.queryByText("第一版全文")).toBeNull();
   fireEvent.click(screen.getByText("后续对照"));
   expect(open).toHaveBeenLastCalledWith(second);
+});
+
+it("identifies each edition in its original message without redirecting old links", () => {
+  const first = { kind: "report", id: "first" } as const;
+  const second = { kind: "report", id: "second" } as const;
+  const saved: Task = {
+    ...task, research_id: "study", status: "succeeded", reply_links: { E4: first },
+    products: [{ target: first, label: "语序报告", edition: { work_id: "paper", number: 1 } }],
+  };
+  const reports = [
+    { id: "first", title: "语序报告", passages_to_review: 0, edition: { work_id: "paper", number: 1 } },
+    { id: "second", title: "语序报告", passages_to_review: 0, edition: { work_id: "paper", number: 2 } },
+  ];
+  const open = vi.fn();
+  const latest: Task = { ...saved, id: "later", reply_links: {},
+    products: [{ target: second, label: "语序报告", edition: reports[1].edition }] };
+  render(<ReplyReading.Provider value={{
+    research: "study", tasks: [saved, latest], openTable: vi.fn(), openTarget: open,
+    inquiry: { interest: null, items: [], measurements: [], analyses: [], reports },
+  }}>
+    <ResearchMarkdown text="[阅读正式报告](E4)" task={saved} onOpenDelivery={open} />
+    <ResearchMarkdown text="[原文（第1版）](E4)" task={saved} onOpenDelivery={open} />
+    <ResearchMarkdown text="[修订稿（第 2 版）](E8)" task={{ ...latest, reply_links: { E8: second } }} onOpenDelivery={open} />
+    <AssistantPageLinks task={saved} onOpenDelivery={open} />
+    <AssistantPageLinks task={latest} onOpenDelivery={open} />
+  </ReplyReading.Provider>);
+  fireEvent.click(screen.getByRole("button", { name: /^原文（第1版）\s*旧版$/ }));
+  expect(open).toHaveBeenLastCalledWith(first);
+  fireEvent.click(screen.getByRole("button", { name: "修订稿（第 2 版）" }));
+  expect(open).toHaveBeenLastCalledWith(second);
+  fireEvent.click(screen.getByRole("button", { name: /阅读正式报告.*旧版.*第 1 版/ }));
+  expect(open).toHaveBeenLastCalledWith(first);
+  fireEvent.click(screen.getByRole("button", { name: /语序报告.*第 2 版/ }));
+  expect(open).toHaveBeenLastCalledWith(second);
+  expect(pairedReadings(saved, reports)).toMatchObject([
+    { target: first, title: expect.stringMatching(/旧版\s+第 1 版/) },
+  ]);
 });
 
 it("pairs a chart with its item reader, without combining unrelated runs or hiding destinations", () => {

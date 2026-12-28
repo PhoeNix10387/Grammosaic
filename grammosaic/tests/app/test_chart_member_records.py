@@ -116,7 +116,9 @@ def test_intersection_keeps_each_original_measure_and_excluded_rows(saved_csv, t
     assert payload["tables"][0]["rows"][0]["memberships"][0]["society_key_column"] == "group"
     assert payload["excluded_tables"][0]["rows"][0]["row_index"] == 545
     cmd.selections[0].sources[-1].row_indices = [right[0]]
-    with pytest.raises(InvalidInputError, match="Excluded"):
+    with pytest.raises(
+        InvalidInputError, match=r"both uses and excludes.*members\.csv.*member_group"
+    ):
         save_chart(*ctx, cmd)
 
 

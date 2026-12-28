@@ -8,11 +8,7 @@ import {
 import { Icon } from "../../shared/Icon";
 import { ApiError, operationId } from "../../shared/api/client";
 
-type Definition = Omit<
-  NativeView,
-  "columns" | "rows" | "row_indices" | "x_offsets" | "derived_selections" |
-  "generated_selection_ids" | "resolved_key_comparisons" | "linked_rows" | "empty_members"
->;
+type Definition = Omit<Parameters<typeof codeApi.saveChart>[2], "operation_id">;
 
 /** The plotted records survive a change of measure. A rate's operands do not. */
 function changeMeasure(value: Definition, y: string, runId: string): Definition {
@@ -35,7 +31,7 @@ function changeMeasure(value: Definition, y: string, runId: string): Definition 
     ...value, selections, key_comparisons: [], comparison_refs: [],
     chart: {
       ...chart, y, measure: null, contributions: null, y_label: null,
-      denominator_columns: [], category_labels: {}, group_labels: {},
+      numerator_columns: [], denominator_columns: [], category_labels: {}, group_labels: {},
       member_links: chart.member_links?.filter(link => !link.member_role),
       lower: null, upper: null,
     },
@@ -312,7 +308,7 @@ export function NativeChartEditor({
           </label>
         ))}
         {value.chart.y !== initial.chart.y && (
-          <p role="status">纵轴已更换，请核对标题与说明。原数值的比较和分母不会沿用。</p>
+          <p role="status">纵轴已更换，请核对标题与说明。原数值的比较、分子和分母不会沿用。</p>
         )}
         {categoryScatter && (
           <>

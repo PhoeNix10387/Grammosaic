@@ -97,6 +97,45 @@ it("keeps unassigned, explicitly cited sources readable with no analysis, findin
   expect(new Set(directory.groups.originals?.map(item => item.caption)).size).toBe(2);
 });
 
+it("merges only repeated references to the same document, including the mandate's original", () => {
+  const first = {
+    id: "first", title: "比较", passages_to_review: 0,
+    edition: { work_id: "paper", number: 1, delivered_at: "2026-12-13T10:00:00Z" },
+  };
+  const second = {
+    ...first, id: "new", edition: { work_id: "paper", number: 2, delivered_at: "2026-12-14T10:00:00Z" },
+  };
+  const other = {
+    ...first, id: "other", edition: { work_id: "handout", number: 1, delivered_at: "2026-12-15T10:00:00Z" },
+  };
+  const catalog: Catalog = {
+    inquiry: { ...study, reports: [first, other, second] }, activities: [], runs: [],
+    items: [first, other, second].map(r => ({
+      title: r.title, target: { kind: "report", id: r.id }, activity_ids: ["activity"],
+    })),
+  };
+  const { counts, groups, workByActivity } = graphDirectory(catalog, {
+    research_id: "study", delegation_id: "mandate", report_id: "first",
+    title: first.title, edition: first.edition, created_at: first.edition.delivered_at,
+    closure_record_id: null, closure: null, closure_status: "active", replacement_record_id: null,
+    artifacts: [], latest_report: { ...second, created_at: second.edition.delivered_at },
+  });
+  expect(counts.reports).toBe(3);
+  expect(groups.reports?.map(entry => entry.node.target?.id)).toEqual(["new", "other"]);
+  expect(groups.reports?.[0].caption).toMatch(/第 2 版/);
+  expect(groups.reports?.[1].caption).not.toMatch(/旧版|第 1 版/);
+  expect(workByActivity.get("activity")?.find(node => node.target?.id === "first")?.title)
+    .toMatch(/旧版\s+第 1 版/);
+  // When titles and display timestamps coincide, disambiguate the works, never number them as revisions.
+  const twin = { ...other, edition: { ...other.edition, delivered_at: "2026-12-13T10:00:21Z" } };
+  const labels = (reports: typeof first[]) => graphDirectory({
+    inquiry: { ...study, reports }, activities: [], items: [], runs: [],
+  }).groups.reports!.map(e => [e.node.target?.id, e.caption]);
+  const sameMinute = labels([first, twin]);
+  expect(sameMinute.map(([, label]) => label).sort()).toEqual(["同名作品 1", "同名作品 2"]);
+  expect(labels([twin, first]).reverse()).toEqual(sameMinute);
+});
+
 it("shows a manual exception as an original under its own question and opens its precise observation", () => {
   const first = question("one", []);
   const observation = {kind:"observation" as const, id:"frozen", source_record:{
@@ -186,6 +225,149 @@ it("keeps direct findings and counterexamples together when preparatory uses com
   expect(screen.getByRole("button",{name:"查看全部 5 处依据"})).toBeTruthy();
 });
 
+it("separates the displayed judgment's citations from earlier uses after a clarification", () => {
+  const q = question("one", ["a"]);
+  q.version = 3;
+  q.clarification = "只查可以独立使用的代词。";
+  const old = { run_id: "all", artifact_name: "rates.csv" };
+  const current = { ...old, run_id: "independent" };
+  q.content.uses = [
+    { analysis_id: "a", purpose: "原口径的 224 种", role: "support", table: { ...old, row_indices: [0] } },
+    { analysis_id: "a", purpose: "原口径的复核", role: "check", table: { ...old, row_indices: [1] } },
+    { analysis_id: "a", purpose: "独立代词的 75 条", role: "support", table: { ...current, row_indices: [0] } },
+    { analysis_id: "a", purpose: "复核不同编码", role: "check", table: { ...current, row_indices: [1] } },
+    { analysis_id: "a", purpose: "未引用的两行", role: "support", table: { ...current, row_indices: [1, 2] } },
+  ];
+  const narrow = finding("old", ["one"], ["a"], {
+    basis: "inference",
+    positions: [{ ...position("one"), decision: "retain", scope_basis: "frozen", scope_limit: "只适用于原来 224 种。" }],
+    readings: [{ kind: "code", id: old.run_id, artifact_name: old.artifact_name }],
+  });
+  const focused = finding("new", ["one"], ["a"], {
+    positions: [{ ...position("one"), scope_basis: "frozen" }],
+    readings: [{ kind: "code", id: current.run_id, artifact_name: current.artifact_name, row_indices: [0, 1] }],
+  });
+  const overview = { ...study, items: [q], analyses: [{ id: "a", title: "两次核查", tables: [old, current] }],
+    findings: [narrow, focused], judgment_questions: ["one"] };
+  const open = vi.fn();
+  const { container } = render(<InquiryMap overview={overview} onOpen={open} onSelect={vi.fn()} />);
+  expect(container.querySelector(".graph-conclusion")?.textContent).toContain(focused.title);
+  expect(container.querySelector(".graph-card")?.textContent).not.toMatch(/原口径|未引用/);
+  fireEvent.click(screen.getByRole("button", { name: /支持.*独立代词/ }));
+  expect(open.mock.calls[0][0].target).toEqual({
+    kind: "code", id: current.run_id, artifact_name: current.artifact_name, row_indices: [0],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "查看全部 5 项用途" }));
+  const prior = screen.getByRole("region", { name: "本题的其他用途" });
+  expect(within(prior).getByText(/原口径的 224 种/)).toBeTruthy();
+  expect(within(prior).queryByText(/独立代词的 75 条/)).toBeNull();
+  expect(screen.getByText("只适用于原来 224 种。")).toBeTruthy();
+  fireEvent.click(within(prior).getByRole("button", { name: /打开原表.*第 1 行/ }));
+  expect(open.mock.calls.at(-1)![0].target).toEqual({
+    kind: "code", id: old.run_id, artifact_name: old.artifact_name, row_indices: [0],
+  });
+});
+
+it("keeps current evidence separate when a shared analysis opens a question on another page", () => {
+  const fourth = question("four", ["a"]);
+  fourth.clarification = "只计独立代词。";
+  fourth.content.uses = ["原有的 224 种", "重新核对的 75 种"].map((purpose, index) => ({
+    analysis_id: "a", role: "support", purpose, table: { ...table("a"), row_indices: [index] },
+  }));
+  const earlier = finding("earlier", ["one", "four"], ["a"], {
+    positions: [position("one"), position("four", true)],
+    readings: [{ kind: "code", id: "a", artifact_name: "same.csv", row_indices: [0] }],
+  });
+  const result = finding("current", ["four"], ["a"], {
+    readings: [{ kind: "code", id: "a", artifact_name: "same.csv", row_indices: [1] }],
+  });
+  const overview = {
+    ...study, items: [question("one", ["a"]), question("two", []), question("three", []), fourth],
+    analyses: [study.analyses[0]], findings: [earlier, result], judgment_questions: ["one", "four"],
+  };
+  const open = vi.fn(), select = vi.fn();
+  const changes = graphChanges({ ...overview, findings: [result] }, overview);
+  render(<InquiryMap overview={overview} selected="one" explicit={false} onOpen={open} onSelect={select}
+    changes={changes} reader={{ graph: { selectedFact: earlier.id } }} />);
+  fireEvent.click(screen.getByRole("button", { name: /Analysis a/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Question four/ }));
+  const other = screen.getByRole("region", { name: "本题的其他用途" });
+  expect(other.textContent).toContain("原有的 224 种");
+  expect(other.textContent).not.toContain("重新核对的 75 种");
+  expect(screen.getByText(/重新核对的 75 种/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /打开原表.*第 2 行/ }));
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({
+    target: { kind: "code", id: "a", artifact_name: "same.csv", row_indices: [1] },
+  }), "four");
+  fireEvent.click(screen.getByText("返回研究图"));
+  expect(screen.getByRole("button", { name: /Question one/ })).toBeTruthy();
+  expect(select).not.toHaveBeenCalled();
+});
+
+it("opens the cited file without claiming that an individual row was checked", () => {
+  const q = question("one", ["a"]);
+  q.clarification = "单看独立代词。";
+  const rates = table("a");
+  q.content.uses = [{
+    analysis_id: "a", role: "support", purpose: "先前的筛选", table: { ...rates, row_indices: [0] },
+  }];
+  const result = finding("current", ["one"], ["a"], {
+    readings: [{ kind: "code", id: rates.run_id, artifact_name: rates.artifact_name }],
+  });
+  const overview = { ...study, items: [q], analyses: [study.analyses[0]], findings: [result] };
+  const open = vi.fn();
+  const { container } = render(<InquiryMap overview={overview} onOpen={open} onSelect={vi.fn()} />);
+  expect(container.querySelector(".graph-card")?.textContent).not.toMatch(/支持|第 1 行|先前/);
+  fireEvent.click(screen.getByRole("button", { name: /判断引用.*same.csv/ }));
+  expect(open.mock.calls[0][0].target).toEqual({ kind: "code", id: "a", artifact_name: rates.artifact_name });
+});
+
+it("opens a citation without choosing among competing purposes for exactly the same rows", () => {
+  const q = question("one", ["a"]);
+  q.clarification = "区分对照与主要依据。";
+  q.content.uses = (["support", "reference"] as const).map((role, i) => ({
+    analysis_id: "a", role, purpose: role, table: { ...table("a"), row_indices: i ? [2, 1] : [1, 2] },
+  }));
+  const result = finding("new", ["one"], ["a"], {
+    readings: [{ kind: "code", id: "a", artifact_name: "same.csv", row_indices: [1, 2] }],
+  });
+  const overview = { ...study, items: [q], analyses: [study.analyses[0]], findings: [result] };
+  const open = vi.fn();
+  const { container } = render(<InquiryMap overview={overview} onOpen={open} onSelect={vi.fn()} />);
+  expect(container.querySelector(".graph-card")?.textContent).not.toMatch(/支持|比较起点/);
+  fireEvent.click(screen.getByRole("button", { name: /判断引用.*选中 2 行/ }));
+  expect(open.mock.calls[0][0].target.row_indices).toEqual([1, 2]);
+  fireEvent.click(screen.getByText("查看全部 2 项用途"));
+  const prior = screen.getByRole("region", { name: "本题的其他用途" });
+  expect(prior.textContent).toContain("支持");
+  expect(prior.textContent).toContain("比较起点");
+});
+
+it("keeps the same file available in other questions and restores its role only on applicable citations", () => {
+  const one = question("one", ["a"]);
+  const two = question("two", ["a"]);
+  for (const q of [one, two]) q.content.uses![0].role = "support";
+  const original = finding("original", ["one", "two"], ["a"], {
+    readings: [{ kind: "code", id: "a", artifact_name: table("a").artifact_name }],
+    positions: [{ ...position("one"), scope_limit: "只限原分组。" }, position("two")],
+  });
+  const combined = finding("lead", ["one"], ["a"], {
+    judgment_kind: "interpretation", cited_records: [original.id], basis: "inference",
+  });
+  const page = (facts: Fact[]) => graphPage({
+    ...study, items: [one, two], findings: facts, analyses: [study.analyses[0]],
+  }, "one", false, 0, 1200).visible[0];
+  let card = page([original, combined]);
+  expect(card.distinct).toBe(true);
+  expect(card.uses.map(u => u.usage?.role)).toEqual([undefined, "support"]);
+  one.clarification = "补充复核。";
+  original.positions = [position("one", true), position("two")];
+  expect(page([original, combined]).uses.map(u => u.usage?.role)).toEqual([undefined, "support"]);
+  original.positions = [position("one"), position("two")];
+  card = page([original, combined]);
+  expect(card.uses.map(u => u.usage?.role)).toEqual(["support", "support"]);
+});
+
 it("opens each designated row of a single analysis in the same question and refuses a newer namesake", () => {
   const first = question("one", ["a"]);
   const original = { run_id: "published", artifact_name: "summary.csv" };
@@ -271,6 +453,16 @@ it("does not collapse matching numerators when the groups used for comparison di
   expect(graphChanges(overview, { ...overview, items: [changed, items[1]] })).toEqual([
     expect.objectContaining({ label: "关联已调整", question: "one" }),
   ]);
+  changed.clarification = "相同分子只与原来的 93 种比较。";
+  changed.content.uses = [510, 93].map(count => ({
+    analysis_id: "a", table: location(count), purpose: String(count), role: "support",
+  }));
+  const cited = finding("revised", ["one"], ["a"], { readings: [{
+    kind: "code", id: source.run_id, artifact_name: source.artifact_name,
+    selection_ids: ["same"], member_focus: location(93).member_focus,
+  }] });
+  const actual = graphPage({ ...overview, items: [changed], findings: [cited] }, "one", true, 0, 1200);
+  expect(actual.visible[0].reading.locations).toEqual([location(93)]);
 });
 
 it("shows both roles of a shared analysis before a finding is written", () => {

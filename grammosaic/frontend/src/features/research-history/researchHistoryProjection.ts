@@ -40,6 +40,7 @@ export function productNode(source: HistorySource): PathNode | undefined {
     kind: kind === "material" ? "material" : "work",
     role: kind === "report" ? "report" : kind === "material" ? "material" : "analysis",
     title: source.title,
+    edition: source.edition,
     summary: source.excerpt ?? "",
     status: source.status ?? "saved",
     target,

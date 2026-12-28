@@ -63,6 +63,14 @@ class Unit:
 SEARCHES = {"literature.keyword", "literature.hybrid"}
 
 
+def uploaded_visual_gap(value):
+    """A reread of one uploaded page carries its warning separately from the coordinates."""
+    return (
+        (value.get("reading") or {}).get("visual_gap") is True
+        and (value.get("source") or {}).get("kind") == "upload"
+    )
+
+
 def search_unit(hit, path):
     field = "source_text" if hit.get("source_text") else "text"
     return Unit(
@@ -145,7 +153,7 @@ def source_units(artifact, *, within=""):
                 Unit(
                     f"/data/value/items/{i}/text",
                     u["text"],
-                    {"page": u["page"], "passage_id": u["passage_id"]},
+                    {k: u[k] for k in ("page", "passage_id", "visual_gap") if k in u},
                 )
                 for i, u in enumerate(v["items"])
             ]
@@ -158,7 +166,7 @@ def source_units(artifact, *, within=""):
                         k: x
                         for k, x in (v.get("source") or {}).items()
                         if k in ("page_start", "passage_id")
-                    },
+                    } | ({"visual_gap": True} if v.get("visual_gap") else {}),
                 )
             ]
     if name in {"literature.web", "literature.read"}:
@@ -382,8 +390,21 @@ def locate(artifact, args, within=""):
             if args.include_text:
                 originals[ref] = unit.text[a:b]
             left = last + 1
+    # A missing table produces no matching block. Report affected pages in
+    # this search, including a lookup restricted to a single saved paragraph.
+    gaps = set()
+    reread_gap = artifact["tool"] == "literature.read" and uploaded_visual_gap(
+        artifact["data"]["value"]
+    )
+    if artifact["tool"] in {"web.fetch", "research.files"} or reread_gap:
+        for unit in units:
+            location = unit.location
+            page = location.get("page", location.get("page_start"))
+            if page and (reread_gap or location.get("visual_gap")) and args.page in (None, page):
+                gaps.add(page)
     return {
         "matched_passages": refs,
+        **({"visual_gap_pages": sorted(gaps)} if gaps else {}),
         "locations": locations,
         **({"original_text": originals} if args.include_text else {}),
         "searched_units": len(units),
@@ -445,7 +466,7 @@ def span_location(artifact, path, span):
             rows = list(reading_lines(unit.text))
             starts = [a for a, _ in rows]
             return {
-                **unit.location,
+                **{k: v for k, v in unit.location.items() if k != "visual_gap"},
                 "character_start": span[0],
                 "character_end": span[1],
                 "line_start": line - 1 + bisect_right(starts, span[0]),

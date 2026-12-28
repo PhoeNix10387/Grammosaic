@@ -114,6 +114,13 @@ def test_adoption_uses_definition_not_identifier_and_scope_keeps_local_reading(
             {**scoped_material, "id": "draft-copy", "source_material_id": scoped_material["id"]}
         ],
     )
+    preview = service.measurement_reading(
+        "user_a", research_id, "draft-copy", include_current_material=True
+    )
+    assert preview.material is None
+    assert [ref.model_dump() for ref in preview.interpretation_refs] == (
+        scoped_read["interpretation_refs"]
+    )
     saved = client.post(
         root + "/trial/save-materials",
         json=op(expected_trial_version=trial["version"], item_ids=["draft-copy"]),

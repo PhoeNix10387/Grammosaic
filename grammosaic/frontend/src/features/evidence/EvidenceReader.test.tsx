@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ReactNode } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProgressReport } from "../../shared/api/report";
 import { request } from "../../shared/api/client";
@@ -18,6 +18,7 @@ afterEach(() => {
   cleanup();
   vi.mocked(request).mockReset();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it("opens the exact pair, drops stale differences, and renders the changes as text", async () => {
@@ -80,6 +81,270 @@ function open(target: Location) {
   );
   return visit;
 }
+
+it("reads the exact script output on request, keeping the original run in the trail", async () => {
+  const target = { kind: "code", id: "computed" } as const;
+  const output = { ...target, pointer: "/stdout" };
+  const body = "language 7, dialect 1\n<script>no</script>";
+  vi.mocked(request).mockImplementation(async (path, options) => {
+    if (!path.endsWith("/evidence/trace")) return [];
+    const selected = JSON.parse(String(options?.body));
+    return { target: selected, title: "计数", original: selected.pointer
+      ? { text: body } : { has_stdout: true } };
+  });
+  open(target);
+  const button = await screen.findByRole("button", { name: "查看脚本输出" });
+  const reads = () => vi.mocked(request).mock.calls.filter(([path]) => path.endsWith("/evidence/trace"))
+    .map(([, options]) => JSON.parse(String(options?.body)));
+  expect(reads()).toEqual([target]);
+  fireEvent.click(button);
+  expect((await screen.findByText(/language 7/)).textContent).toBe(body);
+  expect(document.querySelector("script")).toBeNull();
+  expect(reads()).toEqual([target, output]);
+  expect(screen.queryByRole("button", { name: "查看脚本输出" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /返回上一处/ }));
+  expect(await screen.findByRole("button", { name: "查看脚本输出" })).toBeTruthy();
+});
+
+it("renders a saved measurement span with its chapter and exact Markdown location", async () => {
+  const target = {
+    kind: "measurement", id: "saved", pointer: "/data/items/1/source_details/section/text/@3:15",
+  } as const;
+  const text = "**marked**\r\n";
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "WALS 98A", excerpt: { label: "WALS 98A" },
+    publication: {
+      chapter: { id: "98", title: "Case marking", authors: "Bernard Comrie" },
+      year: 2013, section: "2. Map 98A",
+    },
+    original: { text, source_span: {
+      variable: "WALS 98A", field: "section", start: 3, end: 15,
+      citation: "Saved citation", version: "old-edition",
+    } },
+  });
+  open(target);
+  expect(await screen.findByRole("heading", { name: "Case marking" })).toBeDefined();
+  expect(screen.getByText(/第 98 章.*Bernard Comrie.*2013.*Map 98A/)).toBeDefined();
+  expect(screen.getByText(/WALS 98A.*第 4–15 个字符/)).toBeDefined();
+  expect(screen.getByText("marked", { selector: "strong" })).toBeDefined();
+  expect(screen.getByText("Saved citation")).toBeDefined();
+  const raw = screen.getByText("原始文本与定位").closest("details")!;
+  expect(raw.open).toBe(false);
+  expect(raw.querySelector("pre")?.textContent).toBe(text);
+  expect(raw.querySelector("code")?.textContent).toBe(target.pointer);
+  expect(raw.textContent).toContain("old-edition");
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+// Saved variables.read and data.connections selections. A single item is a
+// distinct citation from all the features on the same object.
+const gb196 = "Is there a male/female distinction in 2nd person independent pronouns?";
+const japanese = { object_id: "grambank:nucl1643", name: "Japanese" };
+const pronouns = {
+  measurement_id: "grambank:GB196", name: gb196, object_id: japanese.object_id, usable: true,
+  observations: [{
+    observation_id: "GB196-nucl1643", raw_value: "1", raw_code: "GB196-1", value: "GB196-1",
+    physical_state: "present", semantic: "substantive", semantic_reason: "Meaning stated by source category",
+    source_location: { table: "observations", ordinal: 287578, path: ["value_raw"] },
+    raw_record: {
+      observation_id: "GB196-nucl1643", language_id: "nucl1643", variable_id: "GB196",
+      value_raw: "1", code_id: "GB196-1", comment: "", _source_row: 287578,
+      source: "g_Hinds_Japanese[239, 257]", source_comment: "Hinds (1986:239, 257)", coders: "NH",
+    },
+  }],
+};
+
+function checkOriginal(value: unknown) {
+  const details = screen.getByText("完整原件").closest("details")!;
+  expect(details.open).toBe(false);
+  expect(JSON.parse(details.querySelector("pre")!.textContent!)).toEqual(value);
+  expect(document.querySelectorAll("pre")).toHaveLength(1);
+}
+
+it("opens the cited definition with its own coding, missing markers and original Markdown", async () => {
+  const target = {kind: "measurement", id: "saved", pointer: "/data/items/2"} as const;
+  const value = {
+    measurement: { id: "grambank:GB196", sha256: "saved-edition" },
+    definition: {
+      id: "grambank:GB196", name: gb196, object_kind: "language", observation_unit: "language",
+      definition: [
+        "## Is there a masculine/feminine distinction in phonologically independent second person pronouns?",
+        "## Procedure", "1. If the language has second person independent pronouns that do not contrast in gender, code 0.",
+        "**Standard Arabic**", "| Gender | Singular |\r\n| ---- | ---- |\r\n| masculine | 'anta |",
+        "[Gender distinctions in independent personal pronouns](https://wals.info/feature/44A)",
+      ].join("\r\n\r\n"),
+      value_domain: { categories: [
+        {code: "GB196-0", label: "0", description: "absent"},
+        {code: "GB196-1", label: "1", description: "present"},
+      ], missing_markers: ["?"] },
+    },
+    interpretations: [{author:"deterministic-source-reader", statement:"Shared reading of source category declarations"}],
+  };
+  vi.mocked(request).mockResolvedValueOnce({target, title: "测量定义", original: { value }});
+  open(target);
+  expect(await screen.findByRole("heading", { name: gb196 })).toBeDefined();
+  expect(screen.getByText(/Grambank GB196.*变量定义/)).toBeTruthy();
+  const section = screen.getByRole("region", { name: "变量原始定义" });
+  const codebook = within(section).getByRole("table", { name: "来源编码" });
+  expect(within(codebook).getByText("GB196-1").closest("tr")?.textContent).toContain("present");
+  expect(within(section).getByText("缺失标记").parentElement?.textContent).toContain("?");
+  expect(within(section).getByRole("heading", { name: /masculine\/feminine/ })).toBeTruthy();
+  expect(within(section).getByRole("listitem").textContent).toContain("code 0");
+  expect(within(section).getByRole("cell", {name: "'anta"})).toBeTruthy();
+  expect(within(section).getByRole("link").getAttribute("href")).toBe("https://wals.info/feature/44A");
+  expect(section.textContent).not.toContain("deterministic-source-reader");
+  checkOriginal(value);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("reads a versioned WALS codebook when the source has no separate definition text", async () => {
+  const target = { kind: "measurement", id: "wals:44A", version: "saved" } as const;
+  const value = {
+    id: target.id, name: "Gender Distinctions in Independent Personal Pronouns", definition: null,
+    value_domain: { missing_markers: ["?", ""], categories: [
+      {code:"44A-2", label:"3rd person only, but also non-singular",
+        description:"Gender distinctions in 3rd person only, but in both singular and non-singular"},
+    ] },
+  };
+  vi.mocked(request).mockResolvedValueOnce({target, title: value.name, original: { value }});
+  open(target);
+  expect(await screen.findByRole("heading", {name: value.name})).toBeTruthy();
+  expect(screen.getByText("44A-2").closest("tr")?.textContent).toContain("both singular and non-singular");
+  expect(screen.getByText("?、空白")).toBeTruthy();
+  expect(screen.getByText("版本与读数")).toBeTruthy();
+});
+
+it("keeps a citation of the value domain limited to the saved codes", async () => {
+  const target = {kind: "measurement", id: "saved", pointer: "/data/items/2/definition/value_domain"} as const;
+  const value = {categories: [{code: "GB196-0", label: "0", description: "absent"}], missing_markers: ["?"]};
+  vi.mocked(request).mockResolvedValueOnce({target, title:"测量定义", original:{value}});
+  open(target);
+  expect((await screen.findByRole("table", {name:"来源编码"})).textContent).toContain("GB196-0");
+  expect(screen.getByText("缺失标记")).toBeTruthy();
+  expect(screen.queryByText(gb196)).toBeNull();
+  checkOriginal(value);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it.each(["/data/value/items", "/data/value/items/1"])("keeps original readings and citations visible at %s", async pointer => {
+  const target = {kind:"observation", id:"saved", pointer} as const;
+  const other = { measurement_id: "grambank:GB030", name: "Third person",
+    object_id: japanese.object_id, observations: [], usable: false };
+  const value = pointer.endsWith("/1") ? pronouns : [other, pronouns];
+  vi.mocked(request).mockResolvedValueOnce({target, title:"原始读件", original: {value, source_object: japanese}});
+  open(target);
+  expect(await screen.findByRole("heading", {name:"Japanese"})).toBeTruthy();
+  expect(screen.getByText(/grambank:nucl1643.*原始记录/)).toBeTruthy();
+  const selected = screen.getByRole("heading", {name: /Grambank GB196/}).closest("section")!;
+  expect(selected.textContent).toContain(gb196);
+  expect(within(selected).getByText("原值").parentElement?.textContent).toContain("1");
+  for (const text of ["GB196-1", "Hinds (1986:239, 257)", "g_Hinds_Japanese[239, 257]", "NH", "第 287578 条"])
+    expect(within(selected).getByText(text)).toBeTruthy();
+  expect(within(selected).getByText("原表注释").parentElement?.textContent).toContain("空白");
+  expect(selected.textContent).not.toContain("Meaning stated");
+  expect(!!screen.queryByText(/没有原始记录/)).toBe(Array.isArray(value));
+  checkOriginal(value);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("distinguishes an unknown answer, a zero and no source row without borrowing a mismatched name", async () => {
+  const target = { kind: "observation", id: "saved", pointer: "/data/value/items" } as const;
+  const value = [
+    { ...pronouns, usable: false, observations: [{ raw_value: "?", raw_code: "", physical_state: "null", semantic: "unknown" }] },
+    { ...pronouns, measurement_id: "grambank:GB030", observations: [{ raw_value: 0, raw_code: "GB030-0" }] },
+    { ...pronouns, measurement_id: "grambank:GB197", usable: false, observations: [] },
+  ];
+  vi.mocked(request).mockResolvedValueOnce({target, title: "原始读件", original: {
+    value, source_object: {object_id:"wals:jpn", name:"Japanese"},
+  }});
+  open(target);
+  expect(await screen.findByRole("heading", {name: japanese.object_id})).toBeTruthy();
+  expect(screen.queryByText("Japanese")).toBeNull();
+  expect(screen.getByText("未知").closest("section")?.textContent).toContain("?");
+  expect(screen.getByText("空白").parentElement?.textContent).toContain("原码");
+  expect(screen.getByText("0").closest("section")?.textContent).toContain("GB030-0");
+  expect(screen.getByText(/没有原始记录/).closest("section")?.textContent).toContain("GB197");
+  checkOriginal(value);
+});
+
+it("keeps every D-PLACE observation with its own period and notes, in the saved order", async () => {
+  const target = {kind:"observation", id:"saved", pointer:"/data/value"} as const;
+  const value = {kind: "object_features", items: [{
+    object_id:"dplace:dplace-dataset-binford:B377", measurement_id:"dplace:B010", name:"B010", usable:false,
+    observations:["8.9", "18.5", "7.8"].map((raw_value, i) => ({
+      raw_value, raw_code: null, raw_record: {
+        year: ["1898-1909", "1934-1950", "1951-1959"][i], comment: "Note " + (i + 1),
+      },
+    })),
+  }]};
+  vi.mocked(request).mockResolvedValueOnce({target, title:"原始读件", original:{ value }});
+  open(target);
+  expect(await screen.findByText("共 3 条原始记录")).toBeTruthy();
+  expect(screen.getAllByText("原值").map(dt => dt.nextElementSibling?.textContent)).toEqual(["8.9", "18.5", "7.8"]);
+  const second = screen.getByText("18.5").closest("dl")!.parentElement!;
+  expect(second.textContent).toContain("1934-1950");
+  expect(second.textContent).toContain("Note 2");
+  expect(second.textContent).not.toContain("Note 3");
+  checkOriginal(value);
+});
+
+const periodTarget = {kind: "observation", id: "saved", pointer: "/data/value/items/1/observations/1"} as const;
+const household = {
+  object_id: "dplace:dplace-dataset-binford:B332", name: "Northern Saulteaux",
+  measurement_id: "dplace:B015", measurement_name: "Household size",
+};
+const period = {
+  observation_id: "binford-5060", raw_value: "6.82", raw_code: "", source_location: {ordinal: 5060},
+  raw_record: {society_id: "B332", variable_id: "B015", year: "1870", sub_case: "Welfare House",
+    comment: "Two nuclear families", source: "bishop1969[52]"},
+};
+
+it("reads the cited period with its saved names and keeps the original limited to that observation", async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    target: periodTarget, title: "原始读件", original: {value: period, source_object: household},
+  });
+  open(periodTarget);
+  expect(await screen.findByRole("heading", {name: household.name})).toBeTruthy();
+  const section = screen.getByRole("heading", {name: /D-PLACE B015.*Household size/}).closest("section")!;
+  for (const [label, text] of [
+    ["原值", "6.82"], ["原码", "空白"], ["记录时期", "1870"], ["原表", "第 5060 条"],
+    ["涉及对象", "Welfare House"], ["原表注释", "Two nuclear families"], ["出处", "bishop1969[52]"],
+  ]) expect(within(section).getByText(label).nextElementSibling?.textContent).toBe(text);
+  checkOriginal(period);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [period, {...household, object_id: "dplace:dplace-dataset-binford:B333"}],
+  [period, {...household, measurement_id: "dplace:B019"}],
+  [{...period, raw_record: "invalid"}, household],
+])("keeps a malformed or mismatched selected observation in the general reader", async (value, source_object) => {
+  vi.mocked(request).mockResolvedValueOnce({target: periodTarget, title: "原始读件", original: {value, source_object}});
+  open(periodTarget);
+  await screen.findByRole("heading", {name: "原始读件"});
+  expect(JSON.parse(document.querySelector(".evidence-sheet > pre")!.textContent!)).toEqual(value);
+  expect(screen.queryByText(household.name)).toBeNull();
+});
+
+it.each([
+  ["observation", "/data/value/unrelated", [pronouns]],
+  ["observation", "/data/value/items", [pronouns, {...pronouns, object_id: "grambank:abip1241"}]],
+  ["observation", "/data/value/items", [{...pronouns, observations: [{raw_value:"?", semantic: {kind:"other"}}]}]],
+  ["measurement", "/data/items/2", {
+    measurement: {id:"grambank:GB030"}, definition: {id:"grambank:GB196", name:gb196, value_domain:{categories:[]}},
+  }],
+  ["measurement", "/data/items/2", {
+    definition: {id:"grambank:GB196", name:gb196, value_domain:{categories:[{code:"x", label:{text:"other"}}]}},
+  }],
+] as const)("keeps unrelated and incompatible %s selections at %s in the general reader", async (kind, pointer, value) => {
+  const target = {kind, pointer, id:"saved"};
+  vi.mocked(request).mockResolvedValueOnce({target, title:"原始读件", original:{value, source_object:japanese}});
+  open(target);
+  await screen.findByRole("heading", {name:"原始读件"});
+  const raw = document.querySelector(".evidence-sheet > pre");
+  expect(JSON.parse(raw!.textContent!)).toEqual(value);
+  expect(screen.queryByText("Japanese")).toBeNull();
+});
 
 const observationTarget = { kind: "observation", id: "saved", pointer: "/data/value/observation_evidence" } as const;
 const observation = {
@@ -207,6 +472,59 @@ it("keeps the aggregation reason and opens an exact version of the source with h
   expect(visit).toHaveBeenCalledWith(original);
 });
 
+it("opens the cited page and region from a report without treating the old request as a grant", async () => {
+  const target = { kind: "passage", id: "result:table", pointer: "/data/value" } as const;
+  const source = { kind: "library", id: "volume", release: "2026" };
+  const image = { source, version: "v3", title: "A grammar", page: 12, total_pages: 120,
+    region: [0, .2, .7, .6], permission_required: true };
+  const tag = document.createElement("span");
+  tag.dataset.workbenchObject = JSON.stringify(target);
+  const original = reportOriginal({ html: tag.outerHTML } as ProgressReport, 0);
+  expect(original).toEqual({ kind: "evidence", target });
+  if (original.kind !== "evidence") throw new Error("Missing evidence target");
+  vi.mocked(request).mockResolvedValueOnce({
+    title: "表格所在页", target, original: { page_image: image, value: { internal: "tool receipt" } },
+  }).mockResolvedValueOnce({ ...image, scope: "none", revision: 3, regions: [] })
+    .mockReturnValueOnce(new Promise(() => {}));
+  open(original.target);
+  const button = await screen.findByRole("button", { name: "查看原页" });
+  expect(screen.getByText(/文件第 12 页/)).toBeTruthy();
+  expect(screen.getByText(/当时尚未获准/)).toBeTruthy();
+  expect(screen.queryByText(/tool receipt/)).toBeNull();
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.click(button);
+  await screen.findByText("未允许助手查看图像");
+  expect(vi.mocked(request).mock.calls.slice(1).map(([url, init]) => [url, JSON.parse(String(init?.body))]))
+    .toEqual([
+      ["/researches/study/page-images/inspect", { source }],
+      ["/researches/study/page-images/preview", { source, version: "v3", page: 12 }],
+    ]);
+  expect(screen.getByRole("button", {name:"取消选区"})).toBeTruthy();
+});
+
+it("keeps a note's page evidence in its reading trail when that original has changed", async () => {
+  const note = {kind:"knowledge", id:"note"} as const;
+  const target = {kind:"passage", id:"result:diagram", pointer:"/data/value"} as const;
+  const source = {kind:"upload", id:"file"};
+  vi.mocked(request).mockImplementation(async (url, init) => {
+    if (url.endsWith("/inspect")) return {source, version:"new"};
+    if (!url.endsWith("/trace")) return [];
+    if (JSON.parse(String(init?.body)).kind === "knowledge")
+      return {title:"初读", target:note, original:{reading:{
+        collection:"study",kind:"annotation",id:"note",revision:1,statement:"核对栏目",
+        sources:[{label:"原书图页",target,address:{type:"upload"}}],
+      }}};
+    return {title:"原书图页",target,original:{page_image:{source,version:"old", title:"原书",page:8,total_pages:32}}};
+  });
+  open(note);
+  fireEvent.click(await screen.findByText("记录与出处"));
+  fireEvent.click(screen.getByRole("button", {name:"查看原件"}));
+  fireEvent.click(await screen.findByRole("button", {name:"查看原页"}));
+  expect(await screen.findByText(/版本与引用时不同/)).toBeTruthy();
+  expect(vi.mocked(request).mock.calls.some(([url])=>url.endsWith("/preview"))).toBe(false);
+  expect(screen.getByText(/返回上一处/)).toBeTruthy();
+});
+
 it("reads and searches saved web blocks as text without another network request", async () => {
   const target = { kind: "passage", id: "html", pointer: "/data/value/passages" } as const;
   vi.mocked(request).mockResolvedValueOnce({
@@ -237,6 +555,108 @@ it("identifies an externally acquired original without attributing it to a user 
   expect(screen.queryByText("上传原件")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /打开原文件/ }));
   expect(visit).toHaveBeenCalledWith(target);
+});
+
+it("does not infer a user upload from a file relation and identifies an imported table on opening", async () => {
+  const target = {kind: "code", id: "run", artifact_name: "entries.csv"} as const;
+  const source = {kind: "upload", id: "f", version: "saved", row_indices: [20]};
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "entries.csv", inputs: [
+      {role: "declared", label: "apics_codes.csv", detail: "entries.csv", target: source},
+    ],
+  }).mockResolvedValueOnce({
+    target: source, title: "apics_codes.csv", original: {
+      public_source: {url: "https://source.example/codes.csv"},
+      table: {columns: ["code"], row_indices: [20], rows: [["14-1"]]},
+    },
+  });
+  const visit = open(target);
+  const file = await screen.findByRole("button", {name: /apics_codes.csv/});
+  expect(file.textContent).not.toContain("上传");
+  fireEvent.click(file);
+  expect(await screen.findByText(/从公开网站导入的文件.*原表选区/)).toBeTruthy();
+  expect(screen.getByRole("rowheader").textContent).toBe("22");
+  expect(screen.getByRole("link", {name: "下载完整原表"}).getAttribute("href"))
+    .toBe("/api/researches/study/files/f/download");
+  fireEvent.click(screen.getByRole("button", {name: /打开原文件/}));
+  expect(visit).toHaveBeenCalledWith(source);
+});
+
+it("reads and copies all ten thousand indices without filling a single-record reader", async () => {
+  const indices = "[" + Array.from({length: 10000}, (_, i) => i).join(", ") + "]";
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", {clipboard: {writeText}});
+  const target = {kind: "code" as const, id: "run", artifact_name: "scenarios.csv", row_indices: [3]};
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "scenarios.csv", original: {table: {
+      columns: ["scope", "rounds", "group_rows", "round_rows", "rate"], row_indices: [3],
+      rows: [["保留 11 组", "10000", "[0,2,3,5,7,9,10,11,14,15,16]", indices, "63.01"]],
+    }},
+  });
+  open(target);
+  const table = await screen.findByRole("table");
+  expect(table.textContent!.length).toBeLessThan(400);
+  expect(table.textContent).toContain("[0,2,3,5,7,9,10,11,14,15,16]");
+  expect(table.textContent).toContain("63.01");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: /10,000 项.*round_rows.*数据第 4 行/}));
+  expect(screen.getByText("共 10,000 项，连续整数 0 至 9999")).toBeTruthy();
+  expect((screen.getByRole("textbox", {name: "完整原值"}) as HTMLTextAreaElement).value).toBe(indices);
+  fireEvent.click(screen.getByRole("button", {name: "复制完整原值"}));
+  expect(await screen.findByText("已复制完整原值")).toBeTruthy();
+  expect(writeText).toHaveBeenCalledWith(indices);
+});
+
+it("keeps long notes as plain text and selects their exact value if clipboard access fails", async () => {
+  const note = "  [a, b, c]\n" + "ɲá <i>ə</i> ".repeat(800) + "\n  ";
+  vi.stubGlobal("navigator", {clipboard: {writeText: vi.fn().mockRejectedValue(new Error("denied"))}});
+  const target = {kind: "upload" as const, id: "u", version: "saved", row_indices: [77]};
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "notes.tsv", original: {table: {columns: ["备注"], row_indices: [77], rows: [[note]]}},
+  });
+  open(target);
+  fireEvent.click(await screen.findByRole("button", {name: /查看完整原值.*备注.*原表第 79 行/}));
+  fireEvent.click(screen.getByRole("button", {name: "复制完整原值"}));
+  expect(await screen.findByText(/已选中完整原值/)).toBeTruthy();
+  const field = screen.getByRole("textbox") as HTMLTextAreaElement;
+  expect(field.readOnly).toBe(true);
+  expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe(note);
+});
+
+it("pages a large upstream selection in cited order while preserving original coordinates, full download and target", async () => {
+  const target = {kind: "code" as const, id: "r", artifact_name: "scenarios.csv", row_indices: [3]};
+  const indices = Array.from({length: 10000}, (_, i) => 20000 - i * 2);
+  const original = {kind: "code", id: "upstream", artifact_name: "tables/paired rounds.csv",
+    row_indices: indices, column: "round"};
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "scenarios.csv", inputs: [{role: "declared", label: "outputs/paired_rounds.csv", target: original}],
+  }).mockResolvedValueOnce({
+    target: original, title: "paired rounds.csv", original: {table: {
+      columns: ["round", "net"], row_indices: indices, rows: indices.map(i => ["round-" + i, "0"]),
+    }},
+  });
+  const visit = open(target);
+  fireEvent.click(await screen.findByRole("button", {name: /outputs\/paired_rounds.csv/}));
+  const table = await screen.findByRole("table");
+  expect(table.querySelectorAll("tbody tr")).toHaveLength(100);
+  expect(screen.getByText("round-20000").closest("tr")?.querySelector("th")?.textContent).toBe("20001");
+  const grid = table.parentElement!;
+  grid.scrollTop = 500;
+  fireEvent.click(screen.getByText("下一页"));
+  expect(grid.scrollTop).toBe(0);
+  expect(screen.getByText("round-19800").dataset.focus).toBe("true");
+  expect(screen.queryByText("round-20000")).toBeNull();
+  const page = screen.getByLabelText("原表选区页码");
+  fireEvent.change(page, {target: {value: "100"}});
+  fireEvent.blur(page);
+  expect(screen.getByText("选区第 9901–10000 条，共 10000 条")).toBeTruthy();
+  expect(screen.getByText("round-2").closest("tr")?.querySelector("th")?.textContent).toBe("3");
+  const download = screen.getByRole("link", {name: "下载完整原表"});
+  expect(download.getAttribute("href")).toBe("/api/researches/study/code-runs/upstream/files/tables/paired%20rounds.csv");
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(String(vi.mocked(request).mock.calls[1][1]?.body))).toEqual(original);
+  fireEvent.click(screen.getByRole("button", {name: /打开原件/}));
+  expect(visit).toHaveBeenCalledWith(original);
 });
 
 it("keeps the original row and column in view without repeating the table name", async () => {
@@ -348,6 +768,138 @@ it("preserves the cited mark when navigating through the same answer twice", asy
   const [path, opts] = vi.mocked(request).mock.calls.at(-1)!;
   expect(path).toBe("/researches/study/evidence/trace");
   expect(JSON.parse(String(opts?.body))).toEqual(mark);
+});
+
+it("keeps the composition of the joint sample when opening its evidence", async () => {
+  const target: Location = {kind: "common_sample", id: "mixed"};
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "共同样本",
+    original: {
+      count: 2099, language_count: 2099, society_count: 0, total_weight: 2099,
+      language_object_levels: {language: 2032, dialect: 66, family: 1},
+    },
+  });
+  open(target);
+  await screen.findByText(/覆盖 2099 个语言侧对象（语言 2032、方言 66、语族 1）/);
+  expect(document.body.textContent).not.toMatch(/2099 种语言|0 个社会/);
+});
+
+it("opens the cited audit with its own denominator, not the complete-pair count", async () => {
+  const target: Location = {
+    kind: "common_sample", id: "pairs",
+    sample_reading: {
+      weighting: "members",
+      audit: {
+        base: "candidates", complement: false,
+        base_codes: [{ column_id: "articles", codes: ["0", "1"] }],
+        codes: [{ column_id: "articles", codes: ["1"] }],
+        pattern: { connection: "language_without_society", unavailable: [] },
+      },
+    },
+  };
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "样本核查选区",
+    original: {
+      count: 164, language_count: 164, society_count: 164, total_weight: 164,
+      diagnosis: {
+        matching: {selection: "explicit"},
+        base: { units: 1250, languages: 1200, societies: 185, joint: 164 },
+        selected: {
+          units: 751, languages: 751, societies: 0, joint: 0,
+          language_object_levels: { language: 750, family: 1, dialect: 0, unknown: 0 },
+        },
+      },
+    },
+  });
+  const visit = open(target);
+  const summary = await screen.findByLabelText("样本核查范围");
+  expect(summary.textContent).toContain("选中 751 条记录，涉及 751 个语言侧对象（语言 750、语族 1）");
+  expect(summary.textContent).toContain("按原配对表计数。");
+  expect(summary.textContent).toContain("这组记录均未进入共同样本");
+  expect(summary.textContent).toContain("语言没有对应社会，已有值，articles 取 1");
+  expect(summary.textContent).toContain("先限定 articles 取 0、1");
+  expect(summary.textContent).toContain("1250 条候选记录为分母，涉及 1200 个语言侧对象、185 个社会");
+  expect(document.body.textContent).not.toMatch(/共 164 条记录|总权重|751 种语言/);
+  fireEvent.click(screen.getByRole("button", { name: /查看样本/ }));
+  expect(visit).toHaveBeenCalledWith(target);
+});
+
+// WALS 13A × 12A. Compare test_group_support_counts_and_native_wals_keys_survive_cross_references.
+it.each([
+  { contrast: false, narrow: false, denominator: 472 },
+  { contrast: true, narrow: false, denominator: 196 },
+  { contrast: true, narrow: true, denominator: 133 },
+])("distinguishes the $denominator-row WALS reference from grouping alone", async ({ contrast, narrow, denominator }) => {
+  const target: Location = {
+    kind: "common_sample", id: "wals",
+    sample_reading: {
+      weighting: "members",
+      audit: {
+        base: "joint", complement: false,
+        by: ["wals_family", "wals_macroarea"], outcome: "wals:12A",
+        contrast: contrast ? { column_id: "wals:13A", codes: ["13A-2", "13A-3"] } : null,
+        base_codes: narrow ? [{ column_id: "wals:12A", codes: ["12A-2"] }] : [],
+      },
+    },
+  };
+  const counts = { units: denominator, languages: denominator, societies: 0, joint: denominator };
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "样本核查选区", original: { count: 472, diagnosis: { base: counts, selected: counts } },
+  });
+  const visit = open(target);
+  const text = (await screen.findByLabelText("样本核查范围")).textContent!;
+  expect(text).toContain(denominator + " 条共同可用的记录为分母");
+  expect(text.includes("对照只计入 WALS 13A 的 13A-2（参照）和 13A-3（比较）")).toBe(contrast);
+  expect(text.includes("先限定 WALS 12A 取 12A-2")).toBe(narrow);
+  expect(text).not.toMatch(/wals_family|wals_macroarea|选取条件/);
+  fireEvent.click(screen.getByRole("button", { name: /查看样本/ }));
+  expect(visit).toHaveBeenCalledWith(target);
+});
+
+it("counts unpaired societies and an empty selection without reverting to the complete sample", async () => {
+  const target: Location = {
+    kind: "common_sample", id: "sample",
+    sample_reading: {
+      weighting: "members",
+      audit: { base: "candidates", complement: true,
+        pattern: { connection: "connected", unavailable: [] } },
+    },
+  };
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "样本核查的其余记录",
+    original: { count: 6, diagnosis: {
+      base: { units: 8, languages: 5, societies: 8, joint: 6 },
+      selected: { units: 2, languages: 0, societies: 2, joint: 0 },
+    } },
+  });
+  open(target);
+  const summary = await screen.findByLabelText("样本核查范围");
+  expect(summary.textContent).toContain("其余 2 条记录，涉及 2 个社会");
+  expect(summary.textContent).not.toMatch(/种语言|涉及 0 个语言侧对象/);
+  cleanup();
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "样本核查的其余记录",
+    original: { count: 6, diagnosis: {
+      base: { units: 6, languages: 5, societies: 6, joint: 6 },
+      selected: { units: 0, languages: 0, societies: 0, joint: 0 },
+    } },
+  });
+  open(target);
+  const empty = await screen.findByLabelText("样本核查范围");
+  expect(empty.textContent).toContain("其余 0 条记录。");
+  expect(empty.textContent).toContain("6 条候选记录为分母");
+  expect(empty.textContent).not.toMatch(/其中|共 6 条记录|NaN/);
+});
+
+it("does not invent selection totals if an audit receipt lacks diagnosis", async () => {
+  const target: Location = {
+    kind: "common_sample", id: "sample",
+    sample_reading: { weighting: "members", audit: { base: "joint", complement: false } },
+  };
+  vi.mocked(request).mockResolvedValueOnce({ target, title: "样本核查选区", original: { count: 6 } });
+  open(target);
+  expect(await screen.findByText(/缺少选区计数/)).toBeTruthy();
+  expect(document.body.textContent).not.toContain("共 6 条记录");
 });
 
 it("keeps the weighting and denominators from the report to the sample", async () => {

@@ -14,8 +14,10 @@ from pathlib import Path
 
 from grammosaic.app.research.user_messages import USER_INPUT_SOURCES
 from grammosaic.assistant.tasks.usage import (
+    CURRENT_RECEIPT_SQL,
     RECEIPT_KIND_SQL,
     codex_usage_delta,
+    first_receipt,
     input_cache_split,
     is_codex_receipt,
     weighted_receipt,
@@ -62,14 +64,8 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
         {"AND" if users else "WHERE"} receipt_kind IN
           ('model_started','model_completed','late_model_completed','model_failed','late_model_failed',
            'external_call_unknown','tool_started','tool_completed','evidence_reused','code_work',
-           'evidence_inherited','decision','message','result','native_request','native_feedback')
-        AND (receipt_kind <> 'external_call_unknown' OR NOT EXISTS (
-          SELECT 1 FROM workspace_task_events terminal
-          WHERE terminal.task_id=e.task_id AND terminal.generation=e.generation
-            AND json_extract(terminal.payload,'$.data.call_id')=json_extract(e.payload,'$.data.call_id')
-            AND coalesce(json_extract(terminal.payload,'$.call_kind'), json_extract(terminal.payload,'$.kind')) IN
-              ('model_completed','late_model_completed','model_failed','late_model_failed')
-        ))
+           'evidence_inherited','decision','message','result','error','native_request','native_feedback')
+        AND {CURRENT_RECEIPT_SQL}
         ORDER BY e.id
         """,
         users,
@@ -77,7 +73,9 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
     tasks = defaultdict(lambda: (Counter(), defaultdict(set), {}))
     threads = defaultdict(dict)
     first_message = {}
+    failed_attempts = set()
     model_starts = {}
+    receipts = defaultdict(set)
     native_turns = set()
     callback_turns = defaultdict(set)
     seen = set()
@@ -120,11 +118,6 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
         callback_turn,
     ) in rows:
         stats, decisions, inputs = tasks[(research, task, generation)]
-        if kind in {"model_started", "model_completed", "late_model_completed",
-                    "model_failed", "late_model_failed", "external_call_unknown"}:
-            phase = "start" if kind == "model_started" else "terminal"
-            if call and not first(research, phase, (task, generation, call)):
-                continue
         if invocation and not first(research, kind, invocation):
             continue
         if kind == "message":
@@ -132,15 +125,23 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                 research, "question", operation or (task, generation)
             ):
                 stats["user_questions"] += 1
+            elif source == "host_continuation" and first(research, source, (task, generation)):
+                stats["host_continuations"] += 1
+                if (task, generation - 1) in failed_attempts:
+                    stats["host_after_error"] += 1
             if at:
                 first_message.setdefault((task, generation), at)
+        elif kind == "error":
+            failed_attempts.add((task, generation))
         elif kind == "model_started":
+            if call and not first(research, "start", (task, generation, call)):
+                continue
             stats["model_started"] += 1
             if exchange == "native":
                 native_turns.add((task, generation, call))
                 stats["native_turn_starts"] += 1
-            if call and at:
-                model_starts[task, generation, call] = at
+            if call and (task, generation, call) not in receipts[research]:
+                model_starts[task, generation, call] = stats, at
         elif kind in {"native_request", "native_feedback"}:
             if rollouts and kind == "native_request" and call and callback:
                 callback_turns[task, generation, call].add((callback_thread, callback_turn))
@@ -190,10 +191,16 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                 if elapsed.total_seconds() >= 0:
                     stats["message_to_result_ms"] = round(elapsed.total_seconds() * 1000)
                     stats["message_to_result_observations"] = 1
-        elif outcome == "not_sent":
-            stats["not_sent"] += 1
         else:
             metrics = json.loads(raw or "{}")
+            attempt = task, generation, call
+            sent = outcome != "not_sent" and not metrics.get("codex_not_sent")
+            _, start = model_starts.pop(attempt, (None, None))
+            if not first_receipt(receipts[research], attempt, metrics if sent else {}):
+                continue
+            if not sent:
+                stats["not_sent"] += 1
+                continue
             usage = json.loads(used or "{}")
             if kind == "external_call_unknown" and not is_codex_receipt(metrics):
                 continue
@@ -202,9 +209,7 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                 stats["model_failed"] += 1
             # The journal includes dispatch and persistence around the client. Keep
             # this interval separate from any latency reported by the transport.
-            start = model_starts.pop((task, generation, call), None)
-            terminal = kind != "external_call_unknown" and not metrics.get("codex_not_sent")
-            if start and at and terminal:
+            if start and at and kind != "external_call_unknown":
                 elapsed = datetime.fromisoformat(at) - datetime.fromisoformat(start)
                 if elapsed.total_seconds() >= 0:
                     stats["model_event_span_ms"] += round(elapsed.total_seconds() * 1000)
@@ -217,19 +222,7 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                     stats[key] += value
                     stats[key + "_observations"] += 1
             if is_codex_receipt(metrics):
-                if metrics.get("codex_not_sent"):
-                    stats["not_sent"] += 1
-                    continue
-                turn = metrics.get("codex_turn_id")
                 thread = metrics.get("codex_thread_id")
-                if (
-                    isinstance(turn, str)
-                    and turn
-                    and isinstance(thread, str)
-                    and thread
-                    and not first(research, "turn", (thread, turn))
-                ):
-                    continue
                 if kind != "external_call_unknown":
                     stats["codex_executions"] += 1
                 else:
@@ -242,7 +235,7 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                         stats[key + "_observations"] += 1
                 if metrics.get("codex_context_compacted"):
                     stats["codex_compaction_signals"] += 1
-                interval = codex_usage_delta(metrics, threads[research])
+                interval = codex_usage_delta(metrics, threads[research], kind=kind)
                 receipt = interval.tokens if interval and not interval.spans_gap else None
                 if interval and interval.spans_gap:
                     # These tokens belong to the research, possibly across several tasks.
@@ -264,6 +257,7 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                     detail = {
                         "task": task, "generation": generation, "call": call, "kind": kind,
                         "usage": receipt, "weighted_tokens": weighted_receipt(receipt, None),
+                        "spans_gap": bool(interval and interval.spans_gap),
                         **{k: metrics[k] for k in (
                             *CODEX_COUNTERS,
                             "codex_process_reused", "codex_context_compacted", "codex_resumed",
@@ -276,6 +270,10 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                         readings.append({
                             "thread": thread, "turn": metrics.get("codex_turn_id"),
                             "total": metrics.get("codex_thread_usage"), "usage": receipt,
+                            "interrupted": (
+                                metrics.get("codex_interrupted") is True
+                                or kind == "external_call_unknown" or kind.endswith("_failed")
+                            ),
                             "detail": detail, "stats": stats,
                         })
                 continue
@@ -293,18 +291,22 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                 stats["cache_split_observations"] += 1
                 stats["cache_hit_tokens"] += hit
                 stats["cache_miss_tokens"] += miss
+    # A start with no terminal event has no confirmed dispatch or token count.
+    for stats, _ in model_starts.values():
+        stats["open_calls"] += 1
     if rollouts:
-        # A lost terminal event cannot identify an execution by counters. Native
-        # callbacks can identify its retained prefix, bounded by task generation.
+        # Interrupted turns can have a response prefix but no confirmed total.
+        # Prefer the explicit identity. Any native callbacks must agree with it.
         for reading in readings:
             detail = reading["detail"]
-            if detail["kind"] not in {
-                "external_call_unknown", "model_failed", "late_model_failed",
-            } or reading["usage"]:
+            if reading["usage"] or not reading["interrupted"]:
                 continue
             candidates = callback_turns.get(
                 (detail["task"], detail["generation"], detail["call"]), ()
             )
+            if not candidates:
+                continue
+            reading["interrupted"] = False
             if len(candidates) == 1:
                 thread, turn = next(iter(candidates))
                 if (isinstance(thread, str) and thread and isinstance(turn, str) and turn
@@ -341,6 +343,13 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                     reading["stats"]["reconciled_" + key] += value
                 if "compaction_responses" in reading:
                     reading["stats"]["compaction_responses"] += reading["compaction_responses"]
+                    if receipt_audit is not None:
+                        # Both groups already belong to reconciled_*; this is a breakdown.
+                        key = "included" if reading["compaction_in_journal"] else "excluded"
+                        split = receipt_audit.setdefault("compaction_by_journal", {})
+                        split.setdefault(key, Counter()).update(
+                            responses=reading["compaction_responses"], **reading["compaction_usage"]
+                        )
     result = {}
     for (research, task, generation), (stats, decisions, inputs) in tasks.items():
         for (call, callback), steps in decisions.items():

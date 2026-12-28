@@ -10,8 +10,8 @@ from unicodedata import normalize
 
 from research_data.observation_context import observation_context
 
-from grammosaic.data.sources.foundation import snapshot_version
-from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.data.sources.foundation import DATABASES, VARIABLE_DATABASES, snapshot_version
+from grammosaic.errors import AssetUnavailableError, ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research.passages import split_span
 
 _PUBLIC_TABLE_ROW = re.compile(r"/rows/(0|[1-9]\d*)(?:/values(?:/([^/]+))?)?")
@@ -20,7 +20,7 @@ _PUBLIC_TABLE_ROW = re.compile(r"/rows/(0|[1-9]\d*)(?:/values(?:/([^/]+))?)?")
 def _address(source, table, ordinal, field=None, record=None, works=None):
     if (
         not isinstance(source, dict)
-        or not source.get("source")
+        or source.get("source") not in DATABASES
         or not source.get("version")
         or not table
         or type(ordinal) is not int
@@ -43,7 +43,55 @@ def _address(source, table, ordinal, field=None, record=None, works=None):
     return address
 
 
-def feature_addresses(value, pointer):
+def _observation_address(service, row, location, key):
+    """The location's path names a value, not the entire row or its interpretation."""
+    source = location.get("source") or row.get("source")
+    if not isinstance(source, dict) or source.get("source") not in VARIABLE_DATABASES:
+        return None
+    native = row.get("raw_record")
+    field = None
+    if key == "raw_code" and location.get("table") == "observations":
+        field = "code_id"
+    elif key == "raw_value":
+        path = location.get("path")
+        if not (isinstance(path, list) and len(path) == 1 and isinstance(path[0], str) and path[0]):
+            return None
+        field = path[0]
+    elif key and key.startswith("raw_record/") and key.count("/") == 1:
+        field = key.split("/")[1].replace("~1", "/").replace("~0", "~")
+        if not field or field not in (native or {}):
+            return None
+    elif key and not (key == "raw_record" and native):
+        # Analysis values and semantic labels stay tied to the selected reading.
+        return None
+
+    try:
+        address = _address(
+            source, location.get("table"), location.get("ordinal"), field,
+            row.get("observation_id"), row.get("source_works"),
+        )
+    except InvalidInputError:
+        return None
+
+    if key in ("raw_code", "raw_value"):
+        # Only a selected cell in a projection can require a read. Listing
+        # observations or citing a complete source row never enters this branch.
+        if native is None:
+            try:
+                native = reread(service, address)["value"]
+            except (
+                AssetUnavailableError, ConflictError, InvalidInputError, NotFoundError, OSError,
+            ):
+                return None
+        if not (
+            key in row and field in native
+            and type(row[key]) is type(native[field]) and row[key] == native[field]
+        ):
+            return None
+    return address
+
+
+def feature_addresses(value, pointer, *, service):
     """Enumerate only native observations under the selected object-feature reading."""
     items = value.get("items") or []
     root = "/data/value/items"
@@ -60,31 +108,17 @@ def feature_addresses(value, pointer):
             prefix = f"{path}/observations/{j}"
             if not all_rows and pointer != prefix and not pointer.startswith(prefix + "/"):
                 continue
+            key = None if all_rows or pointer == prefix else pointer.removeprefix(prefix + "/")
             location = observation.get("source_location") or {}
-            field = None
-            if pointer.startswith(prefix + "/raw_record/"):
-                field = pointer.removeprefix(prefix + "/raw_record/").split("/")[0]
-                field = field.replace("~1", "/").replace("~0", "~")
-            elif pointer == prefix + "/raw_code":
-                # Only the explicit measurement reading carries this native
-                # field. A general catalogue reading may expose a derived code.
-                record = observation.get("raw_record") or {}
-                if "code_id" in record and observation.get("raw_code") == record["code_id"]:
-                    field = "code_id"
-            elif pointer == prefix + "/raw_value":
-                fields = location.get("path")
-                if fields and len(fields) == 1 and isinstance(fields[0], str):
-                    field = fields[0]
-            try:
-                address = _address(
-                    location.get("source"), location.get("table"), location.get("ordinal"),
-                    field, observation.get("observation_id"),
-                )
-            except InvalidInputError:
-                yield None
-                continue
-            # A whole list is not the same coordinate as its first observation.
-            address["pointer"] = prefix if all_rows else pointer
+            address = _observation_address(service, observation, location, key)
+            if not address and key in observation:
+                # The export may still name the available row. Its pointer
+                # must not identify the projected member as an exact match.
+                address = _observation_address(service, observation, location, None)
+                key = None
+            if address:
+                # A whole list is not the same coordinate as its first observation.
+                address["pointer"] = pointer if key else prefix
             yield address
 
 
@@ -158,11 +192,11 @@ def document_address(data, pointer):
     return address
 
 
-def sample_address(value, pointer):
+def sample_address(value, pointer, *, service):
     # observation_evidence uses positions within the returned page. Only the
     # native location identifies the underlying row across pages and readings.
     match = re.fullmatch(
-        r"/data/value/(observation_evidence/observations|formation_rows)/(\d+)(?:/inputs/(\d+))?(?:/(value|raw_code|raw_value))?",
+        r"/data/value/(observation_evidence/observations|formation_rows)/(\d+)(?:/inputs/(\d+))?(?:/(raw_code|raw_value))?",
         pointer,
     )
     if not match:
@@ -177,22 +211,7 @@ def sample_address(value, pointer):
     row = source[int(match[2])]
     if match[3]:
         row = row["inputs"][int(match[3])]
-    loc = row.get("location") or {}
-    if not loc.get("ordinal"):
-        return None
-    path = loc.get("path")
-    field = path[0] if path and len(path) == 1 and isinstance(path[0], str) else None
-    address = _address(
-        loc.get("source") or row.get("source"),
-        loc.get("table"),
-        loc["ordinal"],
-        field,
-        row.get("observation_id"),
-        row.get("source_works"),
-    )
-    if path and not field:
-        address["path"] = path
-    return address
+    return _observation_address(service, row, row.get("location") or {}, match[4])
 
 
 def public_address(payload, record, *, field=None, works=None):
@@ -239,7 +258,7 @@ def native_identity(address):
     if address["type"] == "publication":
         return {
             k: address[k]
-            for k in ("type", "release", "document_id", "file_sha256", "identity")
+            for k in ("type", "release", "document_id", "file_sha256", "identity", "text_range")
             if k in address
         }
     return address

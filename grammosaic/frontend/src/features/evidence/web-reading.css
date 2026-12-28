@@ -58,6 +58,13 @@
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
+.web-search-head > .pdf-layout-note {
+  display: block;
+  margin-block: 4px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #754414;
+}
 .web-search-head > header,
 .web-excerpt label {
   display: flex;
@@ -68,6 +75,10 @@
 }
 .web-search-head > header strong {
   margin-right: auto;
+}
+.web-search-head > header:has(.page-image-button) {
+  flex-wrap: wrap;
+  row-gap: 6px;
 }
 .web-search-head > header button {
   flex: none;

@@ -20,6 +20,7 @@ Statistical tools for Python and R. Choose the sample, model and statistic to su
 | Several records for one language, possibly in different groups | [Allocate contributions, restrict members and recover the rows behind a contrast](docs/sensitivity.md#allocating-contributions-and-estimating-a-contrast) |
 | Named samples with stable units, values and weights | [Compare estimates, support and replacement paths](docs/sensitivity.md#a-fixed-statistic-on-aligned-records) and [inspect paired bootstrap results](docs/sensitivity.md#paired-language-bootstrap) |
 | A sampling frame with repeated contributions | [Draw units, reuse selections across estimators and inspect unsuccessful draws](docs/sensitivity.md#stratified-random-draws) |
+| A disputed coding or a conversion shared by several records | [Check a change in reading, omission or scope at each original decision](docs/sensitivity.md#checking-one-source-decision-at-a-time) |
 | Competing links, incomplete observations or uncertain eligibility | [Propagate assignments](docs/sensitivity.md#linkage-with-incomplete-outcomes), [bound a quantity](docs/sensitivity.md#identification-with-unfinished-observations) and [compare joint source checks](docs/verification.md) |
 | Known targets, auxiliary values and group labels | [Compare predictions on masked observations within groups and across families and areas](docs/masked-validation.md) |
 | Alternative predictors for a specified event, with work identifiers | [Evaluate fixed, strict and fallback strategies on shared outer folds](docs/auxiliary-prediction.md) |

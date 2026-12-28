@@ -114,7 +114,7 @@ def test_original_numeric_reference_kinds_and_grafts(foundation):
 
 def test_classification_and_provenance(foundation):
     nodes = foundation.classification_nodes()
-    assert len(nodes) == 27254
+    assert len(nodes) == 27275
     assert foundation.classification_nodes() is nodes
     tree = foundation.classification_subtree("nama1264")
     assert tree["selected_root_id"] == "nama1264"

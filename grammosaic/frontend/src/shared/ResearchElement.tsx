@@ -113,8 +113,13 @@ const selectedRows = (value: unknown, empty = false) =>
   Array.isArray(value) && (empty || value.length > 0) &&
   value.every((index) => Number.isInteger(index) && index >= 0) &&
   new Set(value).size === value.length;
+const uploadedFile = (value: unknown) => record(value) && text(value.file_id) &&
+  text(value.sha256) && /^[a-f0-9]{64}$/.test(value.sha256);
 const memberFocus = (value: unknown) =>
-  record(value) && text(value.run_id) && text(value.artifact_name) &&
+  record(value) && (value.upload == null
+    ? text(value.run_id) && text(value.artifact_name)
+    : value.run_id == null && value.artifact_name == null &&
+      record(value.upload) && uploadedFile(value.upload) && text(value.upload.filename)) &&
   text(value.role) && ["records", "numerator", "denominator", "remainder", "excluded"].includes(value.role) &&
   selectedRows(value.row_indices, value.role === "numerator" || value.role === "remainder") &&
   (value.reference_rows == null || selectedRows(value.reference_rows));
@@ -187,7 +192,7 @@ export function isResearchReference(value: unknown): value is ResearchObjectRefe
           (text(value.artifact_name) && selectedRows(value.row_indices)))
       );
     case "upload":
-      return text(value.file_id) && text(value.sha256) && /^[a-f0-9]{64}$/.test(String(value.sha256))
+      return uploadedFile(value)
         && (value.sheet == null || text(value.sheet))
         && (value.row_indices == null
           ? value.column == null

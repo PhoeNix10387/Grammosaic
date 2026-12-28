@@ -2,7 +2,7 @@
 
 import json
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal_column, select
 
 from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
 from grammosaic.platform.contracts import Model
@@ -32,6 +32,68 @@ def saved_verification_only(session, task_id, ref, title):
         ArtifactRow.task_id == task_id, ArtifactRow.ref == ref,
     ))
     return verification_only(value)
+
+
+def web_candidates(service, owner, research_id, *, task_id, current):
+    """Locate saved native leads and acquired editions without loading article bodies."""
+    from grammosaic.research.task_history import parent_links
+
+    candidates = {}
+    payload = ArtifactRow.payload
+    tool = func.json_extract(payload, literal_column("'$.tool'"))
+    status = func.json_extract(payload, literal_column("'$.status'"))
+
+    def field(path, fallback):
+        return func.coalesce(
+            func.json_extract(payload, "$.data.value." + path),
+            func.json_extract(payload, "$.data.value." + fallback),
+        )
+
+    with service.database.session() as session:
+        service.require_owner(session, owner, research_id)
+        query = (
+            select(
+                ArtifactRow.task_id, ArtifactRow.ref, tool,
+                field("url", "source.url"), field("title", "source.title"),
+                field("citation.doi", "source.doi"), field("reading_scope", "reading.scope"),
+            )
+            .join(TaskRow)
+            .where(
+                TaskRow.research_id == research_id, status == "ok",
+                tool.in_(("literature.web", "web.fetch")),
+            )
+            .order_by(ArtifactRow.task_id, ArtifactRow.ref)
+        )
+        if task_id:
+            branch = parent_links(session, research_id, task_id, task_id)
+            query = query.where(TaskRow.id.in_(branch))
+        for task, ref, name, url, title, doi, scope in session.execute(query):
+            if name == "web.fetch" and saved_verification_only(session, task, ref, title):
+                continue
+            candidates[ref] = name, url, title, doi, scope
+    for ref, receipt in current.items():
+        name = receipt.get("tool")
+        if (
+            name not in {"literature.web", "web.fetch"} or receipt.get("status") != "ok"
+            or receipt.get("research_id") != research_id
+        ):
+            continue
+        page = receipt["data"]["value"]
+        if name == "web.fetch" and verification_only(page):
+            continue
+        source = page.get("source") or page
+        candidates[ref] = (
+            name, source.get("url"), source.get("title"),
+            (page.get("citation") or source).get("doi"),
+            page.get("reading_scope") or (page.get("reading") or {}).get("scope"),
+        )
+    for ref, (name, url, title, identifier, scope) in candidates.items():
+        if address := web_source(url, title):
+            yield {
+                "origin": name, "url": url, "title": address["title"],
+                "doi": identifier or address.get("doi"),
+                "saved_scope": scope or "citation_only", "result_ref": ref,
+            }
 
 
 def web_documents(service, owner, research_id, task_id=None):
@@ -171,6 +233,7 @@ def web_excerpt(saved, pointer, *, include_page=False):
     excerpt = {
         "url": reading["source"]["url"],
         "title": reading["source"]["title"],
+        "scope": reading["reading"]["scope"],
         "location": location,
         "before": "".join(before[-2:]) if before else adjacent(index - 1, True),
         "after": "".join(after[:2]) if after else adjacent(index + 1, False),

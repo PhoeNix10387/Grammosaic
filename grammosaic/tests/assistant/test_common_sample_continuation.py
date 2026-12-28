@@ -190,6 +190,45 @@ def test_object_focus_distinguishes_equal_counts_recovers_cells_and_excludes_sib
     assert supplied(history, parent="pair") == both
 
 
+def test_sample_progress_distinguishes_the_joint_language_levels_from_the_parent():
+    from grammosaic.assistant.workflows.object_facts import common_sample_locator
+
+    value = {
+        "sample_ref": "sample.one",
+        "unit": "language_society_pair",
+        "count": 5,
+        "language_count": 3,
+        "society_count": 4,
+        "formation": {
+            "stages": [
+                {
+                    "stage": "candidate_pairs",
+                    "language_count": 4,
+                    "language_object_levels": {"language": 4},
+                },
+                {
+                    "stage": "joint_usable",
+                    "language_count": 3,
+                    "language_object_levels": {"language": 2, "dialect": 1},
+                },
+            ]
+        },
+    }
+    assert common_sample_locator("exploration.sample", value)["language_object_levels"] == {
+        "language": 2,
+        "dialect": 1,
+    }
+    for restriction in (
+        {"match_filter": "exact_glottocode"},
+        {"estimate": {"unit_count": 4}},
+        {"diagnosis": {"sample_ref": "sample.one", "audit": {}}},
+    ):
+        scoped = {**value, **restriction}
+        assert "language_object_levels" not in common_sample_locator("exploration.sample", scoped)
+    value["language_count"] = 2
+    assert "language_object_levels" not in common_sample_locator("exploration.sample", value)
+
+
 def test_large_scope_keeps_full_overview_available_and_does_not_repeat_member_ids():
     from grammosaic.assistant.workflows.object_facts import common_sample_locator
 

@@ -27,6 +27,7 @@ def _positions(key, kind, rows):
         "frame",
     ):
         raise ValueError("Name the unknown and the reason for uncertainty")
+    rows = tuple(rows)
     if any(type(i) is not int or i < 0 for i in rows):
         raise ValueError("Original positions must be zero-based row indices")
     return tuple(dict.fromkeys(rows))
@@ -180,6 +181,13 @@ class _RatioTerms:
         )
 
 
+def _check_domain(target, assumptions, facts):
+    if not target.strip() or not assumptions.strip():
+        raise ValueError("State the target and the assumptions defining its domain")
+    if len({d.key for d in facts}) != len(facts):
+        raise ValueError("Provide one domain per shared unknown, with all affected rows")
+
+
 @dataclass
 class RangeResult:
     """Extrema belong to the declared domain, conditional on the statistic being defined."""
@@ -221,10 +229,7 @@ class RangeResult:
         )
 
     def __post_init__(self):
-        if not self.target.strip() or not self.assumptions.strip():
-            raise ValueError("State the target and the assumptions defining its domain")
-        if len({d.key for d in self.unknowns}) != len(self.unknowns):
-            raise ValueError("Provide one domain per shared unknown, with all affected rows")
+        _check_domain(self.target, self.assumptions, self.unknowns)
 
     @property
     def status(self):
@@ -319,6 +324,82 @@ def _selections(facts, draws, seed):
     return (tuple(rng.choice(f.options) for f in facts) for _ in range(draws))
 
 
+def _evaluate(trial, evaluate, reject):
+    reason = reject(trial.copy()) if reject else None
+    if reason is not None:
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("A rejected configuration requires a reason")
+        return None, "excluded", reason
+    value = evaluate(trial)
+    if isinstance(value, str) or value is None:
+        return None, "undefined", (value or "").strip() or "undefined"
+    if isinstance(value, bool) or not isfinite(value):
+        raise ValueError("Return a finite estimate or the reason it is undefined")
+    if not isinstance(value, (int, float, Fraction)):
+        value = float(value)
+    return value, "evaluated", None
+
+
+def one_at_a_time(
+    unknowns: Iterable[Unknown],
+    evaluate: Callable[[Assignment], Number | str | None],
+    *,
+    baseline: Mapping[str, Value],
+    target: str,
+    assumptions: str,
+    reject: Callable[[Assignment], str | None] | None = None,
+):
+    """Change each original decision in turn, holding the others at baseline.
+
+    The callback sees the complete assignment. Apply a decision to all affected
+    records and rebuild support inside it. Only the changed coordinate is stored
+    per attempt. The scan says nothing about untried joint changes.
+    """
+    facts = tuple(unknowns)
+    _check_domain(target, assumptions, facts)
+    original = dict(baseline)
+    if original.keys() != {f.key for f in facts}:
+        raise ValueError("Give one baseline option for each declared key")
+    for fact in facts:
+        value = original[fact.key]
+        if not any(type(v) is type(value) and v == value for v in fact.options):
+            raise ValueError(f"Unknown baseline option for {fact.key}")
+    base, status, reason = _evaluate(original.copy(), evaluate, reject)
+    attempts = []
+    for fact in facts:
+        before = original[fact.key]
+        for after in fact.options:
+            if after == before:
+                continue
+            trial = original.copy()
+            trial[fact.key] = after
+            value, state, why = _evaluate(trial, evaluate, reject)
+            delta = None if value is None or base is None else value - base
+            if isinstance(delta, float) and not isfinite(delta):
+                raise ValueError("Choose units that give a finite change in estimate")
+            attempts.append(
+                dict(
+                    key=fact.key,
+                    kind=fact.kind,
+                    rows=list(fact.rows),
+                    note=fact.note,
+                    before=before,
+                    after=after,
+                    estimate=value,
+                    state=state,
+                    reason=why,
+                    delta=delta,
+                )
+            )
+    return dict(
+        target=target,
+        assumptions=assumptions,
+        baseline=dict(assignment=original, estimate=base, state=status, reason=reason),
+        attempts=attempts,
+        method_references=method_references("one-at-a-time"),
+    )
+
+
 def configurations(
     unknowns: Iterable[Unknown],
     evaluate: Callable[[Assignment], Number | str | None],
@@ -342,23 +423,14 @@ def configurations(
     keys = tuple(f.key for f in facts)
     for row in _selections(facts, draws, seed):
         trial = dict(zip(keys, row, strict=True))
-        reason = reject(trial.copy()) if reject else None
-        if reason is not None:
-            if not isinstance(reason, str) or not reason.strip():
-                raise ValueError("A rejected configuration requires a reason")
+        value, state, reason = _evaluate(trial, evaluate, reject)
+        result.cases.append(Case(row, value, state, reason))
+        if state == "excluded":
             result.excluded += 1
-            result.cases.append(Case(row, None, "excluded", reason))
             continue
-        value = evaluate(trial)
-        if isinstance(value, str) or value is None:
+        if state == "undefined":
             result.undefined += 1
-            result.cases.append(Case(row, None, "undefined", (value or "").strip() or "undefined"))
             continue
-        if isinstance(value, bool) or not isfinite(value):
-            raise ValueError("Return a finite estimate or the reason it is undefined")
-        if not isinstance(value, (int, float, Fraction)):
-            value = float(value)
-        result.cases.append(Case(row, value, "evaluated"))
         if not result.minimum or value < result.minimum.value:
             result.minimum = Endpoint(value, dict(zip(keys, row, strict=True)))
         if not result.maximum or value > result.maximum.value:

@@ -272,6 +272,8 @@ class ResearchDelivery:
                 "delivery": self.delivery.model_dump(),
             }
         for claim in report.claims:
+            if claim.reading_title and "knowledge.save" not in self.permitted_routes():
+                claim.reading_title = None
             self.claim(claim)
         # Located claims need actual issued evidence, not invented tool IDs or fake computations.
         if report.measurements:

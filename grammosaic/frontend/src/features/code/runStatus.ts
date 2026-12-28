@@ -43,16 +43,19 @@ export function calculationProgress(run: Reading) {
     running: "正在计算",
     registering: "正在核对并登记结果",
   }[progress.phase];
-  const { program, case_number, cases, elapsed_seconds } = progress;
+  const { program, case_number, cases, elapsed_seconds, failed_cases } = progress;
   const group = case_number && cases ? `第 ${case_number}/${cases} 组，` : "";
+  const failures = failed_cases ? `已有 ${failed_cases} 组失败，` : "";
   const activity = program ? stages[program.stage] : phase;
   const quantity = program?.total != null && program.completed != null
     ? ` ${program.completed.toLocaleString("zh-CN")}/${program.total.toLocaleString("zh-CN")}`
     : "";
-  const elapsed = !quantity && elapsed_seconds != null && elapsed_seconds >= 5
+  const duration = !quantity && elapsed_seconds != null && elapsed_seconds >= 5
     ? elapsed_seconds >= 60
-      ? `，已用 ${Math.floor(elapsed_seconds / 60)} 分 ${elapsed_seconds % 60} 秒`
-      : `，已用 ${elapsed_seconds} 秒`
+      ? `${Math.floor(elapsed_seconds / 60)} 分 ${elapsed_seconds % 60} 秒`
+      : `${elapsed_seconds} 秒`
     : "";
-  return group + activity + quantity + elapsed;
+  const waiting = progress.phase === "waiting_files" || progress.phase === "queued";
+  const elapsed = duration ? `，${waiting ? "已等" : "已用"} ${duration}` : "";
+  return group + failures + activity + quantity + elapsed;
 }

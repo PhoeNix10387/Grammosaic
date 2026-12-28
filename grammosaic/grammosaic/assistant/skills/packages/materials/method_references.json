@@ -9,6 +9,7 @@
     "unit-weighting",
     "within-group-weighting",
     "direct-standardization",
+    "rate-decomposition",
     "sampling-diversity",
     "bootstrap",
     "blocked-validation",

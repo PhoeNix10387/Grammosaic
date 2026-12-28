@@ -180,6 +180,75 @@ it("keeps remaining work distinct from a readable stage and opens that stage's e
   expect(screen.queryByText(/阶段答复已发/)).toBeNull();
 });
 
+it("keeps the last research receipt distinct from repeated model heartbeats and rereads", async () => {
+  const t = Date.parse("2026-10-24T10:00:00Z");
+  const time = (sec: number) => new Date(t + sec * 1000).toISOString();
+  readAt(time(860));
+  const values = props({ visibleDiscussionId: "current" });
+  const sample = {
+    id: 1, generation: 1, at: time(2), kind: "tool_completed",
+    data: { tool: "data.connections", status: "ok",
+      common_sample: { count: 12, unit: "original_society", sample_ref: "sample:people" } },
+  };
+  const events = [
+    sample,
+    { id: 2, generation: 1, at: time(10), kind: "code_work", data: { status: "succeeded" } },
+    { ...sample, id: 3, at: time(12) },
+    ...Array.from({ length: 28 }, (_, i) => ({
+      id: i + 4, generation: 1, kind: "model_progress", at: time(40 + 30 * i), data: { state: "responding" },
+    })),
+  ];
+  const view = render(<ResearchWorkStatus {...values} activity={{ ...values.activity, events }} />);
+  await act(async () => {});
+  expect(screen.getByText(/完成计算$/).querySelector("time")?.dateTime).toBe(time(10));
+  const details = openDetails();
+  expect(details.getByText(/^完成计算/).querySelector("time")?.dateTime).toBe(time(10));
+  expect(details.getByText(/最近连接记录/).querySelector("time")?.dateTime).toBe(time(850));
+  expect(details.queryByText(/暂时没有新进展/)).toBeNull();
+  view.rerender(<ResearchWorkStatus {...values} activity={{ ...values.activity, events: [...events,
+    { id: 32, generation: 1, at: time(857), kind: "tool_started", data: { tool: "chart.save" } },
+    { id: 33, generation: 1, at: time(858), kind: "tool_completed", data: { status: "error", tool: "chart.save" } },
+    { id: 34, generation: 0, at: time(859), kind: "tool_completed", data: { status: "ok", tool: "chart.save" } },
+  ] }} />);
+  expect(details.getByText(/^完成计算/).querySelector("time")?.dateTime).toBe(time(10));
+});
+
+it("keeps the source population reachable from work details when the conversation is closed", async () => {
+  const onOpenProduct = vi.fn();
+  const values = props({ onOpenProduct });
+  const events = [
+    { id: 1, generation: 1, at: "2026-10-24T10:00:00Z", kind: "tool_completed",
+      data: { status: "ok", tool: "exploration.sample", common_sample: {
+        count: 12, unit: "original_society", sample_ref: "sample:societies",
+      } } },
+    { id: 2, generation: 1, at: "2026-10-24T10:00:03Z", kind: "work_intent",
+      data: { scope: "step", text: "需要核对记录的年份能否直接比较。" } },
+  ];
+  render(<ResearchWorkStatus {...values} activity={{ ...values.activity, events }} />);
+  await act(async () => {});
+  const details = openDetails();
+  expect(details.getByText("需要核对记录的年份能否直接比较。")).toBeTruthy();
+  fireEvent.click(details.getByRole("button", { name: /查看样本，共同样本有 12 条社会记录/ }));
+  expect(onOpenProduct).toHaveBeenCalledWith({ kind: "common_sample", id: "sample:societies" });
+  expect(screen.queryByRole("region", { name: "工作状态" })).toBeNull();
+});
+
+it("stops announcing ongoing work as soon as the final event reaches the HUD", async () => {
+  const values = props({ visibleDiscussionId: "current" });
+  const events = [
+    { id: 1, generation: 1, at: "2026-10-24T10:00:00Z", kind: "progress", data: { disposition: "continue", text: "已完成取样。" } },
+    { id: 2, generation: 1, at: "2026-10-24T10:00:03Z", kind: "result",
+      data: { disposition: "deliver", text: "还需排除同一社会的重复记录。", stage_revision: { event_id: 1, reason: "存在重复记录。" } } },
+  ];
+  render(<ResearchWorkStatus {...values} activity={{ ...values.activity, events }} />);
+  await act(async () => {});
+  expect(screen.queryByText(/正在继续研究|等待下一步进展/)).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain("本阶段已完成");
+  const details = openDetails();
+  expect(details.queryByText("已完成取样。")).toBeNull();
+  expect(details.getByText("还需排除同一社会的重复记录。")).toBeTruthy();
+});
+
 it("distinguishes a quiet connection and a readable interrupted result in the HUD", async () => {
   const current = task("current", "running", {
     products: [{ label: "成员", artifact_category: "table", target: {kind: "code", id: "run", artifact_name: "members.csv"} }],
@@ -547,7 +616,7 @@ it("shows task failure alongside ready original inputs without pretending to wai
     "研究任务失败，尚未完成",
   );
   expect(details.getByRole("alert").textContent).toContain("保存操作记录失败");
-  expect(screen.queryByText("等待后台反馈接续")).toBeNull();
+  expect(screen.queryByText("助手正在等后台结果")).toBeNull();
   expect(screen.queryByText(/等待补充回答/)).toBeNull();
   expect(screen.queryByRole("button", { name: "回答此问题" })).toBeNull();
 });
@@ -574,7 +643,7 @@ it("shows both completed calculations from a waiting turn without borrowing othe
   expect(linked.textContent).toContain("第一组");
   expect(linked.textContent).toContain("第二组");
   expect(details.queryByText(/无关失败/)).toBeNull();
-  expect(details.getByRole("status").textContent).toBe("等待后台反馈接续");
+  expect(details.getByRole("status").textContent).toBe("本轮等待的计算已完成，等待助手继续");
 });
 it("opens the original task and exact pending question, including a different discussion", async () => {
   questions.mockResolvedValue([question()]);
@@ -690,7 +759,7 @@ it("does not reuse a failed calculation from another task or research", async ()
   await act(async () => {});
   const details = openDetails();
   expect(details.queryByLabelText("本次等待的计算结果")).toBeNull();
-  expect(details.getByRole("status").textContent).toBe("等待后台反馈接续");
+  expect(details.getByRole("status").textContent).toBe("助手正在等后台结果");
 });
 it("discards late questions from the previous research and refreshes pending questions on saved changes", async () => {
   let resolve!: (value: ResearchQuestion[]) => void;
@@ -828,10 +897,10 @@ it("flags a failed bound background operation and exposes its full reason withou
       .map((button) => button.getAttribute("aria-label") ?? button.textContent),
   ).toEqual(["收起工作状态", "有 1 项待回答", "打开对应讨论", "工作详情"]);
   const details = openDetails();
-  expect(
-    details.getByText(/样本核查.*失败.*原计算无法读取保存输入/),
-  ).toBeTruthy();
-  expect(screen.queryByText("等待后台反馈接续")).toBeNull();
+  expect(details.getByLabelText("本次等待的计算结果").textContent).toMatch(
+    /样本核查.*失败.*原计算无法读取保存输入/,
+  );
+  expect(screen.queryByText("助手正在等后台结果")).toBeNull();
 });
 
 it("keeps a stopped calculation and a separate pending question visible together", async () => {
@@ -859,7 +928,7 @@ it("keeps a stopped calculation and a separate pending question visible together
   expect(screen.queryByRole("button", { name: "后台计算已停止" })).toBeNull();
   const dialog = openDetails();
   expect(dialog.getByRole("status").textContent).toBe("后台计算已停止");
-  expect(dialog.queryByText("等待后台反馈接续")).toBeNull();
+  expect(dialog.queryByText("助手正在等后台结果")).toBeNull();
   fireEvent.click(dialog.getByRole("button", { name: "回答此问题" }));
   expect(values.onOpenTask).toHaveBeenCalledWith("original", "question");
 });
@@ -883,7 +952,7 @@ it("shows queued code while the loop is waiting and never calls it completed", a
   );
   expect(await screen.findByText("计算排队中")).toBeTruthy();
   const dialog = openDetails();
-  expect(dialog.getByText("样本检查 计算排队中")).toBeTruthy();
+  expect(dialog.getByLabelText("后台工作").textContent).toMatch(/样本检查\s*计算排队中/);
 });
 
 it("keeps a local answer separate from completing the unfinished research", async () => {
@@ -1207,6 +1276,7 @@ it("keeps completed predictions distinct from checks in progress and an independ
   await screen.findByText("有 1 项待回答");
   expect(screen.getByRole("status").textContent).toBe("正在计算");
   const details = openDetails();
+  expect(details.getByRole("status").textContent).toBe("本轮等待 2 项计算，已完成 1 项");
   expect(details.getByLabelText("后台工作").textContent).toContain(
     "后验预测检查",
   );
@@ -1224,8 +1294,28 @@ it("keeps completed predictions distinct from checks in progress and an independ
   );
   expect(details.queryByLabelText("后台工作")).toBeNull();
   expect(details.getByLabelText("本次等待的计算结果").children).toHaveLength(2);
-  expect(details.getByRole("status").textContent).toBe("等待后台反馈接续");
+  expect(details.getByRole("status").textContent).toBe("本轮等待的计算已完成，等待助手继续");
 });
+it("opens the finished run while another promised calculation is still pending", async () => {
+  const current = task("current", "succeeded", { result: waiting("fit", "check") });
+  const onOpenProduct = vi.fn();
+  const values = props({
+    task: current, tasks: [current], onOpenProduct, onStopTask: vi.fn(),
+    codeRuns: [
+      run("fit", "succeeded", "两组比较"), run("check", "queued", "汇总结果"),
+      run("other", "succeeded", "无关分析"),
+    ],
+  });
+  render(<ResearchWorkStatus {...values} />);
+  await act(async () => {});
+  const details = openDetails();
+  expect(details.queryByText("无关分析")).toBeNull();
+  expect(details.queryByRole("button", { name: "查看计算结果《汇总结果》" })).toBeNull();
+  fireEvent.click(details.getByRole("button", { name: "查看计算结果《两组比较》" }));
+  expect(onOpenProduct).toHaveBeenCalledWith({kind: "code", id: "fit"});
+  expect(values.onStopTask).not.toHaveBeenCalled();
+});
+
 it("keeps a confirmed pending question actionable while task status is disconnected", async () => {
   questions.mockResolvedValue([question()]);
   const values = props({ connectionError: "任务状态读取断开" });

@@ -1,4 +1,5 @@
 import { request } from "./client";
+import { readTablePage, projectColumns, type ProjectTable, type ReadTablePage } from "./code";
 
 import type { components } from "./generated";
 
@@ -7,6 +8,7 @@ export type FilePreview = components["schemas"]["FileContent"];
 export type PdfPassage = {
   passage_id: string;
   page: number;
+  visual_gap?: boolean;
   page_label?: string | null;
   text: string;
 };
@@ -29,6 +31,7 @@ export type PreparedPdf = {
   };
   page_count?: number;
   missing_pages?: number[];
+  pages?: { page: number; label?: string | null; visual_gap?: boolean }[];
   bookmarks?: { level: number; title: string; page: number | null }[];
   items?: PdfPassage[];
   passage?: PdfPassage;
@@ -81,6 +84,10 @@ const send = <T>(
   );
 
 export const filesApi = {
+  table: (research: string, file: string, query: ReadTablePage, signal?: AbortSignal) =>
+    readTablePage(`${base(research)}/${encodeURIComponent(file)}/table`, query, signal),
+  columns: (research: string, file: string, query: ProjectTable, signal?: AbortSignal) =>
+    projectColumns(`${base(research)}/${encodeURIComponent(file)}/columns`, query, signal),
   upload: (
     research: string,
     file: File,

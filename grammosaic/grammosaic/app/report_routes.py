@@ -6,7 +6,14 @@ from fastapi import Depends
 
 from grammosaic.app.accounts.types import User
 from grammosaic.app.report_contracts import ReportPreview, ReportSummary
+from grammosaic.app.report_edits import EditableText, ReplaceText, replace_text, saved_text
 from grammosaic.app.report_judgments import ReportPassage
+from grammosaic.app.report_revisions import (
+    RevisionComparison,
+    RevisionDecision,
+    decide_revision,
+    read_revision,
+)
 from grammosaic.app.reports import (
     generate_report,
     list_reports,
@@ -14,6 +21,7 @@ from grammosaic.app.reports import (
     read_report_updates,
 )
 from grammosaic.research.reading_updates import ReadingUpdate, reading_updates
+from grammosaic.research.report_editions import ReportPreference, SelectReport, select_primary
 
 
 def install_routes(app, researches, user):
@@ -33,6 +41,30 @@ def install_routes(app, researches, user):
     @app.get("/api/researches/{research_id}/reports", response_model=list[ReportSummary])
     def reports(research_id: str, current: CurrentUser):
         return list_reports(researches, current.id, research_id, include_drafts=False)
+
+    @app.put(
+        "/api/researches/{research_id}/reports/primary", response_model=ReportPreference | None
+    )
+    def primary(research_id: str, command: SelectReport, current: CurrentUser):
+        return select_primary(researches, current.id, research_id, command)
+
+    @app.get("/api/researches/{research_id}/reports/{report_id}/text",
+             response_model=list[EditableText])
+    def editable(research_id: str, report_id: str, current: CurrentUser):
+        return saved_text(researches, current.id, research_id, report_id)
+
+    @app.post("/api/researches/{research_id}/reports/{report_id}/text", response_model=str)
+    def edit(research_id: str, report_id: str, command: ReplaceText, current: CurrentUser):
+        return replace_text(researches, current.id, research_id, report_id, command)
+
+    @app.get("/api/researches/{research_id}/reports/{report_id}/changes/{revision_id}",
+             response_model=RevisionComparison)
+    def compare(research_id: str, report_id: str, revision_id: str, current: CurrentUser):
+        return read_revision(researches, current.id, research_id, report_id, revision_id)
+
+    @app.post("/api/researches/{research_id}/reports/{report_id}/decision", response_model=str)
+    def decide(research_id: str, report_id: str, command: RevisionDecision, current: CurrentUser):
+        return decide_revision(researches, current.id, research_id, report_id, command)
 
     @app.get("/api/researches/{research_id}/reports/{report_id}", response_model=ReportPreview)
     def saved_report(research_id: str, report_id: str, current: CurrentUser):

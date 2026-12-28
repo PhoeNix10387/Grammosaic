@@ -10,30 +10,9 @@ from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.cited_objects import cited_objects, original_reader
 from tests.fixtures.inquiry import ok
+from tests.fixtures.record_links import choices, run, trace, upload
 from tests.fixtures.workspace import clients as clients
-from tests.fixtures.workspace import create, op
-
-
-def upload(client, root, data, name="observations.tsv"):
-    return ok(
-        client.post(
-            root + "/files",
-            params={"filename": name, "purpose": "data", "operation_id": uuid4().hex},
-            content=data,
-            headers={"Content-Type": "application/octet-stream"},
-        )
-    )
-
-
-def choices(*uses):
-    return dict(
-        estimand="每个对象有多少条异形记录",
-        sample_selection="有编号的记录",
-        method="按对象计数",
-        weighting="按记录等权",
-        rationale="每行保留一个对象的记录数，词形区别可回到原记录核查。",
-        calculation_inputs=list(uses),
-    )
+from tests.fixtures.workspace import create
 
 
 def test_same_run_detail_link_requires_row_mapping_only_for_the_named_output():
@@ -46,27 +25,6 @@ def test_same_run_detail_link_requires_row_mapping_only_for_the_named_output():
     with pytest.raises(InvalidInputError, match=r"detail\.csv.*changes\.csv.*source_rows_column"):
         validate_inputs(CodeScienceChoices(**choices(valid, unknown)), [])
     validate_inputs(CodeScienceChoices(**choices(valid)), [])
-
-
-def run(client, root, files, code, *uses):
-    result = ok(
-        client.post(
-            root + "/code-runs",
-            json=op(
-                title="归并记录",
-                language="python",
-                files=files,
-                code=code,
-                science_choices=choices(*uses),
-            ),
-        )
-    )
-    assert result["status"] == "succeeded", result.get("error")
-    return result
-
-
-def trace(client, root, target):
-    return ok(client.post(root + "/evidence/trace", json=target))
 
 
 def mapped(client, root):
@@ -169,7 +127,14 @@ def test_aggregate_reads_frozen_input_rows_across_pages_aliases_and_same_named_u
         "print(open('files/moved.tsv',encoding='utf-16').read())",
         dict(name="moved.tsv", output="stdout", row_indices=[2]),
     )
+    summary = trace(a, root, dict(kind="code", id=again["id"]))["original"]
+    assert summary["has_stdout"] is True
+    assert "text" not in summary and "stdout" not in summary
+    assert not trace(a, root, dict(kind="code", id=run_id))["original"].get("has_stdout")
+    assert "has_stdout" not in trace(a, root, item)["original"]
     target = trace(a, root, dict(kind="code", id=again["id"], pointer="/stdout"))
+    assert "text" in target["original"] and "has_stdout" not in target["original"]
+    assert target["original"]["text"] == again["stdout"]
     assert (
         next(i["target"] for i in target["inputs"] if i["role"] == "declared")["id"] == source["id"]
     )
@@ -430,6 +395,43 @@ open('outputs/g.csv','w').write('g,n,rows,ambiguous,empty,bad\nA,1,0,1,[],99\n')
         save(("rows", "numerator"), ("empty", "denominator"))
 
 
+def test_change_can_link_overlapping_groups_but_cannot_exclude_an_input(clients):
+    from grammosaic.errors import InvalidInputError
+    from grammosaic.research.code_views import SaveChart, read_visual_selection, save_chart
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    root = f"/api/researches/{rid}"
+    ctx = client.app.state.research, ok(client.get("/api/auth/me"))["id"], rid
+    value = run(
+        client, root, [],
+        r"""open('outputs/members.csv','w').write('key\none\ntwo\n')
+open('outputs/delta.csv','w').write('group,change,before,removed\nA,-2,"[0,1]",[1]\n')
+""",
+        *[dict(name="outputs/members.csv", output="delta.csv", source_rows_column=c)
+          for c in ("before", "removed")],
+    )
+    links = [dict(source_rows_column=col, member_unit="语言", member_group=group)
+             for col, group in [("before", "原组"), ("removed", "调整时移出")]]
+
+    def save():
+        chart = dict(kind="bar", source=dict(artifact_name="delta.csv"),
+                     x="group", y="change", member_links=links)
+        cmd = SaveChart(operation_id=uuid4().hex, title="变化", chart=chart)
+        return save_chart(*ctx, value["id"], cmd)
+
+    links[1]["member_role"] = "excluded"
+    with pytest.raises(InvalidInputError, match=r"members\.csv.*excluded.*member_group"):
+        save()
+    del links[1]["member_role"]
+    file = save()
+    mark, = read_visual_selection(*ctx, value["id"], file.name, ["row:0"]).items
+    members = [(s.member_group, s.selection.row_indices) for s in mark.sources if s.sample_members]
+    assert members == [
+        ("原组", [0, 1]), ("调整时移出", [1]),
+    ]
+
+
 def test_link_identity_and_order_survive_unknown_and_explicitly_empty_subsets(clients):
     from grammosaic.errors import ConflictError
     from grammosaic.research.code_views import SaveChart, read_visual_selection, save_chart
@@ -557,6 +559,7 @@ def test_correction_tracks_only_declared_rows_and_their_plotted_marks(clients, m
 
     with monkeypatch.context() as m:
         m.setattr(code, "read_artifact", unexpected)
+        m.setattr(code, "calculation_input", unexpected)
         m.setattr(code_views, "read_view", unexpected)
         event = decide(
             client,

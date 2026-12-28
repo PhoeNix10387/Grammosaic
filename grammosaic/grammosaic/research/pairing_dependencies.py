@@ -9,7 +9,7 @@ from sqlalchemy import select
 from grammosaic.app.storage import PairingScenarioPage
 from grammosaic.data.exploration.sampling import allocate_rows, member_frame
 from grammosaic.research.evidence_parts import SampleReading
-from grammosaic.research.judgment_dependencies import _FrozenReads
+from grammosaic.research.judgment_dependencies import FrozenReads
 from grammosaic.research.judgment_state import ReviewCause
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.pairing_authority import decisions_in_force
@@ -214,7 +214,7 @@ def check_pairings(session, study, events, uses, records, dependencies, *, reads
         return
     from .comparison_target import comparison_for
 
-    reads = reads or _FrozenReads(session, {"id": study})
+    reads = reads or FrozenReads(session, {"id": study})
     relevant = {qid for qid, _ in recent}
 
     @cache

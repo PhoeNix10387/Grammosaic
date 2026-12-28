@@ -1,8 +1,12 @@
 """Research search policy and owned reading references over the independent library."""
 
-from research_literature.errors import InvalidQuotation
+from research_literature.errors import InvalidQuotation, LiteratureUnavailableError
 
-from grammosaic.assistant.literature import catalogue_literature, search_literature
+from grammosaic.assistant.literature import (
+    catalogue_literature,
+    search_literature,
+    study_candidates,
+)
 from grammosaic.assistant.retrieval_metrics import stage
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.research.evidence_readings import LocatedValue, saved_literature_context
@@ -18,15 +22,30 @@ def _received(tool, value):
 
 class LiteratureTools:
     def catalogue(self, ctx, a):
-        library = self.library()
+        if a.include_study and ctx.worker_scope is not None:
+            raise ToolFailure(
+                "invalid_authorization", "Use the catalogue without private study sources."
+            )
         if (
             not a.query.strip()
             and a.categories is None
             and a.work_ids is None
             and a.priority is None
         ):
-            return {"items": [], "holdings": library.holdings()}
-        return {"items": catalogue_literature(library, **a.model_dump())}
+            return {"items": [], "holdings": self.library().holdings()}
+        try:
+            response = {"items": catalogue_literature(
+                self.library(), **a.model_dump(exclude={"include_study"})
+            )}
+        except LiteratureUnavailableError:
+            if not a.include_study:
+                raise
+            response = {"items": [], "library_status": "unavailable"}
+        if a.include_study:
+            response["study_matches"] = list(study_candidates(
+                self.service, ctx, a.query, web_enabled="web.fetch" in self.tools,
+            ))
+        return response
 
     def lexical(self, ctx, a):
         trace = {}

@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 
 from grammosaic.app.storage import PairingScenarioPage, PairingScenarioRow
+from grammosaic.data.exploration.formation import language_level_counts
 from grammosaic.data.exploration.sampling import UNRESOLVED_REASONS
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
@@ -244,11 +245,14 @@ def _review_members(baseline, scenario, positions):
         }
 
 
-def _counts(members):
+def _counts(members, originals):
+    """Use only the jointly usable anchors and their frozen source-declared levels."""
     rows = list(members)
+    languages = {row["language_key"] for row in rows}
     return dict(
         count=len(rows),
-        language_count=len({row["language_key"] for row in rows}),
+        language_count=len(languages),
+        **language_level_counts(originals.get(key, {"language_key": key}) for key in languages),
         society_count=len({row["society_key"] for row in rows}),
         total_weight=fsum(row["weight"] for row in rows),
     )
@@ -320,7 +324,7 @@ def _groups(endpoints, baseline, scenario, language_source):
                 covered = {row[pair_key] for row in items}
                 rows.append(
                     dict(
-                        **_counts(items),
+                        **_counts(items, endpoints.originals),
                         covered_in_population=len(covered & eligible),
                         covered_outside_population=len(covered - eligible),
                         fraction=len(covered & eligible) / len(eligible) if eligible else None,
@@ -655,8 +659,14 @@ def evaluate_scenario(service, owner, study, query):
         based_on=query.based_on,
         weighting="equal_language",
         candidate_societies=len(by_society),
-        baseline={**_counts(baseline.values()), "society_status_counts": dict(before_status)},
-        scenario={**_counts(scenario.values()), "society_status_counts": dict(after_status)},
+        baseline={
+            **_counts(baseline.values(), endpoints.originals),
+            "society_status_counts": dict(before_status),
+        },
+        scenario={
+            **_counts(scenario.values(), endpoints.originals),
+            "society_status_counts": dict(after_status),
+        },
         membership_changes=dict(Counter(row["membership"] for row in comparisons)),
         changed_groups=dict(Counter(row["dimension"] for row in groups if row["changed"])),
         pages={view: len(entries) for view, entries in pages.items()},

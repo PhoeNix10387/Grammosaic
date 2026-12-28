@@ -22,6 +22,7 @@ from grammosaic.research.objects import ChoiceOrigin, CodeSelection, MarkIds, Op
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
 from grammosaic.research.question_evidence import QuestionEvidence, validate_evidence_uses
 from grammosaic.research.question_materials import QuestionMaterial, check_links
+from grammosaic.research.report_editions import ReportEditionRef
 from grammosaic.research.report_evidence import evidence_updates, report_origin, visible_report
 
 Statement = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -204,6 +205,7 @@ class PublishedUse(Model):
 class InquiryReport(Model):
     id: str
     title: str
+    edition: ReportEditionRef | None = Field(default=None, exclude_if=lambda v: v is None)
     task_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     judgments: list[PublishedUse] = Field(default_factory=list, exclude_if=lambda v: not v)
     passages_to_review: int = 0
@@ -211,36 +213,46 @@ class InquiryReport(Model):
     revised_passages: int = Field(default_factory=int, exclude_if=lambda n: not n)
 
 
-def delivered_links(session, research_id):
+def delivered_links(session, research_id, *, work=None):
     """Each edition has one address. Only sealed links establish a use of a finding."""
     from grammosaic.app.report_judgments import DeliveredCitations
     row, task = s.ReportRow, s.TaskRow
     query = (
         select(
-            row.id, row.payload["title"].as_string(), task.id,
+            row.id, row.payload["title"].as_string(), task.id, row.payload["edition"],
             row.payload["materials"]["judgment_citations"],
         )
         .select_from(row)
         .outerjoin(task, report_origin())
         .where(row.research_id == research_id, visible_report())
-        .order_by(row.payload["created_at"].as_string().desc(), row.id.desc())
+    )
+    edition = row.payload["edition"]
+    if work:
+        query = query.where(edition["work_id"].as_string() == work.work_id).order_by(
+            edition["number"].as_integer().desc()
+        )
+    query = query.order_by(
+        func.coalesce(
+            edition["delivered_at"].as_string(), row.payload["created_at"].as_string()
+        ).desc(),
+        row.id.desc(),
     )
     reader = DeliveredCitations(session, research_id)
-    for identity, title, task_id, raw in session.execute(query):
-        yield identity, title, task_id, reader.read(raw, task_id)
+    for identity, title, task_id, version, raw in session.execute(query):
+        yield identity, title, task_id, ReportEditionRef.project(version), reader.read(raw, task_id)
 
 
 def published_reports(session, research_id, entries):
     from grammosaic.app.report_judgments import affected_passages, judgment_updates
     direct = evidence_updates(session, research_id)
-    for identity, title, task_id, citations in delivered_links(session, research_id):
+    for identity, title, task_id, edition, citations in delivered_links(session, research_id):
         uses = dict.fromkeys((c.record_id, c.question_id, c.use) for c in citations)
         passages = affected_passages(
             judgment_updates(citations, entries) if citations else {}, direct.get(identity)
         )
         states = [p.status for p in passages.values()]
         yield InquiryReport(
-            id=identity, title=title, task_id=task_id,
+            id=identity, title=title, task_id=task_id, edition=edition,
             passages_to_review=states.count("review"),
             unresolved_passages=states.count("unresolved"),
             revised_passages=states.count("revised") + states.count("retired"),

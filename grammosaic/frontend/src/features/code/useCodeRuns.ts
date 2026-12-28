@@ -2,12 +2,15 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { SessionPaused } from "../../shared/session";
 import { codeApi, type CodeArtifact, type CodeRunSummary } from "../../shared/api/code";
 
+const idleInterval = 30_000;
+
 /** One workspace reader; task feedback refreshes even an empty or completed list. */
 export function useCodeRuns(
   research: string,
   taskVersion: string,
   visible = false,
   onSettled?: () => void,
+  latestWorkbenchPoll?: () => { tag: string; checkedAt: number } | undefined,
 ) {
   const paused = useContext(SessionPaused);
   const pending = useRef(new Set<string>());
@@ -26,7 +29,18 @@ export function useCodeRuns(
     const controller = new AbortController();
     listing.current = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    function checkIdle(tag?: string) {
+      // Every code run write advances the workbench tag. A matching check
+      // extends the idle deadline only from the start of that check.
+      const latest = latestWorkbenchPoll?.();
+      const remaining = latest && latest.tag === tag
+        ? latest.checkedAt + idleInterval - performance.now()
+        : 0;
+      if (remaining > 0) timer = setTimeout(() => checkIdle(tag), Math.ceil(remaining));
+      else void refresh();
+    }
     async function refresh() {
+      const tag = latestWorkbenchPoll?.()?.tag;
       setBusy(true);
       try {
         const values = await codeApi.list(research, controller.signal);
@@ -43,7 +57,7 @@ export function useCodeRuns(
         pending.current = active;
         if (active.size)
           timer = setTimeout(() => void refresh(), 2500);
-        else if (visible) timer = setTimeout(() => void refresh(), 30000);
+        else if (visible) timer = setTimeout(() => checkIdle(tag), idleInterval);
       } catch (cause) {
         if (!controller.signal.aborted) {
           setError(cause instanceof Error ? cause.message : "代码执行读取失败");
@@ -58,7 +72,7 @@ export function useCodeRuns(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [research, taskVersion, retry, visible, onSettled, paused]);
+  }, [research, taskVersion, retry, visible, onSettled, paused, latestWorkbenchPoll]);
   // The save receipt is already a committed artifact. Make it available to
   // every reader before navigation, even if a pre-save listing arrives late.
   const onArtifactSaved = (runId: string, artifact: CodeArtifact) => {

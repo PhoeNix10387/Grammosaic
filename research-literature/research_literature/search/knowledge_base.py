@@ -436,7 +436,7 @@ class LiteratureKnowledgeBase:
             raise ValueError("Invalid catalogue page")
         self.check()
         scope, parameters = self._work_scope(categories, work_ids, priority)
-        keys, chapters = catalogue_keys(
+        keys, chapters, fields = catalogue_keys(
             self._catalog_path,
             self._catalog_stat,
             query.strip(),
@@ -463,6 +463,7 @@ class LiteratureKnowledgeBase:
                     "metadata": metadata,
                     **self._doi_status(metadata.get("doi")),
                     "classification": classification,
+                    **({"matched_by": list(fields[row["work_id"]])} if fields else {}),
                     **({"matched_chapters": matched} if matched else {}),
                     "canonical_work_id": row["canonical_work_id"],
                     "document_id": row["selected_document_id"],

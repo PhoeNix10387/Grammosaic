@@ -29,6 +29,10 @@ def test_original_assignments_and_variety_sources_on_actual_records(foundation_a
         assert "observation_time" not in language
         grammar = next(w for w in scope["works"] if w["source"] == "grambank")
         assert grammar["publication_year"] == "2002"
+        assert grammar["catalogue_read"] == {
+            "tool": "literature.catalogue",
+            "arguments": {"query": grammar.get("doi") or grammar["title"], "include_study": True},
+        }
         back = read_sample(
             service, owner, study, CommonSampleRead(**scope["candidate_read"]["arguments"])
         )

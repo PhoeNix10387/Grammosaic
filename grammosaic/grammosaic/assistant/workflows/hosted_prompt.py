@@ -4,6 +4,7 @@ import hashlib
 import json
 from contextlib import asynccontextmanager
 
+from grammosaic.assistant.tasks.discussion_scope import PairingReadScope, observe_judgments
 from grammosaic.assistant.tasks.session import (
     ResearchPrompt,
     reference_call_input,
@@ -11,7 +12,8 @@ from grammosaic.assistant.tasks.session import (
 )
 from grammosaic.assistant.workflows.code_feedback import selected_output, selection_bindings
 from grammosaic.assistant.workflows.conversation import ModelExchange
-from grammosaic.assistant.workflows.object_facts import large_code_position
+from grammosaic.assistant.workflows.object_facts import frozen_sample_read, large_table_position
+from grammosaic.assistant.workflows.tabular_feedback import compact_table
 from grammosaic.platform.model_requests import ModelResponseError
 
 
@@ -126,7 +128,7 @@ def _after_compaction(previous, frame):
     previous = dict(previous)
     for field in (
         "current_request", "previous_subject", "references", "requested_reads", "object_readings",
-        "selected_recommendation", "current_measurements", "inquiry",
+        "selected_recommendation", "current_measurements", "inquiry", "pairing_scopes",
         "research_memory", "memory_reader", "memory_refresh_note", "history_reader", "on_demand",
         "source_recovery", "saved_evidence", "evidence_scopes", "source_access",
         "current_work", "completed_code_runs", "completed_work", "delegated_request", "delegation",
@@ -147,7 +149,7 @@ def _present_selections(frame):
     screen = current.get("screen_focus_at_send")
     objects = frame.get("object_readings") or []
     if (
-        screen and screen.get("kind") == "code" and len(objects) == 1
+        screen and screen.get("kind") in {"code", "upload"} and len(objects) == 1
         and objects[0].get("source") == "screen"
     ):
         reading = objects[0]
@@ -210,7 +212,7 @@ def _distinct_readings(frame):
 def _record_position(target, record_id):
     # Relevance matching uses the original evidence. Only the model projection
     # substitutes a reader for a large selection, after the match is known.
-    if not (position := large_code_position(target)):
+    if not (position := large_table_position(target)):
         return target
     return {
         "position": position,
@@ -279,6 +281,7 @@ class HostedPrompt(ResearchPrompt):
 
     def recover(self, history):
         self.state = {}
+        self._judgment_reads.clear()
         self.question_sent = False
         self.seen_refs.clear()
         self.shared_replies.clear()
@@ -300,7 +303,7 @@ class HostedPrompt(ResearchPrompt):
     def render(self, frame, guidance, text, continuation):
         # Projection precedes admission to the model slot. Do not checkpoint
         # this frame as delivered if a newly committed question wins admission.
-        self._before_send = self.state, self.question_sent
+        self._before_send = self.state, self.question_sent, self._judgment_reads.copy()
         # The CLI receives one JSON envelope. State and receipts are already
         # structured. Keep the user and document strings inside it verbatim.
         frame.pop("context_update_protocol", None)
@@ -310,6 +313,7 @@ class HostedPrompt(ResearchPrompt):
         compacted = bool(self.state.get("compacted"))
         if compacted:
             self.shared_replies.clear()
+            self._judgment_reads.clear()
         if self.shared_replies and (resume := frame.get("resume_original_work")):
             # The uninterrupted CLI already saw both messages. Keep exact event
             # addresses here and the full exchanges in self.frame for recovery.
@@ -326,6 +330,15 @@ class HostedPrompt(ResearchPrompt):
                    if (value := frame.pop(key, None))}
         if self.state.get("frame") is not None:
             _selected_direction(frame, history)
+        pairings = PairingReadScope(frame.get("inquiry") or {}, self.handles)
+        if pairings.choices:
+            # Keep changing decisions separate from immutable screen and attachment reads.
+            sources = [frozen_sample_read(read) for read in frame.get("requested_reads", ())]
+            sources.extend(read for read in frame.get("object_readings", ())
+                           if read.get("kind") == "common_sample")
+            scopes = [scope for source in sources if (scope := pairings.describe(source))]
+            if scopes:
+                frame["pairing_scopes"] = scopes
         messages = []
         if self.state.get("compacted") or self.state.get("guidance") != _digest(guidance):
             messages.append({"role": "system", "content": guidance})
@@ -378,13 +391,28 @@ class HostedPrompt(ResearchPrompt):
                     "new_authorization": False,
                 })
         self.question_sent = True
+        page_grants = self.state.get("page_grants")
         self.state = {"guidance": _digest(guidance), "frame": snapshot}
+        if page_grants:
+            self.state["page_grants"] = page_grants
         if inactive:
             self.state["inactive_skills"] = inactive
         if self.seen_refs:
             self.state["seen_refs"] = sorted(self.seen_refs)
         if self.has_sources:
             self.state["has_sources"] = True
+
+        def present(call_id, receipt):
+            observe_judgments(self._judgment_reads, call_id, receipt)
+            if pairings.choices and (scope := pairings.describe(frozen_sample_read(receipt))):
+                return {**receipt, "pairing_scope": scope}
+            return receipt
+
+        # A changed scope is already visible next to the screen/attachment.
+        # An unchanged one is absent from the delta, so relate new reads here.
+        if (previous is not None
+                and previous.get("pairing_scopes") == snapshot.get("pairing_scopes")):
+            pairings.shown.clear()
         for item in self.exchanges:
             if item.get("type") == "function_call_output":
                 # Only a receipt adjacent to its CLI reply can refer to submitted
@@ -394,19 +422,30 @@ class HostedPrompt(ResearchPrompt):
                 if not compacted:
                     result = reference_code_submission(result, call_id, self.exchanges)
                     result = reference_call_input(result, call_id, item["submitted"])
+                result = present(call_id, result)
                 messages.append({"type": "function_call_output", "call_id": call_id,
                                  "name": item["name"], "call_position": item["call_position"],
                                  "output": result})
             elif item.get("role") == "developer":
-                messages.append(item)
+                # A recovered thread receives this task's pending receipts as
+                # detached operations. Earlier thread history is not a fresh read.
+                content = dict(item["content"])
+                for field in ("completed_operations", "original_task_operation_receipts"):
+                    if field in content:
+                        content[field] = [
+                            {**op, "outcome": present(op.get("call_id"), op["outcome"])}
+                            for op in content[field]
+                        ]
+                messages.append({**item, "content": content})
         return messages
 
     def discard_unsent(self):
-        self.state, self.question_sent = self._before_send
+        self.state, self.question_sent, self._judgment_reads = self._before_send
 
     def resume_after_interjection(self):
         # Native positions refer to the most recent CLI reply, which now belongs
         # to the question. Attribute the original batch's receipts to its own calls.
+        self._judgment_reads.clear()
         receipts = [
             {"operation": item["name"], "call_id": item["call_id"],
              "outcome": item["outcome"]}
@@ -444,6 +483,19 @@ class HostedPrompt(ResearchPrompt):
         directory = []
         for entry in frame.get("saved_evidence", []):
             if entry["result_ref"] not in self.seen_refs:
+                args = entry.get("input") or {}
+                if (
+                    entry.get("tool") == "code.artifact" and entry.get("status") == "ok"
+                    and isinstance(args.get("row_indices"), list)
+                    and not compact_table(args["row_indices"])
+                ):
+                    entry = {**entry, "records": len(args["row_indices"]), "input": {
+                        **args, "row_indices": {
+                            "selection_ref": (
+                                entry["result_ref"] + "#/data/value/selection/row_indices"
+                            )
+                        },
+                    }}
                 directory.append(entry)
             elif self.state.get("compacted") and not entry.get("available_for_writing"):
                 directory.append({
@@ -499,7 +551,12 @@ class HostedConversation(ModelExchange):
         if self.native and schema is None:
             result = await self.native.advance(messages, tools)
         elif not self.replaying and (record := getattr(self.client, "respond_with_state", None)):
-            return await record(self._remember, **self.request(messages, tools, schema))
+            request = self.request(messages, tools, schema)
+            if schema is None and (pages := getattr(self.client, "pages", None)) is not None:
+                loader = pages.loader(self.surface.state.get("page_grants") or {})
+                if loader is not None:
+                    request["image_inputs"] = loader
+            return await record(self._remember, **request)
         else:
             result = await super().respond(messages, tools, schema)
         self._remember(*result)
@@ -520,6 +577,11 @@ class HostedConversation(ModelExchange):
         return result
 
     def _remember(self, response, metrics):
+        pages = getattr(self.client, "pages", None)
+        if pages is not None and (sent := pages.delivered(metrics)):
+            self.surface.state["page_grants"] = {
+                **self.surface.state.get("page_grants", {}), **sent,
+            }
         if metrics.get("codex_interrupted"):
             # A native turn can end before the pending feedback reaches the CLI.
             # Reissue the whole active set, including an explicit empty set.
@@ -534,6 +596,7 @@ class HostedConversation(ModelExchange):
             # The next decision rebuilds these fields from the *then current*
             # projection, not a copy of today's claims or yesterday's selection.
             self.surface.state["compacted"] = True
+            self.surface._judgment_reads.clear()
             self.surface.state.pop("seen_refs", None)
             self.surface.seen_refs.clear()
         self.save_state({**self.surface.state, "addresses": self.handles.thread_addresses()})

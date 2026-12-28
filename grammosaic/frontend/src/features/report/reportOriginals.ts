@@ -87,7 +87,7 @@ export function originalAt(data: string | null | undefined): FindingOriginal {
   if (isResearchReference(item) && item.kind === "visualization")
     return {kind: "visualization", id: item.visualization_id, reading: item};
   if (item && typeof item.id === "string") {
-    if (["record", "passage", "measurement", "observation", "message", "inquiry", "input", "upload"].includes(item.kind) ||
+    if (["record", "passage", "measurement", "observation", "message", "inquiry", "input", "upload", "knowledge"].includes(item.kind) ||
       (item.kind === "code" && (item.column || item.pointer || item.version)))
       return {kind: "evidence", target:item};
     if (item.kind === "code" && isResearchReference({...item, run_id: item.id})) return item;

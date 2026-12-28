@@ -143,7 +143,7 @@ class _Transport:
 
     async def step(
         self, executable, cwd, env, expected, prompt, schema, timeout, *,
-        on_progress, web, native=None,
+        on_progress, web, **turn_options,
     ):
         # Progress and any resulting storage writes stay on the caller's task
         # loop. One busy study must not stall another CLI's stdout reader.
@@ -155,13 +155,15 @@ class _Transport:
         notify = progress if on_progress else None
         web.progress = notify
         return await self.pool.call(
-            self._step(executable, cwd, env, expected, prompt, schema, timeout, notify, web, native)
+            self._step(
+                executable, cwd, env, expected, prompt, schema, timeout, notify, web, turn_options,
+            )
         )
 
     async def _step(
-        self, executable, cwd, env, expected, prompt, schema, timeout, notify, web, native,
+        self, executable, cwd, env, expected, prompt, schema, timeout, notify, web, turn_options,
     ):
-        scope = (_scope(executable, cwd, env, web.mode), native is not None)
+        scope = (_scope(executable, cwd, env, web.mode), turn_options.get("native") is not None)
         reused = False
         self.receipt = {"codex_not_sent": True}
         if self.session and (
@@ -191,8 +193,7 @@ class _Transport:
         try:
             body, receipt = await self.session.step(
                 executable, cwd, env, expected, prompt, schema, timeout,
-                on_progress=notify, web=web,
-                **({"native": native} if native is not None else {}),
+                on_progress=notify, web=web, **turn_options,
             )
             receipt["codex_branch_reused"] = reused
             return body, receipt

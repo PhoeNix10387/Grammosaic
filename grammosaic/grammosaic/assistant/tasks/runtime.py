@@ -264,7 +264,10 @@ class AssistantRuntime:
             question = self._next_question(owner, research_id, link)
         return exchanges
 
-    def _save_result(self, tools, ctx, output, *, offer_repair=False, yield_to_question=False):
+    def _save_result(
+        self, tools, ctx, output, *, offer_repair=False, yield_to_question=False,
+        stage_revision=None,
+    ):
         tools.check(ctx)
         return self.store.write(
             ctx.task_id,
@@ -280,6 +283,7 @@ class AssistantRuntime:
             issued=ctx.results,
             offer_repair=offer_repair,
             yield_to_question=yield_to_question,
+            stage_revision=stage_revision,
         )
 
     def _work(self, owner, research_id, row):
@@ -345,6 +349,7 @@ class AssistantRuntime:
             "research.record.read",
             "workspace.read",
             "evidence.sources",
+            "evidence.page",
             "workspace.proposals.read",
             "data.assets",
         }
@@ -528,9 +533,12 @@ class AssistantRuntime:
                     if code == "provider_invalid_prompt"
                     else "模型服务繁忙。研究记录已保存，请稍后重试。"
                     if code == "provider_overloaded"
-                    else "模型连接中断。研究记录已保存，请重试。"
+                    else "重新连接后仍未发出请求。已有成果已保留，可稍后继续。"
+                    if code in {"provider_connection", "provider_timeout"}
+                    and (getattr(exc, "metrics", None) or {}).get("codex_not_sent") is True
+                    else "连接中断，尚未确认是否完成。已有成果可查看，继续可能重复计入模型用量。"
                     if code == "provider_connection"
-                    else "等待模型响应超时。研究记录已保存，请重试。"
+                    else "等待超时，尚未确认是否完成。已有成果可查看，继续可能重复计入模型用量。"
                     if code == "provider_timeout"
                     else "当前模型不可用。研究记录已保存，请联系管理员。"
                     if code == "model_unavailable"
@@ -681,6 +689,20 @@ class AssistantRuntime:
             )
             open_state = getattr(client, "open_prompt_state", None)
             prompt_state = open_state() if callable(open_state) else None
+            if prompt_state and prompt_state.get("page_grants"):
+                from grammosaic.research import page_images
+
+                if not page_images.current(
+                    tools.service.database, ctx.research_id, prompt_state["page_grants"]
+                ):
+                    client.restart_missing_thread()
+                    prompt_state = {}
+            if prompt_state is not None and self.config.cli_tool_exchange == "stepped":
+                from grammosaic.assistant.tasks.page_delivery import PageDelivery
+
+                logged.pages = tools.pages = PageDelivery(
+                    tools.service, ctx, getattr(client, "web_allowed", None),
+                )
             continuing_thread = bool(prompt_state)
 
             def read_history():
@@ -791,6 +813,8 @@ class AssistantRuntime:
                 # A notice can explain confirmed siblings, never retry an
                 # uncertain computation on behalf of the researcher.
                 allowed = set(allowed) - {"code.execute"}
+            if logged.pages is None:
+                allowed = set(allowed) - {"evidence.page"}
             tools.workspace_reads_only = bool(
                 background_delivery or review_delivery or report_resume
             )
@@ -816,6 +840,8 @@ class AssistantRuntime:
                 tools, ctx, requirements, skills=registry,
                 thread_addresses=(prompt_state or {}).get("addresses"),
             )
+            if logged.pages is not None:
+                logged.pages.encode = driver.handles.encode
             if prompt_state is not None:
                 from grammosaic.assistant.workflows.hosted_prompt import hosted_conversation
 
@@ -859,6 +885,13 @@ class AssistantRuntime:
                     frame["execution_recovery"] = (
                         "Explain verified results now. For runs marked requires_confirmation, "
                         "report what is still unknown and leave any rerun to the researcher."
+                    )
+                elif (row["session_context"].get("continuation_from") or {}).get(
+                    "reason"
+                ) == "continue":
+                    frame["execution_recovery"] = (
+                        "Use these saved runs from the interrupted request. Read the originals "
+                        "and resume unfinished work without repeating completed calculations."
                     )
             if not row.get("worker"):
                 frame["source_access"] = {
@@ -970,6 +1003,7 @@ class AssistantRuntime:
                 frame["autoresearch"] = automatic_frame
             from grammosaic.assistant.tasks.followup import ordinary_turn
             from grammosaic.assistant.tasks.object_readings import (
+                bind_previous_tables,
                 bind_screen_selection,
                 object_readings,
             )
@@ -985,6 +1019,18 @@ class AssistantRuntime:
                         artifact=located,
                     )
                     driver.handles.register(located)
+                if prior := frame.get("previous_subject"):
+                    table_refs = {}
+                    for index, located in bind_previous_tables(ctx, prior):
+                        self.store.write(
+                            row["id"], row["generation"], "reference_read",
+                            {"result_ref": located["result_ref"], "source": "previous_subject"},
+                            artifact=located,
+                        )
+                        driver.handles.register(located)
+                        table_refs[index] = located["result_ref"] + "#/data/value/request"
+                    if table_refs:
+                        frame["previous_subject"] = {**prior, "_table_refs": table_refs}
                 if readings:
                     frame["object_readings"] = readings
                     driver.discussion_objects.update(
@@ -1056,6 +1102,7 @@ class AssistantRuntime:
             driver.save_reply = lambda result, repair: self._save_result(
                 tools, ctx, reply(result), offer_repair=repair,
                 yield_to_question=tools.yield_to_question,
+                stage_revision=result.get("stage_revision"),
             )
             result = await driver.run(
                 logged,
@@ -1084,7 +1131,9 @@ class AssistantRuntime:
             if result is not None:
                 # A dropped connection during client teardown must not discard
                 # the accepted answer or leave a second explanation to deliver.
-                self._save_result(tools, ctx, reply(result))
+                self._save_result(
+                    tools, ctx, reply(result), stage_revision=result.get("stage_revision")
+                )
             return None
         finally:
             if (

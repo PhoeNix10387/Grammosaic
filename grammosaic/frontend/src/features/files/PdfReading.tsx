@@ -1,6 +1,7 @@
 import { useContext, useEffect, useState } from "react";
 import { SessionPaused } from "../../shared/session";
 import { filesApi, type PreparedPdf } from "../../shared/api/files";
+import { PageImageButton } from "../sources/PageImageButton";
 
 const PAGE_SIZE = 12;
 
@@ -86,6 +87,7 @@ export function PdfReading({ research, file }: { research: string; file: string 
   const fields = metadata?.fields;
   const total = results?.total ?? 0;
   const link = (page?: number) => filesApi.original(research, file, page);
+  const partial = contents?.pages?.filter((page) => page.visual_gap) ?? [];
   return (
     <>
       <p><a href={link()} target="_blank" rel="noopener">打开 PDF 原文件</a></p>
@@ -108,6 +110,17 @@ export function PdfReading({ research, file }: { research: string; file: string 
       )}
       {Boolean(contents?.missing_pages?.length) && contents?.status === "ready" && (
         <p>{contents.missing_pages?.length} / {contents.page_count} 页无可检索文本。</p>
+      )}
+      {partial.length > 0 && (
+        <details>
+          <summary>有 {partial.length} 页可能漏掉图表或文字</summary>
+          <p>
+            搜索只覆盖已提取的文字。打开原页核对
+            {partial.map(({ page }) => (
+              <span key={page}>　<a href={link(page)} target="_blank" rel="noopener">第 {page} 页</a></span>
+            ))}
+          </p>
+        </details>
       )}
       {Boolean(contents?.bookmarks?.length) && (
         <details>
@@ -152,6 +165,9 @@ export function PdfReading({ research, file }: { research: string; file: string 
                 passage ? (
                   <div>
                     <a href={link(passage.page)} target="_blank" rel="noopener">打开原文件第 {passage.page} 页</a>
+                    <PageImageButton research={research} source={{kind: "upload", id: file}}
+                      page={passage.page} label="核对本页图像" />
+                    {passage.visual_gap && <p>本页有部分内容未转成文字。核对图表或例句时，请查看原页。</p>}
                     <pre className="file-text">{passage.text}</pre>
                   </div>
                 ) : passageError ? <p role="alert">{passageError}</p> : <p role="status">正在读取…</p>

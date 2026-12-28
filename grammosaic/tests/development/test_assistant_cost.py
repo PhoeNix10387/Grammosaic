@@ -182,6 +182,102 @@ def test_interrupted_native_turns_show_only_attested_observations(tmp_path, even
     db.close()
 
 
+def test_open_dispatches_are_separate_from_completed_and_replayed_turns():
+    db = request_archive()
+    metrics = dict(
+        codex_thread_id="th", codex_turn_id="one", codex_resumed=False,
+        codex_thread_usage=dict(input_tokens=100, cached_input_tokens=70, output_tokens=9),
+    )
+    for i, (kind, call) in enumerate([
+        ("model_started", "a"), ("model_completed", "a"),
+        ("model_started", "replay"), ("late_model_completed", "replay"),
+        ("model_started", "pending"), ("model_started", "pending"),
+    ]):
+        data = {"call_id": call}
+        if kind != "model_started":
+            data["metrics"] = metrics
+        db.execute("INSERT INTO workspace_task_events VALUES ('t',1,?,?)",
+                   (i, json.dumps(dict(kind=kind, data=data))))
+    stats = read_tasks(db, [])["t/1"]
+    db.close()
+    assert stats["open_calls"] == 1
+    assert stats["model_started"] == 3
+    assert stats["codex_executions"] == stats["model_terminal_events"] == 1
+    assert stats["codex_input_tokens"] == 100
+
+
+def test_failed_echo_retries_and_host_continuations_are_not_new_questions(tmp_path):
+    db = request_archive()
+    db.execute("INSERT INTO workspace_tasks VALUES ('next','r')")
+    count = dict(input_tokens=100, cached_input_tokens=70, output_tokens=9)
+    again = dict(input_tokens=250, cached_input_tokens=190, output_tokens=26)
+
+    def cli(turn, totals):
+        return dict(codex_thread_id="th", codex_turn_id=turn, codex_resumed=turn != "a",
+                    codex_thread_usage=totals)
+
+    events = [
+        ("t", 1, "message", dict(source="user_request", operation_id="op")),
+        ("t", 1, "model_started", dict(call_id="a")),
+        ("t", 1, "model_completed", dict(call_id="a", metrics=cli("a", count))),
+        ("t", 1, "model_started", dict(call_id="b")),
+        ("t", 1, "model_failed", dict(call_id="b", metrics={
+            **cli("b", count), "codex_retry_notices": 3, "codex_usage_updates": 1,
+        })),
+        ("t", 1, "error", {}),
+        ("t", 2, "message", dict(source="host_continuation")),
+        ("t", 2, "message", dict(source="host_continuation")),
+        ("t", 2, "model_started", dict(call_id="c")),
+        ("t", 2, "model_completed", dict(call_id="c", metrics=cli("c", again))),
+        ("t", 2, "late_model_completed", dict(call_id="c", metrics=cli("c", again))),
+        ("next", 1, "message", dict(source="host_continuation")),
+    ]
+    for i, (task, generation, kind, data) in enumerate(events):
+        db.execute("INSERT INTO workspace_task_events VALUES (?,?,?,?)",
+                   (task, generation, i, json.dumps(dict(kind=kind, data=data))))
+    path = tmp_path / "rollout.jsonl"
+    path.write_text(json.dumps(dict(type="token_usage_record", payload=dict(
+        thread_id="th", turn_id="a", response_id="ok", usage=count,
+    ))))
+    steps, audit, totals, intervals = [], {}, {}, {}
+    tasks = read_tasks(db, [], codex_steps=steps, rollouts=[path], receipt_audit=audit,
+                       researches=totals, unattributed=intervals)
+    db.close()
+    s = totals["r"]
+    assert steps[1]["usage"] is steps[1]["weighted_tokens"] is None
+    assert steps[2]["usage"] is None and steps[2]["spans_gap"]
+    assert intervals["r"]["codex_input_tokens"] == 150
+    assert s["codex_input_tokens"] == 250 and s["codex_usage_unavailable"] == 2
+    assert s["user_questions"] == 1 and s["host_continuations"] == 2
+    assert s["host_after_error"] == tasks["t/2"]["host_after_error"] == 1
+    assert s["model_started"] == s["codex_executions"] == s["codex_retry_notices"] == 3
+    assert s["model_failed"] == 1
+    assert audit["model_responses"] == 1 and audit["unresolved"] == 2
+
+
+@pytest.mark.parametrize("kind", ["model_completed", "model_failed", "late_model_failed"])
+def test_interruption_with_turn_identity_keeps_partial_receipts_without_a_callback(tmp_path, kind):
+    db = request_archive()
+    event = dict(kind=kind, data=dict(call_id="x", metrics=dict(
+        codex_thread_id="th", codex_turn_id="cut", codex_resumed=False,
+        codex_interrupted=True, codex_usage_incomplete=True,
+    )))
+    db.execute("INSERT INTO workspace_task_events VALUES ('t',1,1,?)", (json.dumps(event),))
+    path = tmp_path / "cut.jsonl"
+    path.write_text(json.dumps(dict(type="token_usage_record", payload=dict(
+        thread_id="th", turn_id="cut", response_id="one",
+        usage=dict(input_tokens=150, cached_input_tokens=112, output_tokens=20),
+    ))))
+    steps, audit = [], {}
+    stats = read_tasks(db, [], codex_steps=steps, rollouts=[path, path], receipt_audit=audit)["t/1"]
+    db.close()
+    assert steps[0]["model_responses"] is steps[0]["usage"] is None
+    assert steps[0]["partial_responses"] == audit["partial_turns"] == 1
+    assert stats["partial_cache_miss_tokens"] == 38
+    assert stats["codex_usage_unavailable"] == 1
+    assert "reconciled_input_tokens" not in stats and "codex_input_tokens" not in stats
+
+
 def test_native_callbacks_have_distinct_decisions_but_no_per_callback_token_receipt():
     db = request_archive()
     rows = [("model_started", {"call_id": "a", "tool_exchange": "native"})]
@@ -639,6 +735,25 @@ def test_compaction_responses_count_once_for_both_transport_accounting_modes(tmp
         assert steps[1]["compaction_usage"]["input_tokens"] == 30
         assert steps[1]["usage"]["input_tokens"] == 10 * n
         assert sum(s["model_usage"]["input_tokens"] for s in steps) == 100
+        db = request_archive()
+        for seq, entry in enumerate(steps):
+            metrics = dict(codex_thread_id="t", codex_turn_id=entry["turn"],
+                           codex_thread_usage=entry["total"], codex_resumed=bool(seq))
+            event = dict(kind="model_completed", data=dict(call_id=str(seq), metrics=metrics))
+            db.execute(
+                "INSERT INTO workspace_task_events VALUES ('t',1,?,?)", (seq, json.dumps(event))
+            )
+        detail = {}
+        stats = read_tasks(db, [], rollouts=[path, path], receipt_audit=detail)["t/1"]
+        db.close()
+        assert stats["codex_input_tokens"] == (100 if included else 70)
+        assert stats["reconciled_input_tokens"] == 100
+        assert detail["compaction_by_journal"] == {
+            "included" if included else "excluded": {
+                "responses": 1, "input_tokens": 30, "cache_hit_tokens": 3,
+                "cache_miss_tokens": 27, "output_tokens": 3,
+            }
+        }
 
     # Do not infer a compaction from a coincidental delta or trust an incomplete turn.
     for missing in (compact, marker):
@@ -646,3 +761,37 @@ def test_compaction_responses_count_once_for_both_transport_accounting_modes(tmp
         attempt = step("b", 2, 3)
         match_rollouts([path], [attempt])
         assert attempt["model_responses"] is None
+
+    # A matching grand total cannot fix an impossible intermediate turn reading.
+    broken = json.loads(json.dumps(rows))
+    broken[1]["payload"]["turn_token_usage"] = counts(2)
+    path.write_text("\n".join(map(json.dumps, broken)))
+    attempt = step("b", 5, 6)
+    assert match_rollouts([path], [attempt])["inconsistent_turns"] == 1
+    assert attempt["model_responses"] is None
+
+    # Sorting the two series independently could accept contradictory sequences.
+    for first, last in [(5, 2), (10, None)]:
+        broken = json.loads(json.dumps(rows))
+        broken[1]["payload"]["turn_token_usage"] = counts(first)
+        broken[3]["payload"]["turn_token_usage"] = counts(last) if last else None
+        path.write_text("\n".join(map(json.dumps, broken)))
+        attempt = step("b", 5, 6)
+        assert match_rollouts([path], [attempt])["inconsistent_turns"] == 1
+        assert attempt["model_responses"] is None
+
+    # The same token amount on a different turn cannot identify a compression.
+    broken = json.loads(json.dumps(rows))
+    broken[2]["payload"]["latest_token_usage_record"]["turn_id"] = "other"
+    path.write_text("\n".join(map(json.dumps, broken)))
+    attempt = step("b", 2, 3)
+    assert match_rollouts([path], [attempt])["conflicting"] == 1
+    assert attempt["model_responses"] is None
+
+    # A marker without the corresponding response makes the whole turn uncertain,
+    # even if its earlier prefix exactly matches the reported count.
+    prefix = [record("b", "prefix", 1, 1, 1), marker]
+    path.write_text("\n".join(map(json.dumps, prefix)))
+    attempt = step("b", 1, 1)
+    assert match_rollouts([path], [attempt])["unpaired_compactions"] == 1
+    assert attempt["model_responses"] is None

@@ -5,11 +5,46 @@ import io
 import json
 from decimal import Decimal, InvalidOperation
 
+from grammosaic.research.artifact_csv import csv_records
 from grammosaic.research.table_links import table_session_links
+
+from .analysis_evidence import evidence_read
 
 # One display policy for complete small tables in the model-facing readings.
 COMPLETE_TABLE_ROWS = 30
 COMPLETE_TABLE_CHARACTERS = 16_384
+
+
+def compact_table(rows):
+    return (
+        len(rows) <= COMPLETE_TABLE_ROWS
+        and len(json.dumps(rows, ensure_ascii=False)) <= COMPLETE_TABLE_CHARACTERS
+    )
+
+
+def uploaded_page(receipt, reference):
+    """Expand a small page. For a large one, locate individual records on the same page."""
+    from grammosaic.research.table_locations import upload_row_indices
+
+    table = receipt["data"]["value"]
+    rows = table["rows"]
+    if compact_table(rows):
+        return rows, {}
+    page = {key: table[key] for key in ("columns", "offset", "lookup", "total_rows", "next_offset")
+            if key in table}
+    page["page_rows"] = len(rows)
+    if table.get("format") in {"csv", "tsv"}:
+        indices = upload_row_indices(table, len(rows))
+        if indices is not None:
+            page["row_numbers"] = [i + 2 for i in indices]
+    return page, {
+        "row_refs": [f"{reference}/{i}" for i in range(len(rows))],
+        "reading_note": (
+            "Page directory only. row_refs follow page order. Read a row with evidence.result "
+            "or attach this page unchanged to code.execute using input_refs."
+        ),
+    }
+
 
 def _displayed_tables(tool, value):
     if tool in {"code.execute", "code.read"}:
@@ -49,6 +84,11 @@ def warn_table_links(tool, value, locations):
         }
 
 
+def _reject_nonfinite(token):
+    # The stdlib decoder otherwise accepts NaN and signed infinities as JSON.
+    raise ValueError(token)
+
+
 def embedded_arrays(rows):
     """Locate detail lists inside an otherwise small saved CSV, without inferring their meaning."""
     for i, row in enumerate(rows):
@@ -60,11 +100,67 @@ def embedded_arrays(rows):
             ):
                 continue
             try:
-                values = json.loads(cell)
+                values = json.loads(cell, parse_constant=_reject_nonfinite)
             except (ValueError, RecursionError):
                 continue
             if isinstance(values, list) and len(values) > COMPLETE_TABLE_ROWS:
                 yield i, j, len(values)
+
+
+def positioned_table(table, location):
+    """Keep results visible. Address long lists inside cells by local row and column."""
+    if not isinstance(table.get("rows"), list):
+        return table
+    rows = [list(row) for row in table["rows"]]
+    ref = location + "/rows"
+    for i, j, count in embedded_arrays(rows):
+        rows[i][j] = {
+            "json_array_items": count,
+            "original_read": evidence_read(f"{ref}/{i}/{j}"),
+        }
+    for i, row in enumerate(rows):
+        for j, value in enumerate(row):
+            if isinstance(value, str) and len(value) > COMPLETE_TABLE_CHARACTERS:
+                row[j] = {
+                    "characters": len(value),
+                    "original_read": evidence_read(f"{ref}/{i}/{j}"),
+                }
+    return {**table, "rows": rows, "rows_ref": ref}
+
+
+def selection_directory(table, location, *, upload=False):
+    """Keep the two index spaces explicit. Row and cell offsets index the saved selection."""
+    result = {
+        "records": len(table["rows"]),
+        "columns": table["columns"],
+        "original_read": evidence_read(location),
+        "rows_ref": location + "/rows",
+    }
+    if table.get("row_indices"):
+        result.update(
+            row_indices_ref=location + "/row_indices",
+            first_row_read=evidence_read(location + "/rows/0"),
+            reading_note=(
+                "Rows and row_indices use the same zero-based selection offsets. "
+                "row_indices gives the original data row at each offset. "
+                + (
+                    "For code, take original zero-based data positions from positions_for_code "
+                    "and index complete_file in that order. Exclude the header."
+                    if upload else "Use the issued selected_file unchanged for all selected rows."
+                )
+            ),
+        )
+    return result
+
+
+def selected_records(selection, location, *, upload=False):
+    # A direct row read may deliberately ask for more than a preview. Keep
+    # short records together while bounding the *serialized* response.
+    if len(selection["rows"]) <= COMPLETE_TABLE_CHARACTERS // 3:
+        shown = positioned_table(selection, location)
+        if len(json.dumps(shown, ensure_ascii=False)) <= COMPLETE_TABLE_CHARACTERS:
+            return shown
+    return selection_directory(selection, location, upload=upload)
 
 
 def column_ranges(columns, rows):
@@ -180,8 +276,8 @@ def tabular_overview(receipt):
             bool(value.get("offset")) and isinstance(limit, int) and 0 < limit < COMPLETE_TABLE_ROWS
         )
         if (
-            (len(rows) <= 1 or whole or positioned) and len(rows) <= COMPLETE_TABLE_ROWS
-            and len(json.dumps(rows, ensure_ascii=False)) <= COMPLETE_TABLE_CHARACTERS
+            (len(rows) <= 1 or whole or positioned or "lookup" in value)
+            and compact_table(rows)
         ):
             return {**value, **page_refs}
         flags = page_boolean_literals(value.get("columns") or [], rows)
@@ -207,7 +303,7 @@ def tabular_overview(receipt):
     ):
         return {
             **value,
-            "selection": {**selection, "rows_ref": base + "/selection/rows"},
+            "selection": selected_records(selection, base + "/selection"),
             "selection_ref": base + "/selection",
         }
     if receipt["tool"] != "code.artifact" or not str(value.get("name", "")).lower().endswith(
@@ -219,12 +315,12 @@ def tabular_overview(receipt):
         return None
     # Preserve small scientific result tables in one read. A larger file is browsed
     # by logical CSV record (including quoted multiline fields), never by text line.
-    reader = csv.reader(io.StringIO(content, newline=""))
+    reader = csv_records(io.StringIO(content.removeprefix("\ufeff"), newline=""))
     try:
         columns = next(reader, [])
         count, ranges = column_ranges(columns, reader)
     except csv.Error:
-        # Even an oversized or malformed CSV field can be read from the exact file.
+        # A malformed CSV can still be read from the exact file.
         columns = count = None
         ranges = {}
     file_refs = {"content_ref": base + "/content"}

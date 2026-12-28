@@ -14,11 +14,14 @@ from pathlib import Path
 
 import pymupdf
 
+from grammosaic.research.pdf_layout import visible_text_gap
+
 _SCHEMA = """
 CREATE TABLE page (
     page INTEGER PRIMARY KEY,
     label TEXT,
-    passage_count INTEGER NOT NULL
+    passage_count INTEGER NOT NULL,
+    visual_gap INTEGER NOT NULL
 );
 CREATE TABLE bookmark (
     position INTEGER PRIMARY KEY,
@@ -40,14 +43,29 @@ CREATE TABLE passage (
 );
 """
 
-_PASSAGE_COLUMNS = """
+# Page diagnostics are optional. Only the source wording and location bind an anchor.
+_ANCHOR_COLUMNS = """
     passage_id, passage.page, page.label AS page_label, block,
     x0, y0, x1, y1, text
 """
+_PASSAGE_COLUMNS = "passage_id, page.*, block, x0, y0, x1, y1, text"
 
 
 def _search_text(text: str) -> str:
     return unicodedata.normalize("NFC", " ".join(text.casefold().split()))
+
+
+def text_blocks(page):
+    """Keep the same text-layer bounds for indexing and single-page previews."""
+    return [
+        (*bounds, text.strip())
+        for *bounds, text, _, kind in page.get_text(
+            "blocks",
+            flags=pymupdf.TEXTFLAGS_BLOCKS & ~pymupdf.TEXT_PRESERVE_IMAGES,
+            sort=True,
+        )
+        if kind == 0 and text.strip()
+    ]
 
 
 def build_index(
@@ -62,6 +80,7 @@ def build_index(
         with pymupdf.open(pdf_path) as pdf, closing(sqlite3.connect(temporary)) as db:
             if not pdf.is_pdf or pdf.needs_pass:
                 raise ValueError("A PDF that opens without a password is required")
+            db.row_factory = sqlite3.Row
             db.executescript(_SCHEMA)
             with db:
                 db.executemany(
@@ -72,18 +91,15 @@ def build_index(
                     ),
                 )
                 for page_number, pdf_page in enumerate(pdf, start=1):
-                    blocks = [
-                        (*bounds, text.strip())
-                        for *bounds, text, _, kind in pdf_page.get_text(
-                            "blocks",
-                            flags=pymupdf.TEXTFLAGS_BLOCKS & ~pymupdf.TEXT_PRESERVE_IMAGES,
-                            sort=True,
-                        )
-                        if kind == 0 and text.strip()
-                    ]
+                    blocks = text_blocks(pdf_page)
                     db.execute(
-                        "INSERT INTO page VALUES (?, ?, ?)",
-                        (page_number, pdf_page.get_label() or None, len(blocks)),
+                        "INSERT INTO page VALUES (?, ?, ?, ?)",
+                        (
+                            page_number,
+                            pdf_page.get_label() or None,
+                            len(blocks),
+                            visible_text_gap(pdf_page, blocks),
+                        ),
                     )
                     db.executemany(
                         "INSERT INTO passage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -110,18 +126,32 @@ def build_index(
         Path(temporary).unlink(missing_ok=True)
 
 
-def _summary(db: sqlite3.Connection) -> dict:
-    page_count, passage_count = db.execute(
-        "SELECT count(*), coalesce(sum(passage_count), 0) FROM page"
-    ).fetchone()
+def _page_item(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    if item.pop("visual_gap", False):
+        item["visual_gap"] = True
+    return item
+
+
+def _pages(db: sqlite3.Connection) -> list[dict]:
+    return [_page_item(row) for row in db.execute("SELECT * FROM page ORDER BY page")]
+
+
+def _coverage(pages: list[dict]) -> dict:
     return {
-        "page_count": page_count,
-        "passage_count": passage_count,
+        "page_count": len(pages),
+        "passage_count": sum(row["passage_count"] for row in pages),
+        "missing_pages": [row["page"] for row in pages if not row["passage_count"]],
+    }
+
+
+def _summary(db: sqlite3.Connection) -> dict:
+    pages = _pages(db)
+    gaps = [row["page"] for row in pages if row.get("visual_gap")]
+    return {
+        **_coverage(pages),
         "bookmark_count": db.execute("SELECT count(*) FROM bookmark").fetchone()[0],
-        "missing_pages": [
-            row[0]
-            for row in db.execute("SELECT page FROM page WHERE passage_count = 0 ORDER BY page")
-        ],
+        **({"visual_gap_pages": gaps} if gaps else {}),
     }
 
 
@@ -146,7 +176,7 @@ def _anchors(db, readings=()):
     counts = dict.fromkeys(pages, 0)
     missing = set(readings)
     rows = db.execute(
-        f"SELECT {_PASSAGE_COLUMNS}, search_text FROM passage JOIN page USING(page) "
+        f"SELECT {_ANCHOR_COLUMNS}, search_text FROM passage JOIN page USING(page) "
         "ORDER BY passage.page, block"
     )
     for row in rows:
@@ -202,18 +232,23 @@ def _checked_state(path, *version):
 def contents(index_path: str | Path) -> dict:
     """Return PDF bookmarks and physical-page coverage."""
     with closing(_reader(index_path)) as db:
+        pages = _pages(db)
+        bookmarks = [
+            dict(row)
+            for row in db.execute("SELECT level, title, page FROM bookmark ORDER BY position")
+        ]
         return {
-            **_summary(db),
-            "bookmarks": [
-                dict(row)
-                for row in db.execute("SELECT level, title, page FROM bookmark ORDER BY position")
-            ],
-            "pages": [dict(row) for row in db.execute("SELECT * FROM page ORDER BY page")],
+            **_coverage(pages),
+            "bookmark_count": len(bookmarks),
+            "bookmarks": bookmarks,
+            "pages": pages,
         }
 
 
 def _passage_item(row: sqlite3.Row) -> dict:
-    item = dict(row)
+    item = _page_item(row)
+    item["page_label"] = item.pop("label")
+    item.pop("passage_count")
     item["bbox"] = [item.pop(key) for key in ("x0", "y0", "x1", "y1")]
     return item
 

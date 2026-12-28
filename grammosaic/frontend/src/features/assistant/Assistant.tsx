@@ -1,6 +1,7 @@
 import { useBrowserDrafts } from "../../shared/browserDrafts";
 import { readComposer, writeComposer, type QuestionDraft, type LocalComposer } from "./composerDraft";
 import { interruptedAnswer, linkedWork, pairedReadings, questionPosition } from "./pairedReadings";
+import { ReplyReading } from "./ReplyReading";
 import { locatedSampleTitle } from "../samples/sampleReadings";
 import { memberFocusLabel } from "../code/chartMemberTables";
 import { TraceButton } from "../evidence/EvidenceReader";
@@ -17,9 +18,11 @@ import {
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import { AssistantMessageActions } from "./AssistantMessageActions";
 import { AssistantHistoryRound, type DiscussionRound } from "./AssistantHistory";
+import { KnowledgeConfirmations } from "./KnowledgeConfirmations";
 import { AssistantPageLinks, ReplyEvidence, ReplyFindings } from "./AssistantPageLinks";
 import {
   assistantMessageId,
+  questionForTask,
   userDiscussionMessage,
 } from "./discussionMessages";
 import type { MessageCommands } from "../../shared/MessageDiscussion";
@@ -194,6 +197,10 @@ export function Assistant({
     : discussionSurface;
   const { book, status: draftStatus } = useBrowserDrafts();
   const restored = useMemo(() => readComposer(book, study.server.id), [book, study.server.id]);
+  const runsById = useMemo(
+    () => new Map(codeRuns.filter(r => r.research_id === study.server.id).map(r => [r.id, r])),
+    [codeRuns, study.server.id],
+  );
   const [focused, setFocused] = useState<string>();
   const savedDiscussion = useRef(resumeDiscussion ? study.context?.reading_place?.discussion : null);
   const [replacedReading, setReplacedReading] = useState(false);
@@ -312,28 +319,7 @@ export function Assistant({
     if (outputRef.current) outputRef.current.scrollTop = 0;
     requestAnimationFrame(() => outputRef.current?.querySelector<HTMLButtonElement>(".assistant-previous-round")?.focus({ preventScroll: true }));
   };
-  const taskQuestion = (item: Task): { source: Task; text: string } => {
-    if (item.origin !== "host_continuation") return { source: item, text: item.question };
-    const delegation = study.server.delegations?.find(
-      (value) => value.id === item.delegation_id,
-    );
-    const delegatedFrom = delegation?.source_task_id &&
-      tasks.find((candidate) => candidate.id === delegation.source_task_id &&
-        candidate.research_id === item.research_id && candidate.origin !== "host_continuation");
-    if (delegatedFrom)
-      return { source: delegatedFrom, text: delegation?.request || delegatedFrom.question };
-    const seen = new Set<string>();
-    let parent = item;
-    while (parent.parent_id && !seen.has(parent.id)) {
-      seen.add(parent.id);
-      const previous = tasks.find((value) => value.id === parent.parent_id && value.research_id === item.research_id);
-      if (!previous) break;
-      if (previous.origin !== "host_continuation")
-        return { source: previous, text: delegation?.request || previous.question };
-      parent = previous;
-    }
-    return { source: item, text: delegation?.request || "继续原研究" };
-  };
+  const taskQuestion = (item: Task) => questionForTask(item, tasks, study.server.delegations);
   const researchActions = useResearchActions(
     study.server.id,
     task,
@@ -916,7 +902,7 @@ export function Assistant({
   }, [attachmentRequest, canDropReference]);
   const result = task?.result;
   const answerText = deliveredAnswerText(task, activity.events);
-  const pages = task && <AssistantPageLinks task={task} readingHistory={history.length > 0}
+  const pages = task && <AssistantPageLinks task={task} runsById={runsById} readingHistory={history.length > 0}
     stageLinks={!answerText ? stageReplies(task, activity.events).at(-1)?.links : undefined}
     onOpenCandidates={openCandidates} onOpenCoverage={onOpenCoverage} onOpenDelivery={onOpenDelivery} />;
   const canonicalResultQuestion = researchActions.state?.questions.some(
@@ -944,7 +930,11 @@ export function Assistant({
       : undefined;
   };
   const deliveredBy = task && fulfillmentTask(task);
-  const choices = originalWork && onOpenDelivery ? pairedReadings(originalWork) : [];
+  const reading = useContext(ReplyReading);
+  const choices = originalWork && onOpenDelivery
+    ? pairedReadings(originalWork, reading?.research === originalWork.research_id
+      ? reading?.inquiry?.reports : undefined)
+    : [];
   const [returnToQuestion, setReturnToQuestion] = useState<{
     question: string; generation: number; research: string;
     original: string; revision: number; scroll: number;
@@ -1001,14 +991,15 @@ export function Assistant({
     value: Extract<ResearchObjectReference, { kind: "code" }>,
     usage: "viewing" | "reference",
   ) => {
-    const run = codeRuns.find(({ id }) => id === value.run_id);
+    const run = runsById.get(value.run_id);
     const artifact = run?.artifacts?.find(({ name }) => name === value.artifact_name);
     const title = artifact?.science?.title ?? artifact?.view?.title ?? (artifact && samplingTableTitle(artifact.name, run?.artifacts));
     const table = title || value.artifact_name || "数表";
     if (value.member_focus) {
       const focus = value.member_focus;
       const label = memberFocusLabel(focus, (value.selection_ids?.length ?? 0) > 1);
-      return label + "，" + (focus.role === "records" && focus.row_indices.length === 1 ? focus.artifact_name : title || "原图");
+      return label + "，" + (focus.role === "records" && focus.row_indices.length === 1
+        ? focus.upload?.filename ?? focus.artifact_name : title || "原图");
     }
     if (value.selection_ids?.length)
       return `${title || "图形"}（选中 ${value.selection_ids.length} 项）`;
@@ -1174,7 +1165,9 @@ export function Assistant({
         {!editingMessage && history.map((round) => (
           <AssistantHistoryRound
             key={round.request.id}
+            runsById={runsById}
             round={round}
+            refresh={assistance.refresh}
             selectedSteps={tasks.flatMap(t =>
               t.parent_id === round.answer.id && t.recommendation_index != null ? [t.recommendation_index] : [])}
             fulfillmentTask={fulfillmentTask(round.request)}
@@ -1255,6 +1248,7 @@ export function Assistant({
                 task={task}
                 events={activity.events}
                 error={activity.error}
+                onOpenProduct={onOpenDelivery}
                 connectionError={assistance.connectionError}
                 onRefreshStatus={() => { void assistance.refresh().catch(() => {}); }}
                 onRetry={activity.retry}
@@ -1308,6 +1302,7 @@ export function Assistant({
                 />
               </div>
             )}
+            <KnowledgeConfirmations task={task} refresh={assistance.refresh} />
             {deliveredBy && (
               <button type="button" className="text-button" onClick={() => readTask(deliveredBy.id)}>
                 查看完成原请求的追问答复

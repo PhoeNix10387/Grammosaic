@@ -1,7 +1,6 @@
 """A record, a book, the community and a comparable observation are not interchangeable."""
 
 # ruff: noqa: F401,F811
-from grammosaic.research.knowledge.scope import sample_address
 from tests.fixtures.data.code_foundation import code_foundation
 from tests.fixtures.knowledge import entry, new_study, ok, read, receipt, run, save, study, upload
 from tests.fixtures.research_journey import journey
@@ -64,10 +63,19 @@ def test_source_row_matches_projection_and_scope_receipt(journey):
             },
         ),
     )
+    # The projected value can equal the raw cell by coincidence. Only the
+    # observation itself denotes the same native row across both readings.
     loc = dict(
-        kind="observation", id=ref, pointer="/data/value/observation_evidence/observations/0/value"
+        kind="observation", id=ref, pointer="/data/value/observation_evidence/observations/0"
     )
-    assert ok(f.a.post(f.base + "/find", json={"source": loc}))["total"] == 1
+    value = dict(loc, pointer=loc["pointer"] + "/value")
+    assert ok(f.a.post(f.base + "/find", json={"source": value}))["total"] == 0
+    assert ok(f.a.post(f.base + "/find", json={"source": loc}))["total"] == 0
+    (whole,) = save(f, entry(dict(target, pointer="/rows/1")))
+    exact = ok(f.a.post(f.base + "/find", json={"source": loc}))
+    assert [item["id"] for item in exact["items"]] == [whole["id"]]
+    related = ok(f.a.post(f.base + "/find", json={"source": loc, "related": True}))
+    assert {item["id"] for item in related["items"]} == {chosen["id"], whole["id"]}
     (only,) = ok(
         f.a.post(f.base + "/retain", json=op(entries=[dict(id=chosen["id"], include="locations")]))
     )

@@ -186,6 +186,8 @@ def public_document_reading(artifact, pointer):
     address = web_source(row.get("url"), row.get("title"))
     if not address:
         return None
+    if citation := row.get("citation"):
+        address.update(citation)
     if match[2]:
         index = int(match[2])
         reading["location"] = {"passage_index": index}
@@ -264,9 +266,12 @@ def upload_reading(value, pointer):
     }
     scope = "uploaded_passage" if hit or value.get("passage") else "uploaded_preview"
     text = hit["text"] if hit else value.get("text") or (value.get("passage") or {}).get("text")
+    reading = {"scope": scope, "location": location}
+    if (hit or value).get("visual_gap"):
+        reading["visual_gap"] = True
     return {
         "source": source,
-        "reading": {"scope": scope, "location": location},
+        "reading": reading,
         "content": {"text": text} if text else {},
     }
 
@@ -612,14 +617,43 @@ def original_evidence_location(result, lookup, reference=None, *, describe_saved
     return original, target
 
 
-def citation_location(result, lookup, reference):
-    """A citation of a reread uses the acquired position, not the reader's rendering."""
+def narrow_passage(source, reference, text, span):
+    """Check the returned words before translating a narrower range to source offsets."""
+    root = reference.partition("#")[0]
+    if not source or source.get("result_ref") != root:
+        raise ValueError("The cited passage is unavailable")
+    if not isinstance(text, str) or resolve({root: source}, reference) != text:
+        raise ValueError("The returned wording differs from the cited passage")
+    if not span:
+        return reference
+    selected_text(text, span)  # Bounds belong to the issued excerpt, never its parent.
+    base, outer = split_span(reference)
+    offset = outer[0] if outer else 0
+    return f"{base}/@{offset + span[0]}:{offset + span[1]}"
+
+
+def passage_location(result, lookup, reference):
+    """Resolve a single issued hit. Never pick a first passage for a multi-hit page."""
     artifact, address = original_evidence_location(result, lookup, reference)
     if artifact and artifact.get("tool") == "evidence.find_passages":
-        passages = returned_passages(artifact, address.partition("#")[2])
+        pointer = address.partition("#")[2]
+        # Only an individual displayed hit has its own character coordinates.
+        hit = pointer.startswith("/data/value/passages/")
+        base, span = split_span(pointer) if hit else (pointer, None)
+        passages = returned_passages(artifact, base)
         if len(passages) == 1:
-            origin = passages[0][0]
-            return original_evidence_location(lookup(origin.partition("#")[0]), lookup, origin)
+            origin, _, words = passages[0]
+            source = lookup(origin.partition("#")[0])
+            source, origin = original_evidence_location(source, lookup, origin)
+            return source, narrow_passage(source, origin, words, span)
+        if hit:
+            raise ValueError("Select a returned passage with its original wording")
+    return artifact, address
+
+
+def citation_location(result, lookup, reference):
+    """A citation of a reread uses the acquired position, not the reader's rendering."""
+    artifact, address = passage_location(result, lookup, reference)
     if (
         artifact
         and artifact.get("tool") == "literature.read"
@@ -715,10 +749,26 @@ def restore_saved_selection(service, owner, research_id, artifact):
     return artifact
 
 
-def resolve_owned(service, owner, research_id, artifact, reference):
+def resolve_owned(service, owner, research_id, artifact, reference, *, lookup=None):
     """Resolve an original task observation or a selected part of an owned document."""
-    root = reference.partition("#")[0]
+    root, _, pointer = reference.partition("#")
     artifact = restore_saved_selection(service, owner, research_id, artifact)
+    if artifact.get("tool") == "evidence.find_passages" and pointer.startswith(
+        "/data/value/passages/"
+    ):
+        if artifact.get("research_id") not in {None, research_id} or artifact["result_ref"] != root:
+            raise ValueError("The passage lookup does not belong to this study")
+
+        # The displayed hit list is a projection of the saved text and source keys.
+        # Resolve a single issued hit, without materializing the rest of that view.
+        def owned(key):
+            saved = lookup(key) if lookup else read_saved_evidence(service, owner, research_id, key)
+            if not saved or saved.get("research_id") not in {None, research_id}:
+                raise ValueError("The passage belongs to another study")
+            return saved
+
+        artifact, reference = passage_location(artifact, owned, reference)
+        root = reference.partition("#")[0]
     return resolve({root: artifact}, reference)
 
 

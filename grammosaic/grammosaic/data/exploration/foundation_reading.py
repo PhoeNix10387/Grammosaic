@@ -251,6 +251,13 @@ def read_population(
                         object_key=object_id, name=obj.name, glottocode=code
                     )
                 point = obj.point
+                source_groups = published_groups.get(database, {}).get(obj.source_id, {})
+                if not society and obj.source_level:
+                    # This is the publication's own level, not today's classification node.
+                    source_groups = {
+                        **source_groups,
+                        f"{database}.languages.level": obj.source_level,
+                    }
                 actual = by_object.get(object_id, [])
                 interpreted = [(o, interpret(o)) for o in actual]
                 values = [
@@ -276,9 +283,7 @@ def read_population(
                             object_key=object_id,
                             name=obj.name,
                             glottocode=code,
-                            source_groups=published_groups.get(database, {}).get(
-                                obj.source_id, {}
-                            ),
+                            source_groups=source_groups,
                             family_root=root,
                             family_name=nodes[root].get("name") if root else None,
                             classification_status="available" if root else "not_matched",

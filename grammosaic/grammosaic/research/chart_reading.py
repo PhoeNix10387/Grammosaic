@@ -2,8 +2,7 @@
 
 import re
 from collections import defaultdict
-from decimal import Decimal
-from math import isclose
+from decimal import Decimal, DecimalException
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -229,11 +228,48 @@ def _comparison_counts(chart, comparisons):
                 index,
             ):
                 continue
+            if chart.numerator_columns and chart.numerator_columns != [num.column]:
+                continue
             pair = GroupCount(count=group.numerator_count, total=group.denominator_count)
             if index in counts and counts[index] != pair:
                 return {}
             counts[index] = pair
     return counts
+
+
+def same_rate(stored, scale, numerator, denominator):
+    """Check both the rate and its complement, without a floor near either endpoint."""
+    if not stored.is_finite() or not 0 <= stored <= scale:
+        return False
+    if stored == 0 or numerator == 0:
+        return stored == numerator == 0
+    if stored == scale or numerator == denominator:
+        return stored == scale and numerator == denominator
+    # The plotted CSV can round at floating-point precision. A tiny absolute
+    # difference must still be small compared to the rarer outcome.
+    error = abs(stored * denominator - scale * numerator)
+    return error <= Decimal("1e-10") * scale * min(numerator, denominator - numerator)
+
+
+def _declared_counts_match(chart, columns, rows, counts):
+    """Check explicit columns against independently linked counts, without pairing lists."""
+    for declared, attribute in (
+        (chart.numerator_columns, "count"), (chart.denominator_columns, "total")
+    ):
+        if not declared:
+            continue
+        if len(declared) != 1:
+            return False
+        try:
+            column = columns.index(declared[0])
+            if any(
+                Decimal(rows[index][column]) != getattr(cell, attribute)
+                for index, cell in counts.items()
+            ):
+                return False
+        except (DecimalException, ValueError):
+            return False
+    return True
 
 
 def _checked_rates(chart, columns, rows, counts, *, unit=None, partition=False):
@@ -250,18 +286,16 @@ def _checked_rates(chart, columns, rows, counts, *, unit=None, partition=False):
         scales &= {100 if spec.scale == "percent" else 1}
     cells = [counts[i] for i in range(len(rows))]
     y = columns.index(chart.y)
-    n = columns.index(chart.denominator_columns[0]) if chart.denominator_columns else None
+    if not _declared_counts_match(chart, columns, rows, counts):
+        return None
     for values, cell in zip(rows, cells, strict=True):
         try:
-            if n is not None and float(values[n]) != cell.total:
-                return None
-            value = float(values[y])
-        except ValueError:
+            stored = Decimal(values[y])
+            scales = {
+                scale for scale in scales if same_rate(stored, scale, cell.count, cell.total)
+            }
+        except (DecimalException, ValueError):
             return None
-        rate = cell.count / cell.total
-        scales = {
-            scale for scale in scales if isclose(value, scale * rate, rel_tol=1e-10, abs_tol=1e-10)
-        }
         if not scales:
             return None
     if len(scales) != 1:
@@ -294,6 +328,17 @@ def group_rates(
         if not (chart.measure and chart.denominator_columns and comparisons):
             return None
         return _checked_rates(chart, columns, rows, _comparison_counts(chart, comparisons))
+    members = _member_counts(
+        chart, columns, rows, selections, empty_members, allow_partition_zero=True
+    )
+    if members is None:
+        return None
+    counts, unit, partition = members
+    return _checked_rates(chart, columns, rows, counts, unit=unit, partition=partition)
+
+
+def _member_counts(chart, columns, rows, selections, empty_members, *, allow_partition_zero=False):
+    """Verify which original rows belong to each mark independently of its numeric scale."""
     x = columns.index(chart.x)
     group = columns.index(chart.group) if chart.group else None
     groups = {r[group] for r in rows} if group is not None else set()
@@ -305,11 +350,11 @@ def group_rates(
     for mark in selections:
         plot, positive, denominator = [], set(), set()
         for src in mark.sources:
-            if (src.run_id, src.artifact_name) == (chart.source.run_id, chart.source.artifact_name):
+            if src.table_key() == (chart.source.run_id, chart.source.artifact_name):
                 plot.extend(src.row_indices)
             if src.member_role not in {"numerator", "denominator"}:
                 continue
-            source = (src.run_id, src.artifact_name, *member_dimensions(src))
+            source = (src.table_key(), *member_dimensions(src))
             if identity is not None and identity != source:
                 return None
             identity = source
@@ -319,7 +364,7 @@ def group_rates(
         by_row[plot[0]] = (positive, denominator)
         if not positive and any(
             link.member_role == "numerator" and (
-                link.run_id, link.artifact_name, *member_dimensions(link),
+                link.table_key(), *member_dimensions(link),
             ) == identity
             for link in (empty_members or {}).get(mark.id, ())
         ):
@@ -344,9 +389,9 @@ def group_rates(
             seen.update(positive)
         if seen != population:
             partition = False
-    # A missing numerator does not mean zero. Only an explicit empty set or
-    # the other classes of a complete partition can establish that fact.
-    if not partition and any(
+    # Inferring an empty class from the other classes also requires checking
+    # every plotted rate. Row links alone can establish only explicit empties.
+    if not (allow_partition_zero and partition) and any(
         not positive and i not in verified_zeros for i, (positive, _) in by_row.items()
     ):
         return None
@@ -354,7 +399,23 @@ def group_rates(
         index: GroupCount(count=len(positive), total=len(denominator))
         for index, (positive, denominator) in by_row.items()
     }
-    return _checked_rates(chart, columns, rows, counts, unit=identity[2], partition=partition)
+    return counts, identity[1], partition
+
+
+def linked_group_sizes(view):
+    """Counts of linked rows, never a reconstruction of a rounded or weighted estimate."""
+    chart = view.chart
+    if (
+        chart.kind != "bar" or chart.contributions or len(chart.denominator_columns) != 1
+        or not chart.measure or chart.measure.unit not in {"percent", "fraction"}
+        or view.row_indices != list(range(len(view.rows)))
+    ):
+        return None
+    members = _member_counts(chart, view.columns, view.rows, view.selections, view.empty_members)
+    if members is None:
+        return None
+    counts, _, _ = members
+    return counts if _declared_counts_match(chart, view.columns, view.rows, counts) else None
 
 
 def plotted_support(view, index):
@@ -365,6 +426,11 @@ def plotted_support(view, index):
         if prior is None:
             return {}
         delta = len(prior.groups) == 2
+        if not delta and not spec.weight:
+            share = prior.groups[0]
+            counts = {index: GroupCount(count=share.positive, total=len(share.row_indices))}
+            if not _declared_counts_match(chart, view.columns, view.rows, counts):
+                return {}
         support = {
             "row_index": index,
             "count_unit": "语言",
@@ -408,8 +474,9 @@ def plotted_support(view, index):
     # column and agreement on the declared scale. Ambiguous bindings stay separate.
     source = (chart.source.run_id, chart.source.artifact_name, index)
     stored = Decimal(view.rows[index][view.columns.index(chart.y)])
-    value = float(stored)
     scale = 100 if measure.unit == "percent" else 1
+    if not stored.is_finite() or not 0 <= stored <= scale:
+        return {}
     matches = []
     for comparison in view.resolved_key_comparisons:
         if not comparison.weighting or (
@@ -425,14 +492,17 @@ def plotted_support(view, index):
                 chart.denominator_columns[0],
             ):
                 continue
-            exact = isclose(value, scale * group.rate, rel_tol=1e-10, abs_tol=1e-10)
+            if chart.numerator_columns and chart.numerator_columns != [num.column]:
+                continue
+            numerator, denominator = group.numerator_weight, group.denominator_weight
+            exact = same_rate(stored, scale, numerator, denominator)
             if not exact:
                 # A rounded display may be associated with a checked comparison
                 # only at the precision actually stored, never a UI precision.
                 quantum = stored.as_tuple().exponent
-                if quantum >= 0 or abs(Decimal(str(group.rate)) * scale - stored) > Decimal(
-                    5
-                ).scaleb(quantum - 1):
+                if quantum >= 0 or abs(numerator * scale - stored * denominator) > (
+                    Decimal(5).scaleb(quantum - 1) * denominator
+                ):
                     continue
             matches.append(
                 {

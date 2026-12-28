@@ -102,10 +102,17 @@ def _anonymized(root, run, request, invoke, *, model=None):
             raise ValueError(f"{phase} worker exited with status {rc}. Inspect stderr.")
 
         def read(name):
+            from grammosaic.research.code_environment import ARTIFACT_LIMIT_BYTES
+
             try:
                 if out.is_symlink():
                     raise ValueError("Write a regular result file in outputs.")
-                return code._safe_file(out, name).read_bytes()
+                target = code._safe_file(out, name)
+                if target.stat().st_size > ARTIFACT_LIMIT_BYTES:
+                    raise ValueError(
+                        f"{phase} output {name} exceeds {ARTIFACT_LIMIT_BYTES // 1024**2} MiB."
+                    )
+                return target.read_bytes()
             except NotFoundError as error:
                 raise ValueError(f"The {phase} script must write outputs/{name}") from error
 

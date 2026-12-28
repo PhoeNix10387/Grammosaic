@@ -28,6 +28,7 @@ from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research import archives
 from grammosaic.research.private_files import private_directory, writing
+from grammosaic.research.table_locations import unique_column
 
 MAX_FILE_SIZE = 50 * 1024 * 1024
 MEDIA_TYPES = {
@@ -39,6 +40,9 @@ MEDIA_TYPES = {
     ".txt": "text/plain",
     ".md": "text/markdown",
     ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
 PREVIEW_ERRORS = (
@@ -108,6 +112,7 @@ class FileContent(Model):
     text: str | None = None
     page: int | None = None
     page_count: int | None = None
+    visual_gap: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     sheets: list[str] | None = None
     sheet: str | None = None
     table_declarations: list[dict] | None = Field(
@@ -127,7 +132,9 @@ def validate_upload(filename, purpose, operation_id, *, archive=False):
         if Path(filename).suffix.lower() != ".zip":
             raise InvalidInputError("请上传 ZIP 格式的压缩包。")
     elif Path(filename).suffix.lower() not in MEDIA_TYPES:
-        raise InvalidInputError("支持 CSV、TSV、XLSX、JSON、TXT、Markdown、PDF 和 DOCX 文件。")
+        raise InvalidInputError(
+            "支持 CSV、TSV、XLSX、JSON、TXT、Markdown、PDF、DOCX、PNG 和 JPEG。"
+        )
     if purpose not in {"data", "literature"} and not (archive and purpose == "auto"):
         raise InvalidInputError("请选择数据或参考文献。")
     if not 8 <= len(operation_id) <= 80:
@@ -214,8 +221,14 @@ def _cell(value):
     return str(value)
 
 
-def _content(data, filename, offset, limit, page, sheet=None):
+def _content(data, filename, offset, limit, page, sheet=None, *, inspect_layout=True):
     suffix = Path(filename).suffix.lower()
+    if suffix in {".png", ".jpg", ".jpeg"}:
+        if page != 1:
+            raise ValueError("独立图片只有一页。")
+        # Inspect and decode only when the researcher opens the image. The
+        # regular file preview must never become a channel for image bytes.
+        return {"format": "image", "page": 1, "page_count": 1}
     if suffix in {".xlsx", ".docx"}:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(entry.file_size for entry in archive.infolist()) > 200 * 1024 * 1024:
@@ -223,17 +236,23 @@ def _content(data, filename, offset, limit, page, sheet=None):
     if suffix == ".pdf":
         import pymupdf
 
+        from grammosaic.research.pdf_layout import visible_text_gap
+        from grammosaic.research.upload_text import text_blocks
+
         with pymupdf.open(stream=data, filetype="pdf") as doc:
             if doc.needs_pass:
                 raise ValueError("PDF需要密码，请上传可直接阅读的版本。")
             if page < 1 or page > len(doc):
                 raise ValueError("PDF页码超出范围。")
+            pdf_page = doc[page - 1]
+            gap = inspect_layout and visible_text_gap(pdf_page, text_blocks(pdf_page))
             return {
                 "format": "pdf",
                 "offset": 0,
                 "page": page,
                 "page_count": len(doc),
-                "text": doc[page - 1].get_text(),
+                "text": pdf_page.get_text(),
+                **({"visual_gap": True} if gap else {}),
             }
     if suffix == ".xlsx":
         import openpyxl
@@ -330,26 +349,36 @@ def _content(data, filename, offset, limit, page, sheet=None):
     }
 
 
+def upload_records(data, fmt):
+    """Explicit row reads and exports share logical records, including long verbatim fields."""
+    from grammosaic.research.artifact_csv import csv_records
+
+    if fmt not in {"csv", "tsv"}:
+        raise InvalidInputError("按行定位需要 CSV 或 TSV 上传原表。")
+    try:
+        with io.TextIOWrapper(io.BytesIO(data), encoding=text_encoding(data), newline="") as stream:
+            yield from csv_records(stream, separator="\t" if fmt == "tsv" else ",")
+    except (UnicodeError, csv.Error) as exc:
+        raise InvalidInputError("无法解析所选的上传记录。") from exc
+
+
 def selected_records(data, fmt, indices, column=None):
     """Read original logical records in the requested order. Unnamed mounts keep their format."""
     from grammosaic.research.objects import CodeTableSelection
 
-    if fmt not in {"csv", "tsv"}:
-        raise InvalidInputError("按行定位需要 CSV 或 TSV 上传原表。")
     wanted = set(indices)
     found = {}
-    try:
-        rows = delimited_rows(data, fmt)
-        header = next(rows, [])
-        if column and header.count(column) != 1:
-            raise InvalidInputError("原表中没有唯一对应的列。")
-        for index, row in enumerate(rows):
-            if index in wanted:
-                found[index] = row
-                if len(found) == len(wanted):
-                    break
-    except (UnicodeError, csv.Error) as exc:
-        raise InvalidInputError("无法解析所选的上传记录。") from exc
+    rows = upload_records(data, fmt)
+    header = next(rows, [])
+    if column and header.count(column) != 1:
+        raise InvalidInputError("原表中没有唯一对应的列。")
+    if not wanted:
+        return CodeTableSelection(columns=header, row_indices=[], rows=[])
+    for index, row in enumerate(rows):
+        if index in wanted:
+            found[index] = row
+            if len(found) == len(wanted):
+                break
     if wanted != found.keys():
         raise ConflictError("所选记录超出上传原表范围。按第一条数据从 0 计，不计表头。")
     if column and any(header.index(column) >= len(row) for row in found.values()):
@@ -363,25 +392,66 @@ def _compare_rows(data, item, row_number, column, offset, limit):
     if fmt not in {"csv", "tsv"} or row_number is None or column is None:
         raise InvalidInputError("请在 CSV 或 TSV 原表中选择一格。")
     original = delimited_rows(data, fmt)
-    header = next(original, [])
+    next(original, None)
     anchor = next((row for i, row in enumerate(original, 2) if i == row_number), None)
     if not anchor or not 0 <= column < len(anchor) or not anchor[column].strip():
         raise InvalidInputError("请选择原表中有值的数据格。")
+    return _matching_rows(
+        data, fmt, offset, limit, column=column, values=[anchor[column]], anchor=anchor
+    )
+
+
+def _matching_rows(data, fmt, offset, limit, *, column, values, anchor=None):
+    """Resolve a named lookup or a selected cell against the original logical records."""
+    records = delimited_rows(data, fmt)
+    header = next(records, [])
+    if anchor is None:
+        if not unique_column(header, column):
+            raise InvalidInputError("请指定原表中唯一对应的列名。")
+        if not isinstance(values, list) or not values or any(
+            not isinstance(v, str) for v in values
+        ):
+            raise InvalidInputError("请提供需要精确查找的原始文本值列表。")
+        column = header.index(column)
     rows, numbers, differing = [], [], set()
-    count = 0
-    for number, row in enumerate(delimited_rows(data, fmt), 1):
-        if number == 1 or column >= len(row) or row[column] != anchor[column]:
+    counts = dict.fromkeys(values, 0)
+    count = source_rows = missing_cells = 0
+    for source_rows, row in enumerate(records, 1):
+        # An omitted cell cannot match even an explicitly requested empty string.
+        if column >= len(row):
+            missing_cells += 1
+            continue
+        if row[column] not in counts:
             continue
         if offset <= count < offset + limit:
             rows.append(row)
-            numbers.append(number)
+            numbers.append(source_rows + 1)
         count += 1
-        if row != anchor:
-            differing.update(i for i in range(max(len(row), len(anchor)))
-                             if i >= len(row) or i >= len(anchor) or row[i] != anchor[i])
-    return dict(format=fmt, columns=header, rows=rows, row_numbers=numbers, offset=offset,
-                differing_columns=sorted(differing), total_rows=count,
-                next_offset=offset + limit if offset + limit < count else None)
+        counts[row[column]] += 1
+        if anchor is not None and row != anchor:
+            differing.update(
+                i for i in range(max(len(row), len(anchor)))
+                if i >= len(row) or i >= len(anchor) or row[i] != anchor[i]
+            )
+    result = {
+        "format": fmt,
+        "columns": header,
+        "rows": rows,
+        "row_numbers": numbers,
+        "offset": offset,
+        "total_rows": count,
+        "next_offset": offset + limit if offset + limit < count else None,
+    }
+    if anchor is not None:
+        result["differing_columns"] = sorted(differing)
+    else:
+        result["lookup"] = {
+            "column": header[column],
+            "counts": counts,
+            "source_rows": source_rows,
+            "missing_cells": missing_cells,
+        }
+    return result
 
 
 def download_link(research_id, file_id, *, citation=False):
@@ -390,13 +460,30 @@ def download_link(research_id, file_id, *, citation=False):
     return path if citation else path + "#download"
 
 
-def read_content(service, owner, research_id, file_id, offset=0, limit=30, page=1, sheet=None,
-                 *, match_row=None, match_column=None):
+def read_content(
+    service, owner, research_id, file_id, offset=0, limit=30, page=1, sheet=None, *,
+    match_row=None, match_column=None, lookup_column: str | None = None,
+    lookup_values: list[str] | None = None, expected_sha256: str | None = None,
+):
     if offset < 0 or not 1 <= limit <= 200 or page < 1:
         raise InvalidInputError("读取位置或分页大小无效。")
     item, data = verified_original(service, owner, research_id, file_id)
+    from grammosaic.research.code_images import classify_upload
+
+    classify_upload(data, item["filename"], for_script=False)
+    if expected_sha256 is not None and item["sha256"] != expected_sha256:
+        raise ConflictError("原上传文件与指定版本不一致，无法确认来源。")
     try:
-        if match_row is not None or match_column is not None:
+        if lookup_column is not None or lookup_values is not None:
+            fmt = delimited_format(item["filename"], item["media_type"])
+            if fmt not in {"csv", "tsv"} or sheet is not None or page != 1:
+                raise InvalidInputError("按值查找需要 CSV 或 TSV 原表。")
+            if match_row is not None or match_column is not None:
+                raise InvalidInputError("按值查找与按所选单元格比较不能同时使用。")
+            value = _matching_rows(
+                data, fmt, offset, limit, column=lookup_column, values=lookup_values
+            )
+        elif match_row is not None or match_column is not None:
             value = _compare_rows(data, item, match_row, match_column, offset, limit)
         else:
             value = _content(data, item["filename"], offset, limit, page, sheet)
@@ -465,12 +552,15 @@ def _register_original(root, name, data, purpose, archive, targets, public_sourc
     filename = Path(name).name
     extension = Path(filename).suffix.lower()
     if purpose == "auto":
-        purpose = "literature" if extension in {".docx", ".pdf"} else "data"
+        purpose = (
+            "literature" if extension in {".docx", ".pdf", ".png", ".jpg", ".jpeg"} else "data"
+        )
     error = None
     table_count = None
     media_type = "text/plain" if extension == ".bib" else MEDIA_TYPES[extension]
     try:
-        preview = _content(data, filename, 0, 1, 1)
+        # Registration only checks readability and table metadata. It never serves a page.
+        preview = _content(data, filename, 0, 1, 1, inspect_layout=False)
         if extension in DELIMITED_FORMATS and preview["format"] == "text":
             media_type = "text/plain"
         table_count = len(preview.get("table_declarations", [])) or None
@@ -642,6 +732,9 @@ def prepared_file(
         worker.schedule(directory)
     if view != "status":
         meta.pop("metadata_provenance", None)
+        gaps = state.pop("visual_gap_pages", None)
+        if gaps and view == "search":
+            state["visual_gap_page_count"] = len(gaps)
     url = f"/api/researches/{research_id}/files/{file_id}/original"
     source = {
         "source_type": "user_uploaded_file",
@@ -678,4 +771,10 @@ def prepared_file(
         raise NotFoundError("此文献没有对应段落。")
     page = block["page"]
     source.update(page_start=page, page_end=page, passage_id=passage_id, url=f"{url}#page={page}")
-    return {**result, "page": page, "text": block["text"], "passage": block}
+    return {
+        **result,
+        "page": page,
+        "text": block["text"],
+        "passage": block,
+        **({"visual_gap": True} if block.get("visual_gap") else {}),
+    }

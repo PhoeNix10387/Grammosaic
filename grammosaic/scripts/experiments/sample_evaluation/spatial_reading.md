@@ -4,7 +4,7 @@
 
 ## 研究对象与比较方向
 
-[Stassen，第 63 章](https://wals.info/chapter/63)比较名词短语并列与伴随表达。[Haspelmath，第 64 章](https://wals.info/chapter/64)比较名词性与动词性成分的并列，后者涉及分句。本次采用[公开数据表](../../../../research-data/docs/wals.md)的编码，保留[查莫罗语的原码](../../../docs/plans/discussion-references.md#查莫罗语的连接形式)。
+[Stassen，第 63 章](https://wals.info/chapter/63)比较名词短语并列与伴随表达。[Haspelmath，第 64 章](https://wals.info/chapter/64)比较名词性与动词性成分的并列，后者涉及分句。本次复算使用 [WALS v2020.6](../../../../research-data/docs/wals.md) 的编码和地点，以 Glottolog v5.4 和 EDGE v2.0.0 为谱系参照，保留[查莫罗语的原码](../../../docs/plans/discussion-references.md#查莫罗语的连接形式)。
 
 - 事件是 64A-1，即两类并列形式大体相同。64A-2（形式有别）和 64A-3（两类都以并置为主）均计入分母，归为非事件。
 - 考察组是 63A-2，即名词短语并列与伴随同形。参照组为 63A-1，即二者异形。所有比例差、概率差均为**同形减异形**。

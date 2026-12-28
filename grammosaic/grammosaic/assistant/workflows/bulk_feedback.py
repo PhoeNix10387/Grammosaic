@@ -38,6 +38,7 @@ _IDENTITIES = {
         "society_name",
         "language_key",
         "language_name",
+        "language_object_level",
         "common_usable",
         "actual_correspondence",
         "group",
@@ -53,6 +54,7 @@ _IDENTITIES = {
     "exploration.diagnose": (
         "id",
         "label",
+        "language_object_level",
         "connection",
         "unavailable",
         "condition",
@@ -61,8 +63,10 @@ _IDENTITIES = {
         "arms",
         "support",
     ),
-    "exploration.sample": ("language_key", "society_key", "object_key", "qualification",
-        "parent_index","side","event","share_denominator"),
+    "exploration.sample": (
+        "language_key", "language_object_level", "society_key", "object_key", "qualification",
+        "parent_index", "side", "event", "share_denominator",
+    ),
 }
 
 
@@ -191,6 +195,33 @@ def _value_view(name, value, reference):
     ):
         return {**value, "value": _tree(value["value"], reference + "/value")}
     return value
+
+
+def observation_targets(tool, value, reference):
+    """Only issue addresses for actual observations in the visible, unabridged rows."""
+    if tool == "data.connections" and value.get("kind") == "object_features":
+        items = value.get("items")
+        if not isinstance(items, list):
+            return
+        groups = (
+            (f"items/{i}/observations", item.get("observations"))
+            for i, item in enumerate(items)
+        )
+    elif tool == "exploration.sample":
+        evidence = value.get("observation_evidence") or {}
+        groups = [("observation_evidence/observations", evidence.get("observations"))]
+    else:
+        return
+    for path, rows in groups:
+        if not isinstance(rows, list):
+            continue
+        for j, row in enumerate(rows):
+            if not isinstance(row, dict) or not row.get("observation_id"):
+                continue
+            yield {
+                "observation_id": row["observation_id"],
+                "target": {"kind": "observation", "id": f"{reference}#/data/value/{path}/{j}"},
+            }
 
 
 def bulk_feedback(result):

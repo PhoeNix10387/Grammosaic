@@ -90,6 +90,16 @@ class FoundationMeasurementSource:
             return None
         raise ValueError(f"Invalid ColumnSpec for {variable['variable_id']}")
 
+    def value_domain(self, variable, *, categories=()):
+        """Resolve the effective source declarations for an already read variable."""
+        return ValueDomain(
+            datatype=self._datatype(variable),
+            declared_scale=(variable.get("source_type") or "").lower() or None,
+            unit=variable.get("unit") or None,
+            categories=list(categories),
+            missing_markers=self._nulls(),
+        )
+
     def definition(self, variable_id, *, measurement_id=None):
         rows = list(
             self.database.table("variables", filters={"variable_id": variable_id}, raw=True)
@@ -115,13 +125,7 @@ class FoundationMeasurementSource:
             definition=variable.get("description") or None,
             object_kind="society" if society else "language",
             observation_unit="society" if society else "language",
-            value_domain=ValueDomain(
-                datatype=self._datatype(variable),
-                declared_scale=(variable.get("source_type") or "").lower() or None,
-                unit=variable.get("unit") or None,
-                categories=categorical,
-                missing_markers=self._nulls(),
-            ),
+            value_domain=self.value_domain(variable, categories=categorical),
             evidence=[self._location("variables", variable)],
             bindings=[
                 SourceBinding(

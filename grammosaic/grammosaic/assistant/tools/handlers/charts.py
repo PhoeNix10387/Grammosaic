@@ -60,6 +60,7 @@ class ChartSettings(ViewChart):
     @field_validator(
         "category_order",
         "group_order",
+        "numerator_columns",
         "denominator_columns",
         mode="before",
         json_schema_input_type=list[str] | None,

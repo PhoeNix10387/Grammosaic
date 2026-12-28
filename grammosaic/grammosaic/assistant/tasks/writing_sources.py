@@ -18,7 +18,7 @@ from grammosaic.research.evidence_readings import (
     web_scope_purpose,
 )
 from grammosaic.research.library_readings import library_reading, library_receipt
-from grammosaic.research.passages import span_location, split_span
+from grammosaic.research.passages import span_location, split_span, uploaded_visual_gap
 
 _DIRECT = {
     "literature.read",
@@ -91,7 +91,7 @@ def located_writing_source(reference, load, *, literature=()):
         artifact["tool"] == "literature.read" and (body.get("source") or {}).get("kind") == "web"
     ):
         kind, answers = web_scope_purpose(observed["scope"])
-    return {
+    result = {
         "reading_kind": kind,
         "answers": answers,
         "available_for_writing": True,
@@ -100,6 +100,12 @@ def located_writing_source(reference, load, *, literature=()):
             **({"location": location} if location else {}),
         },
     }
+    if artifact["tool"] == "research.files":
+        base, _ = split_span(pointer)
+        body = upload_reading(body, base) or {}
+    if artifact["tool"] in {"research.files", "literature.read"} and uploaded_visual_gap(body):
+        result["reading"] = {**observed, "location": location, "visual_gap": True}
+    return result
 
 
 def source_entries(results, *, cache=None):
@@ -389,6 +395,7 @@ def saved_source_entries(service, owner, research_id, *, current=None, include_l
             continue
         citation = basis["citation"]
         reading = {
+            **basis.get("reading", {}),
             "scope": citation["scope"],
             "location": {**location, **citation.get("location", {})},
         }
@@ -398,6 +405,7 @@ def saved_source_entries(service, owner, research_id, *, current=None, include_l
             if item:
                 source = literature_reading(item, ref).get("source")
         elif parent["tool"] == "research.files":
+            reading["location"].pop("visual_gap", None)
             base, _ = split_span(ref.partition("#")[2])
             upload = _uploaded_reading(parent["data"]["value"], base)
             if upload:

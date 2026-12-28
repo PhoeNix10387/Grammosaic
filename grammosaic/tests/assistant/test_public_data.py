@@ -105,15 +105,289 @@ def test_read_index_without_importing_data(monkeypatch):
     assert source["reading"]["scope"] == "citation_only"
 
 
+def _download_record(monkeypatch, record, final=None):
+    raw = json.dumps(record).encode()
+    monkeypatch.setattr(
+        public_text, "download", lambda u, **k: (final or u, "application/json", raw)
+    )
+    return raw
+
+
+@pytest.mark.parametrize("shape", ["work", "csl", "dois"])
+@pytest.mark.parametrize("abstract", [True, False])
+def test_single_doi_record_keeps_identity_separate_from_available_wording(
+    monkeypatch, shape, abstract
+):
+    from grammosaic.research.evidence_readings import public_document_reading
+    from grammosaic.research.web_readings import web_excerpt
+
+    doi = "10.1234/EX"
+    text = "<jats:p>A documented contrast.</jats:p>"
+    if shape == "dois":
+        record = {"data": {"type": "dois", "attributes": {
+            "doi": doi, "titles": [{"title": "Word order"}], "publicationYear": 2016,
+            "descriptions": [
+                {"descriptionType": "Abstract" if abstract else "Other", "description": text},
+            ],
+        }}}
+    else:
+        record = {
+            "type": "article-journal", "title": "Word order" if shape == "csl" else ["Word order"],
+            "DOI": doi, "issued": {"date-parts": [[2016]]}, "reference": [{"title": "Other"}],
+            **({"abstract": text} if abstract else {}),
+        }
+        if shape == "work":
+            record = {"status": "ok", "message-type": "work", "message": record}
+    raw = _download_record(monkeypatch, record)
+    result = {
+        "tool": "web.fetch", "status": "ok", "data": public_text.acquire(SITE),
+        "result_ref": "result:publication",
+    }
+    saved = result["data"]["value"]
+    view = compact(result)["data"]["value"]
+    assert saved["metadata"] == raw.decode() and "metadata" not in view
+    assert view["metadata_ref"] == "result:publication#/data/value/metadata"
+    assert view["title"] == "Word order" and "Other" not in str(view)
+    assert view["citation"] == {"year": 2016, "doi": "10.1234/ex"}
+    reading = public_document_reading(result, "")
+    assert reading["source"]["doi"] == "10.1234/ex"
+    assert reading["source"]["url"] == SITE
+    assert view["reading_scope"] == reading["reading"]["scope"] == (
+        "abstract_only" if abstract else "citation_only"
+    )
+    assert "work_coverage" not in reading["reading"]
+    if abstract:
+        passage, = view["passages"]
+        assert passage["text"] == "A documented contrast."
+        pointer = passage["passage_ref"].split("#")[1]
+        assert public_document_reading(result, pointer)["reading"]["scope"] == "abstract_only"
+        assert web_excerpt(result, pointer)["scope"] == "abstract_only"
+        assert web_excerpt(result, pointer + "/@2:12")["scope"] == "abstract_only"
+    else:
+        assert not saved["passages"] and "returned_text_ref" not in view and "passages" not in view
+        assert public_document_reading(result, "/data/value/passages/0") is None
+
+
+def test_web_excerpt_uses_the_selected_passage_scope_on_a_mixed_page():
+    from grammosaic.research.web_readings import web_excerpt
+
+    page = {
+        "format": "html", "title": "Study", "url": SITE, "reading_scope": "returned_page_text",
+        "passages": ["The abstract.", "The methods."], "locations": [{"part": "abstract"}, {}],
+    }
+    saved = {"tool": "web.fetch", "status": "ok", "data": {"value": page}}
+    assert web_excerpt(saved, "/data/value/passages")["scope"] == "page_read"
+    assert web_excerpt(saved, "/data/value/passages/0")["scope"] == "abstract_only"
+    assert web_excerpt(saved, "/data/value/passages/1")["scope"] == "page_read"
+
+
+def test_doi_in_search_hits_or_malformed_metadata_does_not_create_a_reading(monkeypatch):
+    base = {"title": "Order", "type": "article", "issued": {}, "DOI": "10.1234/ex"}
+    for item in ([base], {"data": [base]}, {"message": {"items": [base]}},
+                 {**base, "abstract": {"unrelated": "fragment"}}, {**base, "DOI": "bad"},
+                 {**base, "title": []}, {**base, "author": [True]}):
+        _download_record(monkeypatch, item)
+        with pytest.raises(public_text.PageUnavailable) as err:
+            public_text.acquire(SITE)
+        assert err.value.reason == "content_type"
+
+
+def test_wrong_doi_never_reattributes_an_abstract_to_another_work(monkeypatch):
+    csl = {"DOI": "10.1234/a", "type": "article", "issued": {}, "title": "XY"}
+    same = "https://doi.org/10.1234/a"
+    other = "https://doi.org/10.1234/b"
+    contradictory = {
+        "data": {"type": "dois", "id": "10.1234/b",
+                 "attributes": {"doi": "10.1234/a", "titles": [{"title": "XY"}]}},
+    }
+    for request, final, record in (
+        (other, SITE, csl), (SITE, other, csl), (same, SITE, contradictory),
+        (SITE, SITE, {**csl, "doi": "10.1234/b"}),
+    ):
+        _download_record(monkeypatch, record, final)
+        with pytest.raises(public_text.PageUnavailable) as err:
+            public_text.acquire(request)
+        assert err.value.reason == "identity_conflict"
+
+
+@pytest.mark.parametrize("url", [
+    "https://api.crossref.org/works/10.1234/Other",
+    "https://API.CROSSREF.ORG/works/10.1234%2fOther/?mailto=test@example.org#A",
+    "https://api.crossref.org/v1/works/10.1234%252FOther/transform",
+    "https://api.crossref.org/works/10.1234/A/subrecord",
+    "https://api.crossref.org/works/10.1234/A%2Ftransform",
+    "https://api.datacite.org/dois/10.1234/Other",
+    "https://api.datacite.org/dois/10.1234%252FOther?include=client",
+    "https://doi.org/10.1234%252FOther",
+])
+def test_doi_endpoint_conflict_on_either_side_of_a_redirect(monkeypatch, url):
+    record = {"DOI": "10.1234/a", "type": "article", "issued": {}, "title": "A",
+              "abstract": "The interpretation in A."}
+    expected = "https://api.crossref.org/works/10.1234/a"
+    for request, final in ((url, expected), (expected, url)):
+        _download_record(monkeypatch, record, final)
+        with pytest.raises(public_text.PageUnavailable) as err:
+            public_text.acquire(request)
+        assert err.value.reason == "identity_conflict"
+
+
+def test_crossref_transform_route_is_not_part_of_the_returned_identifier(monkeypatch):
+    record = {"DOI": "10.1234/a/transform", "type": "article", "issued": {}, "title": "A"}
+    _download_record(monkeypatch, record)
+    with pytest.raises(public_text.PageUnavailable) as err:
+        public_text.acquire("https://api.crossref.org/v1/works/10.1234/a/transform")
+    assert err.value.reason == "identity_conflict"
+
+
+@pytest.mark.parametrize(("url", "identifier"), [
+    ("https://api.crossref.org/works/10.1234/A/?mailto=test@example.org#fragment", "10.1234/a"),
+    ("https://api.crossref.org/v1/works/10.1234%2FA/transform", "10.1234/a"),
+    ("https://api.crossref.org/works/10.1234/A/transform/application/vnd.citationstyles.csl+json",
+     "10.1234/a"),
+    ("https://api.crossref.org/works/10.1234%252Fa%252Fb", "10.1234/A/B"),
+    ("https://api.crossref.org/works/10.1234%2Fa%2Ftransform", "10.1234/a/transform"),
+    ("https://api.crossref.org/works/10.1234/transform", "10.1234/transform"),
+    ("https://api.datacite.org/dois/10.1234/A%282%29%3Fx%23y?affiliation=true", "10.1234/a(2)?x#y"),
+    ("https://api.datacite.org/dois/10.1234/a/", "10.1234/a/"),
+    ("https://api.datacite.org/dois/10.1234%2Fa%252Fb", "10.1234/a%2Fb"),
+    ("https://api.crossref.org/works?query=10.1234/other", "10.1234/a"),
+    ("https://api.crossref.org/journals/10.1234/other", "10.1234/a"),
+    ("https://api.datacite.org.example/dois/10.1234/other", "10.1234/a"),
+    (SITE + "works/10.1234/other", "10.1234/a"),
+])
+def test_doi_record_preserves_exact_identifiers_and_unrelated_urls(monkeypatch, url, identifier):
+    from grammosaic.research.evidence_readings import public_document_reading
+
+    record = {"DOI": identifier, "type": "article", "issued": {}, "title": "A",
+              "abstract": "The interpretation in A."}
+    _download_record(monkeypatch, record)
+    data = public_text.acquire(url)
+    reading = public_document_reading({"tool": "web.fetch", "status": "ok", "data": data}, "")
+    assert data["value"]["final_url"] == reading["source"]["url"] == url
+    assert reading["source"]["doi"] == identifier.lower()
+    assert reading["reading"]["scope"] == "abstract_only"
+
+
+def test_matching_doi_redirect_keeps_requested_and_effective_addresses(monkeypatch):
+    requested = "https://doi.org/10.1234/a%2Fb"
+    final = "https://api.crossref.org/v1/works/10.1234%2FA%2FB/transform"
+    record = {"DOI": "10.1234/A/B", "type": "article", "issued": {}, "title": "A"}
+    _download_record(monkeypatch, record, final)
+    page = public_text.acquire(requested)["value"]
+    assert page["url"] == requested and page["final_url"] == final
+    assert page["citation"]["doi"] == "10.1234/a/b"
+    assert page["reading_scope"] == "citation_only"
+
+
+def test_record_to_publisher_to_pdf_is_a_sequence_of_candidates_not_a_reading(monkeypatch):
+    from grammosaic.research.evidence_readings import public_document_reading
+
+    landing = SITE + "edition"
+    pdf = SITE + "files/1"
+    work = {
+        "DOI": "10.1234/ABC", "type": "article", "issued": {}, "title": "Case agreement",
+        "resource": {"primary": {"URL": landing}},
+        "link": [
+            {"URL": pdf, "content-type": "application/pdf"},
+            {"URL": "https://user:password@example.org/file", "content-type": "application/pdf"},
+        ],
+        "reference": [{"URL": "https://doi.org/10.1234/another", "title": "Other"}],
+    }
+    _download_record(monkeypatch, work)
+    record = public_text.acquire("https://doi.org/10.1234/abc")["value"]
+    assert [row["download"] for row in record["reading_links"]] == [landing, pdf]
+    assert record["reading_scope"] == "citation_only"
+    body = b"""
+        <head>
+        <title>Publisher</title><meta name="citation_title" content="Case agreement">
+        <meta name="citation_doi" content="10.1234/abc">
+        <meta name="citation_author" content="A. Reader">
+        <meta name="citation_pdf_url" content="files/1">
+        <meta name="citation_abstract" content="An abstract only.">
+        </head>
+    """
+    transfers = []
+
+    def fetch(address, **kwargs):
+        transfers.append(address)
+        return landing, "text/html", body
+
+    monkeypatch.setattr(public_text, "download", fetch)
+    result = {
+        "tool": "web.fetch", "status": "ok", "result_ref": "result:edition",
+        "data": public_text.acquire(landing),
+    }
+    view = compact(result)["data"]["value"]
+    assert view["citation"] == {"doi": "10.1234/abc", "authors": ["A. Reader"]}
+    assert view["title"] == "Case agreement" and view["reading_links"][0]["download"] == pdf
+    assert view["reading_scope"] == "abstract_only" and transfers == [landing]
+    assert public_document_reading(result, "")["reading"]["scope"] == "abstract_only"
+    body += b"<body><p>Actual text. Cites DOI 10.1234/different in the references.</p></body>"
+    reading = public_text.acquire(landing)["value"]
+    assert reading["reading_scope"] == "returned_page_text"
+    assert reading["citation"]["doi"] == "10.1234/abc"
+
+
+@pytest.mark.parametrize("target,meta", [
+    ("https://doi.org/10.1234/b", ""),
+    (SITE, '<meta name="citation_doi" content="10.1234/b">'),
+    (SITE, '<meta name="DC.Identifier.DOI" content="https://doi.org/10.1234/b">'),
+    (SITE, '<meta name="citation_doi" content="10.1234/a">'
+           '<meta name="citation_doi" content="10.1234/b">'),
+])
+def test_html_with_same_title_but_conflicting_doi_is_not_attributed(monkeypatch, target, meta):
+    html = f"<head><title>Language Contact</title>{meta}</head><p>Another work</p>".encode()
+    monkeypatch.setattr(public_text, "download", lambda *a, **kw: (target, "text/html", html))
+    with pytest.raises(public_text.PageUnavailable) as failure:
+        public_text.acquire("https://doi.org/10.1234/a")
+    assert failure.value.reason == "identity_conflict"
+
+
+def test_dataset_links_and_full_credit_survive_the_brief_citation(monkeypatch):
+    from types import SimpleNamespace
+
+    from grammosaic.assistant.tasks.writing_sources import source_entries
+    from grammosaic.research.bibliography import acquired_material
+    from grammosaic.research.evidence_readings import public_document_reading
+
+    record = {
+        "DOI": "10.1234/a", "type": "dataset", "issued": {}, "title": "Wording",
+        "author": [{"literal": f"Group {i}"} for i in range(100)],
+        "files": [{"name": "languages.csv", "download_url": "languages.csv"}],
+        "abstract": "Wording", "page": "105-141",
+    }
+    monkeypatch.setattr(
+        public_text, "download", lambda u, **k: (u, "application/json", json.dumps(record).encode())
+    )
+    result = {
+        "tool": "web.fetch", "status": "ok", "data": public_text.acquire(SITE),
+        "result_ref": "result:doi",
+    }
+    view = compact(result)["data"]["value"]
+    assert view["resource_type"] == "dataset" and view["data_links"][0]["name"] == "languages.csv"
+    assert view["reading_scope"] == "citation_only" and "passages" not in view
+    assert view["citation"]["authors_total"] == 100 and len(view["citation"]["authors"]) == 8
+    assert view["authors_ref"] == "result:doi#/data/value/citation/authors"
+    assert source_entries({"result:doi": result}) == {}
+    record["abstract"] = "The spelling <ng> was coded."
+    result["data"] = public_text.acquire(SITE)
+    entry = source_entries({"result:doi": result})["result:doi"]
+    assert entry["source"]["authors_total"] == 100 and len(entry["source"]["authors"]) == 8
+    reading = public_document_reading(result, "")
+    assert reading["content"]["passages"] == [record["abstract"]]
+    work = acquired_material(SimpleNamespace(object_ref="result:doi", value=reading))
+    assert work["pages"] == "105-141" and work["authors"][-1] == "Group 99"
+
+
 def test_project_metadata_links_to_file_index_without_becoming_source_text():
     data = {
         "attributes": {"title": "Collection"},
         "relationships": {"files": {"links": {"related": {"href": "files/"}}}},
     }
-    single = public_text._file_index(json.dumps({"data": data}).encode(), SITE)
+    single = public_text._json_page(json.dumps({"data": data}).encode(), SITE)
     assert single["data_links"] == [{"name": "Collection", "listing": SITE + "files/"}]
     assert single["passages"] == []
-    assert public_text._file_index(b'{"data":{"title":"No file links"}}', SITE) is None
+    assert public_text._json_page(b'{"data":{"title":"No file links"}}', SITE) is None
 
 
 def test_file_index_keeps_all_downloads_and_directory_links_beyond_the_overview():
@@ -125,7 +399,7 @@ def test_file_index_keeps_all_downloads_and_directory_links_beyond_the_overview(
             {"name": "custom port", "download_url": "https://other.example:8000/other.csv"},
         ]
     )
-    page = public_text._file_index(json.dumps(entries).encode(), SITE)
+    page = public_text._json_page(json.dumps(entries).encode(), SITE)
     page["url"] = SITE
     page["reading_scope"] = "repository_metadata"
     receipt = {
@@ -192,6 +466,8 @@ def test_citation_preface_remains_readable_as_original_lines(imports, ext, sep):
 
 
 def test_public_csv_import_download_remount_and_refresh(imports):
+    from grammosaic.assistant.workflows.evidence_directory import evidence_reading
+
     lab = imports
     result = retrieve(lab)
     assert result.status == "ok", result.error
@@ -208,6 +484,13 @@ def test_public_csv_import_download_remount_and_refresh(imports):
     assert view["source"]["download_url"] == receipt["download_url"]
     assert view["source"]["public_source"]["url"] == SITE + "export.csv"
     assert view["rows"][0] == ["1", "A", "a,b"]
+    lookup = lab.tool.call(lab.ctx, "research.files", {
+        **receipt["read"]["arguments"], "lookup_column": "ID", "lookup_values": ["1"],
+    })
+    assert lookup.status == "ok", lookup.error
+    evidence = evidence_reading(lookup.model_dump(mode="json"), {})
+    assert evidence["source"]["provenance"] == "public_download"
+    assert evidence["reading_kind"] == "uploaded_matches"
     assert lab.ctx.research["files"][0]["id"] == receipt["complete_file"]["file_id"]
     lab.body = b"ID,Family\n3,C"
     again = retrieve(lab).data["value"]
@@ -303,8 +586,9 @@ def test_rewriting_the_request_retires_its_downloads_but_not_manual_files(import
         ("text/plain", "not.tab", b"Warning\nx\ty\n1\t\x00\n"),
         ("text/plain", "not.tab", b"Warning\nx\ty\ntry again"),
         ("application/json", "file.json", b"<html>"),
-        ("application/zip", "bad.zip", archive([("../escape.csv", CSV)])),
-        ("application/zip", "bad.zip", archive([("run.R", CSV)])),
+        pytest.param("application/zip", "bad.zip", archive([("../escape.csv", CSV)]),
+                     id="zip-traversal"),
+        pytest.param("application/zip", "bad.zip", archive([("run.R", CSV)]), id="zip-script"),
         ("text/csv", "../x.csv", b""),
         ("text/csv", "file.zip", CSV),
     ],

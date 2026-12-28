@@ -65,6 +65,22 @@ it("follows a reply page, keeps original wording on demand and highlights litera
   expect(screen.getByText("0 处")).toBeTruthy();
 });
 
+it("offers a saved PDF page separately from the external web link without loading it on text search", async () => {
+  const source = {kind:"web",id:"paper"};
+  vi.mocked(request).mockResolvedValueOnce([doc]).mockResolvedValueOnce({
+    original: {...excerpt.original, page_image:{
+      source, version:"frozen",title:"Article",page:45,total_pages:70,
+    }},
+  });
+  render(<WebReadings research="r" task="turn" citations={[second]} />);
+  fireEvent.click(await screen.findByRole("button", { name: "第 45 页" }));
+  expect(await screen.findByRole("button", {name:"查看原页"})).toBeTruthy();
+  expect(screen.getByRole("link", {name:/打开原网站/}).getAttribute("href")).toBe(url + "#page=45");
+  fireEvent.change(screen.getByRole("searchbox"), {target:{value:"exact"}});
+  expect(screen.getByText("EXACT").tagName).toBe("MARK");
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it("opens multiple cited passages from a single control while preserving both page positions", async () => {
   vi.mocked(request).mockResolvedValueOnce([doc]).mockResolvedValue(excerpt);
   render(<WebReadings research="r" task="turn" citations={[first, second]} />);
@@ -115,6 +131,22 @@ it("only links to public web URL forms and keeps named fragments", () => {
   expect(
     readingUrl({ origin: "web", url: url + "#name", location: { page: 4 } }),
   ).toBe(url + "#name");
+});
+
+it("directs readers to the original PDF page when its text layer leaves out visible content", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce([doc])
+    .mockResolvedValueOnce({
+      original: {
+        text: "Text below the figure",
+        web_excerpt: { url, location: { page: 45, visual_gap: true } },
+      },
+    });
+  render(<WebReadings research="r" task="turn" text={`[Grammar](${url}#page=45)`} />);
+  fireEvent.click(await screen.findByRole("button", { name: "第 45 页" }));
+  expect(await screen.findByText(/本页有部分内容未转成文字/)).toBeTruthy();
+  expect(screen.getByRole("link", { name: /查看原页/ }).getAttribute("href")).toBe(url + "#page=45");
+  expect(screen.getByText("Text below the figure")).toBeTruthy();
 });
 
 it("loads surrounding page text on request and keeps the addressed quote separate", async () => {

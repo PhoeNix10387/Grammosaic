@@ -90,6 +90,8 @@ def test_grouped_unweighted_shares_use_each_eligible_denominator(saved_csv):
         (b"key,answer,side\nA,0,other\n", "side", "group code"),
         (b"key,answer,side\nA,0,b\nA,0,b\n", "side", "one plotted row"),
         (b"key,answer,side\nA,75,b\n", "side", "Member records"),
+        (b"key,answer,side\nA,1e-14,b\n", "side", "Member records"),
+        (b"key,answer,side\nB,99.999999999999999,b\n", "side", "Member records"),
         (b"key,answer,side\nC,0,b\n", "side", "No positive weight"),
     ],
     indirect=["saved_csv"],
@@ -119,6 +121,21 @@ def test_only_equal_weight_shares_display_member_counts(saved_csv, weight):
     else:
         assert not view.group_rates.partition
         assert [(c.count, c.total) for c in view.group_rates.cells] == [(1, 2), (0, 1)]
+
+
+@pytest.mark.parametrize("saved_csv", [b"key,answer,hits,n\nA,50,0,7\nB,0,0,1\n"], indirect=True)
+def test_inconsistent_count_labels_do_not_verify_a_selection_through_contributions(saved_csv):
+    from grammosaic.research.chart_reading import plotted_support
+
+    ctx, command = weighted_chart(saved_csv)
+    spec = command.chart.contributions
+    spec.groups, spec.focal, spec.weight = {"a": "one"}, None, None
+    command.chart.numerator_columns = ["hits"]
+    command.chart.denominator_columns = ["n"]
+    view = read_view(*ctx, save_chart(*ctx, command).name)
+    assert view.group_rates is None and plotted_support(view, 0) == {}
+    assert plotted_support(view, 1)["numerator"] == 0
+    assert plotted_support(view, 1)["denominator"] == 1
 
 
 @pytest.mark.parametrize("saved_csv", [b"key,answer\nA,75\nB,-100\n"], indirect=True)

@@ -30,6 +30,28 @@ class ReviewExtent(Model):
     checked_rows: list[int] = Field(default_factory=list)
 
 
+class ConfirmationItem(Model):
+    edition_id: Text
+    title: Text
+    revision: int
+    scope: list[Text]
+
+
+class KnowledgeConfirmation(Model):
+    id: Text
+    action: Literal["retain", "copy", "review"]
+    items: list[ConfirmationItem]
+    confirmed: bool
+
+
+class ConfirmKnowledge(Model):
+    """The browser selects a host proposal. It never submits a revised scope."""
+
+    task_id: Text
+    generation: int = Field(ge=1)
+    id: Text
+
+
 class ReviewChoice(Model):
     id: Text
     accept_rule: bool = False
@@ -353,22 +375,44 @@ class Reading(Summary):
 
 class SearchReadings(Model):
     query: str = ""
+    source: RecordTarget | None = Field(
+        default=None, description="Find readings anchored at this exact issued target."
+    )
+    related: bool = Field(
+        default=False,
+        description="For a public record or measurement, also find notes on other fields or "
+        "editions of its native ID. These are leads, not interchangeable observations.",
+    )
     kind: Kind | None = None
     collection: Literal["study", "personal", "both"] = "both"
     series: str | None = None
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=100)
 
+    @model_validator(mode="after")
+    def needs_target(self):
+        if self.related and not self.source:
+            raise ValueError("Select a source before looking for connected readings.")
+        return self
+
 
 class FindReadings(SearchReadings):
     tables_only: bool = Field(default=False, description="Only editions with an actual row table.")
-    source: RecordTarget | None = None
+
+
+class CurrentUse(Model):
+    edition_id: str
+    question_id: str
+    question: str
+    purpose: str
 
 
 class ReadingPage(Model):
     items: list[Summary]
     total: int
     next_offset: int | None = None
+    current_uses: list[CurrentUse] = Field(default_factory=list)
+    newer_revisions: dict[str, int] = Field(default_factory=dict)
 
 
 class ReadEdition(Model):
@@ -380,6 +424,20 @@ class ReadKnowledge(ReadEdition):
         default=None,
         description="Reopen the exact saved public source by its index.",
     )
+    compare_source: Index | None = Field(
+        default=None,
+        description="Compare a saved public record, definition or chapter against the installed "
+        "release by zero-based source index. Does not change the saved evidence or "
+        "rerun an analysis.",
+    )
+
+    @model_validator(mode="after")
+    def one_public_reading(self):
+        if self.public_source is not None and self.compare_source is not None:
+            raise ValueError(
+                "Choose public_source for an exact original or compare_source for changes."
+            )
+        return self
 
 
 class CheckChoices(Model):

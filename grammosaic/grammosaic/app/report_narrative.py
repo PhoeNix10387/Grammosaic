@@ -1309,10 +1309,9 @@ def render_narrative(materials, created):
     for citation in uses:
         judgment_locations.setdefault(citation.claim_path, []).append(citation)
 
-    def passage_markers(path, direct=True):
+    def passage_markers(path):
         position = (
             f'<span hidden data-evidence-passage="{escape(path, quote=True)}"></span>'
-            if direct else ""
         )
         return position + "".join(
             f'<span data-cited-judgment="{escape(cite.record_id, quote=True)}" '
@@ -1398,7 +1397,7 @@ def render_narrative(materials, created):
         return (
             body
             + comparisons_at(claim, is_claim=True)
-            + passage_markers(path, claim.evidence_refs or claim.source_refs or claim.result_refs)
+            + passage_markers(path)
             + cited_values(claim, evidence_by_ref, frozen_records, workbench_link, objects)
             + at_use(scientific, path, workbench_link)
         )

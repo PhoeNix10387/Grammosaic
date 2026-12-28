@@ -2,21 +2,18 @@ import { useState } from "react";
 import { request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
 import { requestResearchAttachment } from "../../shared/ResearchElement";
+import { sourceNumber } from "../../shared/materials";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { SourceRecords, type FormationRow } from "./CommonSampleFormation";
 import { SampleAuditAtlas, type Atlas } from "./SampleAuditAtlas";
 import { useSampleDetail } from "../evidence/ParallelWindow";
-import { sampleReason } from "./sampleReasons";
+import { auditBasis, auditFocus, auditObjects, patternLabel, sampleReason, type AuditCounts } from "./sampleReasons";
 import "./sample-diagnosis.css";
 
 type Audit = components["schemas"]["AuditPosition"];
 type Pattern = components["schemas"]["LossPattern"];
-type Counts = {
-  units: number;
-  languages: number;
-  societies: number;
-  joint: number;
+type Counts = AuditCounts & {
   repeated_languages: number;
   largest_language_contribution: number;
 };
@@ -29,6 +26,7 @@ type RecordEntry = {
   original: FormationRow;
 };
 type Diagnosis = {
+  matching?: components["schemas"]["SampleMatchingBinding"];
   base: Counts;
   selected: Counts;
   atlas: Atlas;
@@ -41,24 +39,6 @@ type Diagnosis = {
   base_patterns: { pattern: Pattern; units: number }[];
   rows: RecordEntry[];
 };
-const linkText: Record<Pattern["connection"], string> = {
-  language_without_society: "语言没有对应社会",
-  society_without_language: "社会没有对应语言",
-  unresolved_correspondence: "对应关系未定",
-  connected: "已有对应",
-  single: "原始对象",
-};
-function describe(pattern: Pattern, name: (key: string) => string) {
-  const losses = pattern.unavailable.map(name);
-  const linked = ["single", "connected"].includes(pattern.connection);
-  return linked
-    ? losses.length
-      ? losses.join("、") + " 不可用"
-      : "全部可用"
-    : linkText[pattern.connection] +
-        (losses.length ? "，且 " + losses.join("、") + " 不可用" : "，已有值");
-}
-
 const frameNames: Record<Audit["base"], string> = {
   candidates: "全部候选",
   corresponding: "已有对应",
@@ -138,31 +118,9 @@ export function SampleDiagnosis({
   };
   const describeColumn = (key: string) =>
     value?.columns[key]?.measurement_id.split(":").at(-1) || name(key);
-  const focus = [
-    selection.pattern && describe(selection.pattern, describeColumn),
-    selection.group?.join("、"),
-    selection.lineage &&
-      (value?.atlas.nodes[selection.lineage] ?? selection.lineage),
-    selection.site_indices &&
-      "图中所选 " + selection.site_indices.length + " 条记录",
-    selection.members && "所选 " + selection.members.length + " 条记录",
-    selection.condition_state &&
-      (
-        {
-          attested: "有观测",
-          supported: "间接支持",
-          not_applicable: "明确不适用",
-          contrary: "间接相反",
-          unknown: "条件未明",
-          conflict: "存在冲突",
-        } as const
-      )[selection.condition_state],
-    ...(selection.codes ?? []).map(
-      ({ column_id: id, codes }) => describeColumn(id) + " " + codes.join("、"),
-    ),
-  ]
-    .filter(Boolean)
-    .join("，");
+  const focus = auditFocus(selection, describeColumn, (key) => value?.atlas.nodes[key] ?? key);
+  const basis = auditBasis(selection, key =>
+    sourceNumber(value?.columns[key]?.measurement_id ?? key) ?? name(key), value?.matching);
   return (
     <article className="sample-audit">
       <header className="audit-head">
@@ -241,41 +199,23 @@ export function SampleDiagnosis({
             </div>
             <div>
               <p>
-                {[
-                  value.selected.languages &&
-                    value.selected.languages + " 种语言",
-                  value.selected.societies &&
-                    value.selected.societies + " 个社会",
-                ]
-                  .filter(Boolean)
-                  .join("，")}
-                {value.selected.units > 0 &&
-                  "，其中 " + value.selected.joint + " 条共同可用"}
+                {value.selected.units === 0 ? "选区内没有记录" : [
+                  auditObjects(value.selected),
+                  "其中 " + value.selected.joint + " 条共同可用",
+                ].filter(Boolean).join("，")}
               </p>
               {value.selected.repeated_languages > 0 && (
                 <small>
                   {value.selected.repeated_languages}{" "}
-                  种语言出现多次，单种语言最多出现{" "}
+                  个语言侧对象出现多次，单个对象最多出现{" "}
                   {value.selected.largest_language_contribution} 次。
                 </small>
               )}
             </div>
           </div>
-          {(selection.contrast ||
-            !!selection.base_codes?.length ||
-            selection.condition) && (
+          {(basis || selection.condition) && (
             <p className="audit-basis">
-              {selection.contrast &&
-                name(selection.contrast.column_id) +
-                  " 分为 " +
-                  selection.contrast.codes.join(" 和 ")}
-              {(selection.base_codes ?? []).map(
-                ({ column_id: id, codes: c }) => (
-                  <span key={id}>
-                    {name(id)} 仅含 {c.join("、")}
-                  </span>
-                ),
-              )}
+              {basis}
               {selection.condition &&
                 " 条件核查依据为 " + selection.condition.basis}
             </p>
@@ -302,7 +242,7 @@ export function SampleDiagnosis({
                     data-includes-selection={active || undefined}
                     onClick={() => change({ ...frame, pattern })}
                   >
-                    <span>{describe(pattern, describeColumn)}</span>
+                    <span>{patternLabel(pattern, describeColumn)}</span>
                     <i>
                       <span
                         style={{

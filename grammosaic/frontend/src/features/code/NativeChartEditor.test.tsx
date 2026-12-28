@@ -171,12 +171,12 @@ it("keeps record anchors but drops the old rate and comparisons when changing th
   const members = {artifact_name:"people.csv",member_unit:"语言",sample_members:true,row_indices:[1,2]};
   const link = {source_rows_column:"positions",member_unit:"语言"};
   const domain = [{visualization_id:"v",keys:["wals:abc"]}];
-  render(<NativeChartEditor researchId="study" runId="run" columns={["group","rate","total"]}
-    rows={[["A","0.75","4"],["B","0.25","8"]]} initial={{
+  render(<NativeChartEditor researchId="study" runId="run" columns={["group","rate","total","cases"]}
+    rows={[["A","0.75","4","3"],["B","0.25","8","2"]]} initial={{
       title:"比例",description:"",primary:false,
       chart:{kind:"bar",show_legend:false,source:{artifact_name:"plot.csv"},x:"group",y:"rate",
         measure:{unit:"fraction",decimals:2},y_label:"前置比例",row_unit:"组",
-        category_labels:{A:"A（3/4）"},group_labels:{A:"3/4"},denominator_columns:["total"],
+        category_labels:{A:"A（3/4）"},group_labels:{A:"3/4"},numerator_columns:["cases"],denominator_columns:["total"],
         member_links:[link,{...link,source_rows_column:"eligible",member_role:"denominator"}]},
       selections:[{id:"B",label:"B",unit:"组",members:domain,sources:[
         plot,members,{...members,member_role:"numerator",row_indices:[1]},
@@ -185,11 +185,12 @@ it("keeps record anchors but drops the old rate and comparisons when changing th
       comparison_refs:[{record_id:"old",comparison_index:0}],
     }} onSaved={vi.fn()} close={vi.fn()} renderPreview={()=>null}/>);
   fireEvent.change(screen.getByLabelText("纵轴列"), {target:{value:"total"}});
+  expect(screen.getByRole("status").textContent).toContain("分子和分母不会沿用");
   fireEvent.click(screen.getByText("保存图形"));
   await waitFor(()=>expect(save).toHaveBeenCalledTimes(1));
   expect(save.mock.calls[0][2]).toMatchObject({
     chart:{x:"group",y:"total",measure:null,y_label:null,contributions:null,member_links:[link],
-      category_labels:{},group_labels:{},denominator_columns:[],row_unit:"组"},
+      category_labels:{},group_labels:{},numerator_columns:[],denominator_columns:[],row_unit:"组"},
     selections:[{id:"B",members:domain,sources:[plot,members]}],key_comparisons:[],comparison_refs:[],
   });
 });

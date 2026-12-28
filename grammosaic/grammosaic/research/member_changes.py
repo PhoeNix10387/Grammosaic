@@ -7,8 +7,9 @@ from functools import cache
 from grammosaic.data.sources.record_files import delimited_format, delimited_rows
 from grammosaic.errors import GrammosaicError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.code import read_artifact, read_run_fields, read_table_selection
-from grammosaic.research.code_views import CodeView, chart_source_rows
+from grammosaic.research.code import artifact_rows, read_run_fields
+from grammosaic.research.code_views import chart_source_rows, read_view
+from grammosaic.research.evidence_parts import ChartUpload
 from grammosaic.research.files import verified_original
 from grammosaic.research.source_excerpts import CitedRow
 
@@ -33,8 +34,7 @@ def singleton(values):
 @dataclass(frozen=True)
 class Members:
     unit: str
-    run: str
-    name: str
+    table: ChartUpload | tuple[str, str]
     rows: tuple[int, ...]
 
 
@@ -56,12 +56,12 @@ def group_members(chart, group):
     if len(sources) != 1:
         raise Unlinked()
     selected = sources[0]
-    if not selected.member_unit or not selected.run_id:
+    if not selected.member_unit:
         raise Unlinked()
     rows = tuple(selected.row_indices)
     if len(rows) != group.denominator_count or len(set(rows)) != len(rows):
         raise Unlinked()
-    return Members(selected.member_unit, selected.run_id, selected.artifact_name, rows)
+    return Members(selected.member_unit, selected.table_key(), rows)
 
 
 def original_members(headers, records, table, selected):
@@ -91,11 +91,13 @@ def compare_members(service, owner, rid, before, after, old_chart, new_chart):
 
     @cache
     def table(run, name):
-        path, _ = read_artifact(service, owner, rid, run, name)
-        return read_table_selection(path, None)
+        return artifact_rows(service, owner, rid, run, name, None)
 
     @cache
-    def uploads(run):
+    def uploads(origin):
+        if isinstance(origin, ChartUpload):
+            return {(origin.file_id, origin.sha256)}
+        run, _ = origin
         mounted = read_run_fields(service, owner, rid, run, "resolved_files")["resolved_files"]
         return {
             (f["provenance"]["upload"]["id"], f["sha256"])
@@ -104,8 +106,7 @@ def compare_members(service, owner, rid, before, after, old_chart, new_chart):
         }
 
     def sources(chart, value):
-        path, _ = read_artifact(service, owner, rid, chart.run_id, chart.artifact_name)
-        view = CodeView.model_validate_json(path.read_bytes())
+        view = read_view(service, owner, rid, chart.run_id, chart.artifact_name)
         return [
             (group.label, group_members(view, group))
             for group in (value.focal, value.reference)
@@ -114,7 +115,7 @@ def compare_members(service, owner, rid, before, after, old_chart, new_chart):
 
     try:
         old, new = sources(old_chart, before), sources(new_chart, after)
-        file_id, digest = singleton(set.intersection(*(uploads(m.run) for _, m in old + new)))
+        file_id, digest = singleton(set.intersection(*(uploads(m.table) for _, m in old + new)))
         item, raw = verified_original(service, owner, rid, file_id)
         fmt = delimited_format(item["filename"], item["media_type"])
         if digest != item["sha256"] or not fmt:
@@ -127,14 +128,17 @@ def compare_members(service, owner, rid, before, after, old_chart, new_chart):
             key = tuple(row)
             lookup[key] = number if key not in lookup else None
 
+        def positions(members):
+            # Verified upload positions survive repeated identifiers and identical records.
+            if isinstance(members.table, ChartUpload):
+                return {i + 2 for i in members.rows}
+            return original_members(headers, lookup, table(*members.table), members.rows)
+
         result = []
         for (label, left), (other, right) in zip(old, new, strict=True):
             if label != other or left.unit != right.unit:
                 return None
-            a, b = [
-                original_members(headers, lookup, table(m.run, m.name), m.rows)
-                for m in (left, right)
-            ]
+            a, b = positions(left), positions(right)
             for number in sorted(a ^ b):
                 row = CitedRow(
                     file_id=file_id,

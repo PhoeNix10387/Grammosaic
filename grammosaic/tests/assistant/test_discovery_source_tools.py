@@ -114,6 +114,35 @@ def test_each_source_directory_opens_its_own_text_and_keeps_citation_scope():
         assert "Original " not in str(facts)
 
 
+def test_source_directory_binds_scope_by_both_ids_and_retains_unmatched_relations():
+    from grammosaic.assistant.workflows.literature_feedback import measurement_sources
+
+    sections = [dict(document_id=doc, section_id="same") for doc in ("one", "two")]
+    links = [{**part, "scope": "chapter", "relation": "shared_context"} for part in sections]
+    details = {"sections": sections, "links": links[::-1]}
+    raw = {"result_ref": "result:original", "data": {
+        "items": [{"measurement": {"id": "wals:1A"}, "source_details": details}]
+    }}
+
+    def shown():
+        return measurement_sources(raw)["data"]["items"][0]["source_details"]
+
+    assert shown()["applies_to_all_sections"] == {"scope": "chapter", "relation": "shared_context"}
+    links[0].update(scope="group", scope_basis={"variable_ids": ["1A", "1B"]})
+    view = shown()
+    assert "links" not in view and "applies_to_all_sections" not in view
+    assert view["sections"][0]["section_link"]["scope_basis"]["variable_ids"] == ["1A", "1B"]
+    assert view["sections"][1]["section_link"]["scope"] == "chapter"
+    assert all("section_link" not in row and "read" not in row for row in sections)
+    details["document"] = {"document_id": "one", "text": "Complete passage"}
+    assert shown()["links"] == links[::-1] and shown()["document"]["text"] == "Complete passage"
+    del details["document"]
+    details["links"] = [links[0], links[0]]
+    assert shown()["links"] == details["links"]
+    details["links"] = [links[0], {**links[1], "document_id": "another"}]
+    assert shown()["links"] == details["links"]
+
+
 def test_source_selector_requires_one_measurement_and_one_body():
     for arguments in (
         {"ids": ["wals:1A", "wals:2A"], "section_id": "section-1"},

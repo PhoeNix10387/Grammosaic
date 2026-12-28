@@ -4,6 +4,7 @@ import asyncio
 import json
 from dataclasses import replace
 
+from grammosaic.assistant.tasks.store import journal_reader
 from grammosaic.assistant.tools.dispatcher import REUSABLE_READS
 
 # Bound acquisition, not the number of sources in a research task. Numerical work
@@ -105,6 +106,7 @@ async def independent_calls(agent, decisions, start, end, refresh_research):
         refresh_research()  # Only the first step passed the runner's refresh point.
     readers = {}
     loop = asyncio.get_running_loop()
+    read = journal_reader(_read)
     for key, name, args in calls:
         if name in _READERS:
             remote = replace(
@@ -118,7 +120,7 @@ async def independent_calls(agent, decisions, start, end, refresh_research):
             )
             readers[key] = (
                 remote,
-                loop.run_in_executor(None, _read, agent.tools, remote, name, args),
+                loop.run_in_executor(None, read, agent.tools, remote, name, args),
             )
     trace_start = len(ctx.trace)
     pending = asyncio.gather(*(job for _, job in readers.values()), return_exceptions=True)

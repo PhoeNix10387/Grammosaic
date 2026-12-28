@@ -8,6 +8,8 @@ import pytest
 from pydantic import ValidationError
 
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
+from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+from grammosaic.assistant.workflows.sample_validation_feedback import detail_view
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.stratified_comparison import StrataComparison
 from tests.fixtures.assistant.tools import begin, call
@@ -48,7 +50,8 @@ def _freeze_recoded_sample(tools, ctx):
         "materials.transform",
         operation_id=str(uuid4()),
         input_variable_ids=[original["dplace:EA012"]],
-        method=dict(kind="binary", selected_codes=["EA012-8", "EA012-10", "EA012-12"]),
+        # EA v3.3 includes the former ambi-virilocal records in virilocal.
+        method=dict(kind="binary", selected_codes=["EA012-8", "EA012-10"]),
     ).data["value"]["material"]["id"]
     frozen = call(
         tools,
@@ -158,6 +161,114 @@ def test_no_supported_strata_leave_both_estimates_unavailable(tools):
         assert not result["details"][label]["within"]["retained"]
         for path in (estimate, estimate["redistributed_path"]):
             assert path["retained_pooled"] is None and path["within_supported"] is None
+
+
+def test_equal_counts_can_hide_an_exchange_of_supported_groups():
+    def group(code, supported):
+        return {
+            "stratum": ["family", code],
+            "mass": int(supported),
+            "estimate": 0 if supported else None,
+            "exclusion_reason": None if supported else "insufficient_observations_per_side",
+        }
+
+    original = [group("A", True), group("B", False), group("C", True)]
+    alternative = [group("C", True), group("B", True)]
+    value = {
+        "within": {"baseline_label": "base"},
+        "details": {
+            name: {"within": {"strata": groups}}
+            for name, groups in (
+                ("base", original),
+                ("other", alternative),
+                ("same", original[::-1]),
+            )
+        },
+    }
+
+    def changes(label):
+        return detail_view(value, f"/details/{label}/within/strata", "R")["support_changes"]
+
+    assert changes("same") == []
+    assert changes("other") == [
+        {
+            "stratum": ["family", "A"],
+            "change": "lost",
+            "reason": "absent_from_frame",
+            "baseline_ref": "R/details/base/within/strata/0",
+            "alternative_ref": None,
+        },
+        {
+            "stratum": ["family", "B"],
+            "change": "gained",
+            "reason": "insufficient_observations_per_side",
+            "baseline_ref": "R/details/base/within/strata/1",
+            "alternative_ref": "R/details/other/within/strata/1",
+        },
+    ]
+
+
+def test_matching_restriction_links_actual_changes_in_within_group_support(tools):
+    ctx = begin(tools)
+    target, group = "grambank:GB043", "dplace:EA076"
+    summary = call(
+        tools, ctx, "data.connections", kind="coverage", measurement_ids=[target, group]
+    ).data["value"]["summary"]
+    ref = summary["matched_sample"]["sample_ref"]
+    exact = call(tools, ctx, "exploration.pairing_compare", sample_ref=ref, exact_only=True).data[
+        "value"
+    ]["scenario_ref"]
+    original, restricted = "all~/sources", "direct/~only"
+    receipt = call(
+        tools,
+        ctx,
+        "exploration.sensitivity",
+        question="Which within-family comparisons survive stricter matching?",
+        baseline=dict(label=original, sample_ref=ref),
+        alternatives=[dict(label=restricted, scenario_ref=exact)],
+        target_column=target,
+        category="GB043-1",
+        contrast=dict(column=group, reference="EA076-7", comparison="EA076-1"),
+        within=dict(by=["family_root", "language_area"]),
+        bootstrap_replicates=0,
+    )
+    value = receipt.data["value"]
+    handles = EvidenceHandles()
+    handles.register(receipt.model_dump())
+    view = handles.encode_receipt(compact(receipt.model_dump()))
+    estimates = view["data"]["value"]["within"]["estimates"]
+    assert "support_changes" not in estimates[restricted]
+
+    def read_index(label):
+        ref = handles.decode(estimates[label]["strata_ref"])
+        groups = call(tools, ctx, "evidence.result", result_ref=ref)
+        reading = compact(groups.model_dump(), result_lookup=ctx.results.get)
+        return handles.encode_receipt(reading)["data"]["value"]
+
+    def groups(label):
+        raw = value["details"][label]["within"]["strata"]
+        return {tuple(g["stratum"]): g for g in raw}
+
+    before, after = groups(original), groups(restricted)
+    lost = {k for k, g in before.items() if g["mass"]} - {k for k, g in after.items() if g["mass"]}
+    assert lost and len(lost) == estimates[restricted]["missing_baseline_strata"]
+    assert estimates[restricted]["within_baseline_strata"] is None
+    assert "support_changes" not in read_index(original)
+    changes = read_index(restricted)["support_changes"]
+    assert {tuple(c["stratum"]) for c in changes} == lost
+    for change in changes:
+        assert change["change"] == "lost"
+        key = tuple(change["stratum"])
+        for field, lookup in (("baseline_ref", before), ("alternative_ref", after)):
+            if key in lookup:
+                assert change[field].startswith("E1#/data/value/details/")
+                item = call(tools, ctx, "evidence.result", result_ref=handles.decode(change[field]))
+                assert item.data["value"] == lookup[key]
+            else:
+                assert change[field] is None
+        assert change["reason"] == (
+            after[key]["exclusion_reason"] if key in after else "absent_from_frame"
+        )
 
 
 def test_original_and_reallocated_language_weights_are_replayable_on_identical_pairs(tools):

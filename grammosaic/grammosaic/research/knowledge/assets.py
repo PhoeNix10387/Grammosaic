@@ -14,6 +14,7 @@ from grammosaic.app.storage import (
     StudyKnowledgeRow,
 )
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.research import code_images
 from grammosaic.research.knowledge.models import InputVersion, Recipe
 
 
@@ -92,13 +93,25 @@ def program(ctx, run, output):
         recorded = repeat_basis(*ctx, run)["invocation"]["scripts"]
         if recorded != (versions if frozen else {"<inline>": versions[entry]}):
             raise ConflictError("脚本与产生该编码的实际执行版本不符。")
-    params_are_borrowed = any(ref.get("borrowed") for ref in info.get("source_refs") or ())
-    parameters = {k: info[k] for k in ("inputs", "cases") if info[k] and not params_are_borrowed}
+    sources = info.get("source_refs") or ()
+    params_are_borrowed = any(ref.get("borrowed") for ref in sources)
+    image_params = any(ref.get("image_dependencies") for ref in sources)
+    image_files = {
+        f["name"] for f in info["resolved_files"] or () if f["provenance"].get("image_dependencies")
+    }
+    if image_files or image_params:
+        code_images.dependencies(*ctx, [run])
+    parameters = {
+        k: info[k] for k in ("inputs", "cases")
+        if info[k] and not (params_are_borrowed or image_params)
+    }
     if parameters:
         files["parameters.json"] = to_bytes(parameters)
     notes = []
     if params_are_borrowed:
         notes.append("原计算使用了临时查阅的笔记，未另存这些参数。复算须重新取得依据。")
+    if image_files or image_params:
+        notes.append("图文原件及相关输入只获准在原研究内使用。复算时请重新选择并授权原件。")
     if any(f["provenance"].get("borrowed") for f in info["resolved_files"] or ()):
         notes.append("临时借用的分类表未随结果另存。复算须重新取得同一版本。")
     if info["cases"]:
@@ -113,12 +126,12 @@ def program(ctx, run, output):
         output=output,
         scripts=versions,
         scripts_available=True,
-        parameters_required=bool(parameters) or params_are_borrowed,
+        parameters_required=bool(parameters) or params_are_borrowed or image_params,
         parameters_available=bool(parameters),
         inputs=[
             InputVersion(
                 **{k: f[k] for k in ("name", "sha256", "format", "kind")},
-                available=not f["provenance"].get("borrowed"),
+                available=not (f["provenance"].get("borrowed") or f["name"] in image_files),
             )
             for f in info["resolved_files"] or ()
         ],
@@ -252,7 +265,12 @@ def replay_plan(service, owner, study, query, *, assistant=False):
                         }
                     )
                 elif uploaded := uploads.get(spec["sha256"]):
-                    verified_original(*ctx, uploaded["id"])
+                    original, data = verified_original(*ctx, uploaded["id"])
+                    try:
+                        code_images.upload_dependencies(*ctx, original, data)
+                    except InvalidInputError:
+                        result["missing"].append("file/" + name)
+                        continue
                     result["files"].append(
                         {"name": name, "kind": "upload", "file_id": uploaded["id"]}
                     )
@@ -288,6 +306,10 @@ def mount(service, owner, study, item):
                 raise InvalidInputError("借用只提供分类表。原始输入需要获准另存到本研究。")
             provenance["borrowed"] = True
         if item.input_name is None:
+            if run := row.payload.get("local_program"):
+                grants = code_images.dependencies(service, owner, study, [run])
+                if grants:
+                    provenance["image_dependencies"] = grants
             return (
                 read_bytes(session, row, "table.csv", table["sha256"]),
                 "csv",

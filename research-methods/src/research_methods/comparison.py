@@ -1,8 +1,9 @@
 """Paired predictive comparisons on explicitly identical observation support."""
 
+from collections.abc import Mapping
 from typing import Literal, TypedDict
 
-from .evaluation import _score_index, _summary, _support_differences
+from .evaluation import _equal_units, _loo_point, _score_index, _summary, _support_differences
 from .measurement_values import _cluster_key
 
 
@@ -41,29 +42,34 @@ def paired_elpd_difference(
     """New minus old ELPD and sqrt(n * sample variance of paired differences).
 
     Supply matching predictive task identities (response scale, unit and holdout).
-    The caller determines support and weights when constructing each point.
+    Each observation contributes one leave-one-out score with unit weight.
     This standard error does not adjust for cross-observation dependence, INLA
     approximation or repeated model selection. Parameters have no paired posterior.
     """
 
     if not old_task or old_task != new_task:
         raise ValueError("Predictive tasks differ or are unspecified")
+    holdout = (
+        old_task.get("holdout")
+        if isinstance(old_task, Mapping)
+        else getattr(old_task, "holdout", None)
+    )
+    if holdout is not None and holdout != "leave_one_out":
+        raise ValueError("Use compare_scores with actual folds for grouped predictions")
 
     def records(points):
         for item in points:
             item = item.model_dump() if hasattr(item, "model_dump") else dict(item)
-            yield dict(
-                key=item.get(key),
-                fold=item.get(key),
-                y=item.get("y"),
-                log_score=item.get("elpd_loo"),
-                pareto_k=item.get("pareto_k"),
-            )
+            yield dict(**_loo_point(item, key), pareto_k=item.get("pareto_k"))
 
     old, new = _score_index(records(old_points)), _score_index(records(new_points))
+    if not _equal_units(old) or not _equal_units(new):
+        raise ValueError("Supply one equally weighted LOO contribution per observation")
     differences = _support_differences(old, new)
     if "members" in differences:
         raise ValueError("Saved LOO sample identities differ from verified inputs")
+    if "training_members" in differences:
+        raise ValueError("Saved LOO training counts differ")
     if differences:
         raise ValueError("Saved LOO outcome identities differ")
     points = []

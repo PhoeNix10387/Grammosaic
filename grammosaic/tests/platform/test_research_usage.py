@@ -40,7 +40,7 @@ def test_same_research_serializes_calls_without_enforcing_totals(tmp_path):
         s.execute(
             text(
                 "create table workspace_task_events"
-                "(id integer primary key, task_id text,payload json)"
+                "(id integer primary key, task_id text,generation integer default 1,payload json)"
             )
         )
         s.execute(
@@ -138,7 +138,10 @@ def test_codex_differences_cross_tasks_and_exclude_legacy_usage(tmp_path):
     db = Database("sqlite+pysqlite:///" + str(tmp_path / "events.sqlite"))
     with db.session() as session:
         session.execute(text("create table workspace_tasks(id text primary key,research_id text)"))
-        session.execute(text("create table workspace_task_events(id integer primary key,task_id text,payload json)"))
+        session.execute(text(
+            "create table workspace_task_events"
+            "(id integer primary key,task_id text,generation integer default 1,payload json)"
+        ))
         session.execute(text("insert into workspace_tasks values ('main','r'),('review','r')"))
         session.commit()
 
@@ -161,7 +164,7 @@ def test_codex_differences_cross_tasks_and_exclude_legacy_usage(tmp_path):
         return {
             "codex_thread_id": thread,
             "codex_resumed": resumed,
-            "codex_thread_usage": dict(zip(accounting.CODEX_FIELDS, total)),
+            "codex_thread_usage": dict(zip(accounting.CODEX_FIELDS, total, strict=False)),
             **flags,
         }
 
@@ -170,7 +173,15 @@ def test_codex_differences_cross_tasks_and_exclude_legacy_usage(tmp_path):
     save("main", cli("original", (9646, 0, 103), resumed=False))
     assert ledger.total("r") == (10058, False)
     save("review", cli("other", (100, 90, 12), resumed=False))
-    save("review", cli("original", (28194, 9472, 1205)), "late_model_failed")
+    failed = {"call_id": "same", "metrics": cli(
+        "original", (28194, 9472, 1205), codex_turn_id="failed-turn",
+    )}
+    journal("review", "model_failed", failed)
+    before_replay = ledger.total("r")
+    journal("review", "late_model_failed", failed)
+    journal("review", "late_model_failed", {**failed, "call_id": "echo"})
+    assert before_replay == ledger.total("r") == read().total("r")
+    assert not before_replay[1]
     save("main", cli("original", (), codex_not_sent=True), "model_failed")
     save("review", cli("original", (53446, 28928, 1473)))
     assert ledger.total("r") == read().total("r") == (30468, False)
@@ -199,11 +210,37 @@ def test_codex_differences_cross_tasks_and_exclude_legacy_usage(tmp_path):
     # Repeated cumulative readings do not duplicate usage.
     assert sent == ["research_step", "research_step"]
     assert ledger.total("r") == read().total("r") == (30482, False)
+    # A failed CLI turn can still publish the preceding turn's cumulative
+    # reading without setting codex_interrupted. It cannot certify zero use.
+    save("main", cli("original", (53457, 28929, 1474)), "model_failed")
+    assert ledger.total("r") == read().total("r") == (30482, True)
     save("review", cli("original", (), codex_usage_incomplete=True), "model_failed")
     save("review", cli("original", (70000, 30000, 1500)))
     save("review", cli("original", (71000, 30500, 1500)))
     # The entire interval is measurable even though its individual calls are not.
     assert ledger.total("r") == read().total("r") == (46558, True)
+
+
+@pytest.mark.parametrize("kind", ["model_failed", "late_model_failed"])
+def test_failure_with_an_unchanged_total_leaves_a_gap_until_a_new_reading(kind):
+    threads = {}
+
+    def record(tokens, event, **flags):
+        return accounting.codex_usage_delta({
+            "codex_thread_id": "thread",
+            "codex_resumed": bool(threads),
+            "codex_thread_usage": dict(zip(accounting.CODEX_FIELDS, tokens, strict=True)),
+            **flags,
+        }, threads, kind=event)
+
+    assert record((0, 0, 0), kind) is None
+    assert record((20, 6, 4), "model_completed").spans_gap
+    assert record((20, 6, 4), kind, codex_usage_updates=1) is None
+    assert record((20, 6, 4), "model_completed") is None
+    interval = record((50, 15, 7), "model_completed")
+    assert interval.spans_gap and interval.tokens["cache_miss_tokens"] == 21
+    assert record((60, 20, 9), kind).tokens["input_tokens"] == 10
+    assert record((60, 20, 9), "model_completed").tokens["input_tokens"] == 0
 
 
 def test_interrupted_turn_echo_does_not_claim_zero_cost_or_close_a_gap():

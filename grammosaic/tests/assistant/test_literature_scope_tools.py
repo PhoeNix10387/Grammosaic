@@ -196,13 +196,144 @@ def test_catalogue_scope_and_bad_category_rejected_before_read(library_tools):
         {"priority": "P1", "categories": ["data-resources"], "work_ids": ["work"]},
     )
     assert result.status == "ok", result.error
-    assert calls == [("catalogue", result.input)]
+    assert result.input["include_study"] is False
+    assert calls == [("catalogue", {
+        k: v for k, v in result.input.items() if k != "include_study"
+    })]
     assert worker.saved_read(ctx, "literature.catalogue", result.input) == result
     for name in ("literature.catalogue", "literature.keyword", "literature.hybrid"):
         error = worker.call(ctx, name, {"query": "kinship", "categories": ["not-a-category"]})
         assert error.error.code == "invalid_input"
         assert "category" in error.error.message
     assert len(calls) == 1
+
+
+def test_locating_a_title_rechecks_study_metadata_without_exposing_unrelated_uploads(library_tools):
+    from io import BytesIO
+
+    import pymupdf
+
+    from grammosaic.research import files, upload_jobs
+
+    host, _ = library_tools
+    host.library().catalogue = lambda **arguments: []
+    ctx = begin(host)
+    other = begin(host)
+    title = "Language Contact"
+    request = {"query": title, "include_study": True}
+    assert call(host, ctx, "literature.catalogue", **request).status == "no_matches"
+    empty = host.call(ctx, "literature.catalogue", {"include_study": True})
+    assert empty.error.code == "invalid_input"
+
+    def save(target, filename, identifier):
+        with pymupdf.open() as document:
+            document.new_page().insert_text((50, 50), "A private passage in the original edition.")
+            upload = files.save_upload(
+                host.service, target.owner, target.research_id, BytesIO(document.tobytes()),
+                filename, "literature", uuid4().hex,
+            )
+        directory = host.config.runtime_root / "uploads" / target.research_id / upload["id"]
+        upload_jobs.save(directory, "metadata", {
+            "status": "local", "fields": {"title": title, "doi": identifier},
+        })
+        return upload
+
+    old = save(ctx, "edition-one.pdf", "10.1234/a")
+    separate = save(other, "private-edition.pdf", "10.1234/a")
+    first = call(host, ctx, "literature.catalogue", **request)
+    assert first.status == "ok" and len(first.data["study_matches"]) == 1
+    fresh = save(ctx, "edition-two.pdf", "10.1234/ab")
+    second = call(host, ctx, "literature.catalogue", **request)
+    assert second.result_ref != first.result_ref
+    view = compact(second.model_dump())["data"]
+    assert view["study_match_count"] == 2 and view["work_count"] == 0
+    assert {m["sha256"] for m in view["study_matches"]} == {old["sha256"], fresh["sha256"]}
+    assert "private passage" not in str(second.data)
+    assert separate["id"] not in str(view) and "private-edition" not in str(view)
+    matched = call(host, ctx, "literature.catalogue", query="doi:10.1234/A", include_study=True)
+    one, = matched.data["study_matches"]
+    assert one["matched_by"] == ["doi"]
+    read = one["read"]
+    status = call(host, ctx, read["tool"], **read["arguments"])
+    assert status.data["value"]["file"]["id"] == old["id"]
+    assert "study_matches" not in call(host, ctx, "literature.catalogue", query=title).data
+    ctx.worker_scope = {"allowed_tools": ["literature.catalogue"]}
+    denied = host.call(ctx, "literature.catalogue", request)
+    assert denied.error.code == "invalid_authorization"
+
+
+def test_study_lookup_keeps_native_lead_and_saved_edition_distinct(library_tools, monkeypatch):
+    from research_literature.errors import LiteratureUnavailableError
+
+    from grammosaic.assistant.tasks.web_sources import web_artifacts
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+    from grammosaic.assistant.tools.handlers import public_text
+
+    local, _ = library_tools
+    host = ResearchTools(local.service, local.config.model_copy(update={"web_provider": "codex"}))
+    title = "Case agreement"
+    url = "https://example.org/edition"
+    transfers = []
+
+    def unavailable():
+        raise LiteratureUnavailableError("No library")
+
+    def fetch(address, **_):
+        transfers.append(address)
+        return address, "text/html", b"<title>Case agreement</title><p>Evidence in the paper.</p>"
+
+    monkeypatch.setattr(host, "library", unavailable)
+    monkeypatch.setattr(public_text, "download", fetch)
+    try:
+        ctx = begin(host)
+        other = begin(host)
+        native, = web_artifacts(
+            {"web_calls": [{"action": "search", "id": "s", "sources": [
+                {"url": url, "title": title, "snippet": "Unverified search excerpt."},
+            ]}]},
+            research_id=ctx.research_id,
+        )
+        ctx.results[native["result_ref"]] = native
+        args = {"query": title, "include_study": True}
+        found = call(host, ctx, "literature.catalogue", **args)
+        data = compact(found.model_dump())["data"]
+        assert data["library_status"] == "unavailable" and "work_count" not in data
+        lead, = data["study_matches"]
+        assert lead["saved_scope"] == "search_snippet" and "Unverified" not in str(data)
+        assert not transfers
+        fetch_page = lead["read"]
+        assert fetch_page["tool"] == "web.fetch"
+        saved = call(host, ctx, fetch_page["tool"], **fetch_page["arguments"])
+        assert transfers == [url]
+        store = TaskStore(host.service, host.config)
+        task = store.command(
+            ctx.owner, ctx.research_id, "start",
+            StartTask(operation_id=uuid4().hex, expected_version=ctx.research["version"],
+                      question="Check the published examples."),
+        )
+        assert store.write(task["id"], task["generation"], "started", {}, status="running")
+        assert store.write(
+            task["id"], task["generation"], "tool_completed",
+            {"tool": saved.tool, "status": saved.status, "result_ref": saved.result_ref},
+            artifact=saved.model_dump(mode="json"),
+        )
+        ctx.task_id = task["id"]
+        del ctx.results[saved.result_ref]
+        both = call(host, ctx, "literature.catalogue", **args)
+        assert "Evidence in the paper" not in str(both.data)
+        rows = {m["origin"]: m for m in both.data["study_matches"]}
+        assert set(rows) == {"literature.web", "web.fetch"}
+        assert rows["web.fetch"]["saved_scope"] == "returned_page_text"
+        read = rows["web.fetch"]["read"]
+        assert read == {"tool": "evidence.result", "arguments": {"result_ref": saved.result_ref}}
+        assert call(host, ctx, read["tool"], **read["arguments"]).status == "ok"
+        assert not call(host, other, "literature.catalogue", **args).data["study_matches"]
+        assert transfers == [url]
+        monkeypatch.delitem(local.tools, "web.fetch", raising=False)
+        offline = call(local, ctx, "literature.catalogue", **args)
+        assert {row["read"]["tool"] for row in offline.data["study_matches"]} == {"evidence.result"}
+    finally:
+        host.close()
 
 
 def test_scopes_available_in_native_contract_without_changing_variable_search():

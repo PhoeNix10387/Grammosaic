@@ -4,9 +4,15 @@ from xml.etree import ElementTree
 
 import pytest
 
-from grammosaic.research.chart_reading import ChartMeasure, group_rates
+from grammosaic.research.chart_reading import ChartMeasure, group_rates, linked_group_sizes
 from grammosaic.research.code_figures import render_view_svg
-from grammosaic.research.code_views import ResolvedCodeView, ViewObject, read_view, save_chart
+from grammosaic.research.code_views import (
+    EmptyMemberLink,
+    ResolvedCodeView,
+    ViewObject,
+    read_view,
+    save_chart,
+)
 from tests.fixtures.saved_chart import command
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients
@@ -69,7 +75,7 @@ def resolve(v):
 
 @pytest.mark.parametrize(
     "saved_csv",
-    [b"category,value,group,hits,base,other\nB,0,g1,0,2,2\nA,75,g2,3,4,4\n"],
+    [b"category,value,group,hits,base,other,twin\nB,0,g1,0,2,2,0\nA,75,g2,3,4,4,3\n"],
     indirect=True,
 )
 def test_saved_cell_counts_follow_original_rows_without_inventing_members(saved_csv):
@@ -119,11 +125,29 @@ def test_saved_cell_counts_follow_original_rows_without_inventing_members(saved_
     view.chart.denominator_columns = ["other"]
     assert read(saved) is None
     view.chart.denominator_columns = ["base"]
+    view.chart.numerator_columns = ["twin"]
+    assert read(saved) is None
+    view.chart.numerator_columns = ["hits", "twin"]
+    assert read(saved) is None
+    view.chart.numerator_columns = ["hits"]
+    assert read(saved) == view.group_rates
     view.rows[1][1] = "75.01"
     assert read(saved) is None
     view.rows[1][1] = "75"
     view.chart.source.run_id = "same-file-in-another-run"
     assert read(saved) is None
+
+
+def test_linked_counts_cannot_verify_a_different_declared_numerator():
+    view = example()
+    view.columns.append("hits")
+    for row, count in zip(view.rows, ("1", "0", "3", "1"), strict=True):
+        row.append(count)
+    view.chart.numerator_columns = ["hits"]
+    assert resolve(view)
+    view.rows[0][-1] = "2"
+    assert resolve(view) is None
+    assert linked_group_sizes(view) is None
 
 
 def test_explicit_members_on_ungrouped_bars_do_not_require_a_legend():
@@ -159,6 +183,35 @@ def test_inclusive_zero_reordered_groups_fraction_and_svg_agree():
     assert resolve(v) is None
     v.chart.measure = ChartMeasure(unit="fraction")
     assert resolve(v).scale == 1
+
+
+def test_weighted_bars_need_an_explicit_empty_set_from_the_same_population():
+    view = example()
+    view.chart.measure.weighting = "Equal regions"
+    for mark in view.selections:
+        for source in mark.sources:
+            if source.member_role:
+                source.run_id = "members"
+    assert resolve(view) is None
+    assert linked_group_sizes(view) is None
+    empty = EmptyMemberLink(
+        run_id="members", artifact_name="s.csv", source_rows_column="matches",
+        member_role="numerator", member_unit="社会",
+    )
+    view.empty_members = {"1": [empty.model_copy(update={"member_unit": "语言"})]}
+    assert linked_group_sizes(view) is None
+    view.empty_members = {"1": [empty]}
+    sizes = linked_group_sizes(view)
+    assert (sizes[1].count, sizes[1].total) == (0, 1)
+    assert resolve(view) is None
+
+
+@pytest.mark.parametrize("stored", ["1e-11", "1e-500"])
+def test_a_nonzero_rate_cannot_confirm_a_missing_numerator_as_zero(stored):
+    view = example()
+    view.rows[1][2] = stored
+    assert resolve(view) is None
+    assert linked_group_sizes(view) is None
 
 
 def test_reordered_percentages_can_be_read_without_stacking_distinct_denominators():

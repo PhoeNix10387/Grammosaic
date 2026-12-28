@@ -286,16 +286,28 @@ def adopted_context(service, research_id, materials):
     return result
 
 
-def read(service, owner, research_id, material_id, *, adoption_digest=None):
+def read(
+    service, owner, research_id, material_id, *,
+    adoption_digest=None, include_current_material=False,
+):
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
         material = material_in(record.payload, material_id)
         store = store_for(session)
+        reference = None
         if adoption_digest is not None:
             try:
                 reference = ContentReference(id=material_id, digest=adoption_digest)
             except ValueError as error:
                 raise InvalidInputError("请提供完整的材料采用版本摘要。") from error
+        elif (
+            include_current_material
+            and material.get("adoption")
+            and material in record.payload["materials"]
+        ):
+            # A trial can borrow a saved interpretation but have its own unsaved selection.
+            reference = ContentReference.model_validate(material["adoption"])
+        if reference is not None:
             retained, version = _resolve_version(store, research_id, material, reference)
             reading = _adopted_reading(store, material, version)
             reading.material = retained

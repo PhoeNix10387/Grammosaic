@@ -13,6 +13,7 @@ from research_methods.results import Diagnostic, MethodReference, Part, Result
 
 from grammosaic.errors import ConflictError, GrammosaicError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.artifact_csv import csv_records
 
 SUFFIX = ".science.json"
 
@@ -148,7 +149,7 @@ def select_bytes(data, name, *, row_indices=None, pointer=None):
         if part.rows is None:
             return data, None
         stream = io.StringIO(data.decode("utf-8-sig"), newline="")
-        reader = csv.reader(stream, strict=True)
+        reader = csv_records(stream)
         header = next(reader, None)
         selected = set(part.rows)
         rows = {index: row for index, row in enumerate(reader) if index in selected}
@@ -169,55 +170,44 @@ class _Sources:
     def __init__(self, service, owner, study, run):
         self.scope = service, owner, study
         self.run = run
-        self.paths = {}
+        self.digests = {}
         self.tables = {}
         self.objects = {}
 
     def original(self, run_id, name):
         from grammosaic.research import code
 
-        key = run_id, name
-        if key not in self.paths:
-            if run_id == self.run.id:
-                directory = code._root(self.scope[0], self.scope[2], run_id) / "work" / "outputs"
-                artifact = next((a for a in self.run.artifacts if a.name == name), None)
-                if not artifact:
-                    raise NotFoundError("本次计算没有保存所指文件。")
-                path = code._safe_file(directory, name)
-                checksum = hashlib.sha256(path.read_bytes()).hexdigest()
-                if checksum != artifact.sha256:
-                    raise ConflictError("原文件已发生变化。")
-            else:
-                path, _ = code.read_artifact(*self.scope, run_id, name)
-                checksum = hashlib.sha256(path.read_bytes()).hexdigest()
-            self.paths[key] = path, checksum
-        return self.paths[key]
+        if run_id == self.run.id:
+            # During collection the run has not yet been published in the database.
+            directory = code._root(self.scope[0], self.scope[2], run_id) / "work" / "outputs"
+            artifact = next((a for a in self.run.artifacts if a.name == name), None)
+            if not artifact:
+                raise NotFoundError("本次计算没有保存所指文件。")
+            data = code._safe_file(directory, name).read_bytes()
+            if hashlib.sha256(data).hexdigest() != artifact.sha256:
+                raise ConflictError("原文件已发生变化。")
+        else:
+            data, artifact = code.calculation_input(*self.scope, run_id, name)
+        self.digests[run_id, name] = artifact.sha256
+        return data
 
-    def document(self, path):
-        if path not in self.objects:
-            self.objects[path] = json.loads(path.read_bytes())
-        return self.objects[path]
+    def document(self, run_id, name):
+        key = run_id, name
+        if key not in self.objects:
+            self.objects[key] = json.loads(self.original(*key))
+        return self.objects[key]
 
     def resolve(self, part, role, label=None, *, fields=None):
         from grammosaic.research.code import open_table_records
 
         run_id = part.run_id or self.run.id
-        path, sha = self.original(run_id, part.file)
-        location = ResultSource(
-            run_id=run_id,
-            artifact_name=part.file,
-            sha256=sha,
-            role=role,
-            label=label,
-            row_indices=part.rows,
-            pointer=part.pointer,
-        )
+        key = run_id, part.file
         source = None
         if part.rows:
-            if path not in self.tables:
-                with open_table_records(path) as (columns, records):
-                    self.tables[path] = (columns, [row for _, row in records])
-            columns, records = self.tables[path]
+            if key not in self.tables:
+                with open_table_records(part.file, data=self.original(*key)) as (columns, records):
+                    self.tables[key] = (columns, [row for _, row in records])
+            columns, records = self.tables[key]
             if max(part.rows) >= len(records):
                 raise InvalidInputError("所指记录不属于该数表。")
             if fields:
@@ -225,9 +215,20 @@ class _Sources:
                     raise InvalidInputError("逐项数值需要一行原记录和唯一列名。")
                 source = dict(zip(columns, records[part.rows[0]], strict=True))
         elif part.pointer is not None:
-            source = at_pointer(self.document(path), part.pointer)
+            source = at_pointer(self.document(*key), part.pointer)
         elif fields and part.file.lower().endswith(".json"):
-            source = self.document(path)
+            source = self.document(*key)
+        elif key not in self.digests:
+            self.original(*key)
+        location = ResultSource(
+            run_id=run_id,
+            artifact_name=part.file,
+            sha256=self.digests[key],
+            role=role,
+            label=label,
+            row_indices=part.rows,
+            pointer=part.pointer,
+        )
         if not fields:
             return location, {}
         values = {}
@@ -342,9 +343,8 @@ _ERRORS = (ValueError, TypeError, OSError, RecursionError, GrammosaicError)
 def _read(sources, name, keys=None):
     if not name.endswith(SUFFIX):
         raise InvalidInputError("请选择保存的 .science.json 结果说明。")
-    path, _ = sources.original(sources.run.id, name)
     try:
-        document = sources.document(path)
+        document = sources.document(sources.run.id, name)
         if (
             not isinstance(document, dict)
             or not isinstance(title := document.get("title"), str)
@@ -417,11 +417,11 @@ def result_source(service, owner, study, run_id, name, address):
         address,
     ):
         raise InvalidInputError("请选择结果说明中的一个原件位置。")
-    from grammosaic.research.code import read_artifact
+    from grammosaic.research.code import calculation_input
 
-    path, _ = read_artifact(service, owner, study, run_id, name)
+    data, _ = calculation_input(service, owner, study, run_id, name)
     try:
-        source = Part.model_validate(at_pointer(json.loads(path.read_bytes()), address))
+        source = Part.model_validate(at_pointer(json.loads(data), address))
     except (ValueError, RecursionError) as exc:
         raise InvalidInputError("无法核对原件位置。") from exc
     return dict(

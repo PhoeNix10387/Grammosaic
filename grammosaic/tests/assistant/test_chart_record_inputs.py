@@ -62,8 +62,10 @@ def test_record_inputs_from_screen_attachment_and_artifact(saved_csv, tmp_path, 
             }),
             ("code.artifact", {"run_id": "chart", "name": request["artifact_name"]}),
         ):
-            receipt = dict(tool=tool, status="ok", result_ref="result:" + tool,
-                           data={"value": {**value, "visual_selection": selection}})
+            receipt = dict(
+                tool=tool, status="ok", result_ref="result:" + tool, research_id=research,
+                data={"value": {**value, "visual_selection": selection}},
+            )
             ctx.results[receipt["result_ref"]] = receipt
             agent.handles.register(receipt)
             views.append(agent.handles.encode(compact(receipt))["data"]["value"])

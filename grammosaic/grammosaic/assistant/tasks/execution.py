@@ -236,6 +236,10 @@ class DurableTools(ResearchTools):
                     if result.status == "ok"
                     and effect in {"workspace_write", "research_action"}
                     and name != "research.ask"
+                    and not (
+                        name in {"knowledge.retain", "knowledge.copy", "knowledge.review"}
+                        and result.data["value"].get("confirmation_required")
+                    )
                     else {}
                 ),
                 **(
@@ -250,6 +254,16 @@ class DurableTools(ResearchTools):
             if repeated_read or protected_read
             else storable_selection(result.model_dump(), ctx.results),
         )
+        if (accepted is not False and result.status == "ok"
+                and (delivery := getattr(self, "pages", None)) is not None):
+            if name == "evidence.page":
+                delivery.request(result)
+            elif name.startswith("code."):
+                # Only host-produced envelopes carry dependencies. Script output is untrusted.
+                payload = result.data
+                for item in payload.get("items", [payload.get("value")]):
+                    if isinstance(item, dict) and item.get("image_dependencies"):
+                        delivery.include_documents(item["image_dependencies"])
         return accepted
 
     def on_reused_read(self, ctx, result, arguments, started):
@@ -330,12 +344,31 @@ class LoggedClient:
     ):
         self.client, self.emit, self.cancelled = client, emit, cancelled
         self.thread = None
+        self.pages = None
 
         self.slots = slots
         self.receipt_deadline = receipt_deadline
         self.research_id = research_id
 
     async def respond(self, **kwargs):
+        from grammosaic.platform.model_requests import ModelResponseError
+
+        try:
+            return await self._attempt(**kwargs)
+        except ModelResponseError as exc:
+            # The CLI drops this flag *before* sending turn/start. A timeout,
+            # disconnect or missing response alone can never establish non-delivery.
+            if (exc.code not in {"provider_connection", "provider_timeout"}
+                    or (exc.metrics or {}).get("codex_not_sent") is not True
+                    or self.cancelled.is_set()):
+                raise
+            if not self.emit("model_progress", {"state": "retrying", "code": exc.code}):
+                raise
+        # Re-enter admission, including any new question, stop or access change.
+        # Leave a second failure to the researcher; don't recurse through respond.
+        return await self._attempt(**kwargs)
+
+    async def _attempt(self, **kwargs):
         if self.slots is None:
             return await self._respond(**kwargs)
         async with self.slots.slot(
@@ -413,6 +446,11 @@ class LoggedClient:
             raise RuntimeError("Task stopped before provider dispatch")
 
         def on_progress(state, code=None):
+            # The journal retains periodic confirmations for responding. Writing
+            # is a more specific observation of that same ongoing activity.
+            if state == "writing":
+                self.emit("model_progress", {"state": "responding", "writing": True})
+                return
             self.emit("model_progress", {
                 "state": state,
                 **({"code": code} if code else {}),
@@ -449,11 +487,20 @@ class LoggedClient:
                 snapshot = getattr(self.client, "failure_metrics", None)
                 if callable(snapshot):
                     metrics = snapshot()
+            code = getattr(exc, "code", type(exc).__name__)
+            outcome = "unknown"
+            if (metrics or {}).get("codex_not_sent") is True:
+                outcome = "not_sent"
+            elif code in {
+                "provider_invalid_prompt", "provider_content_refusal", "provider_access_denied",
+                "provider_authentication", "provider_rate_limit", "provider_usage_limit",
+            }:
+                outcome = "rejected"
             failure = {
                 "call_id": call_id,
-                "code": getattr(exc, "code", type(exc).__name__),
+                "code": code,
                 "metrics": metrics,
-                "outcome": "unknown",
+                "outcome": outcome,
             }
             if isinstance(exc, ModelResponseError) and exc.response_body is not None:
                 failure["response_body"] = exc.response_body

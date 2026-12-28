@@ -7,11 +7,14 @@ import {
 } from "../../shared/api/files";
 import type { Study } from "../../shared/study";
 import { DisclosureIcon, Icon } from "../../shared/Icon";
+import { CodeArtifactPreview } from "../code/CodeArtifactPreview";
+import { LARGE_TABLE_BYTES } from "../code/readCodeTable";
 import { ReadingTable } from "../../shared/ReadingTable";
 import { Modal } from "../../shared/Modal";
 import { CiteSelection } from "../../shared/ResearchElement";
 import { fileReference } from "./discussionFiles";
 import { PdfReading } from "./PdfReading";
+import { PageImageButton } from "../sources/PageImageButton";
 import { useObjectRead } from "../../shared/useObjectRead";
 import type { CitedRow } from "../evidence/SourceReadings";
 import { ReadFeedback } from "../../shared/ReadFeedback";
@@ -409,6 +412,11 @@ export function FileReader({
   expected?: CitedRow;
   close: () => void;
 }) {
+  const delimited = reading.media_type !== "text/plain" && /\.(csv|tsv|tab)$/i.test(reading.filename);
+  // A cited row opens in its original context. Large standalone tables start
+  // as frozen windows so an unusually long field cannot block the other rows.
+  const [browse, setBrowse] = useState(() =>
+    delimited && !row && !expected && reading.readable && reading.size >= LARGE_TABLE_BYTES);
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [previewError, setPreviewError] = useState("");
   const [readingPage, setReadingPage] = useState(false);
@@ -424,7 +432,7 @@ export function FileReader({
   const [sheet, setSheet] = useState(initialSheet);
   const [sheets, setSheets] = useState<string[]>([]);
   useEffect(() => {
-    if (!reading.readable || preparedPdf(reading)) return;
+    if (browse || !reading.readable || preparedPdf(reading)) return;
     let active = true;
     setReadingPage(true);
     setPreviewError("");
@@ -457,9 +465,10 @@ export function FileReader({
     return () => {
       active = false;
     };
-  }, [reading, research, offset, page, sheet, attempt, expected]);
+  }, [reading, research, offset, page, sheet, attempt, expected, browse]);
   const visibleOffset = preview?.offset ?? 0;
   const visiblePage = preview?.page ?? 1;
+  const picture = reading.media_type?.startsWith("image/");
   const numbered = preview?.format === "csv" || preview?.format === "tsv";
   const lastRow = (preview?.total_rows ?? 0) + 1;
   function reveal() {
@@ -482,7 +491,7 @@ export function FileReader({
     >
       <div
         className="file-reading"
-        data-tabular={!!preview?.columns || undefined}
+        data-tabular={browse || !!preview?.columns || undefined}
       >
         <p className="file-reading-source">
           <span>
@@ -500,7 +509,7 @@ export function FileReader({
           {onSelectSheet && !readingPage && !previewError && preview?.sheet && (
             <button type="button" onClick={() => onSelectSheet(preview.sheet!)}>选用这张工作表</button>
           )}
-          {!onSelectSheet && reading.readable && !readingPage && !previewError &&
+          {!browse && !onSelectSheet && reading.readable && !readingPage && !previewError &&
             (preparedPdf(reading) || (preview?.file.id === reading.id &&
               preview.file.sha256 === reading.sha256)) && (
               <CiteSelection
@@ -509,6 +518,20 @@ export function FileReader({
                 label={preview?.sheet ? "引用这张工作表" : "引用整份文件"}
               />
             )}
+          {delimited && !onSelectSheet && !expected && !previewError &&
+            <button type="button" className="text-button" onClick={() => {
+              setComparison(undefined);
+              setBrowse(!browse);
+            }}>{browse ? reading.readable ? "按行号或同值核对" : "返回文件信息"
+              : reading.readable ? "选行与导出" : "尝试按行读取"}</button>}
+          {(picture || reading.media_type === "application/pdf") && (
+            <PageImageButton
+              research={research}
+              source={{ kind: "upload", id: reading.id }}
+              page={visiblePage}
+              label={picture ? "查看图片与授权" : "查看原页与授权"}
+            />
+          )}
           <a
             href={filesApi.download(research, reading.id)}
             download={reading.filename}
@@ -516,6 +539,10 @@ export function FileReader({
             下载原文件
           </a>
         </p>
+        {browse ? <CodeArtifactPreview paged name={reading.filename} mediaType="text/csv"
+          upload={{file_id: reading.id, filename: reading.filename, sha256: reading.sha256}}
+          researchId={research} url={filesApi.download(research, reading.id)}
+          rowIndices={row && row >= 2 ? [row - 2] : undefined} locateSelection /> : <>
         {numbered && preview?.columns && (
           <form
             className="file-row-locator"
@@ -608,7 +635,9 @@ export function FileReader({
           <PdfReading key={reading.id} research={research} file={reading.id} />
         ) : !reading.readable ? (
           <>
-            <p>无法预览，原文件已保存。可下载原件核对。</p>
+            <p>{delimited && !expected
+              ? "自动预览未完成，可尝试按行读取或下载原件核对。"
+              : "无法预览，原文件已保存。可下载原件核对。"}</p>
             {reading.read_error && (
               <details>
                 <summary>查看读取错误</summary>
@@ -620,6 +649,7 @@ export function FileReader({
           !previewError && <p role="status">正在读取…</p>
         ) : (
           <>
+            {picture && <p>可以在原图上选择允许助手查看的区域。</p>}
             {preview.columns && (
               <ReadingTable
                 className="file-table-scroll"
@@ -691,6 +721,14 @@ export function FileReader({
                 </tbody>
               </ReadingTable>
             )}
+            {preview.visual_gap && (
+              <p>
+                本页有部分内容未转成文字。{" "}
+                <a href={filesApi.original(research, reading.id, visiblePage)} target="_blank" rel="noopener">
+                  打开原文件第 {visiblePage} 页
+                </a>
+              </p>
+            )}
             {preview.text != null && (
               <pre className="file-text">{preview.text}</pre>
             )}
@@ -758,6 +796,7 @@ export function FileReader({
             )}
           </>
         )}
+        </>}
       </div>
     </Modal>
   );

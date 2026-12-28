@@ -307,6 +307,13 @@ def test_checked_draft_accepts_the_same_turns_unique_application(author, resumed
     assert published.html == preview.html
     assert published.materials.judgment_citations[0].question_id is None
     assert not a.preview(rid).affected_passages
+    amended = a.write(report_id=rid, text_edits=[dict(
+        claim_path="title", before="Evidence brief", after="The observed contrast",
+    )])
+    # A later turn must not have to infer the scope again from its new source task.
+    copied, = reports.read_report(*a.args, amended).materials.judgment_citations
+    assert (copied.question_id, copied.decision_id) == (question, linked["id"])
+    assert reports.read_report(*a.args, rid).materials.judgment_citations[0].question_id is None
 
 
 @pytest.mark.parametrize("case", [
@@ -492,6 +499,41 @@ def test_report_origin_cannot_cross_task_generations(author):
     assert opened.html == delivered.html
     assert opened.affected_passages == reports.read_report_updates(*a.args, rid)
     assert opened.affected_passages["answer"].status == "unresolved"
+
+
+def test_same_finding_used_for_another_question_is_visible_in_a_proposal(author):
+    a = author
+    questions = ("什么语言有这种形式？", "分布是否稳定？")
+    left, right = [
+        save(a.client, a.root, dict(kind="question", text=q))["id"] for q in questions
+    ]
+    for q in (left, right):
+        decide(a.client, a.root, "apply", record_id=a.old, question_id=q)
+    doc = draft(a.source)
+    doc["answer"]["judgment_uses"] = [dict(record_id=a.old, question_id=right)]
+    paper = a.write(report=doc)
+    a.check(paper)
+    a.release(paper)
+    root = a.root + "/reports"
+    assert a.client.put(
+        root + "/primary", json=dict(report_id=paper, expected=None, maintain=True)
+    ).status_code == 200
+    proposed = a.write(
+        report_id=paper, suggestion="This is a past position on a different question.",
+        citation_edits=[dict(
+            claim_path="answer", judgment_uses=[
+                dict(record_id=a.old, question_id=left, use="historical")
+            ],
+        )],
+    )
+    change, = a.client.get(f"{root}/{paper}/changes/{proposed}").json()["changes"]
+    changed = [r for r in change["links"] if r["change"] != "retained"]
+    old, new = changed
+    assert old["target"] == new["target"] and old["target"]["id"] == a.old
+    assert old["change"] == "removed" and questions[1] in old["label"]
+    assert new["change"] == "added" and questions[0] in new["label"]
+    assert "用作本段依据" in old["label"] and "回顾先前判断" in new["label"]
+    assert all(not any(q in r["label"] for q in (left, right)) for r in changed)
 
 
 def test_direct_citation_tracks_only_the_named_use_and_edition(author):

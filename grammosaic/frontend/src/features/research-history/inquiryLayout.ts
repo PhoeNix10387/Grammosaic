@@ -112,22 +112,70 @@ export function factsOf(overview: InquiryOverview, branch?: Branch) {
   );
 }
 
-// Keep the original record as the unit of navigation. Never draw a described object as
-// support. Citations through an intermediate finding only count in the same scope.
-export function basis(fact: Fact, applicable: Fact[]) {
-  const seen = new Set([fact.id]);
-  const ids = new Set(fact.cited_analysis_ids);
+// Follow only explicitly cited records still applicable in the same question.
+function citationChain(fact: Fact, applicable: Fact[]) {
+  const chain = new Map([[fact.id, fact]]);
   const byId = new Map(applicable.map((f) => [f.id, f]));
   const pending = [...fact.cited_records];
   while (pending.length) {
     const key = pending.pop()!;
     const next = byId.get(key);
-    if (!next || seen.has(key)) continue;
-    seen.add(key);
-    next.cited_analysis_ids.forEach((id) => ids.add(id));
+    if (!next || chain.has(key)) continue;
+    chain.set(key, next);
     pending.push(...next.cited_records);
   }
-  return ids;
+  return [...chain.values()];
+}
+
+// A described object is not necessarily evidence.
+export function basis(fact: Fact, applicable: Fact[]) {
+  return new Set(citationChain(fact, applicable).flatMap(f => f.cited_analysis_ids));
+}
+
+function includesSelection<T>(cited?: T[] | null, selected?: T[] | null) {
+  if (!selected?.length) return !cited?.length;
+  if (!cited?.length) return false;
+  const ids = new Set(cited);
+  return selected.every(id => ids.has(id));
+}
+
+// An explicit row may be one of several cited rows. A citation to the whole
+// file does not confirm a particular row, mark, or reference population.
+function citesUse(cited: AnalysisReading, use: AnalysisReading) {
+  if (!sameFile(cited, use)) return false;
+  if (cited.member_focus || use.member_focus) return readingKey(cited) === readingKey(use);
+  return includesSelection(cited.row_indices, use.row_indices) &&
+    includesSelection(cited.selection_ids, use.selection_ids);
+}
+
+// Question revisions retain earlier purposes. After a change of scope the
+// graph can associate them with its displayed finding only via that finding's
+// own citations. The full list remains available in the analysis dossier.
+function scopedEvidence(q: Branch, facts: Fact[], live: Fact[]) {
+  const limited = (f: Fact) => position(f, q.id)?.scope_limit;
+  if (!q.clarification && !live.some(limited) && live.length === facts.length) return;
+  const active = live.filter(f => !limited(f) && f.judgment_kind !== "hypothesis");
+  const lead = facts[0];
+  const cited = active.includes(lead) ? citationChain(lead, active) : [];
+  const sources = cited.flatMap(citedLocations);
+  const other = new Set<Usage>();
+  const matches = new Map<string, Usage>();
+  for (const use of q.content.uses ?? []) {
+    const { role, table } = use;
+    if (!sources.length) {
+      if (role === "support" || role === "challenge") other.add(use);
+    } else if (!table || !sources.some(source => citesUse(source, table))) {
+      other.add(use);
+    } else {
+      // A location alone cannot select between different roles for the
+      // same rows. Keep both in the dossier and link the citation directly.
+      const key = readingKey(table);
+      const peer = matches.get(key);
+      if (peer && peer.role !== role) other.add(peer).add(use);
+      else matches.set(key, use);
+    }
+  }
+  return { cited, other };
 }
 
 export function analysisQuestions(overview: InquiryOverview, questions = branchesOf(overview)) {
@@ -156,6 +204,29 @@ export function graphPage(
   const count = width < 605 ? 1 : width < 830 ? 2 : 3;
   const start = Math.max(0, Math.floor(questions.indexOf(current) / count) * count);
   const branches = questions.slice(start, start + count);
+  const ordered = (branches.length ? branches : [current])
+    .map((q) => {
+      const facts = factsOf(overview, q);
+      const live = facts.filter((f) => position(f, q?.id)?.status !== "pending");
+      // Put combined interpretations before local observations. Preserve peers and
+      // their own scopes; chronological order alone never retires a judgment.
+      const ranked = [...facts].sort(
+        (a, b) =>
+          // Only an explicit visit can elevate a changed judgment. Its true
+          // status and the live evidence available for inference stay intact.
+          Number(b.id === revealFact) - Number(a.id === revealFact) ||
+          Number(live.includes(b)) - Number(live.includes(a)) ||
+          Number(a.judgment_kind === "hypothesis") - Number(b.judgment_kind === "hypothesis") ||
+          Number(!!position(a, q?.id)?.scope_limit) - Number(!!position(b, q?.id)?.scope_limit) ||
+          Number(b.basis === "inference") - Number(a.basis === "inference") ||
+          Number(a.basis === "source") - Number(b.basis === "source") ||
+          (focused ? Number(a.positions.length > 1) - Number(b.positions.length > 1) : 0) ||
+          Number(basis(b, live).size > 1) - Number(basis(a, live).size > 1) ||
+          Number(b.judgment_kind === "interpretation") - Number(a.judgment_kind === "interpretation"),
+      );
+      return { q, facts: ranked, live, scopeLinks: q && scopedEvidence(q, ranked, live) };
+    });
+  const groups = ordered.filter(g => g.facts.length && (!focused || g.q === current));
   const placements = analysisQuestions(overview, questions);
   const allCards = overview.analyses
     .map((analysis) => {
@@ -166,10 +237,13 @@ export function graphPage(
       const owner = here.find((item) => item.q === current);
       const scoped = owner ?? here[0];
       const reading = (group?: typeof scoped) => {
-        const purposes = group ? relations(group.q, analysis.id) : [];
+        const scope = ordered.find(g => g.q === group?.q)?.scopeLinks;
+        const declared = group ? relations(group.q, analysis.id) : [];
+        const purposes = declared.filter(u => !scope?.other.has(u));
+        const other = declared.filter(u => scope?.other.has(u));
         const usage = purposes.length === 1 ? purposes[0] : undefined;
         const locations = purposes.flatMap(u => u.table ? [u.table] : []);
-        const eligible = (group?.facts ?? factsOf(overview)).filter(
+        const eligible = (scope?.cited ?? group?.facts ?? factsOf(overview)).filter(
           (f) =>
             f.analysis_ids.length === 1 &&
             f.analysis_ids[0] === analysis.id &&
@@ -184,14 +258,16 @@ export function graphPage(
         // its own. It can supply a statement, never a substitute file.
         const unlocated = !scoped.length && eligible.length === 1 && !eligible[0].readings?.length;
         const fact = scoped.find(f => f.id === revealFact) ??
+          eligible.find(f => f === scope?.cited[0]) ??
           (scoped.length === 1 ? scoped[0] : unlocated ? eligible[0] : undefined);
-        return { question: group?.q, usage, purposes, locations, fact };
+        return { question: group?.q, usage, purposes, other, locations, fact };
       };
       const uses = here.map(reading);
       const first = uses[0];
       // Do not present one question's evidence as the reading for all questions.
       const distinct = uses.some((u) =>
         u.fact?.id !== first.fact?.id ||
+        (u !== first && (u.other.length > 0 || first.other.length > 0)) ||
         u.locations.length !== first.locations.length ||
         u.locations.some((t, i) => readingKey(t) !== readingKey(first.locations[i])),
       );
@@ -224,36 +300,13 @@ export function graphPage(
   const index = Math.min(pages - 1, Math.max(0, page ?? Math.floor((reveal >= 0 ? reveal : firstRelevant) / size)));
   const visible = rest.slice(index * size, (index + 1) * size);
   if (pin) visible.splice(Math.min(visible.length, Math.floor(perPage / 2)), 0, pin);
-  const subjects = focused || branches.length < 2 ? [current] : branches;
-  const groups = subjects
-    .map((q) => {
-      const facts = factsOf(overview, q);
-      const live = facts.filter((f) => position(f, q?.id)?.status !== "pending");
-      // Put combined interpretations before local observations. Preserve peers and
-      // their own scopes; chronological order alone never retires a judgment.
-      const ranked = [...facts].sort(
-        (a, b) =>
-          // Only an explicit visit can elevate a changed judgment. Its true
-          // status and the live evidence available for inference stay intact.
-          Number(b.id === revealFact) - Number(a.id === revealFact) ||
-          Number(live.includes(b)) - Number(live.includes(a)) ||
-          Number(a.judgment_kind === "hypothesis") - Number(b.judgment_kind === "hypothesis") ||
-          Number(b.basis === "inference") - Number(a.basis === "inference") ||
-          Number(a.basis === "source") - Number(b.basis === "source") ||
-          (focused ? Number(a.positions.length > 1) - Number(b.positions.length > 1) : 0) ||
-          Number(basis(b, live).size > 1) - Number(basis(a, live).size > 1) ||
-          Number(b.judgment_kind === "interpretation") - Number(a.judgment_kind === "interpretation"),
-      );
-      return { q, facts: ranked, live };
-    })
-    .filter((g) => g.facts.length);
   const shared =
     groups.length === branches.length &&
     groups.length > 1 &&
     groups.every((g) => g.facts[0].id === groups[0].facts[0].id && g.live.includes(g.facts[0]));
   // One local observation can be a reference for one question and a check for another.
   // Keep the source singular. Its application belongs to the question.
-  const applications = groups.map(({ q, facts, live }) => {
+  const applications = groups.map(({ q, facts, live, scopeLinks }) => {
     const fact = facts[0];
     if (
       !q ||
@@ -262,9 +315,10 @@ export function graphPage(
       fact.judgment_kind === "interpretation"
     )
       return;
-    const sources = [...basis(fact, live)];
+    const sources = [...basis(fact, scopeLinks?.cited ?? live)];
     if (sources.length !== 1) return;
-    const use = relation(q, sources[0]);
+    const declared = relation(q, sources[0]);
+    const use = declared && !scopeLinks?.other.has(declared) ? declared : undefined;
     if (q.clarification && (use?.role === "reference" || use?.role === "limit"))
       return { label: "澄清后的范围", text: q.clarification, clarified: true };
     if (shared) {

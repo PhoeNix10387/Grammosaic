@@ -12,17 +12,18 @@ source grammosaic/scripts/dev/env.sh || exit 1
 cd grammosaic
 task_dir=$(bash scripts/dev/new_experiment.sh my-task) || exit 1
 export GRAMMOSAIC_RUNTIME_ROOT="$task_dir"
-export GRAMMOSAIC_DATABASE_URL_OVERRIDE="sqlite+pysqlite:///$task_dir/state/accounts.sqlite3"
-export GRAMMOSAIC_RESEARCH_DATA_ROOT="$HOME/grammosaic-assets/public-area-v2"
+unset GRAMMOSAIC_DATABASE_URL_OVERRIDE
+export GRAMMOSAIC_RESEARCH_DATA_ROOT="${GRAMMOSAIC_RESEARCH_DATA_ROOT:-$HOME/grammosaic-assets/public}"
 export RESEARCH_DATA_ROOT="$GRAMMOSAIC_RESEARCH_DATA_ROOT"
-export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$PWD/runtime/data/foundation-search"
-export GRAMMOSAIC_LITERATURE_ROOT="$PWD/../research-literature/library"
+export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="${GRAMMOSAIC_VARIABLE_SEARCH_ROOT:-$PWD/runtime/data/foundation-search}"
+export GRAMMOSAIC_LITERATURE_ROOT="${GRAMMOSAIC_LITERATURE_ROOT:-$PWD/../research-literature/library}"
+export RESEARCH_LITERATURE_LIBRARY="$GRAMMOSAIC_LITERATURE_ROOT"
 export CUDA_VISIBLE_DEVICES=-1
 ```
 
 `env.sh` 载入本机 `scripts/dev/env.local.sh`，优先采用调用者显式指定的 `GRAMMOSAIC_SECRETS_FILE`。它检查 Conda 环境 `grammosaic` 的 Python 3.12 和 Node 24。R 和扩展包另行准备。上述设置不清除终端已导出的凭据，也不禁用应用目录的 `.env`。开发 API 需要注册时，改用独立的私有配置文件。
 
-下文命令均在应用目录执行。需要空研究库时运行 `python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"`。pytest 自建临时库的用例无需初始化。未安装文献时可改用 `export GRAMMOSAIC_LITERATURE_ROOT="$task_dir/library"`，再运行 `python -m research_literature.commands.empty_library "$GRAMMOSAIC_LITERATURE_ROOT"`。
+下文命令均在应用目录执行。需要空研究库时运行 `python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"`。运行 pytest 时保持 `GRAMMOSAIC_DATABASE_URL_OVERRIDE` 未设置，让每个临时运行目录使用自己的研究库。显式指定同一个数据库会让不同用例重复注册同名测试账户。未安装文献时可改用 `export GRAMMOSAIC_LITERATURE_ROOT="$task_dir/library"`，再运行 `python -m research_literature.commands.empty_library "$GRAMMOSAIC_LITERATURE_ROOT"`。
 
 工作台与数据包应读取同一份公开资料。地理关联需要 v2，升级见[独立重建地理关联](../../../research-data/docs/geographic-areas.md#独立重建地理关联)。核对资料身份、等距候选及配套检索索引后，发布时显式选择新安装。已有研究保留原绑定。
 

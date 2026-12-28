@@ -1,11 +1,12 @@
 from dataclasses import replace
-from math import comb
+from math import comb, fsum
 
 import pytest
 
 from research_methods.robustness import (
     Estimand,
     Scenario,
+    compare_compositions,
     compare_paths,
     group_contrasts,
     group_deletions,
@@ -129,6 +130,87 @@ def test_strata_positive_support_distinct_from_pooled_and_marginal_contrasts():
     fitted = group_deletions(result, recalculate=lambda ids: len(ids) if 1 in ids else "no anchor")
     assert fitted["baseline"] == 5 and fitted["attempts"][0]["reason"] == "no anchor"
     assert fitted["attempts"][1]["delta"] == -2
+
+
+@pytest.mark.parametrize("scale", [1, 1e-180, 2e307])
+def test_common_compositions_use_observed_weights_and_retain_opposing_differences(scale):
+    # A has a quarter of reference weight and two thirds of comparison weight.
+    # The same number of records contributes to each stratum.
+    cells = [
+        ("A", "x", 0, 1),
+        ("A", "x", 1, 1),
+        ("A", "y", 1, 6),
+        ("B", "x", 0, 3),
+        ("B", "x", 1, 3),
+        ("B", "y", 0, 3),
+        ("C", "x", 0, 2),
+        ("C", "y", None, 1),
+        ("A", "y", 0, 0),
+        (None, "x", 0, 1),
+    ]
+    rows = [
+        dict(unit_key=str(i), root=s, group=g, value=v, weight=scale * w)
+        for i, (s, g, v, w) in enumerate(cells)
+    ]
+    target = dict(strata=["root"], statistic="proportion", category=1)
+    analysis = group_contrasts(rows, contrast=("x", "y"), **target)
+    assert analysis["all"]["estimate"] == pytest.approx(2 / 3 - 4 / 11)
+    assert analysis["groups"][-1]["exclusion_reason"] == "missing_contrast_side"
+    result = compare_compositions(analysis)
+    assert result["pooled"] == pytest.approx(1 / 6)
+    assert result["estimates"] == pytest.approx(
+        dict(reference=-1 / 4, comparison=1 / 6, combined=-1 / 34, symmetric=-1 / 24, equal=0)
+    )
+    assert result["symmetric"] == pytest.approx(dict(within=-1 / 24, composition=5 / 24))
+    assert fsum(result["symmetric"].values()) == pytest.approx(result["pooled"])
+    a, b = result["groups"]
+    assert a["rows"] == [0, 1, 2] and b["rows"] == [3, 4, 5]
+    assert (a["estimate"], b["estimate"]) == (0.5, -0.5)
+    assert a["shares"] == pytest.approx(
+        dict(reference=1 / 4, comparison=2 / 3, combined=8 / 17, symmetric=11 / 24, equal=1 / 2)
+    )
+    for key, total in result["symmetric"].items():
+        assert a[key] + b[key] == pytest.approx(total)
+    assert result["method_references"][-1]["url"].endswith("/01621459.1955.10501299")
+    reverse = compare_compositions(group_contrasts(rows[::-1], contrast=("y", "x"), **target))
+    assert reverse["estimates"] == pytest.approx(
+        dict(reference=-1 / 6, comparison=1 / 4, combined=1 / 34, symmetric=1 / 24, equal=0)
+    )
+    assert reverse["symmetric"]["composition"] == pytest.approx(-5 / 24)
+
+
+def test_compositions_require_supported_positive_mass_strata():
+    rows = grouped()
+    options = dict(strata=["root"], contrast=("x", "y"), statistic="proportion", category="yes")
+    one = group_contrasts(rows, **options, weighting={("A",): 2, ("B",): 0})
+    result = compare_compositions(one)
+    assert all(v == 0.5 for v in result["estimates"].values())
+    assert result["symmetric"] == {"within": 0.5, "composition": 0.0}
+    absent = compare_compositions(group_contrasts(rows, **options, minimum=2))
+    assert absent["groups"] == [] and absent["pooled"] is None
+    assert all(v is None for v in absent["estimates"].values())
+    assert absent["symmetric"] == {"within": None, "composition": None}
+    with pytest.raises(ValueError, match="fixed target"):
+        compare_compositions(group_contrasts(rows, **options, weighting={("A",): 1, ("C",): 1}))
+    with pytest.raises(ValueError, match="Rescale"):
+        compare_compositions(group_contrasts([dict(r, weight=1e308) for r in rows], **options))
+
+
+def test_extreme_composition_difference_can_overflow_with_finite_within_estimates():
+    rows = [
+        dict(
+            unit_key=f"{s}{g}",
+            root=s,
+            group=g,
+            value=1e308 if s else -1e308,
+            weight=100 if s == g else 1,
+        )
+        for s in (0, 1)
+        for g in (0, 1)
+    ]
+    result = compare_compositions(group_contrasts(rows, strata=["root"], contrast=(0, 1)))
+    assert result["pooled"] is None
+    assert result["symmetric"] == {"within": 0, "composition": None}
 
 
 def test_unresolved_stratum_components_do_not_form_a_comparison_group():

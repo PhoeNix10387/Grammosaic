@@ -31,13 +31,61 @@ type Questions = {
   }[];
 };
 
+function Uses({
+  questions,
+  entry,
+  select,
+}: Pick<Props, "entry" | "select"> & Questions) {
+  const rows = [];
+  for (const { question, uses } of questions) {
+    for (const { id, edition, decision, reason } of uses) {
+      if (edition && edition.series === entry.series) {
+        rows.push({ id, question, edition, purpose: decision.purpose, reason });
+      }
+    }
+  }
+  if (!rows.length) return <small>目前没有研究问题采用这份笔记。</small>;
+  return (
+    <ul className="reading-uses" aria-label="各问题采用的版本">
+      {rows.map(({ id, question, edition, purpose, reason }) => (
+        <li key={id}>
+          <span>{question}</span>
+          <small>
+            {edition.id === entry.id ? (
+              <>采用本版（第 {edition.revision} 版）</>
+            ) : edition.target ? (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => select(edition.target!)}
+              >
+                查看采用的第 {edition.revision} 版
+              </button>
+            ) : (
+              <>采用第 {edition.revision} 版</>
+            )}
+          </small>
+          <details>
+            <summary>用于{purpose}　查看依据</summary>
+            <p>{reason}</p>
+          </details>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Adopt({ entry, research, select, complete }: Editor) {
   const read = useObjectRead(research, (signal) =>
     request<Questions>(base(research) + "/choices", { signal }),
   );
   const questions = read.value?.questions ?? [];
   const [which, setQuestion] = useState("");
-  const question = questions.find((x) => x.id === which) ?? questions[0];
+  const question = which
+    ? questions.find((x) => x.id === which)
+    : questions.length === 1
+      ? questions[0]
+      : undefined;
   const [purpose, change] = useState("");
   const use = question?.uses.find((x) => x.decision.purpose === purpose.trim());
   const release = use?.edition?.id === entry.id;
@@ -67,10 +115,11 @@ function Adopt({ entry, research, select, complete }: Editor) {
           reason: data.get("reason"),
         }),
       });
+      const scope = `“${question.question}”中的“${purpose.trim()}”`;
       complete(
         release
-          ? "已撤回“" + purpose + "”的采用。"
-          : "已为“" + purpose + "”采用第 " + entry.revision + " 版。",
+          ? `${scope}已撤回对本版的采用。`
+          : `${scope}已采用第 ${entry.revision} 版。`,
       );
     } catch (reason) {
       fail((reason as Error).message);
@@ -90,18 +139,25 @@ function Adopt({ entry, research, select, complete }: Editor) {
           还没有命名研究问题。可以先试用这份资料，或请助手将它用于具体问题。
         </small>
       )}
-      {question && (
+      {questions.length > 0 && (
+        <Uses questions={questions} entry={entry} select={select} />
+      )}
+      {questions.length > 0 && (
         <fieldset disabled={busy}>
           <label>
             研究问题
             <select
               aria-label="研究问题"
-              value={question.id}
+              value={question?.id ?? ""}
+              required
               onChange={(e) => {
                 setQuestion(e.target.value);
                 change("");
               }}
             >
+              {questions.length > 1 && (
+                <option value="">选择要调整的问题</option>
+              )}
               {questions.map((q) => (
                 <option key={q.id} value={q.id}>
                   {q.question}
@@ -109,7 +165,7 @@ function Adopt({ entry, research, select, complete }: Editor) {
               ))}
             </select>
           </label>
-          {!!question.uses.length && (
+          {!!question?.uses.length && (
             <div className="knowledge-controls">
               <small>选择已有用途</small>
               {question.uses.map((u) => (
@@ -124,63 +180,76 @@ function Adopt({ entry, research, select, complete }: Editor) {
                   }}
                 >
                   {u.decision.purpose}
+                  {!u.edition && "（已撤回）"}
                 </button>
               ))}
             </div>
           )}
-          <label>
-            用途
-            <input
-              value={purpose}
-              required
-              placeholder="例如，界定亲属词的范围"
-              onChange={(e) => change(e.target.value)}
-            />
-          </label>
-          {use?.edition?.target && (
-            <small>
-              已采用{" "}
-              <button
-                className="text-button"
-                type="button"
-                onClick={() => select(use.edition!.target!)}
-              >
-                {use.edition.title}（第 {use.edition.revision} 版）
+          {question && (
+            <>
+              <label>
+                用途
+                <input
+                  value={purpose}
+                  required
+                  placeholder="例如，界定亲属词的范围"
+                  onChange={(e) => change(e.target.value)}
+                />
+              </label>
+              {use?.edition?.target && (
+                <small>
+                  已采用{" "}
+                  <button
+                    className="text-button"
+                    type="button"
+                    onClick={() => select(use.edition!.target!)}
+                  >
+                    {use.edition.title}（第 {use.edition.revision} 版）
+                  </button>
+                </small>
+              )}
+              {use?.edition && !release && (
+                <label>
+                  这次调整
+                  <select
+                    key={use.id}
+                    name="change"
+                    defaultValue={
+                      entry.table?.adjustments?.length
+                        ? "exception"
+                        : "criterion"
+                    }
+                  >
+                    <option value="criterion">比较判据</option>
+                    <option value="exception">局部例外</option>
+                    <option value="correction">修订记录</option>
+                    <option value="source">资料版本</option>
+                    <option value="coverage">样本范围</option>
+                    <option value="combined">几项同时改变</option>
+                  </select>
+                </label>
+              )}
+              <label>
+                判断依据
+                <textarea
+                  name="reason"
+                  required
+                  rows={2}
+                  key={JSON.stringify([question.id, use?.id])}
+                />
+              </label>
+              <small>
+                仅改变这个问题的这一用途。已有计算和报告保留原来的版本。
+              </small>
+              <button type="submit" disabled={!purpose.trim()}>
+                {release
+                  ? "撤回这项采用"
+                  : use?.edition
+                    ? "改用当前查看的版本"
+                    : "为此用途采用这版"}
               </button>
-            </small>
+            </>
           )}
-          {use?.edition && !release && (
-            <label>
-              这次调整
-              <select
-                name="change"
-                defaultValue={
-                  entry.table?.adjustments?.length ? "exception" : "criterion"
-                }
-              >
-                <option value="criterion">比较判据</option>
-                <option value="exception">局部例外</option>
-                <option value="correction">修订记录</option>
-                <option value="source">资料版本</option>
-                <option value="coverage">样本范围</option>
-                <option value="combined">几项同时改变</option>
-              </select>
-            </label>
-          )}
-          <label>
-            判断依据
-            <textarea name="reason" required rows={2} />
-          </label>
-          <small>
-            仅改变这个问题的这一用途。已有计算和报告保留原来的版本。
-          </small>
-          <button type="submit" disabled={!purpose.trim()}>
-            {release
-              ? "撤回这项采用"
-              : use?.edition
-                ? "改用当前查看的版本"
-                : "为此用途采用这版"}
-          </button>
         </fieldset>
       )}
       {error && <p role="alert">{error}</p>}
@@ -205,6 +274,7 @@ function Review({ entry, selection, research, complete }: Editor) {
   const [error, fail] = useState("");
   const [key, reset] = useState(operationId);
   const [busy, setBusy] = useState(false);
+  const [positions, setPositions] = useState("");
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
@@ -262,12 +332,19 @@ function Review({ entry, selection, research, complete }: Editor) {
             亲自核过的记录序号
             <input
               name="rows"
-              defaultValue={selection?.row_indices
-                ?.map((x) => x + 1)
-                .join("、")}
+              value={positions}
+              onChange={event => setPositions(event.target.value)}
               placeholder="例如 2、5 或 8-10"
             />
           </label>
+        )}
+        {!!entry.table && !!selection?.row_indices?.length && (
+          <button type="button" className="text-button" onClick={() => {
+            setPositions(selection.row_indices!.map(x => x + 1).join("、"));
+            reset(operationId());
+          }}>
+            填入正在查看的 {selection.row_indices.length} 行
+          </button>
         )}
         {entry.sources.map((s, i) => (
           <label key={i}>
@@ -337,16 +414,20 @@ export function Decisions(props: Props) {
                 标记核读
               </button>
             )}
-            <button
-              className="text-button"
-              type="button"
-              aria-expanded={action === "adopt"}
-              onClick={() =>
-                setAction(action === "adopt" ? undefined : "adopt")
-              }
-            >
-              按问题采用
-            </button>
+            {entry.retention === "locations" ? (
+              <small>可直接引用出处。要用于判读，请先修订笔记。</small>
+            ) : (
+              <button
+                className="text-button"
+                type="button"
+                aria-expanded={action === "adopt"}
+                onClick={() =>
+                  setAction(action === "adopt" ? undefined : "adopt")
+                }
+              >
+                按问题采用
+              </button>
+            )}
           </div>
           {!action && message && <small role="status">{message}</small>}
           {action === "review" && <Review {...props} complete={complete} />}

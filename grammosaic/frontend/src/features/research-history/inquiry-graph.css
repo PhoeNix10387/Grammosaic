@@ -897,6 +897,29 @@
 .graph-dossier .graph-note {
   color: var(--muted);
 }
+.graph-other-uses {
+  border-top: 1px solid var(--line);
+  margin-block: 20px;
+  padding-top: 16px;
+}
+.graph-other-uses .graph-note {
+  margin-bottom: 14px;
+  line-height: 1.65;
+}
+.graph-reading-purpose {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin-block: 14px;
+}
+.graph-reading-purpose p {
+  flex: 1 1 17rem;
+  line-height: 1.6;
+}
+.graph-reading-purpose .graph-visits {
+  margin: 0;
+}
 .graph-visits {
   display: flex;
   flex-wrap: wrap;

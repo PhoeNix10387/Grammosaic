@@ -453,27 +453,33 @@ def test_only_saved_review_treatment_with_real_records_enters_path(record_path):
     assert read(lab.service, lab.owner, lab.research["id"]) == graph
 
 
-def test_report_groups_use_exact_sources_and_keep_original_documents(record_path):
+def test_reports_keep_exact_targets_and_group_only_by_explicit_work(record_path):
     from grammosaic.app.storage import ReportRow
+    from grammosaic.research.inquiry import published_reports
 
     lab = record_path
     lab.entries.extend([entry("a"), entry("b")])
     with lab.service.database.session() as session:
-        for identity, records, refs, artifact in [
-            ("first", ["a", "b"], ["original:1", "original:2"], "plot.view.json"),
-            ("copy", ["b", "a"], ["original:2", "original:1"], "plot.view.json"),
-            ("changed-record", ["a"], ["original:1", "original:2"], "plot.view.json"),
-            ("changed-evidence", ["a", "b"], ["original:3"], "plot.view.json"),
-            ("changed-artifact", ["a", "b"], ["original:1", "original:2"], "other.csv"),
+        for identity, number, records, refs, artifact in [
+            ("first", 1, ["a", "b"], ["original:1", "original:2"], "plot.view.json"),
+            ("copy", 1, ["a", "b"], ["original:1", "original:2"], "plot.view.json"),
+            ("changed-record", 2, ["a"], ["original:1", "original:2"], "plot.view.json"),
+            ("changed-evidence", 3, ["a", "b"], ["original:3"], "plot.view.json"),
+            ("changed-artifact", 4, ["a", "b"], ["original:1", "original:2"], "other.csv"),
         ]:
             session.add(
                 ReportRow(
                     id=identity,
                     research_id=lab.research["id"],
                     payload={
-                        "title": identity,
+                        "title": "同名研究",
                         "publication": "published",
-                        "created_at": identity,
+                        "created_at": "2026-11-01",
+                        "edition": {
+                            "work_id": "other" if identity == "copy" else "paper",
+                            "number": number, "delivered_at": f"2026-11-0{number + 1}",
+                            "changed_paths": ["title"],
+                        },
                         "materials": {
                             "records": [{"id": value} for value in records],
                             "evidence": [{"reference": value} for value in refs],
@@ -484,7 +490,7 @@ def test_report_groups_use_exact_sources_and_keep_original_documents(record_path
                                             {
                                                 "run_id": "first",
                                                 "name": artifact,
-                                                "caption": identity,
+                                                "caption": "同一图表",
                                             },
                                         ]
                                     }
@@ -498,5 +504,15 @@ def test_report_groups_use_exact_sources_and_keep_original_documents(record_path
     graph = read(lab.service, lab.owner, lab.research["id"])
     reports = {n.target.id: n for n in graph.nodes if n.role == "report"}
     assert len(reports) == 5
-    assert reports["first"].report_group == reports["copy"].report_group
-    assert len({n.report_group for n in reports.values()}) == 4
+    assert reports["copy"].edition.work_id == "other"
+    assert {n.target.id: n.edition.number for n in reports.values()
+            if n.edition.work_id == "paper"} == {
+        "first": 1, "changed-record": 2, "changed-evidence": 3, "changed-artifact": 4,
+    }
+    assert reports["changed-artifact"].created_at == "2026-11-05"
+    with lab.service.database.session() as session:
+        overview = list(published_reports(session, lab.research["id"], []))
+    assert overview[0].id == "changed-artifact"
+    assert len(overview) == 5
+    assert all(item.edition == reports[item.id].edition for item in overview)
+    assert "changed_paths" not in overview[0].model_dump()["edition"]

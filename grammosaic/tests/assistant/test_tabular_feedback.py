@@ -45,7 +45,10 @@ def test_uploaded_page_keeps_identity_and_every_row_and_cell_addressable():
         assert view["complete_file"]["file_id"] == "u"
         assert len(json.dumps(view)) < 2000
     assert reread(r, "/data/value/rows/29/1") == table["rows"][29][1]
-    assert reread(r, "/data/value/rows") == table["rows"]
+    directory = reread(r, "/data/value/rows")
+    assert directory["row_numbers"] == list(range(32, 62))
+    assert directory["page_rows"] == 30 and "rows" not in directory
+    assert reread(r, "/data/value/rows/29") == table["rows"][29]
     pdf = saved("research.files", {"text": "unabridged source", "format": "pdf"})
     assert compact(pdf)["data"] == pdf["data"]
 
@@ -115,7 +118,12 @@ def test_narrow_positioned_upload_read_delivers_literal_rows_once_without_expand
         view = compact(original)["data"]["value"]
         assert view.get("rows") == (page if direct else None)
         assert view["offset"] == offset and view["total_rows"] == 300
-        assert reread(original, view["page_rows_ref"].split("#")[1]) == page
+        expanded = reread(original, view["page_rows_ref"].split("#")[1])
+        if page == rows:
+            assert expanded == page
+        else:
+            assert expanded["page_rows"] == len(page)
+            assert reread(original, "/data/value/rows/1") == page[1]
         assert view["complete_file"]["file_id"] == "u"
 
 
@@ -128,8 +136,43 @@ def test_one_long_transcription_stays_on_demand_even_if_it_is_the_entire_table()
     view = compact(original)["data"]["value"]
     assert "rows" not in view and view["page_rows"] == 1
     assert len(json.dumps(view)) < 1024
-    assert reread(original, view["page_rows_ref"].split("#")[1]) == [["001", text]]
+    assert reread(original, view["page_rows_ref"].split("#")[1])["page_rows"] == 1
+    assert reread(original, "/data/value/rows/0") == ["001", text]
     assert reread(original, view["first_row_ref"].split("#")[1] + "/1") == text
+
+
+def test_large_exact_match_page_uses_issued_addresses_only_in_the_model_view():
+    from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+    from grammosaic.research.evidence_readings import resolve
+
+    rows = [["007", "x" * 70_200] for _ in range(21)]
+    numbers = list(range(3, 45, 2))
+    root = "result:long"
+    original = {
+        **saved("research.files", {
+            "file": {"id": "u", "sha256": "e" * 64}, "format": "tsv", "offset": 0,
+            "lookup": {"column": "code", "counts": {"007": 21, "7": 0}, "source_rows": 45},
+            "columns": ["code", "text"], "rows": rows, "row_numbers": numbers,
+            "source": {"row_citation": {"rows": numbers}}, "total_rows": len(rows),
+        }),
+        "result_ref": root,
+    }
+    results = {root: original}
+    handles = EvidenceHandles()
+    handles.register(original)
+    reference = root + "#/data/value/rows"
+    raw = {
+        "tool": "evidence.result", "status": "ok", "result_ref": "result:large-reread",
+        "object_ref": reference, "data": {"value": resolve(results, reference)},
+    }
+    handles.register(raw)
+    view = handles.encode_receipt(compact(raw, result_lookup=results.get))
+    assert len(json.dumps(view)) < 2500
+    assert view["data"]["value"]["row_numbers"] == numbers
+    assert view["data"]["value"]["lookup"]["counts"] == {"007": 21, "7": 0}
+    assert view["row_refs"] == [f"E1#/data/value/rows/{i}" for i in range(21)]
+    assert resolve(results, handles.decode(view["row_refs"][-1])) == rows[-1]
+    assert raw["data"]["value"] == rows == resolve(results, reference)
 
 
 def test_empty_and_single_uploaded_row_keep_distinct_page_and_whole_file():
@@ -152,6 +195,66 @@ def test_selected_artifact_rows_can_be_reused_without_changing_their_order():
     assert view["selected_file"]["row_indices"] == [7, 3]
     assert "row_indices" not in view["complete_file"]
     assert view["selected_file"]["name"] != view["complete_file"]["name"]
+
+
+def test_selected_rows_keep_scalar_results_and_locate_lists_by_position_in_this_read():
+    members = json.dumps([i for i in range(960) if i % 7])
+    other = json.dumps(list(range(150, 1110)))
+    rows = [["7", "0.01", members], ["3", "0", other], ["1", "", "[0, 3]"]]
+    selection = {"columns": ["group", "rate", "data"], "rows": rows, "row_indices": [6, 2, 0]}
+    original = saved("code.artifact", {"run_id": "r", "name": "checks.csv", "selection": selection})
+    before = json.dumps(original)
+    for value in (
+        compact(original)["data"]["value"],
+        reread(original, "")["data"]["value"],
+        reread(original, "/data/value"),
+    ):
+        assert value["selected_file"]["row_indices"] == [6, 2, 0]
+        assert value["selection"]["rows_ref"] == "R1#/data/value/selection/rows"
+        shown = value["selection"]["rows"]
+        assert [row[:2] for row in shown] == [row[:2] for row in rows]
+        assert shown[-1][-1] == "[0, 3]"
+        for i in (0, 1):
+            cell = shown[i][2]
+            assert cell["json_array_items"] == len(json.loads(rows[i][2]))
+            read = cell["original_read"]
+            assert read["tool"] == "evidence.result"
+            assert read["arguments"]["result_ref"] == f"R1#/data/value/selection/rows/{i}/2"
+            assert reread(original, read["arguments"]["result_ref"].split("#")[1]) == rows[i][2]
+    assert reread(original, "/data/value/selection") == selection
+    assert reread(original, "/data/value/selection/rows") == rows
+    assert json.dumps(original) == before
+
+
+def test_only_json_arrays_are_folded_and_quoted_nonfinite_labels_are_valid():
+    labels = ["NaN", "Infinity", "-Infinity"]
+    raw = ["[" + "0," * 30 + '{"point":' + token + "}]" for token in labels]
+    quoted = json.dumps(labels * 11)
+    selection = {
+        "columns": ["a", "b", "c", "labels"], "row_indices": [4], "rows": [[*raw, quoted]],
+    }
+    original = saved("code.artifact", {"run_id": "r", "name": "x.csv", "selection": selection})
+    row, = compact(original)["data"]["value"]["selection"]["rows"]
+    assert row[:-1] == raw
+    assert row[-1]["json_array_items"] == 33
+    assert reread(original, "/data/value/selection/rows/0") == [*raw, quoted]
+
+
+def test_unlabelled_extra_csv_cells_stay_readable_without_a_scientific_label(tmp_path):
+    import csv
+
+    from grammosaic.research.code import read_table_selection
+
+    path = tmp_path / "unequal.csv"
+    members = json.dumps(list(range(42)))
+    with path.open("w", newline="") as file:
+        csv.writer(file).writerows([["name"], ["A", members], ["B", "42"]])
+    selection = read_table_selection(path, [0, 1]).model_dump(mode="json")
+    record = saved("code.artifact", {"run_id": "r", "name": path.name, "selection": selection})
+    first = compact(record)["data"]["value"]["selection"]["rows"][0][1]
+    ref = first["original_read"]["arguments"]["result_ref"]
+    assert reread(record, ref.split("#")[1]) == members
+    assert reread(record, "/data/value/selection/rows/1/1") == "42"
 
 
 def test_upload_directory_and_table_receipts_can_mount_together_without_renaming():

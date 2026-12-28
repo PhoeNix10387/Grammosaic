@@ -6,7 +6,6 @@ import type { Link } from "./InquiryRoutes";
 import {
   position,
   factsOf,
-  relation,
   roles,
   type Branch,
   type Fact,
@@ -175,10 +174,10 @@ export function mapEvidence(overview: InquiryOverview, page: ReturnType<typeof g
         );
       });
       if (!placed && !cited) continue;
-      const role = relation(q, card.analysis.id)?.role;
+      const role = card.uses.find(u => u.question === q)?.usage?.role;
       // When the card already names its use, keep the short link clear.
       const onCard = placed && !card.distinct && !card.reading.fact &&
-        (card.here.length === 1 || (!lit && card.here.every(({ q }) => relation(q, card.analysis.id)?.role)));
+        (card.here.length === 1 || (!lit && card.uses.every(u => u.usage?.role)));
       routes.push({
         from: q.id,
         to: card.analysis.id,

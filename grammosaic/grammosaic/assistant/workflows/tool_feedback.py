@@ -7,6 +7,7 @@ from research_literature.reading.chunks import navigation_kind
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
 from grammosaic.assistant.workflows.literature_feedback import (
+    citation_preview,
     document_directory,
     literature_catalogue_view,
     literature_reading,
@@ -14,6 +15,7 @@ from grammosaic.assistant.workflows.literature_feedback import (
     literature_units_view,
     measurement_sources,
     passage_matches_view,
+    pdf_layout_info,
     search_passage,
     selected_wording,
     source_block,
@@ -26,7 +28,7 @@ from .bulk_feedback import BULK_READS, bulk_feedback, bulk_parent
 from .code_feedback import code_run_feedback, code_target_reads, trace_selection
 from .evidence_directory import attachment_kind
 from .evidence_directory import evidence_reading as evidence_reading
-from .object_facts import compact_table
+from .object_facts import frozen_sample_read
 from .operation_feedback import transform_comparison_view
 from .sample_feedback import (
     candidate_card_view,
@@ -37,7 +39,7 @@ from .sample_feedback import (
     variable_read_view,
     variable_search_feedback,
 )
-from .tabular_feedback import tabular_overview
+from .tabular_feedback import compact_table, tabular_overview, uploaded_page
 
 
 def fields(value, *keys):
@@ -149,11 +151,37 @@ def _reduction_view(value, base):
     }
 
 
+def _judgment_feedback(receipt):
+    """Keep each original with the finding it supports, including an unlinked table."""
+    from grammosaic.research.cited_objects import original_reader
+
+    from .object_facts import large_table_position
+
+    data = receipt["data"]
+    view = data["judgments"]
+    answers = []
+    for index, answer in enumerate(view["answers"]):
+        targets = answer.get("evidence")
+        if not targets:
+            answers.append(answer)
+            continue
+        shown = {k: v for k, v in answer.items() if k != "evidence"}
+        base = f"{receipt['result_ref']}#/data/judgments/answers/{index}/evidence"
+        # Reopen a long selection at its exact position in this immutable receipt.
+        # Dropping the rows from an artifact reader would change the comparison.
+        shown["evidence_reads"] = [
+            evidence_read(f"{base}/{i}") if large_table_position(t) else original_reader(t)
+            for i, t in enumerate(targets)
+        ]
+        answers.append(shown)
+    return {**receipt, "data": {**data, "judgments": {**view, "answers": answers}}}
+
+
 def _inquiry_feedback(receipt):
     """Question uses retain their issued reader even when the case list is very large."""
     from grammosaic.assistant.tasks.discussion_scope import analysis_use
 
-    from .object_facts import large_code_position
+    from .object_facts import large_table_position
 
     def project(item, path):
         content = item.get("content") or {}
@@ -189,7 +217,7 @@ def _inquiry_feedback(receipt):
             path = f"{base}/inquiry/{key}/{index}"
             if key == "items":
                 item = project(item, path)
-            elif any(large_code_position(t) for t in item.get("readings", [])):
+            elif any(large_table_position(t) for t in item.get("readings", [])):
                 item = {
                     **{k: v for k, v in item.items() if k != "readings"},
                     "readings_read": evidence_read(path + "/readings"),
@@ -296,6 +324,8 @@ def _evidence_parent(reference, raw_value, original):
             return selected_exploration_reading(value, root + "#/data/value/members"), {}
     if name in BULK_READS:
         return bulk_parent(name, original, pointer, raw_value, reference), {}
+    if name == "research.files" and pointer == "/data/value/rows" and isinstance(raw_value, list):
+        return uploaded_page(original, reference)
     if name in {"code.read", "code.execute"} and pointer.startswith("/data/value/"):
         return raw_value, {}
     if name == "variables.read" and re.fullmatch(r"/data/items/[0-9]+", pointer):
@@ -335,7 +365,7 @@ def _evidence_parent(reference, raw_value, original):
 
     if name == "literature.catalogue" and pointer in {"/data", "/data/items"}:
         # Collection reads retain their semantic view; selected item paths stay exact.
-        projected = literature_catalogue_view(original)
+        projected = literature_catalogue_view(original, all_items=pointer == "/data/items")
         if pointer == "/data/items" and "items" in projected:
             return projected["items"], {"reading_note": projected["reading_note"]}
         return projected, {}
@@ -415,6 +445,10 @@ def _evidence_feedback(result, *, candidate_read, result_lookup):
     if not parent or parent.get("result_ref") != root or parent.get("status") != "ok":
         return result
     tool = parent["tool"]
+    if source := frozen_sample_read(parent, pointer):
+        # A scalar has no coordinates of its own. Carry only the authorized
+        # parent identity, never the question's mutable choice or the full page.
+        result = {**result, "frozen_sample": source}
 
     def reading(selected, **details):
         return {**result, "data": {**data, "value": selected, **details}}
@@ -494,8 +528,9 @@ def _member_list_hint(snapshot, result_ref):
 
 
 def _selected_table_feedback(result, table):
-    """Preserve exact rows and the executable workspace target; link duplicate coordinates."""
-    rows = (table.get("selection") or {}).get("row_indices")
+    """Link projections to immutable receipt coordinates, including when rows are deferred."""
+    value = result["data"].get("value") or {}
+    rows = (value.get("selection") or {}).get("row_indices")
     if result["tool"] == "code.artifact" and rows and not compact_table(rows):
         root = result["result_ref"]
         mount = table.get("selected_file") or {}
@@ -505,6 +540,20 @@ def _selected_table_feedback(result, table):
         ):
             selector = {"selection_ref": root + "#/data/value/selection/row_indices"}
             table = {**table, "selected_file": {**mount, "row_indices": selector}}
+            basis = table.get("basis_read") or {}
+            args = basis.get("arguments") or {}
+            target = args.get("target") or {}
+            if (
+                "rows" not in table["selection"] and target.get("kind") == "code"
+                and target.get("id") == table["run_id"]
+                and target.get("artifact_name") == table["name"]
+                and target.get("row_indices") == rows
+            ):
+                table["basis_read"] = {
+                    **basis, "arguments": {**args, "target": {
+                        "selection_ref": root + "#/data/value/basis_read/arguments/target"
+                    }},
+                }
         if (result.get("input") or {}).get("row_indices") == rows:
             result = {k: v for k, v in result.items() if k != "input"}
             result["input_read"] = evidence_read(root + "#/input")
@@ -520,6 +569,8 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         return result
     if name == "workspace.read" and data.get("evidence") and result.get("result_ref"):
         return trace_selection(result)
+    if name == "workspace.read" and data.get("judgments") and result.get("result_ref"):
+        return _judgment_feedback(result)
     if result.get("result_ref") and (
         (name == "workspace.read" and data.get("inquiry"))
         or (name == "workspace.inquiry.save" and data.get("value"))
@@ -590,7 +641,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                         }}}
             metadata = {k: page[k] for k in (
                 "source", "reading", "total", "offset", "next_offset", "view",
-                "file", "missing_page_count",
+                "file", "missing_page_count", "visual_gap",
             ) if k in page}
             suffix = "/units" if name == "literature.contents" else ""
             if name == "literature.contents":
@@ -601,21 +652,30 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 suffix = "/content/" + field
             if name == "research.files":
                 suffix = "/items" if page.get("view") == "search" else "/text"
+                metadata.update(pdf_layout_info(page, result["result_ref"]))
                 if (page.get("file") or {}).get("sha256"):
                     metadata["attach_ref"] = result["result_ref"] + "#/data/value/file"
             return {**result, "data": {"value": {**metadata, **directory,
                     "full_read_ref": result["result_ref"] + "#/data/value" + suffix}}}
     if name in {"research.files", "code.artifact"}:
+        if name == "research.files" and (data.get("value") or {}).get("format") == "pdf":
+            page = data["value"]
+            if info := pdf_layout_info(page, result["result_ref"]):
+                return {**result, "data": {"value": {**page, **info}}}
         table = tabular_overview(result)
         if table is not None:
             return _selected_table_feedback(result, table)
-    if name == "measurement.read" and (data.get("value") or {}).get("publication"):
-        from .literature_feedback import publication_view
+    if name == "measurement.read" and data.get("value"):
+        # The API's adoption flag describes the stored interpretation. Only the
+        # question's material use establishes whether this version was chosen.
+        info = dict(data["value"])
+        if "adopted" in info:
+            info["interpretation_saved"] = info.pop("adopted")
+        if publication := info.get("publication"):
+            from .literature_feedback import publication_view
 
-        info = data["value"]
-        return {**result, "data": {**data, "value": {
-            **info, "publication": publication_view(info["publication"]),
-        }}}
+            info["publication"] = publication_view(publication)
+        return {**result, "data": {**data, "value": info}}
     if name == "variables.source" and isinstance(data.get("items"), list):
         return measurement_sources(result)
     if name == "web.fetch":
@@ -638,7 +698,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 else "returned_page_text"
             )
         overview = {
-            "title": page["title"], "url": page["url"], "returned_text_ref": base + "/passages",
+            "title": page["title"], "url": page["url"],
             "reading_scope": scope, "passage_count": len(passages),
         }
         overview.update({
@@ -646,6 +706,8 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             for k in ("format", "page_count", "missing_text_pages", "sha256", "final_url")
             if k in page
         })
+        if page.get("format") == "pdf":
+            overview.update(pdf_layout_info(page, result["result_ref"]))
         for key in ("data_links", "reading_links", "external_links"):
             if links := page.get(key):
                 overview[key] = links[:12]
@@ -653,14 +715,18 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 overview[key + "_ref"] = base + "/" + key
         if page.get("next_page"):
             overview["next_page"] = page["next_page"]
-        if scope == "links_only":
-            overview.pop("returned_text_ref")
-            return {**result, "data": {"value": overview}}
         if page.get("format") == "json":
-            # File names and links are leads. No listed dataset has been read yet.
-            overview.pop("returned_text_ref")
             overview["metadata_ref"] = base + "/metadata"
+        if citation := page.get("citation"):
+            overview["citation"] = citation_preview(citation)
+            if "authors_total" in overview["citation"]:
+                overview["authors_ref"] = base + "/citation/authors"
+            if page.get("resource_type"):
+                overview["resource_type"] = page["resource_type"]
+        if not passages or scope == "links_only":
+            # A catalogue record, index or scan alone provides no wording.
             return {**result, "data": {"value": overview}}
+        overview["returned_text_ref"] = base + "/passages"
         if sum(map(len, passages)) <= 3000:
             overview["passages"] = [
                 {"text": block, "passage_ref": f"{base}/passages/{index}",
@@ -784,7 +850,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             },
         }
     if name == "workspace.reference" and value.get("kind") == "upload":
-        from .object_facts import compact_table, upload_access
+        from .object_facts import upload_access
 
         item = value["value"]
         request = value["request"]

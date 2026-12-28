@@ -20,11 +20,15 @@ async function saveArchive(path: string, name: string) {
       throw new Error("无法确认来源包的格式，请重新下载。");
     return response.blob();
   });
+  saveCsvDownload(blob, name.split("/").at(-1)!.slice(0, -4) + "-含来源.zip");
+}
+
+export function saveCsvDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   try {
     const link = document.createElement("a");
     link.href = url;
-    link.download = name.split("/").at(-1)!.slice(0, -4) + "-含来源.zip";
+    link.download = filename;
     link.click();
   } finally {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);

@@ -46,6 +46,26 @@ def current_decisions(events):
     }
 
 
+def question_pairings(events, question_id):
+    """The chosen basis per sample, including an explicit return to the original."""
+    return [
+        {
+            "sample_ref": ref,
+            "decision_id": event.id,
+            "question_version": event.question_version,
+            "disposition": event.decision.disposition,
+            "reason": event.reason,
+            **(
+                {"basis": "adopted_scenario", "scenario_ref": event.decision.scenario_ref}
+                if event.decision.disposition == "adopt"
+                else {"basis": "original_sample"}
+            ),
+        }
+        for (qid, ref), event in decisions_in_force(events)[0].items()
+        if qid == question_id
+    ]
+
+
 def check_choice(session, study, event, events):
     choice = event.decision
     if event.origin.actor != "user":
@@ -145,6 +165,8 @@ def alternatives(service, owner, study, query):
                     scenario=o["scenario"]["count"],
                     baseline_languages=o["baseline"]["language_count"],
                     scenario_languages=o["scenario"]["language_count"],
+                    baseline_language_object_levels=o["baseline"].get("language_object_levels"),
+                    scenario_language_object_levels=o["scenario"].get("language_object_levels"),
                     added=o["membership_changes"].get("added", 0),
                     removed=o["membership_changes"].get("removed", 0),
                     changes=o["pages"]["changes"],

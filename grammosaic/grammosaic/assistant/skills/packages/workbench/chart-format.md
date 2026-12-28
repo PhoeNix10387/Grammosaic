@@ -36,15 +36,17 @@ Read this part only when generating or repairing a native code chart. code.execu
 }
 ```
 
-Use the actual measured phenomenon in the title and axis labels. Keep plotted values at calculation precision. For percentages already on a 0–100 scale, give the unit (%) in the value axis label. Label differences between percentages in percentage points. Set denominator_columns to the original columns that define each row's denominators when available. The display rounds readings without changing the saved cells or scaling a fraction.
+Use the actual measured phenomenon in the title and axis labels. Keep plotted values at calculation precision. For percentages already on a 0–100 scale, give the unit (%) in the value axis label. Label differences between percentages in percentage points. When plotted rows include numerator or denominator cells, declare numerator_columns and denominator_columns using their original headers. A column role labels a stored value. Only member links or checked comparisons can establish the calculation. The display rounds readings without changing the saved cells or scaling a fraction.
 
 Use the original run and CSV positions when binding a selection. A null run_id identifies the current run. Row 0 is the first record after the header. The workbench makes every plotted row selectable, including aggregate estimates. A summary row establishes the plotted value.
 
-When a summary has exact `chart_source.linked_records`, the workbench can open the calculation records for a selected mark. Use its `record_inputs[].read.arguments` or `selected_file` directly. A calculation can also use reference data, examples or controls. Only declare members if those records actually identify the represented subjects.
+For `chart_source.linked_records`, reuse the verified input positions in an output CSV or the original uploaded CSV/TSV. A mark may also use reference data, examples or controls. Only declare members when records identify the represented subjects. Without a roster the plotted summary cannot name them.
+
+Read selected records via the supplied reader. An upload's `complete_file` contains every record. For long selections pass `positions_for_code` in `input_refs` and select those zero-based records after the header. A `chart_members` mount retains each mark's roles, with omitted records in `excluded_tables`. Distinct positions may share an identifier. A record can contribute to multiple marks.
 
 Reuse a verified position column with `chart.member_links=[{"source_rows_column":"positions","member_unit":"语言","language_key_column":"language_key"}]`. Use the actual column names. The host binds each mark directly, including after a selection was remounted. For rates, bind the numerator and the complete denominator, including the numerator, through separate columns with `member_role`. Use `excluded` and a reason in `member_group` for omitted records. A contribution table already binds its members.
 
-For a selection without an indexed column, bind exact `row_indices` for each source and state `member_unit`. For original subjects set `sample_members=true` and label subsets with `member_group`. Keep excluded rows separate from the estimate's denominator. Leave summaries and supporting evidence unmarked.
+For an output CSV without an indexed column, bind exact `row_indices` for each source and state `member_unit`. For original subjects set `sample_members=true`. Roles refer to the entire plotted quantity. If a change compares two overlapping sets, name them with `member_group` and omit `member_role`. A record used on either side contributes to that change. Leave summaries and supporting evidence unmarked.
 
 To reuse originals across measurements, explicitly bind `language_key_column` or `society_key_column` to the original namespaced keys, both for pairs. A glottocode column (or `glottocode_column` for a different name) supports geographic and family exploration. It cannot establish original record identity.
 

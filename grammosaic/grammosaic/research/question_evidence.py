@@ -31,11 +31,20 @@ def validate_evidence_uses(service, record, uses, previous):
 
     known = {use.target.location_key() for use in previous or ()}
     roles = set()
-    for use in uses or ():
+    for position, use in enumerate(uses or (), start=1):
         target = use.target
         address = target.location_key()
         if address not in known:
-            trace = read_original(service, record.owner_id, record.id, target)
+            try:
+                trace = read_original(service, record.owner_id, record.id, target)
+            except InvalidInputError as error:
+                if target.kind == "measurement" and not target.version and not target.pointer:
+                    raise InvalidInputError(
+                        f"第 {position} 项直接依据缺少测量版本或读件位置。"
+                        "请使用定义读件的完整引用（definition_ref），"
+                        "或已保存测量的编号和版本（id、version）。"
+                    ) from error
+                raise InvalidInputError(f"第 {position} 项直接依据：{error}") from error
             use.target = DirectOriginal.model_validate(trace.target.model_dump())
             if not use.title:
                 use.title = trace.title or None

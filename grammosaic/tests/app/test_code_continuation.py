@@ -1212,6 +1212,61 @@ def test_continue_after_crash_inside_execute_only_inspects_that_attempt(continua
     assert store.get(owner, rid, source["id"])["status"] == "succeeded"
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_continue_recovers_saved_run_with_lost_tool_receipt(continuation, background):
+    from grammosaic.assistant.tasks.store import TaskCommand
+
+    runtime, service, owner, research, source, _, pool, submitted, status, run = continuation
+    rid, tid, store = research["id"], source["id"], runtime.store
+    status("running")
+    saved, already_delivered = run(), run()
+    with service.database.session() as session:
+        prior = session.get(CodeRunRow, already_delivered)
+        prior.payload = {**prior.payload, "continuation_task_id": "different-turn"}
+        original = session.get(CodeRunRow, saved)
+        original.payload = {**original.payload, "background": background}
+        session.commit()
+    assert store.recover() == []
+    interrupted = store.get(owner, rid, tid)
+    assert interrupted["status"] == "interrupted"
+    seen = []
+
+    class Reader:
+        client = None
+
+        async def respond(self, **kwargs):
+            frame = current_frame(kwargs["input"])
+            seen.append(frame.get("completed_code_runs"))
+            if len(seen) == 1:
+                return response({"step": {
+                    "kind": "tool", "name": "code.read",
+                    "arguments": frame["completed_code_runs"][0]["read"]["arguments"],
+                }}), {}
+            return response({"step": {
+                "kind": "finish", "disposition": "answer", "text": "已查到原来的计算。",
+            }}), {}
+
+        async def close(self):
+            pass
+
+    runtime.client_factory = Reader
+    resume = store.command(
+        owner, rid, "continue",
+        TaskCommand(operation_id=uuid4().hex, expected_version=interrupted["version"]), tid,
+    )
+    runtime._execute(owner, rid, resume)
+    pool.drain()
+    assert seen[0] == [{
+        "run_id": saved, "status": "succeeded",
+        "read": {"tool": "code.read", "arguments": {"run_id": saved}},
+    }]
+    assert store.get(owner, rid, tid)["status"] == "succeeded"
+    operations = [e["data"]["tool"] for e in store.events(owner, rid, tid)
+                  if e["kind"] == "tool_started"]
+    assert operations.count("code.read") == 1 and "code.execute" not in operations
+    assert len(seen) == 2 and not submitted
+
+
 def test_only_bare_continue_inherits_unconfirmed_runs_for_the_same_message(continuation):
     from grammosaic.assistant.tasks.code_continuation import recovery_reads
     from grammosaic.assistant.tasks.store import TaskCommand
@@ -1397,7 +1452,9 @@ def test_direct_question_during_background_wait_resolves_only_the_promised_work(
         assert not submitted
 
 
-@pytest.mark.parametrize("stage", ["claimed", "in_flight", "only_unknown", "resolved", "stopping"])
+@pytest.mark.parametrize("stage", [
+    "claimed", "bootstrap", "action", "in_flight", "only_unknown", "resolved", "stopping",
+])
 def test_restart_resumes_only_unsent_confirmed_delivery(continuation, stage, tmp_path):
     from grammosaic.assistant.tasks.code_continuation import recover_notices
     from grammosaic.assistant.tasks.store import TaskCommand
@@ -1424,6 +1481,10 @@ def test_restart_resumes_only_unsent_confirmed_delivery(continuation, stage, tmp
     old = binding()
     old.claim()
     old.save("original-thread", prompt_state={"known": ["source"]})
+    if stage in {"bootstrap", "action"}:
+        tool = "research.context" if stage == "bootstrap" else "code.execute"
+        assert store.write(notice, 1, "tool_started", {"tool": tool})
+        assert store.write(notice, 1, "tool_completed", {"tool": tool, "status": "ok"})
     if stage == "in_flight":
         assert store.write(notice, 1, "model_started", {"name": "assistant", "call_id": "once"})
     if stage == "resolved":
@@ -1434,7 +1495,7 @@ def test_restart_resumes_only_unsent_confirmed_delivery(continuation, stage, tmp
     ready = store.recover()
     assert not submitted and not pool.jobs
     task = store.get(owner, rid, notice)
-    if stage == "claimed":
+    if stage in {"claimed", "bootstrap"}:
         assert ready == [(owner, rid, notice)]
         assert store.write(notice, 1, "progress", {}, status="running")
         old.save("lost-thread")
@@ -1443,6 +1504,8 @@ def test_restart_resumes_only_unsent_confirmed_delivery(continuation, stage, tmp
         assert current.prompt_state == {"known": ["source"]}
         with pytest.raises(ResearchThreadClaimRejected):
             binding().claim()
+        assert store.recover() == []
+        assert store.get(owner, rid, notice)["status"] == "interrupted"
     else:
         assert not ready
         assert task["status"] == ("succeeded" if stage == "resolved" else "interrupted")

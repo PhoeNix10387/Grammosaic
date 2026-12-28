@@ -158,7 +158,11 @@ def _upload_records(value, pointer):
     if pointer not in {"", "/data"} and not _under(pointer, "/data/value"):
         return []
     path = "" if pointer in {"", "/data"} else pointer.removeprefix("/data/value")
-    return _table_records(RecordTarget(**upload_location(item)), upload_table(value), path)
+    table = upload_table(value)
+    if not table and value.get("rows") and path in {"", "/rows"}:
+        # A nonempty page whose positions disagree cannot become a broader citation.
+        raise _UnresolvedTablePosition
+    return _table_records(RecordTarget(**upload_location(item)), table, path)
 
 
 def _json_record(target, value, path):
@@ -379,6 +383,12 @@ def _locations(original, pointer):
     if tool == "evidence.find_passages" and returned_passages(original, pointer):
         # A page of excerpts is one reading, never an arbitrary first hit.
         return _saved(original, pointer, "passage")
+    if tool == "evidence.page":
+        if isinstance(value, dict) and value.get("page_image") and pointer in {
+            "", "/data", "/data/value", "/data/value/page_image",
+        }:
+            return _saved(original, "/data/value", "passage")
+        return []
     if (tool or "").startswith(("literature.", "web.")) or tool == "research.files":
         return _saved(original, pointer, "passage")
     if not isinstance(value, dict):
@@ -568,6 +578,10 @@ def _locations(original, pointer):
         ):
             return _sample(value, "", {"audit":value["audit"]})
         return _saved(original, pointer)
+    elif tool in {"exploration.lists", "exploration.lists.save"}:
+        # A membership page, a change set and an edition summary can all
+        # name the same list. Keep the exact reading (including empty pages).
+        return _saved(original, "/data/value" if whole else pointer)
     elif tool == "exploration.sample":
         # A page about an original object can include excluded records. It cannot
         # be reconstructed from the joint members or their count. Keep empty
@@ -617,6 +631,10 @@ def _locations(original, pointer):
             event = value["items"][int(loc[1])]
             if event.get("kind") in {"message", "result"} and event.get("event_id"):
                 return [RecordTarget(kind="message", id=str(event["event_id"]))]
+        return _saved(original, pointer)
+    elif tool in {"exploration.pairing", "exploration.pairing_compare"}:
+        # Pairing pages can describe excluded objects and changes to assignments.
+        # The original sample by itself would lose that distinction.
         return _saved(original, pointer)
     elif tool in {"exploration.read", "data.read", "data.connections", "workspace.read"}:
         if (
@@ -682,12 +700,16 @@ def _locations(original, pointer):
             origin = sources[n]["reference"]
             indices = origin.get("row_indices") or []
             if indices:
-                source = RecordTarget(
-                    kind="code",
-                    id=origin["run_id"],
-                    artifact_name=origin["artifact_name"],
-                    row_indices=indices,
-                )
+                if upload := origin.get("upload"):
+                    source = RecordTarget(
+                        kind="upload", id=upload["file_id"],
+                        version=upload["sha256"], row_indices=indices,
+                    )
+                else:
+                    source = RecordTarget(
+                        kind="code", id=origin["run_id"],
+                        artifact_name=origin["artifact_name"], row_indices=indices,
+                    )
                 path = part[source_at.end(1):]
                 if _under(path, "/selection"):
                     return _table_records(

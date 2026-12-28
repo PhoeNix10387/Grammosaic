@@ -1,5 +1,6 @@
 """Exercise the documented local API command without a CLI account."""
 
+import re
 import shlex
 import subprocess
 import sys
@@ -7,10 +8,13 @@ from pathlib import Path
 from string import Template
 from tempfile import TemporaryDirectory
 
+import pytest
+
 from grammosaic.config import PROJECT_ROOT
 
 
-def test_local_api_reaches_development_login_check(tmp_path):
+@pytest.mark.parametrize("data_root", [None, "", "public data"])
+def test_local_api_reaches_development_login_check(tmp_path, data_root):
     cli = tmp_path / "codex"
     cli.write_text(
         '#!/bin/sh\n'
@@ -29,11 +33,20 @@ def test_local_api_reaches_development_login_check(tmp_path):
     with TemporaryDirectory(dir=development) as checkout:
         # Read simple exports without running the guide's shell or real login commands.
         env = {"HOME": str(tmp_path), "PATH": str(tmp_path), "PWD": checkout}
+        if data_root is not None:
+            env["GRAMMOSAIC_RESEARCH_DATA_ROOT"] = str(tmp_path / data_root) if data_root else ""
         for line in guide:
             if line.startswith("export "):
                 _, assignment = shlex.split(line)
                 name, value = assignment.split("=", 1)
-                env[name] = Template(value).substitute(env)
+                default = re.fullmatch(r"\$\{(\w+):-(.+)\}", value)
+                if default:
+                    var, fallback = default.groups()
+                    env[name] = env.get(var) or Template(fallback).substitute(env)
+                else:
+                    env[name] = Template(value).substitute(env)
+        expected = tmp_path / (data_root or "grammosaic-assets/public")
+        assert env["RESEARCH_DATA_ROOT"] == env["GRAMMOSAIC_RESEARCH_DATA_ROOT"] == str(expected)
         runtime = Path(env["GRAMMOSAIC_RUNTIME_ROOT"])
         assert runtime.is_relative_to(checkout)
         assert env["GRAMMOSAIC_DATABASE_URL_OVERRIDE"].endswith(f"{runtime}/state/accounts.sqlite3")

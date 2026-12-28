@@ -149,6 +149,35 @@ Using the same mass for each side of a stratum gives the difference of two direc
 
 `group_deletions(result, sizes=(1, 2))` enumerates every single and paired omission from positive-mass groups, renormalizing remaining masses. The default checks single omissions. An unsupported fixed target first requires declaring a different target on supported strata. Attempts give omitted strata and zero-based rows, estimate, change and failure reason. An optional `recalculate(remaining_positions)` can refit on retained support. Specify the search range before inspecting influential omissions. A count of reversals describes the search and carries no probability interpretation.
 
+## Comparing observed compositions
+
+To check whether the choice of common stratum shares changes a contrast, pass the result of [group_contrasts](#support-within-groups) to `compare_compositions`.
+
+```python
+from research_methods.robustness import compare_compositions, group_contrasts
+
+analysis = group_contrasts(rows, strata=["family"], contrast=("x", "y"),
+                           statistic="proportion", category=1, observation="language_id")
+comparison = compare_compositions(analysis)
+```
+
+Read `analysis["all"]["estimate"]` alongside `comparison["pooled"]`. The latter keeps the original row weights on just the groups with support and positive target mass. Inspect the excluded groups, rows and reasons in `analysis`. With no such support all common estimates are null. A missing stratum with positive fixed target mass requires an explicit change of target before proceeding.
+
+Each entry in `comparison["estimates"]` averages the same within-stratum differences (y minus x). The observed shares use each side's positive contributing weight in the stratum divided by that side's total weight on retained strata. The original target masses determine eligibility only.
+
+| Common weights for both sides | Share given to each stratum |
+| --- | --- |
+| `reference` or `comparison` | Its observed share on side x or side y, respectively |
+| `combined` | Its weight across both sides divided by the total across both, assuming comparable weight units |
+| `symmetric` | The arithmetic mean of its two observed shares, giving each side half the weight |
+| `equal` | One divided by the number of retained strata |
+
+For example, suppose two strata have differences of +0.5 and −0.5. Their respective weights are 2 and 6 on side x, 6 and 3 on side y. Standardizing to x gives −1/4 and to y gives +1/6. The combined estimate is −1/34, the symmetric estimate is −1/24 and equal weights give zero. Inspect the signed `estimate`, `shares` and original `rows` in each entry of `comparison["groups"]` to find opposing differences.
+
+The two entries in `comparison["symmetric"]` add to the pooled difference up to numerical precision. `within` is the symmetric estimate above. For `composition`, multiply each stratum's difference in observed shares (y minus x) by the average of its two side estimates, then sum. Each group retains both terms. This is [Kitagawa's symmetric decomposition (1955)](https://doi.org/10.1080/01621459.1955.10501299) for rates. The same identity holds for weighted means. These are descriptive terms conditional on the supported strata, grouping and weighting choices. They cannot identify historical mechanisms.
+
+If a stratum weight total overflows, rescale all weights by a common factor before calling `group_contrasts`. A pooled difference or composition term beyond the floating-point range is null.
+
 ## Stratified random draws
 
 `research_methods.sampling.draw_units` generates the selections. `estimate_draws` computes a statistic on the accepted positions and returns a new `SamplingSeries`, leaving the selection plan intact. `stratified_draws` combines both operations in one call. All records of a sampling unit travel together and must agree on its strata. Use nonempty strings for unit and stratum identifiers, including explicit labels for retained unknown strata.
@@ -165,6 +194,8 @@ series = estimate_draws(plan, rows, estimate=lambda pos: fmean(rows[i]["event"] 
 
 This example assumes one numeric event per language. An integer quota applies to every observed stratum. A mapping from tuples to counts must cover all observed groups and can include empty strata or intentional zeros. Without replacement, a shortfall can make a round infeasible (`fail`), include the full group (`census`) or add replacement draws after a census (`supplement`). No positive quota can be filled in an empty group. Under `replacement=True`, selections are independent and uniform within each stratum. A unit in a group of size N allocated k selections has first-order inclusion probability k/N without replacement or 1 − (1 − 1/N)ᵏ with replacement. Census and supplementation include every available unit.
 
+To hold the design fixed after filtering, reuse the original quota mapping, including positive quotas for strata that have lost all candidates. An integer quota alone would omit those strata. For exact replay, keep the generator and seed, the order of the `strata` columns and the original stratum codes and unit identifiers. The sampler visits stratum tuples in sorted order and sorts unit identifiers within each stratum. Relabeling either can change which units a given seed selects.
+
 A named `constraint` with `reject(positions)` and `max_attempts` can reject a proposal with a reason or accept it with `None`. Conditional inclusion probabilities after filtering are generally unknown. An estimator gets zero-based row positions with multiplicity. It returns a finite estimate, a reason or `None`. Failed estimates never trigger a new selection. Inspect `draws` for every attempt, `design` for allocation, generator and seed, `units` for opportunity and realized counts and `summary` for the number proposed, accepted and estimable.
 
 The `positions` argument of [contribution allocation](#allocating-contributions-and-estimating-a-contrast) selects distinct records. For a draw with replacement, retain the multiplicities when computing the statistic. For example, if allocation stays fixed, multiply each selected record's existing weight by its draw count. Turning the draw into a set discards that information.
@@ -180,6 +211,37 @@ Genealogical and geographic coverage motivate deliberately varied language sampl
 For a bootstrap interval, resample the stated independent units and carry linked records together. This implementation pairs draws across scenarios. Its ordered decomposition of membership, values and weights is defined above. [Davison & Hinkley (1997)](https://doi.org/10.1017/CBO9780511802843).
 
 When sampling randomly within strata, report the allocation and the unit selection probabilities. Equal allocation to unequal-size groups changes the population represented by an unweighted estimate. [Statistics Canada, Probability sampling](https://www150.statcan.gc.ca/n1/edu/power-pouvoir/ch13/prob/5214899-eng.htm).
+
+## Checking one source decision at a time
+
+Use `research_methods.identification.one_at_a_time` to ask how a stated estimate would change if one decision were different. Start from the original frame, including records that could enter under an alternative reading. Give one `Unknown` to each decision. Its zero-based `rows` locate affected contributions. For a common conversion rule the options can name whole mappings, applied consistently to all records in scope. Keep the interpretation of any individual record separate from that rule.
+
+Here A supplies two links, each with half its total weight. B contributes a fixed 1 to the left group. The target is the left share minus the right share.
+
+```python
+from research_methods.identification import Unknown, one_at_a_time
+
+def contrast(assignment):
+    a = assignment["A"]
+    if a is None:
+        return "No right group after withholding A"
+    left = (0.5 * a + 1) / 1.5
+    right = (0.5 * a) / 0.5
+    return left - right
+
+scan = one_at_a_time(
+    [Unknown("A", "conflict", (0, 1, None), rows=(0, 1))],
+    contrast, baseline={"A": 0}, target="Left share minus right share",
+    assumptions="A has one value across both links. None withholds both.",
+)
+assert scan["baseline"]["estimate"] == 2 / 3
+assert scan["attempts"][0]["estimate"] == 0
+assert scan["attempts"][1]["state"] == "undefined"
+```
+
+`baseline` must give the original option for every key, matching its type. The evaluator receives a complete assignment for the baseline and each single change. It applies the options, rebuilds membership, weights and denominators, and returns a finite scalar or a reason the estimate is undefined. Save the changing support alongside the result, especially when a comparison loses an entire stratum. With fixed required strata, report an unsupported estimate when one disappears. A comparison over the remaining strata has a different target. Use `reject(assignment)` to return a reason for excluding an inadmissible assignment or `None` to allow it.
+
+The result retains the target, assumptions, baseline assignment and `method_references`. Each entry in `attempts` names the changed key, kind, rows, note, before and after options, estimate, state and reason. `delta` is the new estimate minus baseline, or `None` if either estimate is unavailable. The number of attempts is the sum of the alternative counts. A reversal can motivate a source check. It establishes neither a coding error nor the probability of an alternative. Changes can interact, as emphasized by [Saltelli and Annoni (2010)](https://doi.org/10.1016/j.envsoft.2010.04.012). Use [joint configurations](#identification-with-unfinished-observations) to evaluate specified combinations.
 
 ## Identification with unfinished observations
 

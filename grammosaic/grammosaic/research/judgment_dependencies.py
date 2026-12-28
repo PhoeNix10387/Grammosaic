@@ -40,11 +40,11 @@ def _validate_dependencies(dependencies, read_adoption):
 
 def validate_dependencies(session, research_id, dependencies):
     """Validate explicit immutable references within this research's saved history."""
-    reads = _FrozenReads(session, {"id": research_id})
+    reads = FrozenReads(session, {"id": research_id})
     return _validate_dependencies(dependencies, reads.adoption)
 
 
-class _FrozenReads:
+class FrozenReads:
     """Retain verified scientific originals only for one owned projection."""
 
     def __init__(self, session, research):
@@ -194,6 +194,9 @@ class _FrozenReads:
                         # another run. Other groups plotted on the same mark do not
                         # become contributors through the chart's summary row.
                         selected = RecordSelection(frozenset(rows)) if positions else None
+                        if group.upload:
+                            # The upload is itself the original. There is no earlier run.
+                            continue
                         queue.append(("code", group.run_id, group.artifact_name, selected))
                         continue
                 output = ref.get("artifact_name") or (
@@ -262,7 +265,7 @@ class _FrozenReads:
 
 def resolve_material_dependencies(session, research, entry):
     """Return explicit and inferred exact references, without reading result tables."""
-    return _resolve_material_dependencies(_FrozenReads(session, research), _dict(entry))
+    return _resolve_material_dependencies(FrozenReads(session, research), _dict(entry))
 
 
 def _resolve_material_dependencies(reads, entry):
@@ -320,7 +323,7 @@ def enrich_dependencies(session, research, entries, *, live_uses=(), reads=None)
     """Attach frozen provenance to projected finding dictionaries in place."""
     from grammosaic.research.memory_contracts import MaterialDependency
 
-    reads = reads or _FrozenReads(session, research)
+    reads = reads or FrozenReads(session, research)
     reads.preload_completed_code(entries)
     for entry in entries:
         value = _dict(entry)

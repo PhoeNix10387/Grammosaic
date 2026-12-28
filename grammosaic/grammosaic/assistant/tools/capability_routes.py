@@ -44,6 +44,14 @@ def capability(name, terms, tools, objects="", *, projection=None):
     return Capability(name, terms, tuple(tools.split()), tuple(objects.split()), projection)
 
 
+# Contextual offers use the same registered operations as explicit discovery.
+# Selecting a group or naming the function can always open the full address types.
+SOURCE_NOTE = capability(
+    "source note", "", "knowledge.save", projection=("knowledge.save", "source")
+)
+SOURCE_LOOKUP = capability(
+    "source lookup", "", "knowledge.find", projection=("knowledge.find", "source")
+)
 REPORT_DRAFT = capability(
     "report", "write generate export document read",
     "workspace.report.generate workspace.report.read",
@@ -93,6 +101,11 @@ DOMAINS = (
                 "saved evidence",
                 "citation passage original source previously read",
                 "evidence.sources evidence.find_passages evidence.result",
+            ),
+            capability(
+                "original page",
+                "see a PDF scan, table, example, diagram or image region with permission",
+                "evidence.page",
             ),
             capability(
                 "literature shelf",

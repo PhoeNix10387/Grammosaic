@@ -7,6 +7,7 @@ import zlib
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timedelta
+from threading import Lock
 from time import monotonic
 from typing import Literal
 from uuid import uuid4
@@ -71,6 +72,7 @@ from grammosaic.research.delegations import DeliveryChange
 from grammosaic.research.delivery import DeliveryArtifact
 from grammosaic.research.discussion import QuestionLink
 from grammosaic.research.evidence_readings import restore_saved_selection
+from grammosaic.research.knowledge.models import KnowledgeConfirmation
 from grammosaic.research.memory_contracts import ResearchMemory
 from grammosaic.research.path import PathTarget
 from grammosaic.research.source_locations import SourceReference, located_source
@@ -81,22 +83,55 @@ logger = logging.getLogger(__name__)
 _journal_timings = ContextVar("journal_timings", default=None)
 
 
+class _JournalMeter:
+    def __init__(self, task_id, generation):
+        self.key = task_id, generation
+        self.lock = Lock()
+        self.writes = 0
+        self.wait = self.hold = self.commit = 0.0
+
+    def add(self, wait, hold, commit):
+        # All readers share only these counters. Never lock across a database operation.
+        with self.lock:
+            self.writes += 1
+            self.wait += wait
+            self.hold += hold
+            self.commit += commit
+
+
+def journal_reader(read):
+    """Carry just this attempt's meter into an executor, restoring the worker on exit."""
+    meter = _journal_timings.get()
+    if meter is None:
+        return read
+
+    def measured(*args):
+        token = _journal_timings.set(meter)
+        try:
+            return read(*args)
+        finally:
+            _journal_timings.reset(token)
+
+    return measured
+
+
 @contextmanager
 def observe_journal(task_id, generation):
     """Accumulate journal costs without putting another event on the write path."""
-    samples = []
-    token = _journal_timings.set((task_id, generation, samples))
+    meter = _JournalMeter(task_id, generation)
+    token = _journal_timings.set(meter)
     try:
         yield
     finally:
         _journal_timings.reset(token)
-        if samples:
-            wait, hold, commit = map(sum, zip(*samples, strict=True))
+        with meter.lock:
+            writes, wait, hold, commit = meter.writes, meter.wait, meter.hold, meter.commit
+        if writes:
             logger.log(
                 logging.WARNING if wait + hold >= 1 else logging.INFO,
                 "Assistant journal task=%s generation=%d writes=%d "
                 "wait_seconds=%.3f hold_seconds=%.3f commit_seconds=%.3f",
-                task_id, generation, len(samples), wait, hold, commit,
+                task_id, generation, writes, wait, hold, commit,
             )
 
 
@@ -160,6 +195,9 @@ class ReportReviewWait(Model):
 
 
 class TaskResult(Model):
+    knowledge_confirmations: list[KnowledgeConfirmation] = Field(
+        default_factory=list, exclude_if=lambda entries: not entries,
+    )
     delivery_change: DeliveryChange | None = Field(
         default=None, exclude_if=lambda change: change is None,
     )
@@ -1159,6 +1197,7 @@ class TaskStore:
         offer_repair=False,
         yield_to_question=False,
         thread_checkpoint=None,
+        stage_revision=None,
     ):
         from grammosaic.assistant.tasks.web_sources import (
             WEB_SOURCE_EVENTS,
@@ -1168,6 +1207,9 @@ class TaskStore:
         from grammosaic.research.delivery import visualization_delivery
 
         web_results = []
+        if kind == "progress" and "stage_revision" in data:
+            data = dict(data)
+            stage_revision = data.pop("stage_revision")
         delivered_visualization = visualization_delivery(artifact)
         if kind == "tool_completed" and artifact and artifact.get("status") == "ok":
             from grammosaic.assistant.workflows.object_facts import (
@@ -1207,13 +1249,25 @@ class TaskStore:
                 data = {key: value for key, value in data.items() if key not in fields}
                 data["request_archive"] = "zlib-json-v1"
         citation_index = {"citation_locations": {}, "citation_quantities": {}}
+        source_notes, missed_note = {}, False
         if kind == "result" and data.get("claims"):
             from grammosaic.research.records import task_citation_index
 
             with self.database.session() as snapshot:
-                study = snapshot.scalar(select(TaskRow.research_id).where(TaskRow.id == task_id))
-                if study is not None:
+                identity = snapshot.execute(
+                    select(TaskRow.research_id, TaskRow.payload["owner"].as_string(),
+                           TaskRow.payload["worker"].as_string()).where(TaskRow.id == task_id)
+                ).first()
+                if identity:
+                    study, owner, worker = identity
                     citation_index = task_citation_index(snapshot, study, task_id, data, issued)
+            if (identity and owner and not worker and status == "succeeded"
+                    and any(c.get("reading_title") for c in data["claims"])):
+                from grammosaic.research.knowledge.answer import prepare
+
+                source_notes, missed_note = prepare(
+                    (self.service, owner, study), data, citation_index["citation_locations"]
+                )
         at = now()
         event_json = json.dumps({"kind": kind, "at": at, "data": data})
         artifact_json = json.dumps(artifact) if artifact and artifact.get("result_ref") else None
@@ -1238,7 +1292,8 @@ class TaskStore:
                 yield_if_queued(s, row)
             # Collapse only adjacent identical signals. An intervening retry, a new
             # call or an intervening tool operation starts a fresh progress state.
-            if kind in {"model_progress", "progress"} and status is None and artifact is None:
+            if (kind in {"model_progress", "progress"} and not stage_revision
+                    and status is None and artifact is None):
                 previous = s.execute(
                     text("""
                         SELECT CASE WHEN json_extract(payload, '$.kind')=:kind
@@ -1258,8 +1313,24 @@ class TaskStore:
                     < timedelta(seconds=25)
                 ):
                     return True
+            if kind == "result" and (
+                "knowledge_confirmations" in data or row.payload.get("knowledge_pending")
+            ):
+                from grammosaic.research.knowledge.confirmations import present
+
+                data = present(row, data)
+                event_json = json.dumps({"kind": kind, "at": at, "data": data})
             if kind == "result" and status == "succeeded":
                 direction_changed = False
+                skipped_revision = False
+                if source_notes:
+                    from grammosaic.research.knowledge.answer import attach
+                    from grammosaic.research.turn_changes import record_turn_changes
+
+                    record_turn_changes(s, row)
+                    skipped_revision = attach(
+                        s, self.service, row, source_notes, citation_index["citation_locations"]
+                    )
                 if reply_direction or row.payload.get("inquiry_id"):
                     from grammosaic.research.discussion import DirectionReceipt, deliver
                     from grammosaic.research.turn_changes import record_turn_changes
@@ -1289,6 +1360,19 @@ class TaskStore:
                         # Keep the reply and the researcher's existing position. A rejected
                         # attachment must never silently change a different question.
                         data = {**data, "direction_notice": "未更新研究问题或判断。" + str(error)}
+                if missed_note or skipped_revision:
+                    notices = [data.get("direction_notice", "")]
+                    if skipped_revision:
+                        notices.append("笔记已有修订，本次答复没有重新引用旧版。")
+                    if missed_note:
+                        notices.append("部分判断缺少可核对的原始依据，已保留在答复中，未另存笔记。")
+                    data = {**data, "direction_notice": "".join(filter(None, notices))}
+                if (
+                    reply_direction
+                    or row.payload.get("inquiry_id")
+                    or missed_note
+                    or skipped_revision
+                ):
                     event_json = json.dumps({"kind": kind, "at": now(), "data": data})
                 # Derive the presentation from committed work in this generation. Membership
                 # of an older activity or reading a frozen result is not a research change.
@@ -1316,6 +1400,23 @@ class TaskStore:
                 )
             else:
                 event_payload = type_coerce(event_json, Text)
+            if stage_revision and kind in {"progress", "result"}:
+                # Link a correction, never edit the old answer. Ambiguous quotations
+                # still leave the prose correction intact without guessing its target.
+                quote = stage_revision["quote"].strip()
+                reason = stage_revision["reason"].strip()
+                content = EventRow.payload["data"]
+                targets = s.scalars(select(EventRow.id).where(
+                    EventRow.task_id == task_id, EventRow.generation == generation,
+                    EventRow.payload["kind"].as_string() == "progress",
+                    content["disposition"].as_string() == "continue",
+                    func.instr(content["text"].as_string(), quote) > 0,
+                ).limit(2)).all() if quote and reason else []
+                if len(targets) == 1:
+                    event_payload = func.json_set(
+                        event_payload, "$.data.stage_revision",
+                        func.json_object("event_id", targets[0], "reason", reason),
+                    )
             inserted = s.execute(
                 EventRow.__table__.insert().values(
                     task_id=task_id,
@@ -1437,8 +1538,8 @@ class TaskStore:
             wait = locked_at - waiting_at
             hold = ended_at - locked_at
             meter = _journal_timings.get()
-            if meter and meter[:2] == (task_id, generation):
-                meter[2].append((wait, hold, ended_at - committing_at))
+            if meter and meter.key == (task_id, generation):
+                meter.add(wait, hold, ended_at - committing_at)
             if cursor_error is not None:
                 raise RuntimeError(
                     "已记录助手回执，但未能保存继续研究所需的线程状态。"
@@ -1543,8 +1644,10 @@ class TaskStore:
         from grammosaic.app.research.user_messages import preserve_user_request
         from grammosaic.app.storage import TaskThreadRow
         from grammosaic.assistant.tasks.code_continuation import can_resume_delivery, recovery_reads
+        from grammosaic.assistant.tasks.session import recover_unsent
 
         ready = []
+        resources = self.resources()
         with self.database.session() as s:
             s.execute(text("BEGIN IMMEDIATE"))
             for row in s.scalars(
@@ -1557,6 +1660,7 @@ class TaskStore:
                         EventRow.payload["data"]["name"].as_string(),
                         EventRow.payload["data"]["source"].as_string(),
                         EventRow.payload["data"]["codex_thread_id"].as_string(),
+                        EventRow.payload["data"]["outcome"].as_string(),
                     ).where(
                         EventRow.task_id == row.id, EventRow.generation == row.generation,
                         EventRow.payload["kind"].as_string().in_(
@@ -1565,12 +1669,17 @@ class TaskStore:
                         ),
                     ).order_by(EventRow.id)
                 )
-                starts, ends = [], []
-                for kind, call_id, name, source, thread in calls:
+                starts, ends, unknown = [], [], False
+                for kind, call_id, name, source, thread, outcome in calls:
                     if kind == "model_started":
                         starts.append((call_id, name, source, thread))
                     else:
                         ends.append(call_id)
+                        unknown |= outcome == "unknown"
+                if not starts and not ends and recover_unsent(s, row, resources):
+                    self.event(s, row, "queued", {"message": "原请求尚未发出，服务恢复后已接续。"})
+                    ready.append((row.payload["owner"], row.research_id, row.id))
+                    continue
                 if not starts and not ends and can_resume_delivery(s, row):
                     # A crash may separate claiming the CLI cursor from sending
                     # the first request. Return its lease, retaining the same thread.
@@ -1588,6 +1697,7 @@ class TaskStore:
                     if (call_id and call_id not in completed) or (
                         not call_id and index >= len(ends)
                     ):
+                        unknown = True
                         metrics = {}
                         if source == "surrogate":
                             metrics["codex_usage_incomplete"] = True
@@ -1613,19 +1723,19 @@ class TaskStore:
                 row.version += 1
                 row.generation += 1
                 row.payload = {**row.payload, "user_message_event_id": None, "updated_at": now()}
+                notice = "服务中断。已保留完成的工作，未自动重发请求。"
                 if unresolved:
-                    row.payload = {
-                        **row.payload,
-                        "error": (
-                            "服务中断，有计算未能确认完成。"
-                            "点“继续”可核对已有结果，不会自动重算。"
-                        ),
-                    }
+                    notice = "服务中断，有计算未能确认完成。点“继续”可核对已有结果，不会自动重算。"
+                elif unknown:
+                    notice = (
+                        "服务中断，请求可能已经送达，但没有收到可确认的答复。"
+                        "已有结果已保留。点“继续”会再次请求助手，可能产生重复用量。"
+                    )
+                if unresolved or unknown:
+                    row.payload = {**row.payload, "error": notice}
                 from grammosaic.research.delegations import update_from_task
 
                 update_from_task(s, self.service, row, row.status)
-                self.event(
-                    s, row, "interrupted", {"message": "服务中断；已完成证据保留，未自动重放请求。"}
-                )
+                self.event(s, row, "interrupted", {"message": notice})
             s.commit()
         return ready

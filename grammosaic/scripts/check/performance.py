@@ -7,7 +7,12 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from grammosaic.assistant.tasks.usage import RECEIPT_KIND_SQL, codex_usage_delta
+from grammosaic.assistant.tasks.usage import (
+    CURRENT_RECEIPT_SQL,
+    RECEIPT_KIND_SQL,
+    codex_usage_delta,
+    first_receipt,
+)
 
 
 def _ms(start, end):
@@ -46,36 +51,42 @@ def timeline(db, study, task=None):
     if task and not selected:
         raise ValueError("Task not found in the selected research")
     calls, opened, deliveries, tools = [], {}, [], []
-    threads = {}
-    for identity, generation, at, kind, call, data in db.execute(
+    threads, receipts = {}, set()
+    for identity, generation, at, kind, call, outcome, data in db.execute(
         f"""
         SELECT e.task_id, e.generation, json_extract(e.payload, '$.at'),
             {RECEIPT_KIND_SQL} AS kind,
             json_extract(e.payload, '$.data.call_id'),
+            json_extract(e.payload, '$.data.outcome'),
             CASE WHEN json_extract(e.payload, '$.kind')='tool_completed'
                 THEN json_extract(e.payload, '$.data')
                 ELSE json_extract(e.payload, '$.data.metrics') END
         FROM workspace_task_events e JOIN workspace_tasks t ON t.id=e.task_id
         WHERE t.research_id=? AND {RECEIPT_KIND_SQL} IN
             ('model_started','model_completed','model_failed','late_model_completed',
-             'late_model_failed','result','tool_completed') ORDER BY e.id
+             'late_model_failed','external_call_unknown','result','tool_completed')
+        AND {CURRENT_RECEIPT_SQL} ORDER BY e.id
     """,
         (study,),
     ):
         info = json.loads(data or "{}")
         # Thread counters are cumulative across requests. Keep the previous
         # turns as baselines even when reporting only a single follow-up.
-        delta = (
-            codex_usage_delta(info, threads)
-            if kind
-            in {"model_completed", "late_model_completed", "model_failed", "late_model_failed"}
-            else None
-        )
-        if (identity, generation) not in selected:
-            continue
         key = identity, generation, call
+        delta = None
+        if kind not in {"model_started", "result", "tool_completed"}:
+            if not first_receipt(receipts, key, {} if outcome == "not_sent" else info):
+                opened.pop(key, None)
+                continue
+            if outcome == "not_sent" or info.get("codex_not_sent"):
+                kind = "not_sent"
+            else:
+                delta = codex_usage_delta(info, threads, kind=kind)
+        if task and (identity, generation) not in selected:
+            continue
         if kind == "model_started":
-            opened[key] = at
+            if call and key not in receipts:
+                opened.setdefault(key, at)
         elif kind == "result":
             deliveries.append({"task": identity, "at": at})
         elif kind == "tool_completed":
@@ -89,13 +100,17 @@ def timeline(db, study, task=None):
             )
         else:
             start = opened.pop(key, None)
+            # Discovery during recovery says nothing about when the remote call ended.
+            end = None if kind == "external_call_unknown" else at
             calls.append(
                 {
                     "task": identity,
+                    "generation": generation,
+                    "call": call,
                     "start": start,
-                    "end": at,
+                    "end": end,
                     "status": kind,
-                    "elapsed_ms": _ms(start, at),
+                    "elapsed_ms": _ms(start, end),
                     "tokens": delta.tokens if delta and not delta.spans_gap else None,
                     "spans_gap": bool(delta and delta.spans_gap),
                     **{
@@ -160,7 +175,7 @@ def timeline(db, study, task=None):
             }
         )
     compute = [(r["start"], r["end"]) for r in runs]
-    model = [(c["start"], c["end"]) for c in calls]
+    model = [(c["start"], c["end"]) for c in calls if c["status"] != "not_sent"]
     first = min(
         (
             r["registered_at"]

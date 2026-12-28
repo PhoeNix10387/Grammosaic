@@ -35,6 +35,47 @@ const location = {
   path: ["data", 36],
 };
 
+it("leads with the cited alternative and labels the original counts and readers separately", async () => {
+  vi.mocked(request).mockImplementation(async (_path, options) => {
+    const query = JSON.parse(String(options?.body));
+    if (query.view === "alternatives") {
+      expect(query.selected_scenario).toBe("withheld");
+      return {
+        questions: [], offset: 0, total: 1, next_offset: null,
+        items: [{
+          scenario_ref: "withheld", changes: 1, baseline: 12, scenario: 11,
+          baseline_languages: 12, scenario_languages: 11, removed: 1, decisions: [],
+        }],
+      };
+    }
+    if (query.view === "differences") return {
+      items: [{society: "甲", before: "甲语", before_values: {}, after_values: {},
+        before_included: true, after_included: false}],
+      total: 1, offset: 0, next_offset: null,
+    };
+    return {
+      sample_ref: "sample:frozen", unit: "language_society_pair", weighting: "members",
+      columns: {a: {name: "甲"}, b: {name: "乙"}}, count: 12, members: [],
+      formation: {stages: [{stage: "joint_usable", unit: "language_society_pair",
+        count: 12, language_count: 12, society_count: 12}]},
+    };
+  });
+  render(<CommonSampleDialog research="r" sampleRef="sample:frozen"
+    scenarioRef="withheld" close={() => {}} />);
+  const choice = await screen.findByText("本方案可用 11 对");
+  const original = screen.getByText(/原样本联合可用/);
+  expect(original.textContent).toContain("12");
+  expect(screen.getByText(/原样本涉及 12 个语言侧对象，本方案涉及 11 个语言侧对象/)).toBeTruthy();
+  expect(screen.queryByText(/12 种语言/)).toBeNull();
+  expect(choice.compareDocumentPosition(original) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole("dialog", {name: "配对方案与原样本"})).toBeTruthy();
+  expect(screen.getByRole("button", {name: "核查原样本缺口与分布"})).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name: "查看原样本成员"}));
+  expect(screen.getByRole("dialog", {name: "原样本"})).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name: "返回配对方案"}));
+  expect(await screen.findByText("本方案可用 11 对")).toBeTruthy();
+});
+
 it("reads frozen details by stage and material, with original records and paginated exact reasons", async () => {
   const sample = {
     sample_ref: "sample:frozen",
@@ -485,6 +526,40 @@ it("reopens a joint design with its own weighting and separates counts across un
   expect(await screen.findByText("12")).toBeTruthy();
 });
 
+it("keeps the two WALS contrast arms as the denominator when switching to the remaining groups", async () => {
+  const counts = (n: number) => ({
+    units: n, joint: n, languages: n, societies: 0, repeated_languages: 0, largest_language_contribution: 1,
+  });
+  vi.mocked(request).mockImplementation(async (url, options) => {
+    if (!url.includes("/diagnose")) return { sample_ref: "wals", columns: {}, count: 472 };
+    const { audit } = JSON.parse(String(options?.body));
+    return {
+      base: counts(196), selected: counts(audit.complement ? 151 : 45),
+      columns: { "wals:13A": { name: "Tone", measurement_id: "wals:13A" } },
+      atlas: { points: [], nodes: {} }, rows: [], shared_measurements: [], patterns: [], base_patterns: [],
+    };
+  });
+  const { container } = render(
+    <CommonSampleDialog sampleRef="wals" research="r" close={vi.fn()} focus={{
+      weighting: "members",
+      audit: {
+        base: "joint", complement: false, by: ["wals_family", "wals_macroarea"],
+        group: ["Niger-Congo", "Africa"], outcome: "wals:12A",
+        contrast: { column_id: "wals:13A", codes: ["13A-2", "13A-3"] },
+      },
+    }} />,
+  );
+  const basis = "对照只计入 WALS 13A 的 13A-2（参照）和 13A-3（比较）。";
+  expect(await screen.findByText(basis)).toBeTruthy();
+  const summary = () => container.querySelector(".audit-insight")!.textContent;
+  expect(summary()).toContain("Niger-Congo、Africa");
+  expect(summary()).toContain("45 / 196 条");
+  fireEvent.click(screen.getByRole("button", { name: "查看其余记录" }));
+  expect(await screen.findByText(/除去「Niger-Congo、Africa」后/)).toBeTruthy();
+  expect(summary()).toContain("151 / 196 条");
+  expect(screen.getByText(basis)).toBeTruthy();
+});
+
 it("keeps diagnostic identity when viewing a complement and asking about it", async () => {
   const take = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, take, { once: true });
@@ -508,7 +583,9 @@ it("keeps diagnostic identity when viewing a complement and asking about it", as
     };
     return {
       base: total,
-      selected: { ...total, units: audit.complement ? 2 : 1 },
+      selected: audit.complement
+        ? { ...total, units: 2, joint: 1, societies: 2, language_object_levels: { dialect: 1, unknown: 1 } }
+        : { ...total, units: 1, joint: 1, languages: 1, societies: 1 },
       columns: {},
       atlas: {
         points: [{ ...point, selected: !audit.complement }],
@@ -541,8 +618,14 @@ it("keeps diagnostic identity when viewing a complement and asking about it", as
     />,
   );
   expect(await screen.findByText("Lamenu 与 Epi")).toBeTruthy();
+  expect(screen.getByText("1 个语言侧对象、1 个社会，其中 1 条共同可用")).toBeTruthy();
+  expect(JSON.parse(String(vi.mocked(request).mock.calls.find(([url]) => url.includes("/diagnose"))?.[1]?.body))).toMatchObject({
+    sample_ref: "s",
+    audit: { base: "corresponding", site_indices: [2], complement: false },
+  });
   fireEvent.click(screen.getByRole("button", { name: "查看其余记录" }));
   expect(await screen.findByText("另一对")).toBeTruthy();
+  expect(screen.getByText("2 个语言侧对象（方言 1、层级未明 1）、2 个社会，其中 1 条共同可用")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /用这组选区继续研究/ }));
   expect(take.mock.calls[0][0].detail.references[0]).toEqual({
     kind: "common_sample",

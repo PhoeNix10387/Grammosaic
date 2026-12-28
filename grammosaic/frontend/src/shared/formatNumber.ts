@@ -53,5 +53,13 @@ export function formatNumericText(value: string): string {
       return `${Number(mantissa)}e${Number(exponent) + Number(order)}${match[2]}`;
     }
   }
-  return Number.isFinite(number) ? formatNumber(number) + match[2] : value;
+  if (!Number.isFinite(number)) return value;
+  const display = formatNumber(number);
+  // Show just enough decimals to keep an interval endpoint on its side of an integer.
+  if (!Number.isInteger(number) && Number.isInteger(Number(display))) {
+    const distance = Math.abs(number - Number(display));
+    const digits = Math.ceil(-Math.log10(distance));
+    return String(Number(number.toFixed(digits))) + match[2];
+  }
+  return display + match[2];
 }

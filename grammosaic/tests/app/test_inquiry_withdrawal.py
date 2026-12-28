@@ -3,7 +3,7 @@
 from grammosaic.assistant.tasks.replacement import replace_message
 from grammosaic.assistant.tasks.store import ReplaceUserMessage, StartTask
 from grammosaic.research import inquiry
-from grammosaic.research.inquiry_withdrawal import _reapply
+from grammosaic.research.inquiry_withdrawal import _lost_original, _reapply
 from tests.fixtures.inquiry import ok, save
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients
@@ -100,6 +100,16 @@ def test_chart_addresses_are_indivisible_in_direct_links_and_comparisons():
     assert _reapply([previous], [edited], [original]) == [edited]
     assert _reapply([before], [reordered, different], []) == [different]
     assert _reapply([before], [reordered, different], [before]) == [reordered, different]
+
+
+def test_withdrawal_keeps_upload_selection_unless_chart_or_original_is_lost():
+    target = dict(kind="code", id="chart", artifact_name="chart.view.json", selection_ids=["a"],
+                  member_focus=dict(upload=dict(file_id="original", filename="data.csv",
+                                                sha256="b"*64),
+                                    row_indices=[1, 0], role="records"))
+    assert not _lost_original(target, {"unrelated"}, {("chart", "data.csv")})
+    assert _lost_original(target, {"original"}, set())
+    assert _lost_original(target, set(), {("chart", "chart.view.json")})
 
 
 def test_readded_link_does_not_restore_a_duplicate_with_its_old_purpose():

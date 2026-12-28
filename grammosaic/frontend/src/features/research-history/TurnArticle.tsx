@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import type { HistorySource, HistoryTurn, TurnNote } from "../../shared/api/workspace";
+import { editionCaption } from "../report/reportEdition";
 import { MessageDiscussion } from "../../shared/MessageDiscussion";
 import { DisclosureIcon, Icon } from "../../shared/Icon";
 import type { HistoryViewProps } from "./ResearchHistoryView";
@@ -123,11 +124,11 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
   const items = destinations(source, view.catalog, view.turn.views);
   const report = source.ref.kind === "report";
   const single = items.length === 1 && !items[0].node.target?.artifact_name;
-  const label = source.work_label ?? (report
-    ? "正式报告"
-      : source.ref.kind === "code"
-        ? "分析"
-        : "成果");
+  const label = report
+    ? editionCaption(view.catalog?.inquiry?.reports ?? [], {
+        id: source.ref.id, title: source.title, edition: source.edition,
+      }) || "研究报告"
+    : source.work_label ?? (source.ref.kind === "code" ? "分析" : "成果");
   const failed = ["failed", "stopped", "timed_out"].includes(source.status ?? "");
   const finished = source.details?.finished_at;
   function labelFor(item: (typeof items)[number]) {
@@ -159,7 +160,7 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
           <button
             className="turn-direct"
             data-evidence={items[0].node.id}
-            title={source.target?.kind === "material" && source.target.version
+            title={report || (source.target?.kind === "material" && source.target.version)
               ? "打开当时保存的版本" : undefined}
             onClick={() => view.onOpen(items[0].node)}
           >

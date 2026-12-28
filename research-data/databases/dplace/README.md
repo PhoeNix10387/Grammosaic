@@ -1,14 +1,14 @@
 # D-PLACE
 
-提供 D-PLACE 的 dataset、社会、变量定义、编码和原观察读取。三步已实现：基础读取、数值解析、编码联接、覆盖概览、宽表及 Agent／CLI 接口，均使用现有真实 CLDF 快照核对。
+提供 D-PLACE 的数据集、社会、变量定义、编码和原观察读取。Python、Agent 和命令行共用同一份准备库。
 
 ## 当前产物
 
 - `prepared/data.sqlite`：只读分析资料库，保存全部原字段和原单元格。
 - `prepared/manifest.json`：来源快照、原始 metadata 位置、生成信息和表规模。
-- `original/`：持有 `snapshot-d82fbb6e955d/` 完整发布快照；manifest 从 prepared 以相对路径指向原 CLDF metadata。
+- `original/snapshot-6c2008c187a2/` 保存原始发行归档、来源清单和解包后的 CLDF 文件。准备库清单通过相对路径指向 CLDF 元数据。
 
-来源 commit：`d82fbb6e955d3b33317b80ddc49455fe8a8b1b68`。原快照已归入本目录，文件内容未改写。原来源许可与引用保存在 manifest 的 `source.metadata` 及 dataset 定义中。
+本项目使用 [D-PLACE 聚合库 v3.3.0](https://doi.org/10.5281/zenodo.18229037)，对应[提交 `6c2008c187a297d1955b41d8ae80d8e31d404f6c`](https://github.com/D-PLACE/dplace-cldf/tree/6c2008c187a297d1955b41d8ae80d8e31d404f6c)。各组成库的版本和 DOI 见[贡献清单](https://github.com/D-PLACE/dplace-cldf/blob/v3.3.0/etc/contributions.csv)，也可从 `describe(variable_id)["dataset"]` 读取引文及 DOI。许可见准备库清单的 `source.metadata`。
 
 | 内容 | 数量 |
 |---|---:|
@@ -16,10 +16,16 @@
 | 社会 | 2,599 |
 | Languoid | 4,085 |
 | 变量 | 3,341 |
-| 编码 | 16,158 |
+| 编码 | 16,150 |
 | 观察 | 677,862 |
 
 树和媒体各 114 条，全部 contribution 共 128 条。树文件和书目仍从原发布附件取用。
+
+## 婚后居住的分类
+
+聚合库收录[民族志地图集 EA v3.3](https://doi.org/10.5281/zenodo.17984267) 和[标准跨文化样本 SCCS v3.3](https://doi.org/10.5281/zenodo.18223072)。婚后最初几年的居住方式（EA010、SCCS213）和通常的居住方式（EA012、SCCS215）各有 10 个实质类别和 1 个缺失码。EA011、SCCS214 是来源根据居住分类派生的迁居方向。
+
+EA012 的 `changes` 字段仍叙述曾增设两类偏向型双边居住。当前编码表将这两类分别归入 9 和 10。仅据当前 EA012 无法把这两类重新分离。查询时以 `describe("EA012")["codes"]` 和实际观察为准。详见[分类依据与覆盖](../../docs/dplace.md#25-婚后居住的分类与覆盖)。
 
 ## Python 读取
 
@@ -83,7 +89,7 @@ with open_database("dplace") as data:
     original_columns = data.schema("observations")["columns"]
 ```
 
-`raw=True` 同时返回 `_source_row`，它是原 CSV 中从 1 开始的数据行序号。普通读取不默认返回该字段，可显式选列取出。societies 和 languoids 分开保存，但仍保留各自在原 societies.csv 中的位置。
+`raw=True` 同时返回 `_source_row`，它是跳过表头后从 1 开始的 CSV 记录序号。一条记录可能包含换行符，因此不能用文本行号代替。引用时同时标明版本、原表和记录 ID。普通读取可显式选列取出该字段。societies 和 languoids 分开保存，仍保留各自在原 societies.csv 中的位置。
 
 主要字段对应：
 
@@ -135,12 +141,13 @@ with open_database("dplace") as data:
 ## 重新生成
 
 ```python
+import os
 from pathlib import Path
 from research_data.preprocessing.dplace import prepare
 
 prepare(
-    Path("databases/dplace/original/"
-         "snapshot-d82fbb6e955d/upstream/cldf"),
+    Path(os.environ["RESEARCH_DATA_ROOT"])
+    / "databases/dplace/original/snapshot-6c2008c187a2/upstream/cldf",
     Path("/path/to/new-prepared-directory"),
 )
 ```
@@ -149,9 +156,9 @@ prepare(
 
 ## 验证
 
-七张 CSV 共 704,401 条记录已逐行、逐字段核对，所有原单元格及源行顺序一致。真实案例覆盖 EA066 空值且带编码、Jenkins 变量在 EA 上的读取、CCMC 多条观察及未声明类型。另验证列表、精度、URI、只读访问和失败时不发布产物。
+七张 CSV 共 704,393 条记录。真实快照测试逐项核对原单元格及来源顺序，检查 EA 和 SCCS 的婚后居住编码、EA 的派生迁居方向、缺失编码和原观察定位。另验证列表、精度、URI、只读访问和失败时不发布产物。
 
-第二步已核对：95 个 Continuous 变量的 56,224 个值成功解析，无数值解析错误；来源缺失仍为 189,477 条。EA 上 EA066 和 BirdRichness 的非空社会数分别为 1,109 和 1,226，宽表保留全部 1,291 条 EA 社会；共同非空社会为 1,049 条，其集合与直接读取 CSV 得到的集合一致。CCMC1 的 1,007 条观察仍完整保留，176 个社会存在重复观察，宽表会明确列出这些冲突。
+95 个 Continuous 变量的 56,224 个值成功解析，无数值解析错误。全部观察中有 189,477 条来源缺失。EA 上 EA066 和 BirdRichness 的非空社会数分别为 1,109 和 1,226，宽表保留全部 1,291 个 EA 社会。共同非空社会为 1,049 个，其集合与直接读取 CSV 得到的集合一致。CCMC1 有 1,007 条观察，其中 176 个社会存在重复观察，宽表会明确列出这些冲突。
 
 当前读取格式为 `dplace-prepared-v2`。Agent 数据工具和 CLI 共用同一读取入口，见[接口说明](../../docs/agent-interface.md)。
 

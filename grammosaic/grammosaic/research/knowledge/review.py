@@ -35,7 +35,8 @@ def extent(session, row):
     )
 
 
-def record(service, owner, study, command: ReviewReadings, *, task_context=None):
+def record(service, owner, study, command: ReviewReadings, *, task_context=None, confirmation=None):
+    from grammosaic.research.knowledge import confirmations
     from grammosaic.research.knowledge.personal import user_authority
 
     digest = request_digest("knowledge.review", study, None, command.model_dump(mode="json"))
@@ -44,9 +45,11 @@ def record(service, owner, study, command: ReviewReadings, *, task_context=None)
         service.require_owner(session, owner, study)
         task = service.check_task(session, study, task_context)
         user_authority(session, task, command.instruction)
+        confirmations.accept(session, study, confirmation, command)
         ids = replay(session, owner, command.operation_id, digest)
         if ids is None:
             ids = []
+            proposed = []
             for e in command.entries:
                 original = local(session, study, e.id)
                 if not (e.accept_rule or e.source_indices or e.row_indices):
@@ -59,6 +62,9 @@ def record(service, owner, study, command: ReviewReadings, *, task_context=None)
                     "rows", 0
                 ):
                     raise InvalidInputError("核读位置超出此版的编码行。")
+                if task:
+                    proposed.append(confirmations.review_item(original, e))
+                    continue
                 session.add(
                     KnowledgeReviewRow(
                         id=str(uuid4()),
@@ -75,6 +81,8 @@ def record(service, owner, study, command: ReviewReadings, *, task_context=None)
                 )
                 if e.id not in ids:
                     ids.append(e.id)
+            if proposed:
+                return confirmations.propose(session, task, "review", command, proposed)
             remember(session, owner, study, command.operation_id, digest, ids)
             session.flush()
         result = {

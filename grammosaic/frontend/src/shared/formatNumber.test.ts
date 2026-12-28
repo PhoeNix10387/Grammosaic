@@ -20,6 +20,13 @@ describe("display precision", () => {
     expect(formatNumberText(text)).toContain("30.769%");
   });
 
+  it("keeps grouped endpoints on either side of the integer without grouping fractional digits", () => {
+    const interval = "[1,999.99999, 2,000.00001]";
+    expect(formatNumberText(interval)).toBe(interval);
+    expect(formatNumberText("−1,234,567.000001")).toBe("−1,234,567.000001");
+    expect(formatNumberText("+1,234.56789")).toBe("+1,234.568");
+  });
+
   it.each([
     [1.234567, "1.235"],
     [-1.234567, "-1.235"],
@@ -43,6 +50,11 @@ describe("display precision", () => {
     expect(formatNumericText("1.234567e-400")).toBe("1.235e-400");
     expect(formatNumericText("0.0000123456%")).toBe("1.235e-5%");
     expect(formatNumericText("1,234.56789")).toBe("1234.568");
+    expect(formatNumericText("1.0000")).toBe("1");
+    expect(formatNumericText("1.00000145")).toBe("1.000001");
+    expect(formatNumericText("0.99992")).toBe("0.99992");
+    expect(formatNumericText("-1.99999")).toBe("-1.99999");
+    expect(formatNumericText("2.0001%")).toBe("2.0001%");
     for (const text of [
       "GB059",
       "001",

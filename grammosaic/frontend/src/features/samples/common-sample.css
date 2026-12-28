@@ -60,6 +60,12 @@
   font-size: 1.65em;
   margin-inline: 4px;
 }
+.formation-summary[data-original] b { color: inherit; font-size: inherit; margin: 0; }
+.pairing-selected-total {
+  color: var(--color-data-primary);
+  font-size: 1.2em;
+  margin-inline-end: 0.65rem;
+}
 .formation-summary span, .formation-reasons { color: var(--color-text-secondary); font-size: 13px; }
 .formation-track { height: 6px; background: var(--color-border); border-radius: 2px; overflow: hidden; }
 .formation-track span { display: block; height: 100%; background: var(--color-data-primary); }

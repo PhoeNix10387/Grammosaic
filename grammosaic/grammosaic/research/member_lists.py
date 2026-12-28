@@ -177,7 +177,7 @@ def _chart_members(service, owner, study, source, alongside):
         if not records or not other:
             raise InvalidInputError("两张图没有可核实的共同记录。")
         identities = {
-            (r.run_id, r.artifact_name, r.sha256, r.member_unit) for r in [*records, *other]
+            (r.table_key(), r.sha256, r.member_unit) for r in [*records, *other]
         }
         if len(identities) != 1 or set(focus.row_indices) != (
             set(focus.reference_rows) & {r.row_index for r in other}

@@ -42,11 +42,13 @@ from grammosaic.research.objects import (
     AddBagVariables,
     AddLiterature,
     ExcludeResearchObject,
+    MissingScope,
     Operation,
     RecordTarget,
     RenameMaterial,
     ResearchExplorationQuery,
     SaveResearchGoal,
+    SelectionReading,
 )
 from grammosaic.research.shelf_delivery import ShelfDeliveryUpdate
 from grammosaic.research.visualizations import CreateVisualization, VisualizationView
@@ -132,7 +134,8 @@ class DelegationStart(StartResearchDelegation):
 
 class ReportTextEdit(Model):
     claim_path: str | None = Field(
-        default=None, description="Restrict a repeated excerpt to this passage or caption."
+        default=None, description="Omit for a unique excerpt. Otherwise copy a passages key "
+        "from reading=revision exactly, including for captions. Use title for the heading."
     )
     before: str = Field(min_length=1, description="A unique literal excerpt of saved report prose.")
     after: str = Field(
@@ -142,27 +145,24 @@ class ReportTextEdit(Model):
 
 def edit_report_text(document, edits):
     """Apply user-facing text edits to an owned authored draft, retaining all other fields."""
+    from grammosaic.app.report_edits import wording
+
     draft = ReportDraft.model_validate(document)
-    fields = [(draft, "title")]
-    for claim in draft.claims():
-        fields.extend([(claim, "text"), (claim, "qualification")])
-    for finding in draft.findings:
-        fields.append((finding, "title"))
-        fields.extend(
-            (item, "caption")
-            for item in [
-                *finding.artifacts,
-                *finding.visualizations,
-            ]
-        )
     caption_change = None
-    paths = dict(draft.located_parts())
+    fields = list(wording(draft))
     for edit in edits:
+        scoped = [item for item in fields if edit.claim_path in (None, item.path)]
+        if not scoped:
+            candidates = [item for item in fields if edit.before in item.value]
+            hint = "Read revision and use an exact passages key."
+            if len(candidates) == 1 and candidates[0].value.count(edit.before) == 1:
+                hint = f"The excerpt occurs only at claim_path={candidates[0].path!r}."
+            raise ToolFailure(
+                "invalid_input", f"Unknown report text path {edit.claim_path!r}. {hint}",
+            )
         matches = [
-            (obj, key, value)
-            for obj, key in fields
-            if (edit.claim_path is None or paths.get(edit.claim_path) is obj)
-            and edit.before in (value := getattr(obj, key))
+            (item.part, item.field, item.value)
+            for item in scoped if edit.before in item.value
         ]
         if len(matches) != 1 or matches[0][2].count(edit.before) != 1:
             raise ToolFailure(
@@ -170,7 +170,7 @@ def edit_report_text(document, edits):
             )
         obj, key, value = matches[0]
         replacement = value.replace(edit.before, edit.after, 1)
-        if not replacement and key in {"title", "text"}:
+        if not replacement.strip() and key in {"title", "text"}:
             raise ToolFailure("invalid_input", "A report title or claim text must remain nonempty.")
         setattr(obj, key, replacement)
         if len(edits) == 1 and key == "caption":
@@ -180,7 +180,7 @@ def edit_report_text(document, edits):
 
 class ReportCitationEdit(Model):
     claim_path: str = Field(
-        min_length=1, description="Local passage or caption path issued by the report reader."
+        min_length=1, description="Exact passage or caption key from reading=revision, passages."
     )
     basis: ClaimBasis | None = Field(
         default=None, description="Correct the basis of this passage. Omit to retain."
@@ -202,12 +202,22 @@ class ReportCitationEdit(Model):
 
 
 class ReportGenerate(Model):
+    suggestion: str | None = Field(
+        default=None, min_length=1,
+        description="Optional maintenance only. Explain what new evidence changes and what "
+        "stands. Send with local edits to the maintained, published primary report. "
+        "This proposes changes for the researcher, never publishes or closes a mandate. "
+        "Omit for requested delivery. Do not propose edits for a trial or extra support alone.",
+    )
     citation_edits: list[ReportCitationEdit] | None = Field(
         default=None, min_length=1,
         description="With report_id and complete=false, correct selected claims' basis or "
         "references. Omitted fields stay intact. Can accompany text_edits.",
     )
     report: ReportDraft | None = None
+    revision_of: str | None = Field(default=None, min_length=1,
+        description="With a full replacement report, identify the exact previous edition or draft. "
+        "Omit for an independent work. Local edits already use report_id as their base.")
     text_edits: list[ReportTextEdit] | None = Field(default=None, min_length=1,
         description="With report_id and complete=false, revise only these passages of the saved "
         "author draft. Omit report. Preserves other text, figures and citations.")
@@ -235,11 +245,12 @@ class ReportGenerate(Model):
 
 class ReportRead(Model):
     report_id: str = Field(min_length=1)
-    reading: Literal["body", "figures", "draft", "details", "html"] = Field(
+    reading: Literal["body", "figures", "draft", "revision", "details", "html"] = Field(
         default="body",
         description="Read rendered body and captions by default, with folded summaries visible. "
         "Use figures for saved figure labels, captions and numerical support "
-        "without rendering code. "
+        "without rendering code. Use revision for addressed prose, captions and supporting "
+        "references, including affected passages and possible repeated claims. "
         "Use draft for the saved ReportDraft to edit, details for all expanded text and saved "
         "records, or html for original markup. Readability scope excludes author records.",
     )
@@ -301,7 +312,11 @@ class MissingRecordsRead(Model):
     limit: int = Field(default=1, ge=1, le=100)
 
 
-class VisualizationRead(Model):
+class VisualizationRead(SelectionReading):
+    missing_scope: MissingScope | None = Field(
+        default=None,
+        description="Use the displayed reference population and group for missing_pattern.",
+    )
     coverage: CoverageSelection | None = Field(
         default=None,
         description="Select one saved grouped-coverage cell. Omit coverage (or use null) "
@@ -531,13 +546,18 @@ class WorkspaceTools:
             args.report_id,
             discussion=True,
             include_drafts=True,
+            include_html=args.reading != "revision",
         )
         value = report.model_dump(mode="json")
         if ctx.worker_scope and ctx.worker_scope.get("purpose") == "readability":
             from grammosaic.assistant.tasks.context import reader_report
 
             value = reader_report(value)
-        if args.reading in {"body", "details"}:
+        if args.reading == "revision":
+            from grammosaic.assistant.workflows.report_reading import revision_reading
+
+            value = revision_reading(value)
+        elif args.reading in {"body", "details"}:
             from grammosaic.assistant.workflows.report_reading import (
                 report_body,
                 report_source_links,
@@ -564,6 +584,7 @@ class WorkspaceTools:
                 for key, part in value.items()
                 if key in {
                     "id", "research_id", "title", "created_at", "html",
+                    "publication", "edition", "primary", "suggestion", "awaiting_researcher",
                     "judgment_updates", "evidence_updates",
                 }
             }
@@ -587,6 +608,7 @@ class WorkspaceTools:
                 for key, part in value.items()
                 if key in {
                     "id", "research_id", "title", "created_at", "html",
+                    "publication", "edition", "primary", "suggestion", "awaiting_researcher",
                     "judgment_updates", "evidence_updates",
                 }
             }
@@ -736,11 +758,40 @@ class WorkspaceTools:
         from grammosaic.research.visualizations import list_visualizations
 
         if args and args.part == "judgments":
-            from grammosaic.research.judgment_evolution import read
+            from grammosaic.assistant.tasks.discussion_scope import (
+                basis_readers,
+                include_sources,
+                question_targets,
+            )
+            from grammosaic.research.discussion import question_basis
+            from grammosaic.research.judgment_dependencies import FrozenReads
+            from grammosaic.research.judgment_evolution import reading_context
+
             if not args.question_id:
-                raise ToolFailure("invalid_input", "Choose the question_id from workspace.read(part='inquiry').")
-            view = read(self.service, ctx.owner, ctx.research_id, args.question_id, args.mode)
-            return {"judgments": view.model_dump(mode="json", exclude_none=True)}
+                raise ToolFailure(
+                    "invalid_input", "Choose the question_id from workspace.read(part='inquiry')."
+                )
+            with self.service.database.session() as session:
+                research = self.service.owned(session, ctx.owner, ctx.research_id)
+                reads = FrozenReads(session, research)
+                view, question, local = reading_context(
+                    session, research, args.question_id, args.mode, reads=reads
+                )
+                # The first pairing decision carries a required, explicitly null previous_id.
+                result = view.model_dump(mode="json")
+                basis = question_basis(question, local)
+                materials = research.payload["materials"]
+                targets = [
+                    target for answer in result["answers"] if answer["status"] != "history"
+                    for target in answer["evidence"]
+                ]
+                include_sources(basis, [*question_targets(basis), *targets], reads)
+            readers = basis_readers(
+                basis, question.id, question.version, answer_targets=targets, materials=materials,
+            )
+            if adopted := readers.pop("adopted", None):
+                result["basis_read"] = adopted["basis_read"]
+            return {"judgments": {**result, **readers}}
 
         if args and args.part == "evidence":
             from grammosaic.research.evidence_trace import read_trace
@@ -888,8 +939,17 @@ class WorkspaceTools:
             require_handled(self.runtime, ctx)
         cited_record_ids = set()
         evidence = {}
+        if args.suggestion is not None:
+            if (args.complete or args.closure_record_id or not args.suggestion.strip()
+                    or not (args.text_edits or args.citation_edits)):
+                raise ToolFailure(
+                    "invalid_input", "Propose specific local edits without publication."
+                )
+            # Optional maintenance never gains the authority or scope of a standing mandate.
+            delegation = None
         if args.complete:
-            if args.report is not None or args.text_edits or args.citation_edits or args.report_id is None:
+            if (args.report is not None or args.revision_of or args.text_edits
+                    or args.citation_edits or args.report_id is None):
                 raise ToolFailure(
                     "invalid_input",
                     "Save with complete=false, review the saved body, "
@@ -914,29 +974,32 @@ class WorkspaceTools:
                 }
             }
         caption_revision = None
+        revision_of = args.revision_of
+        base = None
+        frozen = {}
+        if revision_of and (args.report is None or args.report_id):
+            raise ToolFailure("invalid_input", "Use revision_of with a full replacement report.")
         bind_closure = bool(args.report_id and args.closure_record_id and delegation)
         if args.text_edits or args.citation_edits or bind_closure:
-            from grammosaic.app.reports import read_report_preview
+            from grammosaic.app.reports import read_report
 
             if args.report_id is None or args.report is not None:
                 raise ToolFailure(
                     "invalid_input",
                     "Revise a saved report with its report_id and edits. Leave report prose unset.",
                 )
-            base = read_report_preview(
-                self.service,
-                ctx.owner,
-                ctx.research_id,
-                args.report_id,
-                discussion=True,
-                include_html=False,
-                include_drafts=True,
+            base = read_report(
+                self.service, ctx.owner, ctx.research_id, args.report_id, as_base=True
             )
-            if base.narrative is None:
+            frozen = {item.reference: item for item in base.materials.evidence}
+            if base.materials.narrative is None:
                 raise ToolFailure("invalid_input", "The selected report has no authored narrative.")
             if bind_closure and base.authored_for_delegation_id != delegation["id"]:
                 raise ToolFailure("invalid_input", "Select a draft from this research mandate.")
-            draft, caption_change = edit_report_text(base.narrative, args.text_edits or [])
+            revision_of = base.id
+            draft, caption_change = edit_report_text(
+                base.materials.narrative, args.text_edits or []
+            )
             claims_by_path = dict(draft.located_parts())
             for edit in args.citation_edits or []:
                 claim = claims_by_path.get(edit.claim_path)
@@ -983,7 +1046,8 @@ class WorkspaceTools:
             for claim in claims:
                 if claim.source_refs:
                     claim.source_refs = list(dict.fromkeys(
-                        observed_reference(ctx.results, ref) for ref in claim.source_refs
+                        ref if ref in frozen else observed_reference(ctx.results, ref)
+                        for ref in claim.source_refs
                     ))
             all_refs = list(
                 dict.fromkeys(
@@ -1002,10 +1066,14 @@ class WorkspaceTools:
                     ]
                 )
             )
-            if all_refs:
-                self.references(ctx, all_refs)
+            new_refs = [ref for ref in all_refs if ref not in frozen]
+            if new_refs:
+                self.references(ctx, new_refs)
             record_sources = {}
             for reference in all_refs:
+                if reference in frozen:
+                    evidence[reference] = frozen[reference]
+                    continue
                 evidence[reference] = self._report_evidence(
                     ctx, reference, record_sources=record_sources
                 )
@@ -1026,7 +1094,7 @@ class WorkspaceTools:
                             "invalid_reference", "Original research record identity changed."
                         )
             for claim in claims:
-                self.validate_claim(ctx, claim)
+                self.validate_claim(ctx, claim, frozen=frozen)
         try:
             report = generate_report(
                 self.service,
@@ -1038,6 +1106,12 @@ class WorkspaceTools:
                 narrative=args.report,
                 evidence=list(evidence.values()),
                 caption_revision=caption_revision,
+                revision_of=revision_of,
+                retain_paths=base is not None,
+                wording_from=base.materials if (
+                    base is not None and not args.citation_edits and not delegation
+                ) else None,
+                suggestion=args.suggestion,
                 complete=args.complete,
                 closure_record_id=args.closure_record_id,
             )
@@ -1059,6 +1133,8 @@ class WorkspaceTools:
                 **summary,
                 "report_id": summary["id"],
                 "complete": args.complete,
+                **({"awaiting_researcher": True, "base_id": revision_of}
+                   if args.suggestion else {}),
                 **({"source_citation_issues": source_issues} if source_issues else {}),
                 **({"checked_caption_changes": caption_changes} if caption_changes else {}),
             }
@@ -1169,7 +1245,11 @@ class WorkspaceTools:
     def measurement_reading(self, ctx, args):
         return {
             "value": self.service.measurement_reading(
-                ctx.owner, ctx.research_id, args.material_id, adoption_digest=args.adoption_digest
+                ctx.owner,
+                ctx.research_id,
+                args.material_id,
+                adoption_digest=args.adoption_digest,
+                include_current_material=True,
             ).model_dump(mode="json")
         }
 

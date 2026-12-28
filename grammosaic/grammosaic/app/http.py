@@ -27,8 +27,10 @@ def create_app(
     evidence = FoundationCatalog(config.research_data_root)
     auth = AuthService(database, session_lifetime_hours=config.session_lifetime_hours)
     researches = ResearchService(database, evidence, config=config)
+    from grammosaic.assistant.tools.handlers.public_text import read_page_pdf
     from grammosaic.research.upload_jobs import UploadPreparation
 
+    researches.read_page_pdf = read_page_pdf
     researches.upload_preparation = UploadPreparation(researches)
     from grammosaic.assistant.tasks.runtime import AssistantRuntime
 
@@ -200,6 +202,9 @@ def create_app(
     from grammosaic.research.files_http import install_routes as install_files
 
     install_files(app, researches, user)
+    from grammosaic.research.page_images import install_routes as install_page_images
+
+    install_page_images(app, researches, user)
     from grammosaic.research.http import install_routes as install_workspace
 
     install_workspace(app, researches, user)

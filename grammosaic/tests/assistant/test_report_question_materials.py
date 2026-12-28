@@ -43,6 +43,52 @@ def test_sample_handles_leave_source_identifiers_literal():
     assert handles.decode_inputs(encoded) == handles.decode(encoded) == args
 
 
+def test_inquiry_accepts_definition_handles_without_reconstructing_pointers():
+    from grammosaic.assistant.tools.native_schema import function_parameters, model_parameters
+    from grammosaic.research.inquiry import SaveInquiry
+
+    schema = model_parameters(SaveInquiry)
+    exposed = function_parameters(schema, strict=False)
+    description = exposed["$defs"]["DirectOriginal"]["properties"]["id"]["description"]
+    assert "definition_ref" in description and "source_ref" in description
+    assert "description" not in schema["$defs"]["DirectOriginal"]["properties"]["id"]
+    handles = EvidenceHandles()
+    handles.register({
+        "tool": "variables.read", "result_ref": "result:measurement", "status": "ok",
+        "data": {"items": [{"label": "first"}, {"label": "second"}]},
+    })
+    content = {"evidence_uses": [
+        {"target": {"kind": "measurement", "id": "E1.definition2"}, "purpose": "E1.definition2"},
+        {"target": {"kind": "measurement", "id": "field", "version": "saved"}},
+    ]}
+    left, right = handles.decode_inputs(content)["evidence_uses"]
+    assert left == {
+        "target": {"kind": "measurement", "id": "result:measurement", "pointer": "/data/items/1"},
+        "purpose": "E1.definition2",
+    }
+    assert right == content["evidence_uses"][1]
+
+
+def test_only_the_unspecified_direct_measurement_needs_a_location():
+    from types import SimpleNamespace
+
+    from grammosaic.errors import InvalidInputError
+    from grammosaic.research.question_evidence import QuestionEvidence, validate_evidence_uses
+
+    previous = QuestionEvidence(
+        target={"kind": "passage", "id": "result:prior", "pointer": "/data/items/0"},
+        purpose="Already cited.",
+    )
+    missing = QuestionEvidence(
+        target={"kind": "measurement", "id": "source:variable"},
+        purpose="Check the exact definition.",
+    )
+    with pytest.raises(InvalidInputError, match="第 2 项.*definition_ref.*version"):
+        validate_evidence_uses(
+            None, SimpleNamespace(owner_id="owner", id="research"), [previous, missing], [previous],
+        )
+
+
 def test_different_original_observations_of_one_sample_reopen_in_graph_and_report(foundation_app):
     client, service = foundation_app
     study, root, owner, materials = setup_study(client, service, ["wals:81A"])

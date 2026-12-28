@@ -91,12 +91,14 @@ it("searches a private PDF and reads a located passage with an original page lin
   const passage = {
     passage_id: "p3-b2",
     page: 3,
+    visual_gap: true,
     page_label: "iv",
     text: `${"Previous context. ".repeat(25)}Observed definition.`,
   };
   vi.mocked(filesApi.prepared)
     .mockResolvedValueOnce({
       status: "ready",
+      pages: [{ page: 3, visual_gap: true }, { page: 4 }],
       metadata: { status: "matched", fields: { title: "Verified title" } },
     })
     .mockResolvedValueOnce({
@@ -111,6 +113,9 @@ it("searches a private PDF and reads a located passage with an original page lin
   setup([file]);
   fireEvent.click(screen.getByRole("button", { name: file.filename }));
   expect(await screen.findByText("Verified title")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "查看原页与授权" })).toBeTruthy();
+  fireEvent.click(screen.getByText("有 1 页可能漏掉图表或文字"));
+  expect(screen.getByRole("link", { name: "第 3 页" })).toHaveProperty("hash", "#page=3");
   fireEvent.change(screen.getByLabelText("搜索 PDF 文本"), {
     target: { value: "definition" },
   });
@@ -124,11 +129,22 @@ it("searches a private PDF and reads a located passage with an original page lin
   expect(
     await screen.findByRole("link", { name: "打开原文件第 3 页" }),
   ).toHaveProperty("hash", "#page=3");
+  expect(screen.getByText(/本页有部分内容未转成文字/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "核对本页图像" })).toBeTruthy();
   expect(filesApi.prepared).toHaveBeenLastCalledWith("r", "f1", {
     view: "passage",
     passage_id: "p3-b2",
   });
   expect(filesApi.preview).not.toHaveBeenCalled();
+});
+it("offers image inspection for an upload without requesting the image or permitting use", async () => {
+  const image = { ...saved, filename:"图表.png", media_type:"image/png" };
+  vi.mocked(filesApi.preview).mockResolvedValueOnce({ file:image, format:"image", offset:0 });
+  setup([image]);
+  fireEvent.click(screen.getByRole("button", { name:image.filename }));
+  await screen.findByText(/可以在原图上选择/);
+  expect(screen.getByRole("button", {name:"查看图片与授权"})).toBeTruthy();
+  expect(screen.queryByText("只允许助手看选区")).toBeNull();
 });
 it("infers PDF purpose, lets users choose, preserves operation identity on retry and refreshes shared study", async () => {
   const study = setup();

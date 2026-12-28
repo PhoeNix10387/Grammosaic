@@ -109,6 +109,43 @@ it("keeps original order and the full filtered group on a paged member table", (
   fireEvent.click(screen.getByLabelText("选择第 520 条记录"));
   expect(read).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[519]}));
 });
+it("prefers a note populated for the selected records over an empty note from another field", () => {
+  const table = {
+    columns: ["name", "family_name", "first_note", "second_note", "item_id"],
+    rows: [["Alpha", "A", "Optional", "", "1"], ["Beta", "B", "  ", "Uncertain", "2"]],
+  };
+  const view = (index: number) => (
+    <CodeArtifactPreview researchId="s" runId="run" name="members.csv" url="/csv"
+      mediaType="text/csv" visibleRowIndices={[index]} review={{table}} />
+  );
+  const ui = render(view(1));
+  expect(screen.getByRole("table").textContent).toContain("Uncertain");
+  expect(screen.getByRole("table").textContent).not.toContain("first note");
+  ui.rerender(view(0));
+  expect(screen.getByRole("table").textContent).toContain("Optional");
+  expect(screen.getByRole("table").textContent).not.toContain("second note");
+});
+it("keeps four categories visible while their long source lists remain attached to the original row after sorting", () => {
+  const read = vi.fn();
+  const rows = [95, 33, 20, 19].map((n, i) => [
+    ["仅被领名词", "仅领有者", "两侧均可标记", "两侧均无此类标记"][i],
+    String(n), "[" + Array.from({length: n}, (_, j) => i + 4 * j).join(", ") + "]", "其他",
+  ]);
+  const table = {columns: ["词缀或附着词的位置", "条目数", "条目行", "附注"], rows};
+  render(<CodeArtifactPreview researchId="s" runId="run" name="positions.csv" url="/csv"
+    mediaType="text/csv" review={{table}} onReference={read} />);
+  expect(screen.getAllByRole("button", {name: /项.*条目行/})).toHaveLength(4);
+  expect(screen.getByRole("table").textContent).not.toContain(rows[0][2]);
+  expect(screen.getByText("两侧均无此类标记")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name: "条目数"}));
+  const first = screen.getByRole("button", {name: /19 项.*条目行.*数据第 4 行/});
+  expect(first.closest("tr")?.sectionRowIndex).toBe(0);
+  fireEvent.click(screen.getByRole("checkbox", {name: "选择第 4 条记录"}));
+  fireEvent.click(screen.getByRole("button", {name: "全部列"}));
+  expect(read).toHaveBeenLastCalledWith(expect.objectContaining({row_indices: [3]}));
+  expect(screen.getByRole("button", {name: /19 项.*条目行.*数据第 4 行/})).toBeTruthy();
+});
+
 it("keeps explicitly bound denominators in the grouped chart's summary and full table", () => {
   const table = {columns: ["x", "group", "n", "y", "other"], rows: [["A","East","51","50","note"]]};
   render(<CodeArtifactPreview researchId="s" runId="run" name="counts.csv" url="/csv"
@@ -126,6 +163,35 @@ it("keeps explicitly bound denominators in the grouped chart's summary and full 
   expect(screen.getByText("n")).toBeTruthy();
   expect(screen.getByText("other")).toBeTruthy();
 });
+it("shows separate weighted groups as percentages and keeps the weight distinct from each row count", () => {
+  const table = {
+    columns: ["scope", "p", "group", "hits", "n"],
+    rows: [["X","75","A","1","2"], ["X","50","B","1","2"]],
+  };
+  render(<CodeArtifactPreview name="counts.csv" url="/csv" mediaType="text/csv" review={{table,chart:{
+    kind:"bar", source:{artifact_name:"counts.csv"}, x:"scope", y:"p", group:"group", show_legend:true,
+    numerator_columns:["hits"], denominator_columns:["n"],
+    contributions:{artifact_name:"members.csv", scenario:"scope", key:"key", label:"name", group:"group",
+      groups:{A:"甲",B:"乙"}, category:"form", target:"yes", scale:"percent", weight:"w"},
+  }}}/>);
+  expect(screen.getByRole("columnheader", {name:"比例（%）"})).toBeTruthy();
+  expect(screen.queryByText(/百分点/)).toBeNull();
+  expect(screen.getByText("成员权重列为 w。").closest("caption")?.textContent)
+    .toContain("制图时将 hits 标为分子，将 n 标为分母");
+  expect(screen.getAllByRole("cell", {name:"2"})).toHaveLength(2);
+});
+it("uses only declared roles, even when an unbound column is named denominator", () => {
+  const table = {columns:["组","比例","分子","denominator"], rows:[["甲","0.5","2","4"]]};
+  render(<CodeArtifactPreview researchId="s" runId="run" name="rates.csv" url="/csv"
+    mediaType="text/csv" review={{table, chart:{
+      kind:"bar", source:{artifact_name:"rates.csv"}, x:"组", y:"比例",
+      measure:{unit:"fraction"}, numerator_columns:["分子"], show_legend:false
+    }}} />);
+  expect(screen.getByRole("columnheader", { name: "分子" })).toBeTruthy();
+  expect(screen.queryByText(/分母|denominator/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "全部列" }));
+  expect(screen.getByRole("columnheader", { name: "denominator" })).toBeTruthy();
+});
 it("distinguishes declared denominator columns from arithmetic denominators under mixed weighting", () => {
   const weighting = "首行按语言等权，次行按语系等权。";
   const table = {columns:["scope","gap","left_n","right_n","note"],
@@ -142,6 +208,27 @@ it("distinguishes declared denominator columns from arithmetic denominators unde
   fireEvent.click(screen.getByRole("button", {name:"全部列"}));
   expect(screen.queryByText(weighting)).toBeNull();
   expect(screen.getByText("note")).toBeTruthy();
+});
+it("shows overlapping declarations once per column and keeps weighted values separate from row counts", () => {
+  const table = {
+    columns: ["scope", "gap", "row_count", "total", "base", "subset"],
+    rows: [["甲", "5", "120", "20", "15", "12"]],
+  };
+  const weighting = "语系内按语言平分权重。";
+  render(<CodeArtifactPreview researchId="s" runId="run" name="weighted.csv" url="/csv"
+    mediaType="text/csv" review={{table, chart:{
+      kind:"bar", source:{artifact_name:"weighted.csv"}, x:"scope", y:"gap",
+      measure:{unit:"percentage_points", weighting}, show_legend:false,
+      numerator_columns:["subset","base"], denominator_columns:["base","total"],
+    }}} />);
+  expect(screen.getAllByRole("columnheader").slice(1, -1).map(th => th.textContent))
+    .toEqual(["scope", "差值（百分点）", "subset", "base", "total"]);
+  expect(screen.getByText(weighting).closest("caption")?.textContent)
+    .toContain("制图时将 subset、base 标为分子，将 base、total 标为分母，实际分子、分母需按计权规则核对");
+  expect(screen.queryByText("120")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name:"全部列" }));
+  expect(screen.getByText("row_count")).toBeTruthy();
+  expect(screen.getByText("120")).toBeTruthy();
 });
 it("does not carry the chart label onto a manual selection of different original records", () => {
   const read = vi.fn();
@@ -388,8 +475,8 @@ it("preserves full long CSV values in hover text while exposing bounded cell con
   expect(screen.getByRole("cell", { name: "Language name" })).toBeTruthy();
 });
 
-it("formats numeric cells and tooltips while preserving original file values and IDs", () => {
-  const text = "id,estimate\n1.234567,0.0000123456\n001,1.234567";
+it("keeps exact values accessible and preserves the side of a reference value in a rounded table", () => {
+  const text = "id,estimate\n1.234567,0.0000123456\n001,1.234567\n002,1.00000145\n003,0.9999";
   render(
     <CodeArtifactPreview
       name="values.csv"
@@ -401,6 +488,10 @@ it("formats numeric cells and tooltips while preserving original file values and
   expect(screen.getByRole("cell", { name: "1.235e-5" })).toBeTruthy();
   expect(screen.getByRole("cell", { name: "1.235" })).toBeTruthy();
   expect(screen.getByRole("cell", { name: "1.234567" })).toBeTruthy();
-  expect(screen.getByTitle("1.235e-5")).toBeTruthy();
+  expect(screen.getByTitle("原值 0.0000123456")).toBeTruthy();
+  expect(screen.getByTitle("原值 1.234567")).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "1.000001" })).toBeTruthy();
+  expect(screen.getByTitle("原值 1.00000145")).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "0.9999" })).toBeTruthy();
   expect(csvRows(text)[1][1]).toBe("0.0000123456");
 });

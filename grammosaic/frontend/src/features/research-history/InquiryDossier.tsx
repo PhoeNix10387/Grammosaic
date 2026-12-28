@@ -13,12 +13,13 @@ import {
   findingLabel,
   basis,
   position,
-  relation,
   roles,
   relations,
+  type Analysis,
   type Branch,
   type Card,
   type Fact,
+  type Usage,
   type Visit,
 } from "./inquiryLayout";
 
@@ -30,6 +31,17 @@ export type Dossier = {
   analysis?: string;
   mode?: "current" | "changes" | "history";
 };
+
+function Purposes({ uses, work, visit }: { uses: Usage[]; work: Analysis; visit: Visit }) {
+  return uses.map((usage, index) => (
+    <div className="graph-reading-purpose" key={index}>
+      <p>{usage.role && <strong>{roles[usage.role]}　</strong>}{usage.purpose}</p>
+      {usage.table && <div className="graph-visits">
+        <AnalysisReadingLink analysis={work} reading={usage.table} visit={visit} />
+      </div>}
+    </div>
+  ));
+}
 
 export function InquiryDossier({
   question,
@@ -58,7 +70,9 @@ export function InquiryDossier({
   const selected = comparisons.find((c) => c.id === detail.comparison);
   const current = cards.find((c) => c.analysis.id === detail.analysis);
   const work = current?.analysis;
-  const usages = question && work ? relations(question, work.id) : [];
+  const reading = question && current?.uses.find(u => u.question === question);
+  const usages = reading?.purposes ?? [];
+  const other = reading?.other ?? [];
   const combined = overview.findings?.find((f) => f.id === detail.combined);
   const entries = combined
     ? [combined]
@@ -141,13 +155,13 @@ export function InquiryDossier({
             <Icon name="chevron-right" size={15} />
           </button>
         ))}
-        {cards.map(({ analysis: a, all, reading }) => {
+        {cards.map(({ analysis: a, all, reading, uses }) => {
           if (cited && !cited.has(a.id)) return null;
           if (!question && !cited && current?.all.length && a !== work)
             return null;
-          const use = question && relation(question, a.id);
+          const local = question && uses.find(u => u.question === question);
           if (question && !all.some((o) => o.q.id === question.id)) return null;
-          const role = use?.role;
+          const role = local?.usage?.role;
           return (
             <button
               type="button"
@@ -163,7 +177,7 @@ export function InquiryDossier({
             >
               <span>
                 <small>{role ? roles[role] : "分析"}</small>
-                {analysisName(a, overview, reading.fact, question)}
+                {analysisName(a, overview, question ? local?.fact : reading.fact, question)}
               </span>
               <Icon name="chevron-right" size={15} />
             </button>
@@ -182,15 +196,16 @@ export function InquiryDossier({
         <section aria-label="分析与判断依据" key={work?.id ?? question?.id}>
           {work ? (
             <>
-              <h3 title={work.title}>{analysisName(work, overview, current?.reading.fact, question)}</h3>
-              {usages.map((usage, index) => (
-                <div className="graph-reading-purpose" key={index}>
-                  <p>{usage.role && <strong>{roles[usage.role]}　</strong>}{usage.purpose}</p>
-                  {usage.table && <div className="graph-visits">
-                    <AnalysisReadingLink analysis={work} reading={usage.table} visit={visit} />
-                  </div>}
-                </div>
-              ))}
+              <h3 title={work.title}>{analysisName(work, overview, question ? reading?.fact : current?.reading.fact, question)}</h3>
+              {!!other.length && !!usages.length && <h4>研究图中的用途</h4>}
+              <Purposes uses={usages} work={work} visit={visit} />
+              {!!other.length && (
+                <section className="graph-other-uses" aria-label="本题的其他用途">
+                  <h4>本题的其他用途</h4>
+                  <p className="graph-note">{question?.clarification || "这些用途未列入图中判断的依据。"}</p>
+                  <Purposes uses={other} work={work} visit={visit} />
+                </section>
+              )}
               {!question &&
                 current?.all.map(({ q }) => {
                   const uses = relations(q, work.id);
@@ -229,7 +244,7 @@ export function InquiryDossier({
           ) : (
             <h3>{question?.content.evidence_uses?.length && !facts.length ? "直接引用的资料" : "判断依据"}</h3>
           )}
-          {question?.clarification && (
+          {question?.clarification && !other.length && (
             <p className="graph-note">{question.clarification}</p>
           )}
           {!work && question && <OriginalLinks branch={question} visit={visit} />}
@@ -273,6 +288,9 @@ export function InquiryDossier({
                 )}
                 {f.title && <h4>{f.title}</h4>}
                 {f.statement !== f.title && <p>{f.statement}</p>}
+                {position(f, question?.id)?.scope_limit && (
+                  <p className="graph-note">{position(f, question?.id)?.scope_limit}</p>
+                )}
                 {f.qualification && (
                   <p className="graph-note">{f.qualification}</p>
                 )}

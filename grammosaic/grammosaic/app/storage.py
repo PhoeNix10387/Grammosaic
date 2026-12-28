@@ -30,6 +30,20 @@ class ResearchRecord(Base):
     updated_at: Mapped[str] = mapped_column(String)
 
 
+class PagePermissionRow(Base):
+    """A researcher's grant for one document in one study. No page bytes."""
+
+    __tablename__ = "workspace_page_permissions"
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_key: Mapped[str] = mapped_column(String, primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    # A narrower grant invalidates earlier deliveries even if permission is later restored.
+    withdrawn_through: Mapped[int] = mapped_column(Integer)
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
 class ProcessingDraftRow(Base):
     """One independently edited page. Discard keeps only its identity and revision."""
 
@@ -216,6 +230,7 @@ TABLES = [
     ResearchDeletion.__table__,
     ResearchRecord.__table__,
     ProcessingDraftRow.__table__,
+    PagePermissionRow.__table__,
     ProposalRecord.__table__,
     RevisionRecord.__table__,
     InquiryRevisionRow.__table__,

@@ -5,8 +5,7 @@ import { ReadFeedback } from "../../shared/ReadFeedback";
 import { databaseName, sourceNumber } from "../../shared/materials";
 import { useObjectRead } from "../../shared/useObjectRead";
 import type { FormationRecord } from "./CommonSampleFormation";
-import { correspondence } from "./sampleReadings";
-import { sampleReason } from "./sampleReasons";
+import { languageEntries, pairingChangeLabel, pairingReason, sampleReason, type PairingComparison } from "./sampleReasons";
 import { fractionText } from "../code/contributionReading";
 import "./pairing-review.css";
 
@@ -38,16 +37,9 @@ type Decision = {
   ended?: "replaced" | "withdrawn" | null;
   reason: string;
 };
-type Option = {
-  scenario_ref: string;
-  exact_only: boolean;
-  baseline: number;
-  scenario: number;
-  changes: number;
+type Option = PairingComparison & {
   added: number;
   removed: number;
-  baseline_languages: number;
-  scenario_languages: number;
   reweighted: number;
   decisions: Decision[];
 };
@@ -204,35 +196,11 @@ function Original({
   );
 }
 
-const matchReasons: Record<string, string> = {
-  outside_reused_pairing: "不在沿用的配对表中",
-  excluded_non_exact: "仅保留同码配对，本项排除",
-  withheld_assignment: "暂不配对",
-  missing_glottocode: "缺少语言标识",
-  unresolved_glottocode: "参照库未识别该标识",
-  research_assignment: "研究另选",
-  shared_language: "同一语言下不同方言",
-  nested_dialect: "方言层级相连",
-  coarse_group: "涉及上级分支",
-  classification_unavailable: "分类关系未确定",
-  selected_unique_eligible: "首选层级仅此一项",
-  selected_nearest: "同层级中距离最近",
-  selected_random_tie: "等距候选中抽取",
-  not_selected_random_tie: "同距抽取未入选",
-  lower_qualification: "有更优先的对应层级",
-  farther: "同层级中距离较远",
-  not_adopted: "未满足库内采用条件",
-};
-
-function explain(reason: string) {
-  return matchReasons[reason] ?? sampleReason(reason, correspondence(reason));
-}
-
 function choiceLabel(pair: Pair) {
   const decision = pair.fixed_match;
   if (decision?.state && decision.state !== "matched")
-    return explain(decision.state);
-  return decision?.qualification ? explain(decision.qualification) : "";
+    return pairingReason(decision.state);
+  return decision?.qualification ? pairingReason(decision.qualification) : "";
 }
 
 function levelLabel(item: Language, includeCode = true) {
@@ -335,7 +303,7 @@ function MeasurementRows({
               {material.object_keys.length > 0 && (
                 <span>{material.object_keys.join("、")}</span>
               )}
-              <strong>{reasons.map(explain).join("、")}</strong>
+              <strong>{reasons.map(pairingReason).join("、")}</strong>
               {records.map((record, index) => (
                 <details key={index}>
                   <summary>
@@ -431,8 +399,8 @@ function Candidates({
                       {[
                         selected && "本表使用",
                         c.fixed_adoption && "库内初选",
-                        candidate && explain(candidate.relationship),
-                        candidate && explain(candidate.reason),
+                        candidate && pairingReason(candidate.relationship),
+                        candidate && pairingReason(candidate.reason),
                         distance(c.geography.distance_km),
                       ]
                         .filter(Boolean)
@@ -609,7 +577,7 @@ function Reweighted({
   return (
     <details onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>保留的配对中，有 {option.reweighted} 对分到的权重变了</summary>
-      <p>每种语言共计 1 份，由仍与它配对的社会平分。</p>
+      <p>每个语言侧对象共计 1 份，由仍与它配对的社会平分。</p>
       <ReadFeedback label="权重变化" {...read} />
       {read.value && (
         <>
@@ -644,6 +612,7 @@ function Scenario({
   columns,
   research,
   sample,
+  scenario,
   onReusePairing,
   option,
   questions,
@@ -662,7 +631,9 @@ function Scenario({
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [choosing,setChoosing]=useState(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(
+    scenario === option.scenario_ref && option.changes > 0 && option.changes <= limit,
+  );
   const read = usePage<Page & { items: Difference[] }>(
     research,
     open
@@ -697,6 +668,8 @@ function Scenario({
         }
       : null;
   const reviewing = decision?.disposition === "adopt" || decision?.disposition === "withdraw";
+  const baseline = languageEntries(option.baseline_languages, option.baseline_language_object_levels);
+  const proposed = languageEntries(option.scenario_languages, option.scenario_language_object_levels);
   const preview = useObjectRead(
     reviewing
       ? JSON.stringify([research, decision])
@@ -736,17 +709,18 @@ function Scenario({
   return (
     <section className="correspondence-scenario">
       <h4>
-        {option.exact_only
-          ? "只保留语言标识相同的配对"
-          : `改动 ${option.changes} 个社会的对应`}
+        {scenario === option.scenario_ref && (
+          <strong className="pairing-selected-total">本方案可用 {option.scenario} 对</strong>
+        )}{" "}
+        {pairingChangeLabel(option)}
       </h4>
       <p>
         {option.baseline === option.scenario
           ? `两份样本各有 ${option.baseline} 对可用配对。`
           : `可用配对从 ${option.baseline} 对变为 ${option.scenario} 对。`}
-        {option.baseline_languages === option.scenario_languages
-          ? `两边各有 ${option.baseline_languages} 种语言。`
-          : `涉及的语言从 ${option.baseline_languages} 种变为 ${option.scenario_languages} 种。`}
+        {baseline === proposed
+          ? `两边各涉及 ${baseline}。`
+          : `原样本涉及 ${baseline}，本方案涉及 ${proposed}。`}
         {option.removed > 0 && `原有配对退出 ${option.removed} 对。`}
         {option.added > 0 && `新增 ${option.added} 对。`}
       </p>
@@ -761,7 +735,7 @@ function Scenario({
       {option.reweighted > 0 && (
         <Reweighted research={research} option={option} />
       )}
-      <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
         <summary>核查全部 {option.changes} 个社会的对应变化（含原本缺值的记录）</summary>
         <ReadFeedback label="配对差异" {...read} />
         {data && (

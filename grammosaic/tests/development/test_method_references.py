@@ -37,8 +37,14 @@ def test_curated_sources_are_readable_in_the_handbook_and_available_to_the_assis
 
     parser = MarkdownIt("commonmark").enable("table")
     for chapter in (project / "research-methods/docs").glob("*.md"):
-        citations = chapter.read_text().partition("\n## Method references\n")[2]
-        for block in parser.parse(citations):
+        # Later sections may cite the data release used for a replication.
+        blocks = parser.parse(chapter.read_text())
+        in_methods = False
+        for i, block in enumerate(blocks):
+            if block.type == "heading_open" and block.tag in {"h1", "h2"}:
+                in_methods = block.tag == "h2" and blocks[i + 1].content == "Method references"
+            if not in_methods:
+                continue
             for inline in block.children or []:
                 if inline.type == "link_open":
                     url = inline.attrGet("href")

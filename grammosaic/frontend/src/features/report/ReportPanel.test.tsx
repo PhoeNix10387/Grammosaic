@@ -22,7 +22,7 @@ import { RESEARCH_ELEMENT_MIME } from "../../shared/ResearchElement";
 import { reportApi, type ProgressReport } from "../../shared/api/report";
 import type { Study } from "../../shared/study";
 vi.mock("../../shared/api/report", () => ({
-  reportApi: { list: vi.fn(), read: vi.fn(), updates: vi.fn() },
+  reportApi: { changes: vi.fn(), decide: vi.fn(), list: vi.fn(), read: vi.fn(), updates: vi.fn(), primary: vi.fn(), text: vi.fn(), replace: vi.fn() },
 }));
 beforeEach(() => {
   vi.mocked(reportApi.list).mockResolvedValue([]);
@@ -64,6 +64,7 @@ const saved = (id: string, research = "r"): ProgressReport =>
   ({
     id,
     research_id: research,
+    edition: { work_id: id, number: 1, editor: "assistant" },
     publication: "published" as const,
     title: id,
     created_at: "2026-10-17",
@@ -671,7 +672,7 @@ it("distinguishes editions with identical titles and times by their relative lis
   vi.mocked(reportApi.read).mockImplementation(async (_research, id) => editions.find(r => r.id === id)!);
   render(<ReportPanel study={study} />);
   const frame = await screen.findByTitle("研究报告预览");
-  const earlier = screen.getByRole("option", { name: /历史版本（列表第 2 份）.*同名报告/ });
+  const earlier = screen.getByRole("option", { name: /列表第 2 份.*同名报告/ });
   fireEvent.change(screen.getByLabelText("已保存报告"), { target: { value: earlier.getAttribute("value") } });
   await waitFor(() => expect(frame.getAttribute("srcdoc")).toBe(editions[1].html));
 });
@@ -726,7 +727,7 @@ it("defers reports until opened and keeps the selected original after closing an
   await screen.findByTitle("研究报告预览");
   expect(
     screen.getByRole("option", {
-      name: /^历史版本\s.*\s正式报告\soriginal$/,
+      name: /^original\s2026/,
     }),
   ).toBeTruthy();
   fireEvent.change(screen.getByLabelText("已保存报告"), {
@@ -963,7 +964,7 @@ it("keeps unresolved review qualifications in preview and export without alterin
 it("keeps a manually read edition when a newer report arrives during a visit to the original", async () => {
   const study = { server: { id: "r" } } as unknown as Study;
   const before = saved("archived");
-  const after = saved("later");
+  const after = { ...saved("later"), edition: { ...before.edition!, number: 2, previous_id: before.id } };
   vi.mocked(reportApi.list)
     .mockResolvedValueOnce([before])
     .mockResolvedValue([after, before]);
@@ -976,12 +977,34 @@ it("keeps a manually read edition when a newer report arrives during a visit to 
   view.rerender(
     <ReportPanel study={study} keepReading active savedEvent="delivered" />,
   );
-  const next = await screen.findByRole("button", { name: "查看最新报告" });
+  const next = await screen.findByRole("button", { name: "查看第 2 版" });
   expect(frame.getAttribute("srcdoc")).toBe(before.html);
   expect(reportApi.read).toHaveBeenCalledTimes(1);
   fireEvent.click(next);
   await waitFor(() => expect(frame.getAttribute("srcdoc")).toBe(after.html));
-  expect(screen.queryByRole("button", { name: "查看最新报告" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "查看第 2 版" })).toBeNull();
+});
+
+it("opens the chosen work by default and only offers a newer edition of that work", async () => {
+  const study = { server: { id: "r" } } as unknown as Study;
+  const first = { ...saved("paper"), primary: { work_id: "paper", maintain: true } };
+  const next = { ...saved("revision"), primary: first.primary,
+    edition: { ...first.edition!, number: 2, previous_id: first.id } };
+  const handout = saved("course");
+  const list = [handout, next, first];
+  vi.mocked(reportApi.list).mockResolvedValue(list);
+  vi.mocked(reportApi.read).mockImplementation(async (_, id) => list.find(entry => entry.id === id)!);
+  const view = render(<ReportPanel study={study} />);
+  const frame = await screen.findByTitle("研究报告预览");
+  expect(frame.getAttribute("srcdoc")).toBe(next.html);
+  expect(screen.getByRole("option", { name: /主要报告.*第 2 版.*revision/ })).toBeTruthy();
+  expect(screen.getByRole("option", { name: /course/ }).textContent).not.toMatch(/最新|历史|旧版/);
+  view.rerender(<ReportPanel study={study} reportId="paper" />);
+  const jump = await screen.findByRole("button", { name: "查看第 2 版" });
+  expect(frame.getAttribute("srcdoc")).toBe(first.html);
+  expect(screen.queryByRole("button", { name: "编辑与维护" })).toBeNull();
+  fireEvent.click(jump);
+  await waitFor(() => expect(frame.getAttribute("srcdoc")).toBe(next.html));
 });
 
 it("keeps displaying the formal report while drafts are saved and switches on publication", async () => {
@@ -1004,7 +1027,7 @@ it("keeps displaying the formal report while drafts are saved and switches on pu
   view.rerender(<ReportPanel study={study} savedEvent="work/25" />);
   await waitFor(() => expect(frame.getAttribute("srcdoc")).toBe(final.html));
   expect(
-    screen.getByRole("option", { name: /^最新\s.*\s正式报告\sreport$/ }),
+    screen.getByRole("option", { name: /^report\s2026/ }),
   ).toBeTruthy();
 });
 
@@ -1310,4 +1333,57 @@ it("opens an exact corrected cell from a direct citation and keeps the archived 
   await waitFor(() => expect(contents.querySelector(".reading-change")).toBeNull());
   expect(contents.querySelector("p")).toBe(first);
   expect(first?.textContent).toBe("两组都有记录。");
+});
+
+it("compares a proposed local revision from the affected paragraph and keeps the edition on refusal", async () => {
+  const study = { server: { id: "r" } } as unknown as Study;
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const original = { ...saved("essay"), html: '<p>原文</p><span hidden data-evidence-passage="answer"></span>' };
+  const pending = { ...original, suggestion: {report_id:"suggested", paths:["answer"], reason:"依据有变"} };
+  vi.mocked(reportApi.list).mockResolvedValueOnce([pending]).mockResolvedValue([original]);
+  vi.mocked(reportApi.read).mockResolvedValue(pending);
+  vi.mocked(reportApi.changes).mockResolvedValue({
+    base_id:"essay", report_id:"suggested", reason:"只有部分语系可比。", decision_required:true,
+    changes:[{path:"answer", before:"原文", after:"限定后", citations_changed:true, links:[]}],
+  });
+  vi.mocked(reportApi.decide).mockResolvedValue("essay");
+  render(<ReportPanel study={study} onOriginal={vi.fn()}/>);
+  const frame = await screen.findByTitle("研究报告预览") as HTMLIFrameElement;
+  const contents = frame.contentDocument!;
+  contents.body.innerHTML = original.html;
+  expect(contents.body.textContent).toBe("原文");
+  fireEvent.load(frame);
+  const note = await waitFor(() => {
+    const marker = contents.querySelector(".revision-note");
+    expect(marker).not.toBeNull();
+    return marker!;
+  });
+  expect(vi.mocked(reportApi.changes)).not.toHaveBeenCalled();
+  fireEvent.click(note);
+  expect(await screen.findByText("只有部分语系可比。")).toBeTruthy();
+  expect(screen.getByText("限定后")).toBeTruthy();
+  expect(frame.srcdoc).not.toContain("限定后");
+  fireEvent.click(screen.getByText("不采用这次修订"));
+  await waitFor(() => expect(contents.querySelector(".revision-note")).toBeNull());
+  expect(reportApi.decide).toHaveBeenCalledWith("r", "essay", {report_id:"suggested", decision:"decline"});
+  expect(frame.srcdoc).toBe(original.html);
+  expect(reportApi.read).toHaveBeenCalledTimes(1);
+});
+
+it("uses delivery time and version and omits owner links even from the portable original", () => {
+  const first = saved("old");
+  const html = '<html><head></head><body><header><h1>旧题</h1>' +
+    '<p class="report-meta">' + first.created_at + '</p></header>' +
+    '<p><a href="http://127.0.0.1/store">授权文件</a>' +
+    '<a href="https://example.com/a?token=private">资料</a>' +
+    '<a href="#study=r&report=secret">原件</a>' +
+    '<a href="https://example.org/chapters/5">第 5 章</a></p></body></html>';
+  const content = standaloneReportHtml({...first, html, edition: {
+    ...first.edition!, number:2, delivered_at:"2026-11-06T06:02:33Z",
+  }});
+  expect(content).toContain("第 2 版");
+  expect(content).toContain("2026-11-06T06:02:33Z");
+  expect(content).not.toMatch(/private|secret|127\.0\.0\.1|2026-10-17/);
+  expect(content).toContain('href="https://example.org/chapters/5"');
 });

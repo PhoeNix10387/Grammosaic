@@ -80,11 +80,7 @@ def _check_comparison(content, version, retired, removed, artifacts):
         or comparison.record_id in removed
         or (comparison.design and comparison.design.design_ref in removed)
         or any(
-            source.id in removed or (source.id, source.artifact_name) in artifacts
-            or (source.member_focus and (
-                source.member_focus.run_id in removed
-                or (source.member_focus.run_id, source.member_focus.artifact_name) in artifacts
-            ))
+            _lost_original(source.model_dump(exclude_none=True), removed, artifacts)
             for case in comparison.cases
             for source in case.sources
         )
@@ -212,10 +208,12 @@ def _restore_revisions(session, rid, removed, artifacts):
 
 
 def _lost_original(target, removed, artifacts):
-    if (group := target.get("member_focus")) and (
-        group["run_id"] in removed or (group["run_id"], group["artifact_name"]) in artifacts
-    ):
-        return True
+    if group := target.get("member_focus"):
+        if upload := group.get("upload"):
+            if upload["file_id"] in removed:
+                return True
+        elif group["run_id"] in removed or (group["run_id"], group["artifact_name"]) in artifacts:
+            return True
     return target["id"] in removed or (
         target["kind"] == "code" and (target["id"], target.get("artifact_name")) in artifacts
     )

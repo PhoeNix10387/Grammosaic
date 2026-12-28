@@ -1,6 +1,6 @@
 """Product research assistance contracts; no executable model plan or host identity input."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, RootModel, field_validator, model_validator
 from research_literature.catalog.curation import CATEGORIES
@@ -64,6 +64,19 @@ class LiteratureScope(Model):
 class CatalogueQuery(LiteratureScope):
     query: str = ""
     priority: Literal["P1", "P2", "P3", "U"] | None = None
+    include_study: bool = Field(
+        default=False,
+        description=(
+            "Also locate this title or DOI in this study's literature uploads and saved web "
+            "sources offline. Category, priority and work filters apply only to the library."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def study_lookup_has_query(self):
+        if self.include_study and not self.query.strip():
+            raise ValueError("Provide a title or DOI to locate sources in this study.")
+        return self
 
 
 class LiteratureQuery(LiteratureScope):
@@ -204,8 +217,26 @@ class TraceOutput(Model):
     evidence: EvidenceTrace
 
 
+QuestionLinks = Annotated[
+    list[dict[str, JsonValue]], Field(default_factory=list, exclude_if=lambda v: not v)
+]
+
+
+class JudgmentPreview(JudgmentReading):
+    """The selected question's current links, with host-issued original readers."""
+
+    basis_read: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda v: v is None)
+    analyses: QuestionLinks
+    evidence_uses: QuestionLinks
+    material_uses: QuestionLinks
+    working_materials: QuestionLinks
+    source_tables: QuestionLinks
+    pairings: QuestionLinks
+    sample_checks: QuestionLinks
+
+
 class JudgmentOutput(Model):
-    judgments: JudgmentReading
+    judgments: JudgmentPreview
 
 
 class WorkspaceOutput(RootModel[WorkspaceDirectory | InquiryOutput | TraceOutput | JudgmentOutput]):
@@ -228,6 +259,12 @@ class LiteratureSearchOutput(ListOutput):
 
 class CatalogueOutput(ListOutput):
     holdings: dict[str, JsonValue] | None = None
+    library_status: Literal["unavailable"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    study_matches: list[dict[str, JsonValue]] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class VariableReadOutput(ListOutput):
@@ -254,6 +291,7 @@ class ToolError(Model):
     message: str
 
     user_message: str = ""
+    web_failure: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def localize(self):
@@ -274,6 +312,19 @@ class ToolError(Model):
             "review_pending": "科学审阅仍在进行，或有意见待助手处理。",
             "internal_error": "操作未完成，请稍后重试。",
         }[self.code]
+        if self.code == "page_unavailable" and (reason := self.web_failure):
+            if reason in {"http_401", "http_403", "http_451", "locked_pdf", "browser_challenge"}:
+                self.user_message = "该来源限制访问，未取得原文。可核对有权读取的副本。"
+            elif reason in {"http_404", "http_410"}:
+                self.user_message = "这个地址没有找到原件，可按题名或 DOI 核对其他来源。"
+            elif reason == "transfer_limit":
+                self.user_message = "文件超过单次下载上限，可查找单独的章节或馆藏副本。"
+            elif reason == "identity_conflict":
+                self.user_message = "原件与题录的 DOI 不一致，尚未确认作品和版本。"
+            elif reason == "http_429" or reason.startswith("http_5"):
+                self.user_message = "网站暂未提供原文，可稍后重试。"
+            elif reason in {"timeout", "connection", "proxy", "site_tls", "site_certificate"}:
+                self.user_message = "本次连接未能取得原文，尚不能判断资料是否可用。"
         return self
 
 

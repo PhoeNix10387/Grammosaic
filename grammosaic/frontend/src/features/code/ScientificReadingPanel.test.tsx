@@ -13,6 +13,18 @@ import {
   type ScientificReading,
 } from "../../shared/api/code";
 import { ScientificReadingPanel } from "./ScientificReadingPanel";
+import { csvRows } from "./csvRows";
+
+function serveRows(csv: string) {
+  const [columns, ...rows] = csvRows(csv);
+  return vi.spyOn(codeApi, "table").mockImplementation(async (_, __, ___, query) => {
+    const indices = query.row_indices ?? rows.map((_, i) => i);
+    return {
+      columns, row_indices: indices, rows: indices.map(i => rows[i]), sha256: query.sha256,
+      total_rows: rows.length, count: indices.length, offset: 0, deferred: [],
+    };
+  });
+}
 import { predictionAxis, ResultNumbers, ScientificDetail } from "./ScientificDetail";
 
 it("shows routine solver notes without a warning and keeps the exact diagnostic accessible", () => {
@@ -157,7 +169,7 @@ it("preserves diagnostic scope, file order and actual membership across the roun
     ],
   };
   const read = vi.spyOn(codeApi, "results").mockResolvedValue(record);
-  vi.spyOn(codeApi, "text").mockResolvedValue(
+  const page = serveRows(
     "Language,odds\nAbc,5\nExcluded,10\nLast,7\n",
   );
   render(
@@ -179,6 +191,8 @@ it("preserves diagnostic scope, file order and actual membership across the roun
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /参与记录/ }));
   expect(await screen.findByText("Last")).toBeTruthy();
+  expect(page).toHaveBeenCalledWith("s", "run", "raw.csv",
+    expect.objectContaining({sha256: "a", row_indices: [2, 0]}), expect.any(AbortSignal));
   expect(screen.getByText("Abc")).toBeTruthy();
   expect(screen.queryByText("Excluded")).toBeNull();
   expect(screen.getByRole("link", {name: "下载 raw.csv"})).toBeTruthy();
@@ -260,7 +274,7 @@ it("keeps explored extrema separate from known bounds and visits the original ga
     ],
   };
   vi.spyOn(codeApi, "results").mockResolvedValue(record);
-  vi.spyOn(codeApi, "text").mockResolvedValue("Name,Known\nA,1\nB,\nC,1\n");
+  serveRows("Name,Known\nA,1\nB,\nC,1\n");
   render(
     <ScientificReadingPanel
       researchId="r"
@@ -374,7 +388,7 @@ it("keeps the missingness range distinct from sampling uncertainty and restores 
     ],
   };
   vi.spyOn(codeApi, "results").mockResolvedValue(record);
-  vi.spyOn(codeApi, "text").mockResolvedValue(
+  serveRows(
     "name,observed\nAbc,1\nNoPartner,\n",
   );
   const onReference = vi.fn();
@@ -478,7 +492,7 @@ it("opens the conditional answer and then only its identified original row", asy
     .mockImplementation(async (_, __, ___, pointer) => ({
       value: pointer === "/1" ? value : { from: "selected answer" },
     }));
-  vi.spyOn(codeApi, "text").mockResolvedValue(
+  serveRows(
     "language,code\nOther,1\nTarget,\n",
   );
   render(

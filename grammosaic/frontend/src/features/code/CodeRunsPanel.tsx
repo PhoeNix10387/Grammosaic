@@ -5,6 +5,7 @@ import { memberFile } from "../../shared/samplingArtifacts";
 import { isTable, outputRoles, published, runReading, runResult } from "./runOutputs";
 import { RunProducts } from "./RunProducts";
 import { useObjectRead } from "../../shared/useObjectRead";
+import { ReadFeedback } from "../../shared/ReadFeedback";
 import { ScientificReadingPanel } from "./ScientificReadingPanel";
 import { ExecutionRecordPanel } from "./ExecutionRecordPanel";
 import { RunScripts } from "./RunScripts";
@@ -26,7 +27,8 @@ import { ResearchElement } from "../../shared/ResearchElement";
 import type { components } from "../../shared/api/generated";
 import { Modal } from "../../shared/Modal";
 import { NativeChartEditor, type ChartSaved } from "./NativeChartEditor";
-import { CodeArtifactPreview } from "./CodeArtifactPreview";
+import { CodeArtifactPreview, csvRows } from "./CodeArtifactPreview";
+import { pageTable } from "./readCodeTable";
 import { CsvSessionNotice } from "./CsvSessionNotice";
 import { CsvSourceDownload } from "./CsvSourceDownload";
 import "./code.css";
@@ -145,6 +147,51 @@ const figureTitle = (artifact: CodeArtifact) =>
   artifact.view?.title ??
   artifact.name.replace(/\.[^.]+$/, "").replace(/[_-]/g, " ");
 
+function figureChoices(
+  runs: CodeRunSummary[],
+  current?: CodeRunSummary,
+  original?: CodeArtifact,
+) {
+  const readable = (file: CodeArtifact) =>
+    !file.view_error && file.size !== 0 &&
+    (!!file.view || file.media_type.startsWith("image/"));
+  if (!current || !published(current) || !original || !readable(original)) return [];
+  const key = (id: string, name: string) => JSON.stringify([id, name]);
+  const available = runs.flatMap((run) =>
+    run.research_id === current.research_id &&
+    (run.analysis_id ?? null) === (current.analysis_id ?? null) &&
+    published(run)
+      ? (run.artifacts ?? [])
+          .filter(readable)
+          .map((artifact) => ({ run, artifact, id: key(run.id, artifact.name) }))
+      : [],
+  );
+  const native = available.filter(({ artifact }) => artifact.view);
+  const successors = new Map<string, string[]>();
+  for (const { artifact, id } of native) {
+    const prior = artifact.view?.replaces;
+    if (!prior) continue;
+    const parent = key(prior.run_id, prior.artifact_name);
+    const children = successors.get(parent) ?? [];
+    children.push(id);
+    successors.set(parent, children);
+  }
+  // Follow only branches descending from the open file. Keep every leaf
+  // so the reader can choose between independent edits of the same chart.
+  const revisions = new Set<string>();
+  const pending = original.view ? [key(current.id, original.name)] : [];
+  while (pending.length) {
+    for (const id of successors.get(pending.pop()!) ?? []) {
+      if (revisions.has(id)) continue;
+      revisions.add(id);
+      pending.push(id);
+    }
+  }
+  return (native.length ? native : available)
+    .filter(({ id }) => !successors.has(id))
+    .map((item) => ({ ...item, revision: revisions.has(item.id) }));
+}
+
 export function SavedCodeArtifact({
   artifact,
   researchId,
@@ -185,8 +232,13 @@ export function SavedCodeArtifact({
   const sampleMembers =
     draws && siblings?.find((item) => item.name === memberFile(draws.name));
   const sampling = sampleMembers && researchId && runId;
+  const paged = !!researchId && !!runId && pageTable(artifact);
+  // Editing is an explicit whole-table operation. A plot must never be made
+  // from a page, shortened values or the current display order.
+  const chartRows = useObjectRead(paged && chartEditor ? artifact.url + artifact.sha256 : null,
+    async signal => csvRows(await codeApi.text(artifact.url, signal)).slice(1));
   const readable =
-    !artifact.science &&
+    !artifact.science && !paged &&
     ((artifact.media_type.startsWith("text/") &&
       artifact.media_type !== "text/html") ||
       ["application/json", "image/svg+xml"].includes(artifact.media_type));
@@ -279,17 +331,24 @@ export function SavedCodeArtifact({
       ) : (
         <CodeArtifactPreview
           name={artifact.name}
+          paged={paged}
           sha256={artifact.sha256}
           renderTableActions={
             onChartSaved && researchId && runId
-              ? (columns, rows) => (
+              ? (columns, pageRows) => {
+                const rows = paged ? chartRows.value : pageRows;
+                return (
                   <>
                     {!chartEditor && (
                       <button onClick={() => setChartEditor(true)}>
                         从数表创建图形
                       </button>
                     )}
-                    {chartEditor && (
+                    {chartEditor && !rows && <>
+                      <ReadFeedback label="制图原表" {...chartRows} />
+                      <button type="button" onClick={() => setChartEditor(false)}>取消制图</button>
+                    </>}
+                    {chartEditor && rows && (
                       <NativeChartEditor
                         researchId={researchId}
                         runId={runId}
@@ -330,7 +389,8 @@ export function SavedCodeArtifact({
                       />
                     )}
                   </>
-                )
+                );
+              }
               : undefined
           }
           pairingCounts={artifact.pairing_counts}
@@ -998,32 +1058,8 @@ export function CodeRunsPanel({
   useEffect(() => {
     if (active) setOpenedResearch(research);
   }, [active, research]);
-  const availableFigures = runs.flatMap((candidate) =>
-    published(candidate)
-      ? (candidate.artifacts ?? [])
-          .filter(
-            (artifact) =>
-              artifact.view || artifact.media_type.startsWith("image/"),
-          )
-          .map((artifact) => ({ run: candidate, artifact }))
-      : [],
-  );
-  const nativeFigures = availableFigures.filter((item) => item.artifact.view);
-  const replaced = new Set(
-    nativeFigures.flatMap(({ artifact }) =>
-      artifact.view?.replaces
-        ? [
-            `${artifact.view.replaces.run_id}:${artifact.view.replaces.artifact_name}`,
-          ]
-        : [],
-    ),
-  );
-  const figures = nativeFigures.length
-    ? nativeFigures.filter(
-        ({ run, artifact }) => !replaced.has(`${run.id}:${artifact.name}`),
-      )
-    : availableFigures;
   const { run, artifactName, artifact } = runReading(runs, reading, !!overview);
+  const figures = figureChoices(runs, run, artifact);
   const changed = !!(
     expectedDigest &&
     artifact &&
@@ -1065,40 +1101,42 @@ export function CodeRunsPanel({
     !!artifact?.view,
     JSON.stringify(reading),
   ]);
+  const hasRevisions = figures.some((item) => item.revision);
+  const olderVersion = hasRevisions && (
+    <span className="code-figure-version" role="status">当前为旧版</span>
+  );
+  const figureLabel = (index: number) => {
+    const { revision } = figures[index];
+    if (figures.length === 1) return revision ? "查看新版" : "返回图表";
+    return `图 ${index + 1}${revision ? " · 新版" : ""}`;
+  };
   const figureNavigation =
-    (artifact?.view || artifact?.media_type.startsWith("image/")) &&
-    (figures.length > 1 ||
-      (figures.length === 1 &&
-        (figures[0].run.id !== run?.id ||
-          figures[0].artifact.name !== artifactName))) &&
+    (figures.length > 1 || (figures.length === 1 && figureIndex < 0)) &&
     (figures.length <= 4 ? (
       <nav className="code-figure-index" aria-label="研究图形">
-        {figures.map(({ run: owner, artifact }, index) => (
+        {olderVersion}
+        {figures.map(({ id, artifact, revision }, index) => (
           <button
-            key={owner.id + ":" + artifact.name}
+            key={id}
             type="button"
             aria-current={index === figureIndex ? "page" : undefined}
-            aria-label={`图 ${index + 1} ${figureTitle(artifact)}`}
+            aria-label={`${figureLabel(index)} ${figureTitle(artifact)}`}
+            data-revision={revision || undefined}
             title={figureTitle(artifact)}
             onClick={() => openFigure(index)}
           >
-            {figures.length === 1 ? (
-              <strong>返回图表</strong>
-            ) : (
-              <>
-                <strong>图 {index + 1}</strong>
-                <span>{figureTitle(artifact)}</span>
-              </>
-            )}
+            <strong>{figureLabel(index)}</strong>
+            {figures.length > 1 && <span>{figureTitle(artifact)}</span>}
           </button>
         ))}
       </nav>
     ) : (
       <nav className="code-figure-navigation" aria-label="研究图形">
+        {olderVersion}
         <div className="code-figure-picker">
           <span aria-hidden="true">
             {figureIndex < 0
-              ? "图表"
+              ? "选择图表"
               : `${figureIndex + 1} / ${figures.length}`}
           </span>
           <Icon name="chevron-down" size={12} />
@@ -1109,13 +1147,12 @@ export function CodeRunsPanel({
           >
             {figureIndex < 0 && (
               <option value={-1} disabled>
-                {run?.artifacts?.find((item) => item.name === artifactName)
-                  ?.view?.title ?? "正在查看原产物"}
+                {hasRevisions && "旧版 "}{artifact?.view?.title ?? "正在查看原产物"}
               </option>
             )}
-            {figures.map(({ run: owner, artifact }, index) => (
-              <option key={`${owner.id}:${artifact.name}`} value={index}>
-                {figureTitle(artifact)}
+            {figures.map(({ id, artifact }, index) => (
+              <option key={id} value={index}>
+                {figureLabel(index)} {figureTitle(artifact)}
               </option>
             ))}
           </select>

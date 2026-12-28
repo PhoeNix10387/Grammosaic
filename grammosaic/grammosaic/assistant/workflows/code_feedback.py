@@ -7,6 +7,7 @@ from pathlib import Path
 import research_methods
 
 from grammosaic.assistant.tools.types import INLINE_CODE_CHARACTERS
+from grammosaic.research.chart_records import table_fields
 from grammosaic.research.cited_objects import original_reader
 from grammosaic.research.code_basis import bound_inputs
 from grammosaic.research.code_inputs import (
@@ -14,12 +15,14 @@ from grammosaic.research.code_inputs import (
     frozen_mount,
     matching_input_read,
     upload_location,
+    upload_mount,
 )
 from grammosaic.research.delivery import TABLE_MEDIA_TYPES, visible_output_name
+from grammosaic.research.evidence_parts import ChartUpload
 
 from .analysis_evidence import evidence_read
-from .object_facts import artifact_access, compact_table, large_code_position, workspace_import
-from .tabular_feedback import embedded_arrays
+from .object_facts import artifact_access, large_table_position, workspace_import
+from .tabular_feedback import compact_table, positioned_table, selected_records, selection_directory
 
 _FILE_DETAILS = ("provenance", "layout", "read_examples")
 _FILE_READ_NOTE = (
@@ -190,16 +193,7 @@ def _input_file(item, location, *, include_source):
 
 
 def _saved_table(table, location):
-    if not isinstance(table.get("rows"), list):
-        return table
-    rows = [list(row) for row in table["rows"]]
-    ref = location + "/rows"
-    for i, j, count in embedded_arrays(rows):
-        rows[i][j] = {
-            "json_array_items": count,
-            "original_read": evidence_read(f"{ref}/{i}/{j}"),
-        }
-    return {**table, "rows": rows, "rows_ref": ref, "attach_ref": location}
+    return {**positioned_table(table, location), "attach_ref": location}
 
 
 def _artifact_feedback(item, location):
@@ -237,6 +231,7 @@ def _chart_source(value, csv_files):
         if (
             item.get("kind") == "artifact"
             and (item.get("artifact_name") or item.get("format") == "csv")
+            or item.get("kind") == "upload" and item.get("format") in {"csv", "tsv"}
         ):
             available.setdefault(output, {})[column] = mount
     if available:
@@ -246,6 +241,13 @@ def _chart_source(value, csv_files):
             "and member_unit. Other linked rows remain calculation inputs.",
         )
     return source
+
+
+def log_reader(run_id, field):
+    return {
+        "tool": "code.read",
+        "arguments": {"run_id": run_id, "text": {"field": field, "offset_bytes": 0}},
+    }
 
 
 def code_run_feedback(result, name, data, value):
@@ -258,6 +260,7 @@ def code_run_feedback(result, name, data, value):
     ]
     csv_files = [name for name in tables if name.lower().endswith(".csv")]
     details = {}
+    logs = (value.get("environment") or {}).get("log_files") or {}
     if environment := view.get("environment"):
         identity = {"executable", "runtime_sha256", "invocation_sha256"}
         if identity.intersection(environment):
@@ -326,6 +329,9 @@ def code_run_feedback(result, name, data, value):
         if field not in view:
             continue
         original = view.pop(field)
+        if field == "stdout" and field in logs:
+            # The overview stores only a labelled tail. Its length is not the log length.
+            continue
         if not original:
             view[field] = original
             continue
@@ -363,18 +369,36 @@ def code_run_feedback(result, name, data, value):
             ]
             if value.get("status") in {"failed", "timed_out"}:
                 view["failure"] = workspace_failure(value, snapshot)
-                if len(stderr := value.get("stderr") or "") > _INLINE_STDERR_CHARACTERS:
-                    details["stderr"] = {
-                        **evidence_read(result["result_ref"] + "#/data/value/stderr"),
-                        "characters": len(stderr),
-                        "inline_tail_characters": _INLINE_STDERR_CHARACTERS,
-                    }
-                    view["stderr"] = stderr[-_INLINE_STDERR_CHARACTERS:]
         if not snapshot or name == "code.read":
             view["workspace_import"] = workspace_import(run_id)
+    # A solver can emit a long diagnostic stream even after a successful retry.
+    # Keep the initial diagnostic and the final state visible across all entry paths.
+    stderr = value.get("stderr") or ""
+    if len(stderr) > _INLINE_STDERR_CHARACTERS and "stderr" not in logs:
+        head = _INLINE_STDERR_CHARACTERS // 4
+        tail = _INLINE_STDERR_CHARACTERS - head
+        details["stderr"] = {
+            **evidence_read(result["result_ref"] + "#/data/value/stderr"),
+            "characters": len(stderr),
+            "inline_head_characters": head,
+            "inline_tail_characters": tail,
+        }
+        if run_id:
+            details["stderr"]["first_page"] = log_reader(run_id, "stderr")
+        view["stderr"] = (
+            stderr[:head] + "\n[... middle omitted. See detail_reads.stderr ...]\n" + stderr[-tail:]
+        )
     if (preview := _diagnostic_preview(view.get("stderr"))) != view.get("stderr"):
         view["stderr"] = preview
         details.setdefault("stderr", evidence_read(result["result_ref"] + "#/data/value/stderr"))
+    for field in ("stdout", "stderr"):
+        if field in logs and value.get("id"):
+            details[field] = {
+                **log_reader(value["id"], field),
+                "bytes": logs[field]["bytes"],
+                "overview": "tail_only",
+                "inline": False,
+            }
     base = result["result_ref"] + "#/data/value"
     if value.get("id") and name == "code.read":
         if (value.get("environment") or {}).get("runtime_sha256"):
@@ -516,7 +540,8 @@ def code_run_feedback(result, name, data, value):
         "detail_reads": details,
         "reading_note": (
             "detail_reads open originals. input_refs reuse saved data. "
-            "Science choices are declarations."
+            + ("For tail_only logs follow next_read for further pages. " if logs else "")
+            + "Science choices are declarations."
             + (" " + _FILE_READ_NOTE if view.get("resolved_files") else "")
         ),
     }
@@ -529,17 +554,17 @@ def selected_output(receipt):
         return receipt
     data = receipt.get("data") or {}
     value = data.get("value") if isinstance(data, dict) else None
-    if not isinstance(value, dict) or value.get("kind") != "code" or not value.get("request"):
+    if (
+        not isinstance(value, dict) or value.get("kind") not in {"code", "upload"}
+        or not value.get("request")
+    ):
         return receipt
     request = value["request"]
     base = receipt["result_ref"] + "#/data/value"
     ref = base + "/request"
     changes = {}
     if (table := value.get("selection")) and not compact_table(table["rows"]):
-        changes["selection"] = {
-            "records": len(table["rows"]), "columns": table["columns"],
-            "original_read": evidence_read(base + "/selection"),
-        }
+        changes["selection"] = selection_directory(table, base + "/selection")
 
     view = selection_bindings({**value, **changes}, request, ref)
     if view == value:
@@ -551,7 +576,10 @@ def selected_output(receipt):
 
 def selection_bindings(value, request, ref):
     """Project the same saved selection for either a screen reading or an attachment."""
-    def linked(controls, mount, key, selector):
+    def linked(controls, mount, key, selector, column=None):
+        if column and member.get("upload"):
+            controls.update(_upload_access(member["upload"], member[column], selector))
+            return
         # The same selector works as a reader argument and a CSV mount. Preserve
         # the computed local name, which already distinguishes the two sets.
         location = {"selection_ref": selector}
@@ -559,6 +587,17 @@ def selection_bindings(value, request, ref):
         controls["read"] = {**read, "arguments": {**read["arguments"], "row_indices": location}}
         mount[key] = {**mount[key], "row_indices": location}
 
+    if request.get("kind") == "upload" and large_table_position(request):
+        return {
+            **value,
+            "records": len(request["row_indices"]),
+            "read": {
+                "tool": "workspace.read",
+                "arguments": {"part": "evidence", "target": {"selection_ref": ref}},
+            },
+            **_upload_positions(ref + "/row_indices"),
+        }
+    member = request.get("member_focus")
     view = dict(value)
     chart_key = "selected_marks" if "selected_marks" in value else "visual_selection"
     if (
@@ -567,25 +606,57 @@ def selection_bindings(value, request, ref):
         and "selected_file" in view
     ):
         linked(view, view, "selected_file", ref + "/row_indices")
-    elif (member := request.get("member_focus")) and (view.get(chart_key) or {}).get(
+    elif member and (view.get(chart_key) or {}).get(
         "focus"
     ):
         chart = dict(view[chart_key])
         focus = dict(chart["focus"])
         if member.get("row_indices") and not compact_table(member["row_indices"]):
-            linked(focus, chart, "member_input", ref + "/member_focus/row_indices")
+            linked(focus, chart, "member_input", ref + "/member_focus/row_indices", "row_indices")
         if member.get("reference_rows") and not compact_table(member["reference_rows"]):
             denominator = dict(focus["denominator"])
-            linked(denominator, denominator, "member_input", ref + "/member_focus/reference_rows")
+            linked(denominator, denominator, "member_input",
+                   ref + "/member_focus/reference_rows", "reference_rows")
             focus["denominator"] = denominator
         view[chart_key] = {**chart, "focus": focus}
     return view
+
+
+def _upload_positions(pointer):
+    name = "denominator_positions" if pointer.endswith("/reference_rows") else "positions"
+    return {
+        "positions_read": evidence_read(pointer),
+        "positions_for_code": {"name": name, "reference": pointer},
+    }
+
+
+def _upload_access(upload, rows, pointer=None):
+    """An upload mount always contains the whole original, never just these positions."""
+    if not rows:
+        return {}
+    source = ChartUpload.model_validate(upload)
+    access = {"complete_file": upload_mount({"id": source.file_id, "filename": source.filename})}
+    if compact_table(rows):
+        access["read"] = original_reader(source.target(rows).model_dump(exclude_none=True))
+    elif pointer:
+        access.update(_upload_positions(pointer))
+    return access
 
 
 def _member_controls(member_focus, marks):
     """The same two inputs for a screen selection, a saved citation or its later trace."""
     reading = {}
     indices = member_focus["row_indices"]
+    if upload := member_focus.get("upload"):
+        focus = {
+            "role": member_focus["role"], "records": len(indices), "upload": upload,
+            "mark_order": marks, **_upload_access(upload, indices),
+        }
+        if comparison := member_focus.get("reference_rows"):
+            focus["denominator"] = {
+                "records": len(comparison), **_upload_access(upload, comparison),
+            }
+        return {"focus": focus}
     table = member_focus["artifact_name"]
     run = member_focus["run_id"]
     reading["focus"] = {
@@ -625,22 +696,27 @@ def trace_selection(receipt):
     """Keep large row lists in the original trace. Readers and scripts share its positions."""
     trace = receipt["data"]["evidence"]
     target = trace["target"]
-    if target["kind"] != "code" or not (target.get("row_indices") or target.get("selection_ids")):
+    if target["kind"] not in {"code", "upload"} or not (
+        target.get("row_indices") or target.get("selection_ids")
+    ):
         return receipt
     base = receipt["result_ref"] + "#/data/evidence"
     original = dict(trace["original"])
-    if focus := target.get("member_focus"):
+    focus = target.get("member_focus")
+    if target["kind"] == "upload":
+        table = original.get("table")
+        if not table or compact_table(table["rows"]):
+            return receipt
+        original["table"] = selected_records(table, base + "/original/table", upload=True)
+        original.update(_upload_positions(base + "/target/row_indices"))
+    elif focus:
         original["selected_marks"] = _member_controls(focus, target["selection_ids"])
     elif target.get("row_indices"):
         original.update(
             artifact_access(target["id"], target["artifact_name"], target["row_indices"])
         )
         if (table := original.get("table")) and not compact_table(table["rows"]):
-            original["table"] = {
-                "records": len(table["rows"]),
-                "columns": table["columns"],
-                "original_read": evidence_read(base + "/original/table"),
-            }
+            original["table"] = selection_directory(table, base + "/original/table")
 
     def project(item, path, *, source=False):
         location = item.get("target") or {}
@@ -658,7 +734,7 @@ def trace_selection(receipt):
             )
             controls = selection_bindings(access, location, path + "/target")
             item = {**item, "read": controls["read"], "selected_file": controls["selected_file"]}
-        if not (position := large_code_position(location)):
+        if not (position := large_table_position(location)):
             return item
         return {
             **{k: v for k, v in item.items() if k != "target"},
@@ -669,7 +745,8 @@ def trace_selection(receipt):
     view = project(
         {
             **trace,
-            "original": selection_bindings(original, target, base + "/target"),
+            "original": original if target["kind"] == "upload" else
+                selection_bindings(original, target, base + "/target"),
             **{
                 key: [
                     project(link, f"{base}/{key}/{i}", source=key == "inputs")
@@ -690,6 +767,11 @@ def trace_selection(receipt):
 def _record_input(link, pointer):
     """Calculation inputs are independent of declarations about sample membership."""
     rows = link["row_indices"]
+    if upload := link.get("upload"):
+        return {
+            "upload": upload, "source_rows_column": link["source_rows_column"],
+            "records": len(rows), **_upload_access(upload, rows, pointer),
+        }
     summary = {
         "run_id": link["run_id"], "artifact_name": link["artifact_name"],
         "source_rows_column": link["source_rows_column"], "records": len(rows),
@@ -726,12 +808,12 @@ def chart_selection_reading(
             ref = source["reference"]
             columns = table["columns"]
             out = {
-                **fields(ref, "run_id", "artifact_name"),
+                **fields(ref, "run_id", "artifact_name", "upload"),
                 "records": len(table["rows"]),
                 "columns": columns,
                 **({"records_read": evidence_read(pointer + "/selection")} if root else {}),
             }
-            on_chart = all(
+            on_chart = not ref.get("upload") and all(
                 ref.get(k) == (encoding.get("source") or {}).get(k)
                 for k in ("run_id", "artifact_name")
             )
@@ -741,6 +823,7 @@ def chart_selection_reading(
                         *(encoding.get(k) for k in ("x", "y", "group", "lower", "upper")),
                         *((encoding.get("measure") or {}).get(k) for k in
                           ("fit_count_column", "average_count_column")),
+                        *encoding.get("numerator_columns", []),
                         *encoding.get("denominator_columns", []),
                     ) if field in columns
                 ))
@@ -785,8 +868,8 @@ def chart_selection_reading(
                     sources.append(out)
                     continue
                 key = (
-                    ref["run_id"],
-                    ref["artifact_name"],
+                    ChartUpload.model_validate(ref["upload"]) if ref.get("upload")
+                    else (ref["run_id"], ref["artifact_name"]),
                     source.get("member_unit"),
                     source.get("glottocode_column"),
                     source.get("language_key_column"),
@@ -799,8 +882,7 @@ def chart_selection_reading(
             sources.append(out)
         member_tables = [
             {
-                "run_id": run_id,
-                "artifact_name": name,
+                **table_fields(original, serialized=True),
                 "records": len(indices),
                 **{count: len(values) for count, values in table_ids.items()},
                 **({"glottocode_column": column} if column else {}),
@@ -808,7 +890,7 @@ def chart_selection_reading(
                 **({"language_key_column": key_column} if key_column else {}),
                 **({"society_key_column": society} if society else {}),
             }
-            for (run_id, name, unit, column, key_column, society), (
+            for (original, unit, column, key_column, society), (
                 indices,
                 table_ids,
             ) in member_records.items()

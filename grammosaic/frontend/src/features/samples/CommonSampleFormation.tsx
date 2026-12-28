@@ -5,7 +5,7 @@ import { formatNumber } from "../../shared/formatNumber";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { PairingReview } from "./PairingReview";
-import { sampleReason } from "./sampleReasons";
+import { languageEntries, sampleReason, stageNames, unitNames } from "./sampleReasons";
 
 type SourceIdentity = { source: string; version: string | null };
 type SourceLocation = {
@@ -66,33 +66,18 @@ type FormationPage = Omit<Sample, "formation_rows"> & {
   formation_rows?: FormationRow[] | null;
 };
 
-const stageNames: Record<string, string> = {
-  source_records: "来源记录",
-  enumerated_population: "范围内对象",
-  candidate_pairs: "候选总体",
-  actual_correspondence: "实际对应",
-  joint_usable: "联合可用",
-};
-const unitNames: Record<string, string> = {
-  source_observation_record: "条来源观察",
-  original_language_record: "条语言记录",
-  original_society_record: "条社会记录",
-  external_record: "条外部记录",
-  original_language: "条语言记录",
-  original_society: "条社会记录",
-  fixed_link_or_unlinked_original: "条记录（配对与未配对对象）",
-  language_society_pair: "对语言与社会",
-};
 const pageSize = 20;
 
 function FormationSummary({
   stages,
   single,
+  original,
   weighted,
 }: {
   stages: FormationStage[];
   weighted: boolean;
   single: boolean;
+  original: boolean;
 }) {
   const usable = stages.find((item) => item.stage === "joint_usable");
   if (!usable) return null;
@@ -105,10 +90,10 @@ function FormationSummary({
     .find((item) => item && item.count >= usable.count && item.count > 0);
   const ratio = before && usable.count / before.count;
   return (
-    <div className="formation-summary">
+    <div className="formation-summary" data-original={original || undefined}>
       <div>
         <strong>
-          {single ? "有效成员" : "联合可用"}{" "}
+          {original ? "原样本联合可用" : single ? "有效成员" : "联合可用"}{" "}
           <b>{usable.count.toLocaleString()}</b>{" "}
           {unitNames[usable.unit] ?? usable.unit}
         </strong>
@@ -127,7 +112,7 @@ function FormationSummary({
       )}
       {usable.unit === "language_society_pair" && (
         <span>
-          {usable.language_count} 种语言，{usable.society_count} 个社会
+          {languageEntries(usable.language_count, usable.language_object_levels)}，{usable.society_count} 个社会
           {usable.total_weight != null && (
             <>，{weighted ? "语言等权合计" : "权重合计"} {formatNumber(usable.total_weight)}</>
           )}
@@ -360,6 +345,17 @@ export function CommonSampleFormation({
         : (stageNames[item.stage] ?? item.stage);
     return item.column_id ? `${name}　${columnName(item.column_id)}` : name;
   };
+  const review = sample.unit === "language_society_pair" && (
+    <PairingReview
+      startWithPairing={startWithPairing}
+      onReusePairing={onReusePairing}
+      key={rootRef}
+      columns={sample.columns}
+      scenario={scenario}
+      sample={rootRef}
+      research={research}
+    />
+  );
   return (
     <section className="common-sample-formation" aria-label="样本形成">
       {exact && <p>以下显示全部配对的形成过程。</p>}
@@ -369,18 +365,12 @@ export function CommonSampleFormation({
       )}
       {stages.length > 0 && (
         <>
-          <FormationSummary stages={stages} single={single} weighted={sample.weighting === "equal_language"} />
-          {sample.unit === "language_society_pair" && (
-            <PairingReview
-              startWithPairing={startWithPairing}
-              onReusePairing={onReusePairing}
-              key={rootRef}
-              columns={sample.columns}
-              scenario={scenario}
-              sample={rootRef}
-              research={research}
-            />
-          )}
+          {scenario && review}
+          <FormationSummary
+            stages={stages} single={single} original={!!scenario}
+            weighted={sample.weighting === "equal_language"}
+          />
+          {!scenario && review}
           <nav className="formation-choices" aria-label="按阶段核对成员">
             {stages.map((item, index) => item.column_id ? null : (
               <button key={item.stage} className="text-button" aria-pressed={selection === index}
@@ -411,7 +401,7 @@ export function CommonSampleFormation({
         <>
           <p className="formation-stage-summary">
             {stageName(stage)}　{stage.count.toLocaleString()} {unitNames[stage.unit] ?? stage.unit}
-            {stage.language_count > 0 && `，涉及 ${stage.language_count.toLocaleString()} 种语言`}
+            {stage.language_count > 0 && `，涉及 ${languageEntries(stage.language_count, stage.language_object_levels)}`}
             {stage.society_count > 0 && `，涉及 ${stage.society_count.toLocaleString()} 个社会`}
             {stage.unit === "fixed_link_or_unlinked_original" && "。候选记录数不能用作配对总数。"}
           </p>

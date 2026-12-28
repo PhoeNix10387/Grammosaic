@@ -299,6 +299,7 @@ def focus_ids(refs):
     for ref in refs:
         for k in (
             "sample_ref",
+            "file_id",
             "source_ref",
             "material_id",
             "analysis_id",
@@ -349,7 +350,8 @@ def _target_relation(targets, identities, requested):
     # The same parent run contains different saved files, and the same chart
     # may have reasoning attached to disjoint marks.
     if any(
-        target.get("kind") == ref.kind and target.get("id") == ref.id and ref.artifact_name
+        target.get("kind") == ref.kind and target.get("id") == ref.id
+        and (ref.artifact_name or ref.kind == "upload")
         for target in targets for ref in requested
     ):
         return "different_part"
@@ -483,7 +485,7 @@ def applicable_requirements(requirements, identities, requested):
     ]
 
 
-def scoped_state(state, identities, requested=()):
+def scoped_state(state, identities, requested=(), *, previous_subject=None):
     scoped = {
         k: state[k] for k in ("question", "requirements", "goal_origin", "version") if k in state
     }
@@ -498,6 +500,24 @@ def scoped_state(state, identities, requested=()):
         for m in (state.get("materials") or [])
         if m["id"] in identities or (m.get("measurement") or {}).get("id") in identities
     ]
+    # A material can be edited between messages without changing its ID.
+    # Keep the earlier edition's reader and make the working copy a separate choice.
+    pinned = {
+        args["material_id"]: args["adoption_digest"]
+        for reader in (previous_subject or {}).get("readers", [])
+        if reader["tool"] == "measurement.read"
+        and (args := reader["arguments"]).get("adoption_digest")
+    }
+    if pinned:
+        changed = {
+            m["id"]: m for m in materials if m["id"] in pinned and m.get("adoption")
+            and m["adoption"]["digest"] != pinned[m["id"]]
+        }
+        if changed:
+            from .discussion_scope import working_material
+
+            scoped["revised_since_reference"] = [working_material(m) for m in changed.values()]
+            materials = [m for m in materials if m["id"] not in changed]
     if materials:
         scoped["materials"] = materials
         scoped["measurement_readings"] = {
@@ -535,7 +555,8 @@ def followup_frame(frame, history, parent_id=None, *, scope=None):
         scope = DiscussionScope.resolve(frame, frame.get("research_state") or {})
         scope.include_question(frame.get("inquiry") or {})
         frame["research_state"] = scoped_state(
-            frame.get("research_state") or {}, scope.identities, scope.targets
+            frame.get("research_state") or {}, scope.identities, scope.targets,
+            previous_subject=frame.get("previous_subject"),
         )
     dialogue, turns, latest = (
         conversation_index(history, parent_id, [r.get("request", r) for r in references])

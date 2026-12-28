@@ -10,7 +10,15 @@ A title or link identifies a candidate. A search excerpt or service summary can 
 
 ## Locate a usable text
 
-For a known work or feature, use its title, chapter, feature code or URL. For a concept, try the terms used by the authors and inspect retrieval.channels for the routes actually used. A missing search route, an empty collection, an unindexed selection and a query with no hits call for different next steps. Reuse the same filters when paging.
+For a cited work, `literature.catalogue` with a title or DOI and `include_study=true` also checks local uploads and saved web leads offline. Check what matched and compare author, year and edition before using an accessible copy. Follow its reader to the cited page. If only a second source is available, attribute the statement to that source and identify the original as unexamined. Distinguish a scoped miss from failed access, restricted material or a transfer limit.
+
+For a feature, try its code, chapter or URL. For a concept, try the authors’ terms and check retrieval.channels for the routes actually used. Keep filters when paging.
+
+## Read a form or a relationship on the page
+
+Use text to locate the passage. If the answer depends on a glyph, layout or alignment that extraction may have lost, use `evidence.page` with an issued locator and the physical page. Include the headings, neighboring lines or continuation needed for this reading. With no page the tool lists authorized locations. A request is not a sighting. Only report what you can actually read in the attached image. With text alone, distinguish legible wording from unresolved visual detail. Never reconstruct missing marks or bypass the researcher's choice through code.
+
+Keep a transcription distinct from your interpretation. Cite the specific page or region and identify the printed page, table or example where available. If a decisive ambiguity remains, name the smallest location the reader could show you.
 
 ## Keep a verifiable location
 
@@ -22,4 +30,6 @@ Reuse a known reading by its original reference. If the address was lost, eviden
 - For a private PDF, use the study file's own text and physical pages. In web.fetch, distinguish the page text from reading_links for further reading, external_links for files requiring a separate check and data_links for potential downloads. A listed file has not yet been read. For the underlying public dataset, web.import_data can save the original files separately; verify the edition and table definitions before interpreting their records.
 - Within a saved document, evidence.find_passages can locate text and context. include_text returns the wording next to its source_ref. For broken OCR spacing, ignore_spacing can locate a candidate. Verify word boundaries and diacritics before transcribing it. A failed phrase search does not exclude the example. Check the scope of the selected passage. Use that exact reference for the claim, including report source_refs. Keep the work, edition and location clear to the reader.
 
-Seek more material when it could resolve a consequential gap. Otherwise give the supported answer with its limits. Retain a work in the study’s literature when useful. Record a lasting judgment with its scope and evidence, distinguishing basis=source from basis=inference. Reuse or revise existing judgments as the evidence changes.
+Seek more material when it could resolve a consequential gap. Otherwise give the supported answer with its limits. Retain a work in the study’s literature when useful.
+
+When a source check reveals a material discrepancy, decisive qualification or scoped correction, give the corresponding claim a `reading_title` to keep the interpretation in this study. Anchor both the record and the passage actually inspected. Identify any secondhand source and what remains unresolved. Reuse the same note for the same evidence. A judgment about the current sample belongs with the analysis that uses the reading.

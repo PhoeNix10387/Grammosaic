@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { SessionPaused } from "../../shared/session";
+import { Icon } from "../../shared/Icon";
 import { request } from "../../shared/api/client";
 import type { PathTarget } from "../../shared/api/workspace";
 import type { components } from "../../shared/api/generated";
@@ -7,6 +8,7 @@ import { ResearchMarkdown } from "./ResearchMarkdown";
 import type { MessageCommands } from "../../shared/MessageDiscussion";
 import { AssistantMessageActions } from "./AssistantMessageActions";
 import { labels, readableWorkLabel, replyDestination, type Event, type Task } from "./taskState";
+import { researchProgress, type ResearchProgress } from "./researchProgress";
 
 const pollingStatuses = new Set<Task["status"]>([
   "queued",
@@ -193,6 +195,7 @@ const toolLabels: Record<string, string> = {
   "exploration.imputation": "开展多重插补分析",
   "exploration.masked_prediction": "检验遮蔽预测",
   "data.assets": "读取原始资料",
+  "data.connections": "核查资料之间的对应关系",
   "data.source_schema": "核查原始资料的表和字段",
   "research.ask": "提出研究问题",
 };
@@ -352,6 +355,7 @@ function toolLabel(event: Event, names: ActivityNames, task?: Task) {
 }
 
 function operationDetail(tool: string, args: Record<string, unknown>) {
+  if (tool === "data.connections" && args.kind === "coverage") return "核查哪些记录可以共同使用";
   if (tool === "exploration.sample") {
     if (args.view === "formation") return "核查共同样本形成过程";
     if (args.view === "members") return "核查共同样本成员";
@@ -475,7 +479,7 @@ function groupedOperations(items: Operation[]) {
   }
   return result;
 }
-function timestamp(at?: string) {
+export function timestamp(at?: string) {
   if (!at || !Number.isFinite(Date.parse(at))) return null;
   return (
     <time dateTime={at} title={new Date(at).toLocaleString()}>
@@ -556,12 +560,21 @@ export function interimActivityEvents(task: Task | undefined, events: Event[]) {
 export function stageReplies(task: Task | undefined, events: Event[]) {
   if (!task) return [];
   const generation = hasRetiredAttempt(task) ? task.generation - 1 : task.generation;
-  return events.flatMap((event) => {
+  const stages = new Map<number, {
+    id: number; text: string; links: Task["reply_links"]; revision?: string;
+  }>();
+  for (const event of events) {
+    if (event.generation !== generation) continue;
     const { disposition, text, reply_links } = event.data;
-    if (event.generation !== generation || event.kind !== "progress" ||
-        disposition !== "continue" || typeof text !== "string" || !text.trim()) return [];
-    return [{ id: event.id, text, links: reply_links as Task["reply_links"] }];
-  });
+    const stage = event.kind === "progress" && disposition === "continue";
+    if (!stage && event.kind !== "result") continue;
+    const { event_id, reason } = record(event.data.stage_revision);
+    const earlier = typeof event_id === "number" && stages.get(event_id);
+    if (earlier && typeof reason === "string" && reason.trim()) earlier.revision = reason.trim();
+    if (stage && typeof text === "string" && text.trim())
+      stages.set(event.id, { id: event.id, text, links: reply_links as Task["reply_links"] });
+  }
+  return [...stages.values()];
 }
 
 export function StageReplies({
@@ -574,8 +587,8 @@ export function StageReplies({
   commands?: MessageCommands;
 }) {
   const final = normalize(finalText ?? "");
-  const stages = stageReplies(task, events).filter(({ text, links }) => {
-    if (!final.includes(normalize(text))) return true;
+  const stages = stageReplies(task, events).filter(({ text, links, revision }) => {
+    if (revision || !final.includes(normalize(text))) return true;
     // Short aliases are scoped to a reply. Repeated words may cite a different version or row.
     return Object.entries(links ?? {}).some(([alias, target]) => {
       const later = task.reply_links?.[alias];
@@ -587,10 +600,12 @@ export function StageReplies({
     !["wait_background", "wait_researcher", "blocked"].includes(task.result?.disposition ?? "");
   return (
     <div className="assistant-stages">
-      {stages.map(({ id, text, links }, index) => {
-        const label = stages.length === 1 ? "阶段答复" : `阶段答复 ${index + 1}`;
+      {stages.map(({ id, text, links, revision }, index) => {
+        const label = (stages.length === 1 ? "阶段答复" : `阶段答复 ${index + 1}`) +
+          (revision ? "（后续已修订）" : "");
         const content = (
           <div className="assistant-interim-message">
+            {revision && <p className="assistant-stage-revision" role="note">{revision}</p>}
             <ResearchMarkdown verbatim text={text} task={{ research_id: task.research_id, reply_links: links }}
               onOpenDelivery={onOpenDelivery} />
             {commands && <AssistantMessageActions text={text} commands={commands} taskId={task.id} eventId={id} />}
@@ -736,13 +751,15 @@ export function useAssistantPhase(
 ) {
   const phase = task && assistantPhase(task, events, names);
   const event = phase?.event;
+  // A status check confirms an existing wait. Keep the stop control available.
+  const checkedWait = event?.kind === "model_progress" && event.data.state === "waiting";
   const since = !unavailable && phase?.active && task?.status !== "stopping"
     ? event?.at ?? (task?.status === "queued" ? task.updated_at ?? task.created_at : undefined)
     : undefined;
   const receipt = since && JSON.stringify([task?.id, task?.generation, event?.id, since]);
   const [waiting, setWaiting] = useState<string>();
   useEffect(() => {
-    if (!receipt || !since) return;
+    if (checkedWait || !receipt || !since) return;
     const elapsed = Date.now() - Date.parse(since);
     if (!Number.isFinite(elapsed)) return;
     if (elapsed >= 60_000) {
@@ -751,10 +768,11 @@ export function useAssistantPhase(
     }
     const timer = setTimeout(() => setWaiting(receipt), 60_000 - Math.max(0, elapsed));
     return () => clearTimeout(timer);
-  }, [receipt, since]);
-  const quietSince = receipt && waiting === receipt ? since : undefined;
-  return phase && {
+  }, [checkedWait, receipt, since]);
+  const quietSince = receipt && (checkedWait || waiting === receipt) ? since : undefined;
+  return task && phase && {
     ...phase,
+    progress: researchProgress(task, events),
     label: quietSince && "onLongWait" in phase ? phase.onLongWait : phase.label,
     quietSince,
   };
@@ -852,10 +870,21 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
       if (event.data.state === "resumed") return {
         ...label("助手已恢复响应"), onLongWait: "助手恢复响应后，暂时没有新进展",
       };
-      if (event.data.state === "responding") return {
-        ...label(confirmed ? `${confirmed}，助手正在处理` : "助手正在处理本轮问题"),
-        onLongWait: confirmed ? `${confirmed}，暂时没有新进展` : "暂时没有新进展",
+      if (event.data.state === "waiting") return label("本轮尚未结束，仍在等待助手回应");
+      if (event.data.state === "compacting") return {
+        ...label("助手正在整理前文"), onLongWait: "助手开始整理前文后，暂时没有新进展",
       };
+      if (event.data.state === "compacted") return {
+        ...label("助手已整理前文"), onLongWait: "助手整理完前文后，暂时没有新进展",
+      };
+      if (event.data.state === "responding") {
+        const action = event.data.writing === true ? "助手正在生成内容"
+          : confirmed ? "助手正在处理" : "助手正在处理本轮问题";
+        return {
+          ...label(confirmed ? `${confirmed}，${action}` : action),
+          onLongWait: confirmed ? `${confirmed}，暂时没有新进展` : "暂时没有新进展",
+        };
+      }
       if (event.data.state === "accepted") {
         const wait = "助手已接收，暂时没有新进展";
         return {
@@ -1051,12 +1080,29 @@ function TaskRetry({
   );
 }
 
+export function WorkBrief({ progress: { intent, sample }, onOpenProduct }: {
+  progress: ResearchProgress;
+  onOpenProduct?: (target: PathTarget) => void;
+}) {
+  return <>
+    {sample && (onOpenProduct ? (
+      <button type="button" className="text-button assistant-sample-read" title="查看样本"
+        aria-label={`查看样本，${sample.text}`}
+        onClick={() => onOpenProduct({ kind: "common_sample", id: sample.ref })}>
+        <span>{sample.text}</span><Icon name="chevron-right" size={14} />
+      </button>
+    ) : <p className="assistant-sample-read">{sample.text}</p>)}
+    {intent && <p className="assistant-work-intent" role="note">{intent}</p>}
+  </>;
+}
+
 export function AssistantActivity({
   task,
   managed = false,
   events,
   error,
   names = {},
+  onOpenProduct,
   onRetry,
   connectionError,
   onRefreshStatus,
@@ -1070,6 +1116,7 @@ export function AssistantActivity({
   events: Event[];
   error: boolean;
   names?: ActivityNames;
+  onOpenProduct?: (target: PathTarget) => void;
   onRetry?: () => void;
   connectionError?: string;
   onRefreshStatus?: () => void;
@@ -1082,9 +1129,6 @@ export function AssistantActivity({
 }) {
   const transportError = error || !!connectionError;
   const phase = useAssistantPhase(task, events, names, transportError)!;
-  const intent = task.status === "running" && events.find(
-    event => event.generation === task.generation && event.kind === "work_intent",
-  )?.data.text;
   const terminal = terminalStatuses.has(task.status);
   const live = phase.active && !transportError && !phase.quietSince;
   const phaseLabel = waitingOnOriginal
@@ -1107,7 +1151,7 @@ export function AssistantActivity({
     .slice(-2);
   return (
     <section className="assistant-activity" aria-label="助手工作进展">
-      {typeof intent === "string" && <p className="assistant-work-intent" role="note">{intent}</p>}
+      <WorkBrief progress={phase.progress} onOpenProduct={onOpenProduct} />
       <div
         className="assistant-current-action"
         role="status"

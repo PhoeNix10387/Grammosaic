@@ -583,22 +583,71 @@ def test_latest_request_follows_context_and_precedes_current_exchanges(tools):
     assert frame == original_frame and history == original_history
 
 
-def test_service_restart_never_replays_a_turn(tools):
+@pytest.mark.parametrize("bootstrap", [False, True])
+def test_restart_dispatches_a_still_unsent_request_once(tools, bootstrap):
     study = create(tools)
-    runtime = AssistantRuntime(tools.service, tools.config)
+    client = Responses([{"step": {"kind": "answer", "text": "只核对当前分母。"}}])
+    runtime = AssistantRuntime(tools.service, tools.config, lambda: client)
     try:
-        row = start(runtime, study, "尚未调用模型")
-        runtime.store.recover()
-        assert runtime.store.get("alice", study["id"], row["id"])["status"] == "interrupted"
+        row = start(runtime, study, "只看这个分母。")
+        if bootstrap:
+            assert runtime.store.write(
+                row["id"], 1, "tool_started", {"tool": "research.context"}, status="running",
+            )
+            assert runtime.store.write(
+                row["id"], 1, "tool_completed", {"tool": "research.context", "status": "ok"},
+            )
+            assert runtime.store.write(row["id"], 1, "model_progress", {"state": "queued"})
+        assert runtime.store.recover() == [("alice", study["id"], row["id"])]
+        queued = runtime.store.get("alice", study["id"], row["id"])
+        assert queued["status"] == "queued" and queued["generation"] > row["generation"]
+        assert queued["delegated_request"]["text"] == row["question"]
         assert not runtime.active
         assert not runtime.store.write(row["id"], row["generation"], "result", {"text": "迟到"})
-        with runtime.store.database.session() as session:
-            assert not session.scalar(
-                select(EventRow).where(
-                    EventRow.task_id == row["id"],
-                    EventRow.payload["kind"].as_string() == "model_started",
-                )
-            )
+        runtime._execute("alice", study["id"], queued)
+        assert len(client.calls) == 1
+        assert row["question"] in json.dumps(client.calls[0]["input"], ensure_ascii=False)
+        events = runtime.store.events("alice", study["id"], row["id"])
+        assert sum(e["kind"] == "result" for e in events) == 1
+        assert sum(e["kind"] == "message" and e["data"]["source"] == "user_request"
+                   for e in events) == 1
+        assert runtime.store.recover() == []
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize("boundary", [
+    "second_restart", "changed", "permission", "started_action", "rejected_input", "stop",
+])
+def test_restart_rechecks_attempt_and_does_not_resubmit_rejected_or_changed_work(tools, boundary):
+    study = create(tools)
+    runtime = AssistantRuntime(tools.service, tools.config)
+    store = runtime.store
+    try:
+        row = start(runtime, study, "只核对这个版本。")
+        if boundary == "second_restart":
+            assert store.recover() == [("alice", study["id"], row["id"])]
+        elif boundary == "changed":
+            with store.database.session() as session:
+                session.get(ResearchRecord, study["id"]).version += 1
+                session.commit()
+        elif boundary == "permission":
+            with store.database.session() as session:
+                task = session.get(TaskRow, row["id"])
+                task.payload = {**task.payload, "work_resolution": {
+                    "generation": 1, "disposition": "stopped",
+                }}
+                session.commit()
+        elif boundary == "started_action":
+            assert store.write(row["id"], 1, "tool_started", {"tool": "code.execute"})
+        elif boundary == "rejected_input":
+            assert store.write(row["id"], 1, "model_failed", {
+                "call_id": "refused", "outcome": "not_sent", "code": "invalid_input",
+            })
+        else:
+            assert store.write(row["id"], 1, "progress", {}, status="stopping")
+        assert store.recover() == []
+        assert store.get("alice", study["id"], row["id"])["status"] == "interrupted"
     finally:
         runtime.close()
 
@@ -642,6 +691,7 @@ def test_inflight_restart_and_duplicate_continue_deliver_only_one_result(tools):
         store.recover()
         interrupted = store.get("alice", research["id"], task_id)
         assert interrupted["status"] == "interrupted"
+        assert "重复用量" in interrupted["error"]
         command = TaskCommand(operation_id=str(uuid4()), expected_version=interrupted["version"])
         resumed = store.command("alice", research["id"], "continue", command, task_id)
         replay = store.command("alice", research["id"], "continue", command, task_id)

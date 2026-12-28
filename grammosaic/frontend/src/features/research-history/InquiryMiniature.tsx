@@ -224,7 +224,7 @@ function figureMark(view: NativeView, run: string, index: number) {
   const hits = view.selections?.filter((mark) =>
     mark.sources.some(
       (s) =>
-        !s.sample_members &&
+        !s.sample_members && !("upload" in s) &&
         s.artifact_name === source.artifact_name &&
         (s.run_id ?? run) === (source.run_id ?? run) &&
         s.row_indices.length === 1 &&

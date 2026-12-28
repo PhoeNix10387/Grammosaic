@@ -708,18 +708,20 @@ def freeze_reference(researches, owner, research_id, request):
         ).model_dump(mode="json")
     if request.kind == "code":
         from grammosaic.app.research.discussion_contracts import CodeSnapshot, SelectedCodeRun
-        from grammosaic.research.code import read_artifact, read_run, read_table_selection
+        from grammosaic.research.code import calculation_input, read_run, read_table_selection
 
         value = read_run(researches, owner, research_id, request.run_id)
         selection = None
         visual_selection = None
         if request.artifact_name is not None:
             if request.selection_ids is None:
-                path, _ = read_artifact(
+                data, _ = calculation_input(
                     researches, owner, research_id, request.run_id, request.artifact_name
                 )
                 if request.row_indices is not None:
-                    selection = read_table_selection(path, request.row_indices)
+                    selection = read_table_selection(
+                        request.artifact_name, request.row_indices, data=data
+                    )
             if request.selection_ids is not None:
                 from grammosaic.research.code_views import read_visual_selection
 
