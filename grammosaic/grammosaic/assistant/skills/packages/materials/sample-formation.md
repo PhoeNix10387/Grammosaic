@@ -13,8 +13,10 @@ For a two-group `estimate` supply `outcome_id`, `category` for a proportion and 
 Explain which units receive one share.
 
 - `members` counts each row once.
-- `equal_language` divides a language's share across all its retained rows before grouping, including other categories.
-- For a grouped estimate, `equal_language_within_group` divides one share separately in each group that language represents. One observation can inform both arms.
+- With `equal_language`, `estimate.allocation_scope=sample` (default) divides one share per language entry over all its retained rows. Other categories can absorb part of its share. Use `compared` for a contrast to divide over the union of its two groups instead. Other rows keep their positions with zero contribution.
+- For a grouped estimate, `equal_language_within_group` grants one share in each group the entry represents.
+
+Keep membership fixed to isolate a change of weights. Trace `estimate.part=shared_languages` across both groups and `repeated_languages` for repetition within the comparison. Separately check the original observations shared across groups. If resampling by language, carry all its contributions together.
 
 These inverse cluster size and within-group weights describe observed contributions. They establish neither independence nor an interval. With `exact_only` compare restricting to exact links at parent weights (`retain_parent_weights`) with redistributing weights after removal. Check `removed` and `reweighted` contributors.
 
@@ -28,7 +30,7 @@ Compare each use with joint support, including changed weights on retained pairs
 
 A frozen design's `selection` preserves a use for `exploration.sample` or a named `exploration.sensitivity` baseline. Use `joint_selection` when supplied to restrict that use to comparable joint support, or the returned `mount` in code. Link the issued design handle for the full comparison.
 
-For fixed originals across measures, use the requested `exploration.lists` edition as `member_list_ref` in `exploration.read` or a materials input. Check what matched. Save on request or for actual reuse with `exploration.lists.save`, using the `workspace.reference` result in `command.source_ref` or audit conditions in `command.rule`. Reapply conditions to a new `sample_ref` only on request. Compare additions and removals.
+For fixed originals across measures, use the requested `exploration.lists` edition as `member_list_ref` in `exploration.read` or a materials input. Check what matched. Save on request or for actual reuse with `exploration.lists.save`, using the supplied selection receipt's `result_ref` in `command.source_ref` or audit conditions in `command.rule`. Reapply conditions to a new `sample_ref` only on request. Compare additions and removals.
 
 ## Locate losses and support
 
@@ -38,7 +40,7 @@ In `exploration.diagnose` use `audit.base` of `candidates` for unmatched endpoin
 
 `base_codes` and a contrast restrict the reference. `complement=true` reverses a selection inside it. `matched_before_complement` gives the original count. Even an empty intersection needs valid selectors. Read IDs and site positions from `view=members` and lineage IDs from `view=points`. For original records and direct inputs use `view=records` or a separate unweighted `common_sample` audit mount with `rows[].original`.
 
-For group rates use `view=groups` with `by`. Compare selected `units` with `base_units` in each reference group, retaining zero numerators. Check `group_sources`. An unspecified or residual label need not denote a lineage. A mean of group rates and a count of groups with a majority answer different questions.
+For group rates use `view=groups` with `by`. Compare selected `units` with `base_units` in each reference group, retaining zero numerators. Check `group_sources`. WALS `wals_family`, `wals_genus` and immediate `wals_parent_id` need not describe the same level as Glottolog `family_root`. Inspect the path and node level. A pseudo-root can group unrelated languages. Distinguish an isolate, an unresolved link and an administrative grouping. Compare classifications on fixed members before changing coverage. A mean of group rates and a count of groups with a majority answer different questions.
 
 For support follow `support_read` or use `base=joint` with a contrast and outcome. `two_sided_groups` counts strata with both arms. `observed_contrasts` checks distinct outcome observations, or primary endpoints without an outcome. One observation (`observed`) can recur across many paired rows (`observed_rows`), even on both sides. Constant outcomes across records, one observation and no observation provide different evidence.
 

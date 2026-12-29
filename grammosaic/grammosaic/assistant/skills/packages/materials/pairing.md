@@ -14,7 +14,7 @@ In `measurement_evidence.materials[column_id]` check object keys and exclusions.
 
 ## Hold links fixed or test an alternative
 
-When changing measurements, `matching_language_source` chooses Grambank or WALS among selected sources. The default prefers Grambank when both are present. To reuse decisions, pass `pairing_from={"sample_ref":"…"}` to `exploration.form` or inside `exploration.read`'s `query`. Add `scenario_ref` there for a saved alternative from the same sample. Reuse needs the same snapshot, society collection and language source, with a selected column from that source.
+When changing measurements, `matching_language_source` chooses Grambank or WALS among selected sources. The default prefers Grambank when both are present. To reuse decisions, pass `pairing_from={"sample_ref":"…"}` to `exploration.form` or inside `exploration.read`'s `query`. Add `scenario_ref` there for a saved alternative from the same sample. Keep the same society collection and language source, with a selected column from that source. Across releases the workbench verifies the links and candidates used. New societies outside the saved table remain unassigned. Compare a fresh matching separately if its domain or basis changed.
 
 Previously missing values do not erase decisions. `matching.retained_decisions` counts decisions in the new scope, including withheld links. Societies `outside_table` remain unassigned. Eligibility, values and joint membership are evaluated anew.
 

@@ -3,7 +3,7 @@
   "skills": [
     {
       "id": "research",
-      "version": "1.2.13",
+      "version": "1.2.14",
       "summary": "Advance bounded requests and explicit investigations using domain knowledge, empirical evidence and expert guidance",
       "files": [
         "SKILL.md",
@@ -13,14 +13,14 @@
         "delegation": "delegation.md"
       },
       "part_summaries": {
-        "entry": "Choose consequential reading or analysis within the current request, record its implications, and justify delivery",
+        "entry": "Distinguish explanations, investigate unexpected cases within scope and identify decisions for the researcher",
         "delegation": "Deliver an explicitly delegated study, retain requested materials, and decide whether the scientific investigation can stop"
       },
-      "sha256": "15a277043bfe037f6214081a746c7559e97739ea4ed18e4beacf02aabe72a55d"
+      "sha256": "5c7facc0bdd517f0cf05b13ec0e45f7f1ba12b62cbfc1cd7c83f08c0fff5d055"
     },
     {
       "id": "materials",
-      "version": "1.0.60",
+      "version": "1.0.61",
       "summary": "Connect constructs to interpretable materials, samples, scopes and derived measurements",
       "files": [
         "SKILL.md",
@@ -63,7 +63,7 @@
         "data": "Read object identities, matching, joint availability, missingness, frozen exploration and calculation inputs",
         "transforms": "Interpret recoding, derived scales, composite measures and reduction axes; reuse fitted parameters",
         "measurement-format": "Produce and save code-generated measurements using the actual file contract",
-        "sample-formation": "Trace sample denominators, excluded members, correspondence and frozen likelihood weights",
+        "sample-formation": "Trace denominators, exclusions, group levels, shared observations and the scope of language weighting",
         "uploads": "Read uploaded tables and ZIP members with their original rows, keys, missing values and identity",
         "pairing": "Audit society assignments, verify candidate evidence, compare a hypothesis or researcher correction and trace the affected work",
         "missingness": "Trace missing combinations and group losses, bound conclusions, compare single or joint source checks, and revise after adoption",
@@ -73,7 +73,7 @@
         "imputation": "Bound missing society outcomes, assess support and compare completion scenarios including wholly missing groups",
         "auxiliary-prediction": "Compare auxiliary gains on shared outer folds with bibliography isolation and record-level fallback"
       },
-      "sha256": "a7f627f82d8216bd4561fcc9ef83fc1eafd041af3b6c7a61d64d995c5baed6b3"
+      "sha256": "39ee7b693b43ba7516c6635a28c260896ba8212aae8a3a63e6e2ba9599250bc3"
     },
     {
       "id": "analysis",

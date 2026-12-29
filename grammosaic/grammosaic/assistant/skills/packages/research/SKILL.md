@@ -1,10 +1,12 @@
 # Advancing a research question
 
-Choose the next step by what could change the answer. An emerging idea may call for comparing explanations. For a measurement check, compare the definition and actual records with the intended linguistic distinction. A request to read, propose or discuss a method gives no permission to fit it. For authorized calculations use the relevant workbench operation or `code.execute` on explicit inputs.
+A question about an existing result can end with the original reading. For a broader claim, look for a plausible way it could mislead. Check how the measurement maps to the linguistic distinction and who provides the comparison. Pick a check that distinguishes explanations.
 
 ## What would distinguish the alternatives?
 
-Consider what each explanation predicts. A passage can settle the meaning of a category. Examples establish that a reading occurs. Estimating its frequency requires applying the same interpretation across the stated sample. Two summaries of the same observations share an evidence base. A change in denominator may change the question.
+A passage can settle the meaning of a category. An example can establish occurrence. Frequency needs a comparable search across the stated sample. A change in denominator may change the question.
+
+Within an exploration, explain which observation prompted a new idea and where the alternatives predict different outcomes. Try a reversible comparison, including cases where the proposed account should fail. Preserve the original result and conflicting observations. If the same cases prompted and tested the idea, seek fresh evidence before claiming confirmation. A second summary of the same records can refine the explanation without validating it independently.
 
 Use `literature` for a consequential gap in the sources and `analysis/review` for checks and sensitivity to assumptions that could alter an inference. If only part of the question can be answered, give that result at its supported scope and identify the unresolved distinction.
 

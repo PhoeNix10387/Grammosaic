@@ -8,6 +8,8 @@ A new society of a recorded language, a new language, a new family and a new are
 
 A geographic split can leave shared languages or works in training. Report which groups or sources actually cross the split. Keep all copies of a held-out target out of training. Choose transformations, auxiliaries and tuning solely within training data, repeating selection inside each split.
 
+When comparing predictors, hold the target, test cases and training splits fixed. Inspect which cases and groups improve or worsen, including changes hidden by the net score. Check original codes where the predictions diverge. Splitting a category may introduce a different distinction or reuse the target. A gain for the new predictor need not support the original explanation.
+
 Report scorable and eligible known outcomes, unknown groups, singletons and cases lacking comparable auxiliaries. For categories inspect accuracy and probability error. For numeric values report error in the original units. Use the saved detail reader for consequential groups or cases. Performance on observed members cannot identify the missingness mechanism.
 
 For an estimated contrast, check recovery of that contrast alongside record-level errors. Performance on known observations cannot show that the same conditions hold for unobserved ones. A check leaves original values unchanged. For scenarios involving missing society outcomes see `materials/imputation`.
