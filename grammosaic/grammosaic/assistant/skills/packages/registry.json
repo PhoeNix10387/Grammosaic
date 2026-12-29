@@ -20,7 +20,7 @@
     },
     {
       "id": "materials",
-      "version": "1.0.58",
+      "version": "1.0.59",
       "summary": "Connect constructs to interpretable materials, samples, scopes and derived measurements",
       "files": [
         "SKILL.md",
@@ -73,7 +73,7 @@
         "imputation": "Bound missing society outcomes, assess support and compare completion scenarios including wholly missing groups",
         "auxiliary-prediction": "Compare auxiliary gains on shared outer folds with bibliography isolation and record-level fallback"
       },
-      "sha256": "1cfffa14b7e15ddc6f1d927cae149ed19ebbb88cf59e8ee376e3e1f67ebc4647"
+      "sha256": "f91f92e4ac7af18cae1f04172eabfa18d06a1d167ec9f11bc0496c66497520a9"
     },
     {
       "id": "analysis",

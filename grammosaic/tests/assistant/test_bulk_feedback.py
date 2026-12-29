@@ -181,7 +181,8 @@ def test_small_connection_reads_preserve_source_details():
         if "items" in value:
             ref = shown["items_ref"]
             assert ref == original["result_ref"] + "#/data/value/items"
-            assert resolve({original["result_ref"]: original}, ref) == shown["items"] == value["items"]
+            resolved = resolve({original["result_ref"]: original}, ref)
+            assert resolved == shown["items"] == value["items"]
             assert "items_ref" not in value
         else:
             assert shown == value
@@ -247,3 +248,48 @@ def test_one_measure_can_hold_many_original_records(measures):
         assert directory == page[0]["observations"]
     assert code_selection(directory, {original["result_ref"]: original}) == observations
     assert select(original, location + "/observations/45")[1]["data"]["value"] == observations[45]
+
+
+def test_cell_notes_keep_complete_pages_edition_and_exact_indices():
+    table = {
+        "sample_ref": "frozen",
+        "sample_reading": {"axes": ["b", "a"], "weighting": "members", "cell": ["0", "1"]},
+        "selected_cell": {"members": 4},
+    }
+    action = compact(receipt("exploration.sample", table))["observations_read"]
+    assert action["arguments"] == dict(
+        sample_ref="frozen", column_ids=["b", "a"], weighting="members",
+        cell=["0", "1"], view="observations", limit=8,
+    )
+    works = [dict(source="book", version=str(i), key="K") for i in range(2)]
+    rows = [
+        dict(
+            column_id="a", object_key="obj", observation_id=str(i),
+            raw_code="0", source_works=["K"],
+            source={"source": "book", "version": str(i % 2)},
+            source_notes={"source_comment": "Title"},
+        ) for i in range(8)
+    ]
+    rows[1]["source_notes"]["comment"] = "long" * 2000
+    rows[7]["source_notes"]["comment"] = "conflicting code"
+    evidence = dict(scope="selected_cell", observations=rows, works=works, offset=12)
+    original = receipt("exploration.sample", {"observation_evidence": evidence})
+    view = compact(original)["data"]["value"]["observation_evidence"]["observations"]
+    notes = view["coding_notes"]
+    assert notes["rows"] == [[7, "a", "obj", "7", "0", [1], "conflicting code"]]
+    assert notes["omitted_indices"] == [1]
+    assert notes["shared_on_page"] == [[0, [0, 2, 4, 6]], [1, [1, 3, 5, 7]]]
+    assert not notes["shared_preview_limited"]
+    assert_bounded(view)
+    assert code_selection(view, {original["result_ref"]: original}) == rows
+    path = "/data/value/observation_evidence/observations"
+    assert select(original, path)[1]["data"]["value"] == view
+    assert select(original, path + "/1/source_notes/comment")[0]["data"]["value"] == "long" * 2000
+    oversized = dict(rows[1], source_notes={"comment": "long" * 5000})
+    one = receipt(
+        "exploration.sample",
+        {"observation_evidence": dict(evidence, observations=[oversized])},
+    )
+    view = compact(one)["data"]["value"]["observation_evidence"]["observations"]
+    assert view["coding_notes"]["omitted_indices"] == [0]
+    assert code_selection(view, {one["result_ref"]: one}) == [oversized]

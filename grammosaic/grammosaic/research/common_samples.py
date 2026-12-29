@@ -36,6 +36,11 @@ class CommonSampleRead(SampleSelection):
     view: Literal[
         "overview", "members", "table", "formation", "levels", "observations", "relationships"
     ] = "overview"
+    observation_ids: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        description="In observations, exact original IDs in one column_id, in requested order.",
+    )
     note_terms: list[str] | None = Field(
         default=None,
         description=(
@@ -84,11 +89,20 @@ class CommonSampleRead(SampleSelection):
             raise ValueError("Read an estimate with overview or members.")
         if self.member_scope == "denominator" and (not self.metric or self.view != "members"):
             raise ValueError("Read members with the cell and metric whose denominator you need.")
-        if self.cell and self.view not in {"members", "table"}:
-            raise ValueError("Read a table cell or its members.")
+        if self.cell and self.view not in {"members", "table", "observations"}:
+            raise ValueError("Read a table cell, its members or their observations.")
+        if self.observation_ids is not None and (
+            self.view != "observations"
+            or not self.column_id
+            or self.object_key
+            or self.note_terms is not None
+            or any(not i.strip() for i in self.observation_ids)
+            or len(set(self.observation_ids)) != len(self.observation_ids)
+        ):
+            raise ValueError("Use distinct observation_ids with one column_id in observations.")
         if self.column_ids is not None and self.view != "table" and self.cell is None:
             raise ValueError(
-                "Use column_ids for view=table or view=members with a cell. "
+                "Use column_ids for a table or a cell's members or observations. "
                 "Omit column_ids to read complete members."
             )
         if self.note_terms is not None and (
@@ -102,14 +116,19 @@ class CommonSampleRead(SampleSelection):
                 raise ValueError("Use the joint sample for tree and geographic references.")
             return self
         if self.view == "observations":
+            if self.cell:
+                if self.column_id or self.object_key or self.note_terms is not None or self.stage:
+                    raise ValueError("Use only the two axes to inspect a cell's observations.")
+                return self
             if (
-                (not self.object_key and self.note_terms is None)
+                (not self.object_key and self.note_terms is None and not self.observation_ids)
                 or self.stage
                 or self.exact_only
                 or "/" in self.sample_ref
             ):
                 raise ValueError(
-                    "Read observations with object_key or note_terms on the full frozen sample."
+                    "Read a cell or use object_key, observation_ids or note_terms "
+                    "on the full sample."
                 )
             return self
         if self.object_key:
@@ -766,6 +785,7 @@ def read_sample(service, owner, study, query, *, expand_table=True):
         exact_only=query.exact_only,
         weighting=query.weighting,
         include_members=query.estimate is not None
+        or query.cell is not None
         or query.view in {"members", "table", "levels", "relationships"},
         levels_only=query.view == "levels",
         estimate_query=query if query.estimate else None,
@@ -810,7 +830,7 @@ def read_sample(service, owner, study, query, *, expand_table=True):
             service.exploration_assets(), value, members, query.column_id, inspect=query.object_key,
             service=service, study=study,
         )
-    elif query.view == "observations":
+    elif query.view == "observations" and not query.cell:
         from .observation_scope import original_scope
 
         value["observation_evidence"] = original_scope(service, study, value, query)
@@ -835,6 +855,12 @@ def read_sample(service, owner, study, query, *, expand_table=True):
             columns, members, query, expand=expand_table and query.view == "table"
         )
         value.update(projection)
+        if query.view == "observations":
+            from .observation_scope import cell_observations
+
+            value["observation_evidence"] = cell_observations(
+                service, owner, study, value, query, [members[i] for i in numerator]
+            )
         if query.view == "members":
             indices = denominator if query.member_scope == "denominator" else numerator
             page = indices[query.offset : query.offset + query.limit]

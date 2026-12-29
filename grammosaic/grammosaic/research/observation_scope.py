@@ -4,8 +4,13 @@ from collections import Counter
 
 from grammosaic.errors import InvalidInputError
 
-from .common_samples import CommonSampleRead, _formation_rows, formation_rows
-from .source_review import cited_bibliography
+from .common_samples import (
+    CommonSampleRead,
+    _formation_rows,
+    formation_rows,
+    member_source_positions,
+)
+from .source_review import cited_bibliography, work_trace
 
 
 def records_for_object(service, study, sample, column, object_key):
@@ -65,6 +70,10 @@ def scope_evidence(root, sample, records):
             k: record[k]
             for k in (
                 "object_key",
+                "label",
+                "glottocode",
+                "family_name",
+                "family_root",
                 "source_groups",
                 "observation_id",
                 "raw_code",
@@ -92,6 +101,81 @@ def scope_evidence(root, sample, records):
     return {"observations": observed, "works": cited_bibliography(root, citations)}
 
 
+def _notes(record):
+    return {
+        k: v
+        for k, v in (record.get("source_notes") or {}).items()
+        if k in ("comment", "admin_comment", "source_comment", "sub_case")
+        and v is not None
+        and str(v).strip()
+    }
+
+
+def _selected(service, sample, query, records, scanned):
+    """Count distinct records across the selection. Resolve titles only for this page."""
+    fields = Counter()
+    works = Counter()
+    missing = 0
+    for _, record in records:
+        fields.update(_notes(record).keys())
+        trace = work_trace([record])
+        works.update(trace.keys)
+        missing += trace.missing
+    stop = query.offset + query.limit
+    evidence = scope_evidence(
+        service.exploration_assets().root, sample, records[query.offset : stop]
+    )
+    for work in evidence["works"]:
+        work["observations_in_selection"] = works[work["source"], work["version"], work["key"]]
+    return dict(
+        records_scanned=scanned,
+        records_by_note_field=dict(fields),
+        records_with_incomplete_sources=missing,
+        work_keys=len(works),
+        shared_work_keys=sum(n > 1 for n in works.values()),
+        total=len(records),
+        offset=query.offset,
+        next_offset=stop if stop < len(records) else None,
+        **evidence,
+    )
+
+
+def cell_observations(service, owner, study, sample, query, members):
+    """Resolve the two frozen axes of the numerator, retaining repeated member counts."""
+    axes = sample["sample_reading"]["axes"]
+    positions = {}
+    for member in members:
+        for axis in axes:
+            index = member.get("source_positions", {}).get(axis)
+            if index is None:
+                raise InvalidInputError(
+                    "Cannot identify a unique original observation for this cell."
+                )
+            identity = member["object_keys"][axis], member["observation_ids"][axis]
+            if positions.setdefault((axis, index), identity) != identity:
+                raise InvalidInputError(
+                    "Conflicting observation identities at one source position."
+                )
+    rows = member_source_positions(service, owner, study, sample["sample_ref"], positions)
+    records = []
+    commented = set()
+    for position, identity in positions.items():
+        row = rows.get(position)
+        if not row or (row["object_key"], row.get("observation_id")) != identity:
+            raise InvalidInputError("A frozen observation does not match its member.")
+        records.append((position[0], row))
+        if "comment" in _notes(row):
+            commented.add(position)
+    return dict(
+        scope="selected_cell",
+        members=len(members),
+        members_with_comment=sum(
+            any((axis, m["source_positions"][axis]) in commented for axis in axes) for m in members
+        ),
+        **_selected(service, sample, query, records, len(records)),
+    )
+
+
 def _matching_notes(service, study, sample, query, columns):
     """Search all original records, including unpaired ones. A text hit implies no dependency."""
     terms = tuple(term.strip().casefold() for term in query.note_terms)
@@ -116,12 +200,7 @@ def _matching_notes(service, study, sample, query, columns):
             key = record["object_key"]
             index = index + 1 if key == previous else 0
             previous = key
-            notes = {
-                k: v
-                for k, v in (record.get("source_notes") or {}).items()
-                if k in ("comment", "admin_comment", "source_comment", "sub_case")
-                and str(v).strip()
-            }
+            notes = _notes(record)
             if not notes:
                 continue
             with_notes += 1
@@ -172,6 +251,27 @@ def original_scope(service, study, sample, query):
     if not sample.get("formation") or sample.get("match_filter"):
         raise InvalidInputError("Choose a full frozen sample to look up its original observations.")
     columns = [query.column_id] if query.column_id else sorted(sample["columns"])
+    if query.observation_ids:
+        column = query.column_id
+        if column not in sample["columns"]:
+            raise InvalidInputError("Choose a column of this sample.")
+        wanted = set(query.observation_ids)
+        found = {}
+        scanned = 0
+        for row in formation_rows(service, study, sample, "source_records", column):
+            scanned += 1
+            key = row.get("observation_id")
+            if key in wanted:
+                if key in found:
+                    raise InvalidInputError("Ambiguous observation ID in this column.")
+                found[key] = row
+        if wanted != found.keys():
+            raise InvalidInputError("Some observation IDs do not belong to this column.")
+        records = [(column, found[key]) for key in query.observation_ids]
+        return dict(
+            scope="source_records_before_joint_selection",
+            **_selected(service, sample, query, records, scanned),
+        )
     if query.note_terms is not None:
         return _matching_notes(service, study, sample, query, columns)
     records = [

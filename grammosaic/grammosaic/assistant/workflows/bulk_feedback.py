@@ -1,5 +1,7 @@
 """Model-facing directories for saved data collections."""
 
+import json
+
 BULK_READS = {
     "exploration.pairing",
     "exploration.diagnose",
@@ -105,6 +107,10 @@ def _rows_view(rows, reference, kind, *, offset=0):
                 "measurement_ids. INDEX is the zero-based row on this page."
             ),
         }
+    return _directory(rows, reference, kind, offset)
+
+
+def _directory(rows, reference, kind, offset):
     identities = _IDENTITIES.get(kind, ())
     return {
         "count": len(rows),
@@ -142,11 +148,73 @@ def _page(value, reference, field, kind):
     return {**value, field: view, **({field + "_ref": location} if isinstance(view, list) else {})}
 
 
+def _coding_notes(rows, works):
+    """Return whole short comments with page indices into the saved observations and works."""
+    bibliography = {
+        (work["source"], work["version"], work["key"]): index
+        for index, work in enumerate(works)
+    }
+    notes = []
+    omitted = []
+    by_work = {}
+    remaining = 12_000
+    for index, row in enumerate(rows):
+        source = row.get("source") or {}
+        refs = [
+            bibliography[key]
+            for work in row.get("source_works", [])
+            if (key := (source.get("source"), source.get("version"), work)) in bibliography
+        ]
+        for ref in dict.fromkeys(refs):
+            by_work.setdefault(ref, []).append(index)
+        comment = (row.get("source_notes") or {}).get("comment")
+        if comment is None or not str(comment).strip():
+            continue
+        entry = [
+            index, row.get("column_id"), row.get("object_key"), row.get("observation_id"),
+            row.get("raw_code"), refs, comment,
+        ]
+        size = len(json.dumps(entry, ensure_ascii=False).encode())
+        if size > remaining or size > 2000:
+            omitted.append(index)
+        else:
+            notes.append(entry)
+            remaining -= size
+    shared = [[ref, ids] for ref, ids in by_work.items() if len(ids) > 1]
+    return {
+        "columns": [
+            "index", "column_id", "object_key", "observation_id", "raw_code", "work_indices",
+            "comment",
+        ],
+        "rows": notes,
+        "omitted_indices": omitted,
+        "shared_on_page": [[ref, ids[:20]] for ref, ids in shared[:100]],
+        "shared_preview_limited": len(shared) > 100 or any(len(ids) > 20 for _, ids in shared),
+        "reading_note": (
+            "Indices address this page. shared_on_page pairs work index with observation indices "
+            "for direct citations. Read omitted comments at "
+            "INDEX/source_notes/comment and locators at INDEX/source_citations. "
+            "A bibliographic record does not verify the passage."
+        ),
+    }
+
+
 def _observation_view(value, reference):
+    observations = value.get("observations")
+    works = value.get("works") or []
+    selected = value.get("scope") in {"selected_cell", "source_records_before_joint_selection"}
     for field in _OBSERVATION_COLLECTIONS:
         rows = value.get(field)
-        if isinstance(rows, list) and len(rows) > INLINE_ROWS:
-            value = _page(value, reference, field, field)
+        if not isinstance(rows, list):
+            continue
+        if len(rows) > INLINE_ROWS or (
+            selected and len(json.dumps(rows, ensure_ascii=False).encode()) > 12_000
+        ):
+            offset = 0 if field == "works" else value.get("offset", 0)
+            directory = _directory(rows, reference + "/" + field, field, offset)
+            value = {**value, field: directory}
+    if selected and isinstance(observations, list) and isinstance(value["observations"], dict):
+        value["observations"]["coding_notes"] = _coding_notes(observations, works)
     return value
 
 
@@ -258,11 +326,20 @@ def bulk_feedback(result):
     data = result["data"]
     from .object_facts import cell_actions
 
+    sample = data["value"] if result["tool"] == "exploration.sample" else {}
+    actions = cell_actions(sample, reference)
+    if "members_read" in actions and "members" in (cell := sample.get("selected_cell") or {}):
+        actions["observations_read"] = {
+            "tool": "exploration.sample",
+            "arguments": {
+                **actions["members_read"]["arguments"],
+                "view": "observations",
+                "limit": min(1000, max(1, cell["members"] * 2)),
+            },
+        }
     return {
         **result,
-        **(
-            cell_actions(data["value"], reference) if result["tool"] == "exploration.sample" else {}
-        ),
+        **actions,
         "data": {**data, "value": _value_view(result["tool"], data["value"], reference)},
     }
 

@@ -13,6 +13,10 @@
 
 A count of coded exceptions tests a generalization about the table. When a specific example carries the linguistic claim, inspect its original code, definition, coding note and cited evidence as available. A coded absence need not reflect an explicit negative statement in the description. State what was actually checked. If the evidence conflicts, preserve the code and test how the disputed reading affects the claim. See `materials/reuse` for scoped interpretations and `analysis/methods` for alternatives.
 
+Use `exploration.sample` with `view=observations` and the table's ordered `column_ids` and `cell` for both axes of its members. For excluded or unknown records use the full sample with one `column_id` and exact `observation_ids`. Separate records scanned, members with a coding comment, notes actually read and passages verified. Check page indices in `coding_notes` against the saved observations and works. Follow shared sources or conversions when a doubt may affect other cases. A shared key indicates a link within one edition. Different keys can cite the same work.
+
+Look for evidence that could change the claim. Silence or one alternative construction alone cannot rule out all qualifying constructions. Check the relevant descriptions and classification of each example used to establish a cross-family claim. Report supported findings while identifying unresolved cases. Targeted checks cannot estimate the overall error rate.
+
 Choose the operation by what changes.
 
 - `measurement.interpret` records a justified meaning for one current material. It leaves source values and completed inputs intact. Use `materials.transform` for recoding.

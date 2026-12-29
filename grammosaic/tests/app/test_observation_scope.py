@@ -219,3 +219,92 @@ def test_bibliographic_keys_are_resolved_once_per_edition(foundation_app):
     assert [work["source"] for work in works] == ["grambank", "wals"]
     assert all(work["status"] == "bibliography_unavailable" for work in works)
     assert all("title" not in work for work in works)
+
+
+def test_cell_observations_separate_conflicts_silence_unknowns_and_missing_sources(foundation_app):
+    import pytest
+
+    from grammosaic.errors import InvalidInputError
+
+    axes = ["grambank:GB103", "grambank:GB104"]
+    service, owner, study, ref = saved_sample(foundation_app, axes)
+
+    def read(**kwargs):
+        query = CommonSampleRead(sample_ref=ref, view="observations", **kwargs)
+        return read_sample(service, owner, study, query)["observation_evidence"]
+
+    cell = dict(column_ids=axes, cell=["GB103-0", "GB104-1"])
+    data = read(**cell, limit=200)
+    assert (data["members"], data["members_with_comment"], data["total"]) == (63, 30, 126)
+    assert data["records_by_note_field"] == {"source_comment": 126, "comment": 38}
+    assert data["records_with_incomplete_sources"] == 2
+    assert (data["work_keys"], data["shared_work_keys"]) == (77, 63)
+    assert sum(w["observations_in_selection"] == 2 for w in data["works"]) == 63
+    assert all(w["status"] == "bibliographic_record" for w in data["works"])
+    records = {r["observation_id"]: r for r in data["observations"]}
+    bilua = records["GB103-bilu1245"]
+    assert bilua["raw_code"] == "GB103-0" and "Y stays" in bilua["source_notes"]["comment"]
+    assert "HG193:? -> GB103:?" in records["GB103-yala1262"]["source_notes"]["comment"]
+    assert sum(
+        "not mentioned" in r["source_notes"].get("comment", "").lower()
+        for oid, r in records.items() if oid.startswith("GB103-")
+    ) == 5
+    assert not records["GB103-kera1248"].get("source_works")
+    assert records["GB103-zoog1238"]["family_root"] != records["GB103-kosr1238"]["family_root"]
+    page = read(**cell, offset=1, limit=2)
+    assert page["observations"] == data["observations"][1:3]
+    assert (page["members_with_comment"], page["next_offset"]) == (30, 3)
+    selection = ["GB103-yala1262", "GB103-alse1251"]
+    early = read(column_id=axes[0], observation_ids=selection)
+    assert [r["observation_id"] for r in early["observations"]] == selection
+    assert early["observations"][1]["status"] == "unknown"
+    assert early["records_scanned"] > early["total"] == 2
+    with pytest.raises(InvalidInputError, match="do not belong"):
+        read(column_id=axes[0], observation_ids=selection + ["GB104-yala1262"])
+    for args in [
+        dict(column_id=axes[0], observation_ids=selection * 2),
+        dict(observation_ids=selection),
+        dict(**cell, note_terms=[]),
+        dict(**cell, column_id=axes[0], observation_ids=selection),
+    ]:
+        with pytest.raises(ValueError):
+            read(**args)
+
+
+def test_repeated_contributions_preserve_identity_and_ambiguous_rows_are_rejected(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    from grammosaic.errors import InvalidInputError
+    from grammosaic.research import observation_scope as scope
+
+    service = SimpleNamespace(exploration_assets=lambda: SimpleNamespace(root=None))
+    sample = dict(
+        sample_ref="frozen", columns={k: {"measurement_id": k} for k in "xy"},
+        sample_reading={"axes": ["x", "y"]}, formation={"stages": []},
+    )
+    query = CommonSampleRead(sample_ref="frozen", view="observations", cell=["0", "1"])
+    member = dict(
+        object_keys={"x": "a", "y": "b"}, observation_ids={"x": "1", "y": "2"},
+        source_positions={"x": 0, "y": 3},
+    )
+    a = dict(object_key="a", observation_id="1", source_notes={"comment": "one"})
+    b = dict(object_key="b", observation_id="2", source_notes={"source_comment": "only"})
+    rows = {("x", 0): a, ("y", 3): b}
+    monkeypatch.setattr(scope, "member_source_positions", lambda *args: rows)
+    args = (service, "owner", "study", sample, query)
+    page = scope.cell_observations(*args, [member, member])
+    assert page["members_with_comment"] == 2 and page["records_by_note_field"]["comment"] == 1
+    assert page["total"] == 2
+    assert scope.cell_observations(*args, [])["total"] == 0
+    with pytest.raises(InvalidInputError, match="unique"):
+        scope.cell_observations(*args, [dict(member, source_positions={"x": 0})])
+    with pytest.raises(InvalidInputError, match="match"):
+        scope.cell_observations(*args, [dict(member, object_keys={"x": "b", "y": "b"})])
+    monkeypatch.setattr(scope, "formation_rows", lambda *args: [a, a])
+    by_id = CommonSampleRead(
+        sample_ref="frozen", view="observations", column_id="x", observation_ids=["1"]
+    )
+    with pytest.raises(InvalidInputError, match="Ambiguous"):
+        scope.original_scope(service, "study", sample, by_id)

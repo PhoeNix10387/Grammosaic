@@ -1192,14 +1192,15 @@ def register_tools(self):
         ),
         (
             "exploration.sample",
-            "Read frozen joint membership, cross-tabulate, or compare two groups "
+            "Read frozen members and coding notes, cross-tabulate or compare two groups "
             "with traceable contributions.",
             "Use the sample_ref returned by coverage, material exploration or a user selection. "
             "Overview lists sample formation denominators; "
             "view=formation with a returned stage and "
             "its column_id, if present, pages original members and exclusion reasons. "
-            "Observations reads one object_key, its scope and cited works, or searches "
-            "notes across fields before joint filtering by note_terms ([] for all). "
+            "Use view=observations for original codes, notes and cited works. Select a table "
+            "cell with ordered column_ids, or before joint filtering use object_key, "
+            "column_id with observation_ids, or note_terms ([] for all notes). "
             "See records_by_note_field for comment vs source_comment. "
             "Use view=relationships for a tree and site "
             "mount, adding object_key for area ties and lineage. See analysis/regression "
