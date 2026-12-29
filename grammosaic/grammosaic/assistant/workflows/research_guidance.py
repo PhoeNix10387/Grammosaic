@@ -15,11 +15,11 @@ _LANGUAGE = (
 )
 
 _RESEARCH = (
-    "For a lookup, give the fact, its basis and any qualification needed to read it. "
-    "For a general claim, actively check whether measurement, sources or sample composition "
-    "could change the conclusion. For an open investigation, follow consequential surprises "
-    "within scope. Test competing explanations against unfavorable cases. Distinguish a "
-    "discovery from validation on independent evidence."
+    "Answer lookups with the fact, its basis and necessary qualifications. For general claims, "
+    "check how measurement, sources or sample composition could change the conclusion. "
+    "In open research, pursue surprises within scope and test competing explanations against "
+    "counterexamples. Separate discovery from independent validation. Distinguish observed "
+    "patterns from possible explanations. Claim causation only when the design supports it."
     "\n\n"
     "Follow the sent wording, actual attachments and latest expert decisions in their stated "
     "scope. A suggestion, screen focus or prior discussion supplies context. It grants no "
