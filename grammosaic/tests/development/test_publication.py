@@ -19,7 +19,7 @@ import httpx
 import pytest
 
 from grammosaic.config import ResourceConfig
-from scripts.ops import cli_runtime, publish_internal
+from scripts.ops import cli_runtime, publish_internal, service_processes
 
 
 @pytest.fixture
@@ -66,6 +66,13 @@ def publication(tmp_path, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     monkeypatch.setattr(publish_internal, "ResourceConfig", lambda: config)
     monkeypatch.setattr(publish_internal.shutil, "which", lambda name: name)
+    home = tmp_path / "pm2"
+    home.mkdir()
+    monkeypatch.setenv("PM2_HOME", str(home))
+    monkeypatch.setattr(
+        service_processes, "process_directory",
+        lambda pid: config.runtime_root / "current-release",
+    )
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setattr(
         cli_runtime,
@@ -90,13 +97,22 @@ def publication(tmp_path, monkeypatch):
                 "foundation": "fixture-data",
                 "cuda_visible_devices": kwargs["env"]["CUDA_VISIBLE_DEVICES"],
             })
-        if command[:2] == ["pm2", "jlist"]:
-            stdout = json.dumps([
-                {"name": name, "pm2_env": {
-                    "status": state, "pm_cwd": str(config.runtime_root / "current-release")
-                }}
+        if command[:2] in (["pm2", "jlist"], ["pm2", "save"]):
+            rows = [
+                {"name": name, "status": state, "env": {},
+                 "pm_cwd": str(config.runtime_root / "current-release")}
                 for name, state in states.items()
-            ])
+            ]
+            if command[1] == "jlist":
+                stdout = json.dumps([
+                    {"name": row["name"], "pid": 123, "pm2_env": row} for row in rows
+                ])
+            else:
+                dump = home / "dump.pm2"
+                if dump.exists():
+                    shutil.copyfile(dump, home / "dump.pm2.bak")
+                if rows or "--force" in command:
+                    dump.write_text(json.dumps(rows))
         if command[:2] == ["pm2", "stop"]:
             states[command[-1]] = "stopped"
         if command[:2] == ["pm2", "delete"]:
@@ -327,7 +343,7 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
         Path(__file__).resolve().parents[2] / "scripts/dev/run_api.sh"
     ).read_text()
     assert "export GRAMMOSAIC_CODEX_MODE=continuous" in launcher
-    assert commands[-1] == ["pm2", "save"]
+    assert commands.count(["pm2", "save", "--force"]) == 2
     for path in (database, release / "accounts-before.sqlite3"):
         with sqlite3.connect(path) as connection:
             assert connection.execute("SELECT input_id FROM preserved_research").fetchall() == [
@@ -419,7 +435,7 @@ if PACKAGE == 'research_literature':
 
 
 @pytest.mark.parametrize(
-    "failure", ["backup", "manifest", "switch", "definition", "initialize", "health"]
+    "failure", ["backup", "manifest", "switch", "definition", "initialize", "health", "persist"]
 )
 def test_publication_failure_preserves_original_service(publication, monkeypatch, failure):
     from grammosaic.app.accounts import initialization
@@ -437,13 +453,13 @@ def test_publication_failure_preserves_original_service(publication, monkeypatch
     definition.write_bytes(original_definition)
     previous = {publish_internal.NAME: "online", publish_internal.FRONTEND: "stopped"}
     publication.states.update(previous)
-    with sqlite3.connect(publication.database) as connection:
-        connection.execute("CREATE TABLE workspace_tasks(status TEXT)")
-        connection.execute("CREATE TABLE workspace_code_runs(payload JSON)")
-        connection.execute("CREATE TABLE privacy_domain(id TEXT, journal_started BOOLEAN)")
-        connection.execute("INSERT INTO privacy_domain VALUES (?, 0)", (str(uuid4()),))
+    publish_internal.initialize_schema(str(publication.config.database_url), runtime_root=root)
+
+    reached = False
 
     def fail(*args, **kwargs):
+        nonlocal reached
+        reached = True
         raise OSError("synthetic publication failure")
 
     if failure == "backup":
@@ -462,11 +478,26 @@ def test_publication_failure_preserves_original_service(publication, monkeypatch
         monkeypatch.setattr(Path, "replace", fail)
     elif failure == "initialize":
         monkeypatch.setattr(initialization, "initialize_accounts", fail)
+    elif failure == "persist":
+        persist = publish_internal.Services.persist
+
+        def interrupt(services, states):
+            persist(services, states)
+            if states != previous:
+                current.unlink()
+                fail()
+
+        monkeypatch.setattr(publish_internal.Services, "persist", interrupt)
     else:
-        monkeypatch.setattr(publish_internal, "check_endpoints", fail)
+        def reject_candidate(release, *args, **kwargs):
+            if release != old_release:
+                fail()
+
+        monkeypatch.setattr(publish_internal, "check_endpoints", reject_candidate)
 
     with pytest.raises((OSError, RuntimeError), match="synthetic publication failure|healthy"):
         publish_internal.main()
+    assert reached
     assert current.resolve() == old_release
     assert definition.read_bytes() == original_definition
     assert publication.states == previous
@@ -478,6 +509,56 @@ def test_publication_failure_preserves_original_service(publication, monkeypatch
         "pm2", "start", str(definition), "--only", publish_internal.NAME
     ] in publication.commands
     assert ["pm2", "stop", publish_internal.FRONTEND] not in publication.commands
+    for name in ("dump.pm2", "dump.pm2.bak"):
+        rows = json.loads((Path(os.environ["PM2_HOME"]) / name).read_text())
+        assert {item["name"]: item["status"] for item in rows} == previous
+
+
+@pytest.mark.parametrize("origin", ["live", "dump.pm2", "dump.pm2.bak"])
+def test_pm2_save_never_adopts_a_neighbor(publication, origin):
+    if origin == "live":
+        publication.states["other"] = "online"
+    else:
+        (Path(os.environ["PM2_HOME"]) / origin).write_text('[{"name":"other"}]')
+    with pytest.raises(RuntimeError, match="dedicated PM2 home"):
+        publish_internal.main()
+    assert all(c[1] in ("ping", "jlist") for c in publication.commands if c[0] == "pm2")
+
+
+def test_pm2_cold_configuration_preserves_absence_and_checks_backup(publication, monkeypatch):
+    root = publication.config.runtime_root
+    service = service_processes.Services(root, service_processes.process_environment())
+    publication.states.update(dict.fromkeys(service_processes.APPS, "stopped"))
+    service.persist(publication.states)
+    actual = service.run
+
+    def stale_copy(*command):
+        if command[0] != "save":
+            return actual(*command)
+        return SimpleNamespace(returncode=0)
+
+    publication.states.clear()
+    monkeypatch.setattr(service, "run", stale_copy)
+    with pytest.raises(RuntimeError, match="Saved PM2"):
+        service.persist({})
+    monkeypatch.setattr(service, "run", actual)
+    service.persist({})
+    assert service.saved(required=True) == [{}, {}]
+
+
+def test_real_pm2_cwd_must_follow_the_running_pid(publication, monkeypatch):
+    root = publication.config.runtime_root
+    old = root / "old"
+    old.mkdir()
+    (root / "current-release").symlink_to(old, target_is_directory=True)
+    service = service_processes.Services(root, service_processes.process_environment())
+    publication.states[publish_internal.NAME] = "online"
+    monkeypatch.setattr(service_processes, "process_directory", lambda pid: old)
+    assert service.states() == publication.states
+    (root / "new").mkdir()
+    publish_internal.point_to(root / "current-release", root / "new")
+    with pytest.raises(RuntimeError, match="wrong release"):
+        service.states()
 
 
 def test_publication_backs_up_the_same_file_it_pins_with_connection_options(

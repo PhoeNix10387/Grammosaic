@@ -16,6 +16,12 @@ APPS = (NAME, FRONTEND)
 STOP_SECONDS = 150
 
 
+def process_directory(pid):
+    if pid <= 0:
+        raise RuntimeError("PM2 returned an invalid online PID")
+    return Path(f"/proc/{pid}/cwd")
+
+
 def process_environment():
     # No inherited API keys, desktop CODEX_HOME or interactive proxy credentials.
     return {
@@ -45,20 +51,77 @@ class Services:
             timeout=STOP_SECONDS + 15,
         )
 
-    def states(self):
+    def _owned(self, rows):
+        # PM2 save replaces the daemon-wide list, including unrelated registrations.
+        if not isinstance(rows, list):
+            raise RuntimeError("Invalid PM2 process list")
         result = {}
-        for process in json.loads(self.run("jlist").stdout):
-            name = process["name"]
-            if name not in APPS:
-                continue
-            info = process["pm2_env"]
-            status = info["status"]
-            if name in result or status not in ("online", "stopped"):
-                raise RuntimeError(f"Ambiguous or unstable PM2 service: {name}")
-            if Path(info["pm_cwd"]).resolve() != (self.root / "current-release").resolve():
-                raise RuntimeError(f"PM2 service belongs to another release: {name}")
-            result[name] = status
+        for row in rows:
+            name = row["name"]
+            info = row.get("pm2_env", row)
+            if name not in APPS or name in result or info.get("name", name) != name:
+                raise RuntimeError("Publication requires a dedicated PM2 home")
+            if Path(info["pm_cwd"]) != self.root / "current-release":
+                raise RuntimeError(f"PM2 service belongs to another installation: {name}")
+            result[name] = row
         return result
+
+    def _live(self):
+        return self._owned(json.loads(self.run("jlist").stdout))
+
+    def _checked(self):
+        snapshot = {}
+        for name, row in self._live().items():
+            info = row["pm2_env"]
+            if info["status"] not in ("online", "stopped"):
+                raise RuntimeError(f"Unstable PM2 service: {name}")
+            if info["status"] == "online":
+                # The configured cwd is a symlink. A running process retains the
+                # original directory even after the link has been replaced.
+                actual = process_directory(int(row["pid"]))
+                if not actual.samefile(self.root / "current-release"):
+                    raise RuntimeError(f"PM2 process has the wrong release: {name}")
+            snapshot[name] = info
+        return snapshot
+
+    def states(self):
+        return {name: info["status"] for name, info in self._checked().items()}
+
+    def saved(self, *, required=False):
+        home = Path(self.env.get("PM2_HOME") or Path(self.env["HOME"]) / ".pm2")
+        result = []
+        for filename in ("dump.pm2", "dump.pm2.bak"):
+            path = home / filename
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise RuntimeError(f"Invalid PM2 recovery file: {filename}")
+            if required or path.exists():
+                result.append(self._owned(json.loads(path.read_bytes())))
+        return result
+
+    def persist(self, expected):
+        """Verify the registrations PM2 will use even if its primary dump is lost."""
+        current = self._checked()
+        if {name: info["status"] for name, info in current.items()} != expected:
+            raise RuntimeError("PM2 state changed before save")
+        self.saved()
+        # Each save backs up the previous primary. Without --force an empty
+        # list can leave the previous installation in place despite exit 0.
+        for _ in range(2):
+            self.run("save", "--force")
+
+        def launch_settings(entries):
+            keys = (
+                "status", "pm_cwd", "pm_exec_path", "exec_interpreter", "args",
+                "autostart", "autorestart", "kill_timeout", "restart_delay", "env",
+            )
+            return {
+                name: {key: item.get(key) for key in (*keys, *item["env"])}
+                for name, item in entries.items()
+            }
+
+        for snapshot in [*self.saved(required=True), self._checked()]:
+            if launch_settings(snapshot) != launch_settings(current):
+                raise RuntimeError("Saved PM2 configuration differs from the live services")
 
     def stop(self, existing):
         # Close the API listener first. It drains admitted requests on SIGINT.
@@ -70,12 +133,19 @@ class Services:
         self.run("start", str(definition or self.definition), "--only", name)
 
     def remove(self):
+        owned = self._live()
         for name in reversed(APPS):
-            self.run("delete", name, check=False)
+            if name in owned:
+                self.run("delete", name)
+        if self._live():
+            raise RuntimeError("Could not remove published PM2 registrations")
 
     def restore(self, existing, scratch):
         """Recreate stopped registrations without ever starting their application."""
+        present = self.states()
         for name, state in existing.items():
+            if present.get(name) == state:
+                continue
             if state == "online":
                 self.start(name)
                 continue

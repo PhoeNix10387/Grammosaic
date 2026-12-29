@@ -392,20 +392,14 @@ def publish(config, args, scratch, destination):
     activate(release, destination, config, args, hashes, assistant_runtime)
 
 
-def activate(release, destination, config, args, hashes, assistant_runtime):
-    scratch = release.parent
-    target_db = sqlite_file(config.database_url, writable=True)
-    path = target_db.path
-    definition = config.runtime_root / "internal-service.json"
-    previous_definition = definition.read_bytes() if definition.exists() else None
-    previous_apps = json.loads(previous_definition)["apps"] if previous_definition else []
+def check_launch(release, config, args, assistant_runtime, previous_apps):
+    """Check either a new release or a recovery target without modifying registrations."""
     previous_backend = next(
         (app.get("env", {}) for app in previous_apps if app.get("name") == NAME), {}
     )
     frontend_env = frontend_environment(config.runtime_root, args.frontend_port, args.backend_port)
     clean = process_environment()
     current = config.runtime_root / "current-release"
-    previous = current.resolve() if current.is_symlink() else None
     gpu = clean.get("CUDA_VISIBLE_DEVICES", previous_backend.get("CUDA_VISIBLE_DEVICES", "-1"))
     clean["CUDA_VISIBLE_DEVICES"] = gpu
     caddy = shutil.which("caddy")
@@ -416,7 +410,6 @@ def activate(release, destination, config, args, hashes, assistant_runtime):
                 break
     if not caddy:
         raise RuntimeError("Caddy 2 is required to serve the published frontend")
-    retained = config.runtime_root / "web-assets"
     subprocess.run([caddy, "validate", "--config", "scripts/ops/Caddyfile"],
                    env={**clean, **frontend_env}, cwd=release, check=True)
     next_definition = json.dumps(
@@ -467,6 +460,22 @@ def activate(release, destination, config, args, hashes, assistant_runtime):
     assistant_runtime.update(checks.pop("cli"))
     if checks["cuda_visible_devices"] != gpu:
         raise RuntimeError("Launcher changed the selected retrieval device")
+    return clean, next_definition, checks
+
+
+def activate(release, destination, config, args, hashes, assistant_runtime):
+    scratch = release.parent
+    target_db = sqlite_file(config.database_url, writable=True)
+    path = target_db.path
+    definition = config.runtime_root / "internal-service.json"
+    previous_definition = definition.read_bytes() if definition.exists() else None
+    previous_apps = json.loads(previous_definition)["apps"] if previous_definition else []
+    clean, next_definition, checks = check_launch(
+        release, config, args, assistant_runtime, previous_apps
+    )
+    current = config.runtime_root / "current-release"
+    previous = current.resolve() if current.is_symlink() else None
+    retained = config.runtime_root / "web-assets"
     last = {}
     if previous and (previous / "manifest.json").exists():
         last = json.loads((previous / "manifest.json").read_bytes()).get("service") or {}
@@ -477,6 +486,7 @@ def activate(release, destination, config, args, hashes, assistant_runtime):
     retain_frontend_assets(release, retained)
     services = Services(config.runtime_root, clean)
     existing = services.states()
+    services.saved()
     if existing and (not previous or not set(existing) <= {app["name"] for app in previous_apps}):
         raise RuntimeError("Missing original PM2 release or configuration")
 
@@ -526,9 +536,7 @@ def activate(release, destination, config, args, hashes, assistant_runtime):
             for name in APPS:
                 services.start(name)
             check_endpoints(destination, args.frontend_port, args.backend_port)
-            if services.states() != {name: "online" for name in APPS}:
-                raise RuntimeError("Published processes did not remain online")
-            services.run("save")
+            services.persist(dict.fromkeys(APPS, "online"))
     print(
         f"Published frontend {args.frontend_port} and local API {args.backend_port}, "
         f"release {destination.name}, SQLite recovery verified"
@@ -549,28 +557,38 @@ def point_to(current, target):
 def replacing(services, existing, previous, previous_definition, scratch, args):
     current = services.root / "current-release"
     definition = services.definition
+    stopped = False
     try:
         services.stop(existing)
         if services.states() != dict.fromkeys(existing, "stopped"):
             raise RuntimeError("Original processes did not stop")
+        stopped = True
         yield
     except BaseException:
-        services.remove()
-        if current.is_symlink() and current.resolve() != previous:
-            if previous:
+        if stopped:
+            services.remove()
+            if previous is None:
+                current.unlink(missing_ok=True)
+            elif not current.is_symlink() or current.resolve() != previous:
                 point_to(current, previous)
-            else:
-                current.unlink()
-            if previous_definition is not None:
+            if previous_definition is None:
+                definition.unlink(missing_ok=True)
+            elif not definition.exists() or definition.read_bytes() != previous_definition:
                 temporary = scratch / definition.name
                 temporary.write_bytes(previous_definition)
                 temporary.replace(definition)
-            else:
-                definition.unlink(missing_ok=True)
         services.restore(existing, scratch)
         active = {name for name, state in existing.items() if state == "online"}
+        services.persist(existing)
         if active:
-            check_endpoints(previous, args.frontend_port, args.backend_port, active=active)
+            apps = json.loads(previous_definition)["apps"]
+            env = next((a.get("env", {}) for a in apps if a["name"] == FRONTEND), {})
+            check_endpoints(
+                previous,
+                int(env.get("GRAMMOSAIC_FRONTEND_PORT", args.frontend_port)),
+                int(env.get("GRAMMOSAIC_BACKEND_PORT", args.backend_port)),
+                active=active,
+            )
         raise
 
 
