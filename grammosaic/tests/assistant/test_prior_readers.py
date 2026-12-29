@@ -2,10 +2,12 @@
 
 from types import SimpleNamespace
 
-from grammosaic.app.research.discussion_contracts import ReductionReference, ReportReference
+import pytest
+
 from grammosaic.app.research.discussions import freeze_reference
-from grammosaic.app.storage import ReductionRow
 from grammosaic.assistant.tasks.discussion_scope import previous_subject, prior_readers
+from grammosaic.research.discussion_contracts import ReductionReference, ReportReference
+from grammosaic.storage.workspace import ReductionRow
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.discussion import Discussion, context, reading
 from tests.fixtures.assistant.report_author import draft_report, publish_report
@@ -29,6 +31,37 @@ def reopen(log, parent):
     log.ask("请从原件核对。", parent_id=parent)
     [reader] = context(log.requests[-2])["previous_subject"]["readers"]
     return reader, reading(log.requests[-1])
+
+
+@pytest.mark.parametrize("placement", ["viewing", "attachment"])
+def test_previous_processing_selection_reopens_exact_temporary_codes(
+    foundation_app, monkeypatch, placement
+):
+    client, service = foundation_app
+    study, root, owner, materials = setup_study(client, service, ["grambank:GB020"])
+    runtime = client.app.state.assistant
+    monkeypatch.setattr(runtime, "submit", lambda *args: None)
+    monkeypatch.setattr(runtime, "client_factory", runtime.client_factory)
+    log = Discussion(SimpleNamespace(runtime=runtime, service=service, owner=owner), study)
+    material = materials["grambank:GB020"]
+    proposed = {**material, "included_codes": ["GB020-0"]}
+    page = dict(kind="processing_draft", draft=dict(
+        variables=[proposed], focus={"variable_ids": [material["id"]]},
+    ))
+    location = {"viewing": page} if placement == "viewing" else {"references": [page]}
+    parent = log.ask("核对临时类别", **location)
+    current = ok(client.post(
+        root + "/materials/categories",
+        json=op(material_id=material["id"], included_codes=["GB020-1"]),
+    ))["materials"][0]
+    reader, data = reopen(log, parent)
+    assert reader["tool"] == "exploration.read"
+    assert reader["arguments"]["query"]["input_materials"] == [proposed]
+    column, = data["value"]["variables"]
+    assert column["adoption"] == material["adoption"] != current["adoption"]
+    assert column["working_copy_changes"] == ["included_codes"]
+    assert column["included_codes"] == ["GB020-0"]
+    assert service.get(owner, study)["materials"] == [current]
 
 
 def test_previous_material_edition_and_saved_chart_selections(foundation_app, monkeypatch):

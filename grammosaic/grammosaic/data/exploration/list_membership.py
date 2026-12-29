@@ -2,6 +2,8 @@
 
 from collections import defaultdict
 
+from grammosaic.data.exploration.coverage import coverage
+from grammosaic.data.exploration.measurement_reading import source_code_counts
 from grammosaic.data.exploration.sampling import (
     object_source,
     sample_variables,
@@ -9,9 +11,7 @@ from grammosaic.data.exploration.sampling import (
 )
 from grammosaic.data.exploration.selected_sites import project_sample, site_objects
 from grammosaic.data.exploration.selection import selection_counts
-from grammosaic.data.exploration.transforms import coverage
 from grammosaic.data.exploration.types import ListMember, MemberListReading, UnmatchedMember
-from grammosaic.data.measurements.derived import derived_code_counts
 from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 
 
@@ -126,7 +126,7 @@ def restrict_to_list(assets, population, ref, title, members):
                     **selection_counts(rows),
                     "scope_object_keys": sorted({o.object_key for o in rows}),
                     "coverage": coverage(rows),
-                    "source_code_counts": derived_code_counts(rows),
+                    "source_code_counts": source_code_counts(rows, card.measurement),
                     "recode_code_ids": list(
                         dict.fromkeys(
                             str(o.value)

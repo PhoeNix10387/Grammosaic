@@ -10,7 +10,18 @@ The same module provides the following scale-specific operations:
 - `ordinal_probabilities(eta, thresholds)` returns a draws-by-observations-by-categories array under the cumulative-logit convention `logit P(Y <= k) = threshold[k] - eta`. Thresholds can be fixed or draw-specific.
 - `bernoulli_log_likelihood`, `gaussian_log_likelihood` and `ordinal_log_likelihood` return log likelihoods per draw and observation. The Gaussian helper takes a residual standard deviation. The ordinal helper uses thresholds and ordered labels. For other families, use the fitted model's likelihood. Held-out scores require an actual or approximate leave-out calculation.
 
-`research_methods.comparison.paired_elpd_difference(old_points, new_points, old_task=..., new_task=...)` compares unit-weighted leave-one-out scores for the same predictive task. Each row supplies `observation_key`, observed `y`, `elpd_loo` and optionally Pareto k. Specify the outcome definition, scale, unit and holdout scheme in the task identities, and verify common support and weights. The result contains new-minus-old log predictive density differences by observation, their sum and a paired standard error of the sum. Pass the holdout unit in `observation_unit` (for example, `language`). The returned `score_semantics` records the aggregation, direction, unit, number of matched observations and uncertainty measure. With one matched observation the sum is defined and its paired standard error is unavailable. Dependence across observations can affect that standard error.
+`research_methods.comparison.paired_elpd_difference(old_points, new_points, old_task=..., new_task=...)` compares unit-weighted leave-one-out scores for the same predictive task. Each row supplies `observation_key`, observed `y`, `elpd_loo` and optionally Pareto k. Specify the outcome definition, scale, unit and holdout scheme in the task identities, and verify common support and weights. The result contains new-minus-old log predictive density differences by observation, their sum and a paired standard error of the sum. The comparison uses the task’s `observation_unit`. If you pass it separately, it must agree with the task. The returned `score_semantics` records the aggregation, direction, unit, number of matched observations and uncertainty measure. With one matched observation the sum is defined and its paired standard error is unavailable. Dependence across observations can affect that standard error.
+
+For a verified common task with one observation left out at a time, use the actual key column on both sides. Row order is immaterial. If the input records include `fold`, each test fold must identify a single observation. Shared test folds and training exclusions require their actual assignments and support in the evaluation interface below.
+
+```python
+from research_methods.comparison import paired_elpd_difference
+from research_methods.evaluation import PredictionTask
+
+task = PredictionTask(outcome, scale, observation_unit, "leave_one_out", population)
+result = paired_elpd_difference(old_rows, new_rows, old_task=task, new_task=task, key=key_column)
+difference, se = result["elpd_new_minus_old"], result["paired_se"]
+```
 
 ## Predictive checks and held-out evaluation
 
@@ -20,7 +31,9 @@ The same module provides the following scale-specific operations:
 
 Use nonmissing observation keys that remain unique and nonblank when converted to text. If the matrix has column names, the keys must match them in order. Only an unnamed matrix takes keys by position. For `r_eff`, supply one unnamed positive finite number for all observations or one per column in matrix order. Named efficiencies must have exactly the column names in that order. For example, after selecting columns with `L <- log_lik[, ids, drop=FALSE]`, supply `psis_loo(L, ids, r_eff=efficiency[ids])` for a named efficiency vector.
 
-The saved language-level diagnostic flags each non-finite Pareto k and each value at or above `min(1 - 1/log10(S), 0.7)` for `S` posterior draws. A flag on either side affects the reliability of the paired total. Inspect the affected language before interpreting the difference. See the [loo diagnostic guidance](https://mc-stan.org/loo/reference/pareto-k-diagnostic.html).
+For a portable score table, `loo_scores(log_lik, observations, observation_unit, chain_id=NULL, r_eff=NULL)` requires named likelihood columns and responses named by those same keys. Supply either chain IDs or relative efficiencies as above. Use the resulting `pointwise` entries and diagnostic threshold with `Scores.from_loo` below.
+
+The saved diagnostic flags each non-finite Pareto k and each value at or above `min(1 - 1/log10(S), 0.7)` for `S` posterior draws. A flag on either side affects the reliability of the paired total. Inspect the affected held-out unit before interpreting the difference. See the [loo diagnostic guidance](https://mc-stan.org/loo/reference/pareto-k-diagnostic.html).
 
 ## Score a common task without fitting it again
 
@@ -28,7 +41,7 @@ Use `research_methods.evaluation.PredictionTask(outcome, scale, observation_unit
 
 For external scores use `Scores(task, points, method)`. Each point has `key`, `y`, `fold`, `log_score` and any available `diagnostic`. `compare_scores(baseline, candidates)` accepts a mapping from names to available candidates. It pairs observations by key after checking their responses, task and test partition, even when fold labels change. It preserves both sides of every subtraction, including unresolved diagnostics. For explicit splits it also checks training membership, including any outcomes used only for training, and the blocked, required and purged axes. Keep the original `Scores.refit_support` when saving scores. A test-fold label cannot establish that an additional exclusion was respected.
 
-The total is a sum of one marginal natural log score per unit. A positive candidate-minus-baseline difference favors the candidate. A joint group density requires a different scoring function and an explicit group as the observation. Incompatible tasks, unverifiable pairings of explicit with unaudited scores, non-unit weights and absent evaluations appear under `side_by_side` without a difference. A missing total is not a score of zero. For pointwise leave-one-out, the standard error of the sum assumes independent contributions. Shared ancestry, spatial dependence and overlapping training sets can invalidate that interpretation. Grouped refits omit the observation-level standard error.
+The total is a sum of one marginal natural log score per unit. A positive candidate-minus-baseline difference favors the candidate. A joint group density requires a different scoring function and an explicit group as the observation. Incompatible tasks, unverifiable pairings of explicit with unaudited scores, non-unit weights and absent evaluations appear under `side_by_side` without a difference. A missing total is not a score of zero. For pointwise leave-one-out, the standard error of the sum assumes independent contributions. Shared ancestry, spatial dependence and overlapping training sets can invalidate that interpretation. Grouped refits omit the observation-level standard error even if every group happens to contain a single observation.
 
 Keys, responses and folds must be known scalar values or nonempty tuples of known values. Blank strings, missing table values and nonfinite numbers fail validation. The comparison preserves string, integer, floating and boolean codes, including their NumPy equivalents. Python dictionaries merge keys such as `1` and `True` before a function can inspect them. Use unambiguous observation identifiers from the start. Assign a common coding explicitly if two response scales are equivalent.
 

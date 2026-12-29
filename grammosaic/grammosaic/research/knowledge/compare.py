@@ -7,12 +7,12 @@ from typing import Literal
 
 from pydantic import Field
 
-from grammosaic.app.storage import StudyKnowledgeRow
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.knowledge import store, tables
 from grammosaic.research.knowledge.identity import KeyAlignment, read_pair
 from grammosaic.research.knowledge.models import Index, Text
+from grammosaic.storage.workspace import StudyKnowledgeRow
 
 
 class Alignment(Model):

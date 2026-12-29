@@ -88,6 +88,28 @@ def test_source_catalog_and_raw_table(source_database, capsys):
     assert json.loads(capsys.readouterr().out)["source"]["database"] == database
 
 
+def test_source_specific_node_identity_under_projection(source_database):
+    database, _, _ = source_database
+    table = "languages" if database == "autotyp" else "nodes"
+    field = "language_id" if database == "autotyp" else "parent_id"
+    catalog = invoke(source_database, "data_catalog", kind="tables")
+    entry = next(item for item in catalog["items"] if item["table"] == table)
+    description = invoke(source_database, "data_describe", kind="table", identifier=table)["data"]
+    result = invoke(
+        source_database, "data_read", form="table", table=table, columns=[field], mode="full"
+    )
+    assert all(list(row) == [field] for row in result["rows"])
+    for metadata in (entry, description, result["summary"]):
+        assert "record_kind" not in metadata
+        if database == "autotyp":
+            assert "population" not in metadata
+        else:
+            assert metadata["population"] == entry["population"]
+            assert "parent_id" in metadata["population"]
+            key = "(tree_id, node_id)" if database == "edge" else "glottocode"
+            assert key in metadata["population"]
+
+
 def test_export_and_protected_paths(source_database, tmp_path):
     database, source, path = source_database
     table = {"autotyp": "register", "glottolog": "nodes", "edge": "nodes"}[database]

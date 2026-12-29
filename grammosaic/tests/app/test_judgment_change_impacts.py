@@ -6,13 +6,19 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import MemoryRow, ReceiptRecord, ReportRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.replacement import replace_message
 from grammosaic.assistant.tasks.store import ReplaceUserMessage, StartTask
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.errors import NotFoundError
-from grammosaic.research.measurement_interpretations import store_for
+from grammosaic.research.material_versions import store_for
 from grammosaic.research.records import read, read_records
+from grammosaic.storage.workspace import (
+    MemoryRow,
+    ReceiptRecord,
+    ReportRow,
+    ResearchRecord,
+    TaskRow,
+)
 from tests.fixtures.judgment_impacts import (  # noqa: F401
     change_categories,
     change_interpretation,
@@ -25,13 +31,12 @@ from tests.fixtures.judgment_impacts import (  # noqa: F401
     triggers,
 )
 from tests.fixtures.workspace import clients as clients  # noqa: F401
-from tests.fixtures.workspace import create, op, seed_trial, trial_item
+from tests.fixtures.workspace import create, op
 
 
-def test_record_can_address_only_the_current_trial(lab):
-    draft = seed_trial(lab.client, lab.root, variables=[trial_item(lab.material["measurement"])])
-    target = {"kind": "trial", "id": draft["id"]}
-    assert record(lab, targets=[target]).targets[0].id == draft["id"]
+def test_record_can_address_only_registered_materials(lab):
+    target = {"kind": "material", "id": lab.material["id"]}
+    assert record(lab, targets=[target]).targets[0].id == lab.material["id"]
     with pytest.raises(NotFoundError):
         record(lab, targets=[{**target, "id": "other"}])
 
@@ -192,6 +197,7 @@ def test_http_missing_rule_matches_exact_dependency_not_material_target(lab):
     with lab.service.database.session() as session:
         row = session.get(MemoryRow, impact.trigger_record_id)
         assert row.payload["operation"]["name"] == "material_adoption_changed"
+        assert row.payload["origin"]["actor"] == "user"
         assert row.payload["operation"]["before"]["adoption"] == lab.material["adoption"]
         # Projection must not permanently overwrite the saved scientific judgment.
         assert session.get(MemoryRow, dependent.id).payload.get("pending_impacts", []) == []
@@ -353,8 +359,12 @@ def test_return_to_exact_adoption_closes_cycle_but_preserves_explicit_pending(la
     assert triggers(lab, judgment) == set()
     checked = current(lab, judgment)
     assert checked.status == ("needs_review" if pending else "active")
+    assert not checked.review_reasons
     if pending:
-        assert any(first in reason for reason in checked.review_reasons)
+        (check,) = checked.judgment_checks
+        assert check.judgment_review.trigger_record_ids == [first]
+        assert check.judgment_review.outcome == "pending"
+        assert checked.review_summary == [check.judgment_review.reason]
 
 
 def test_repeated_departure_has_new_trigger_and_current_adoption_ignores_old_cycle(lab):
@@ -375,7 +385,7 @@ def test_repeated_departure_has_new_trigger_and_current_adoption_ignores_old_cyc
 
 
 def test_metadata_only_digest_transition_keeps_later_semantic_change_reachable(lab):
-    from grammosaic.research.measurement_interpretations import remember_reading
+    from grammosaic.research.adoption_changes import record_change
 
     judgment = finding(lab, aspects=["interpretations"])
     with lab.service.database.session() as session:
@@ -393,8 +403,8 @@ def test_metadata_only_digest_transition_keeps_later_semantic_change_reachable(l
             **research.payload["materials"][0],
             "adoption": reference.model_dump(mode="json"),
         }
+        record_change(research, material, research.payload["materials"][0]["adoption"])
         research.payload = {**research.payload, "materials": [material]}
-        remember_reading(research, material, changed.measurement, changed.interpretations)
         session.commit()
     assert triggers(lab, judgment) == set()
     with lab.service.database.session() as session:
@@ -445,7 +455,11 @@ def test_change_detail_reads_exact_meanings_without_enlarging_memory_or_rewritin
         assert session.get(MemoryRow, trigger).payload == before
 
 
-def test_retaining_child_cannot_clear_unreadable_support():
+@pytest.mark.parametrize("reason", [
+    "原件已无法读取。",
+    "Explicit supporting record has no accessible original.",
+])
+def test_retaining_child_cannot_clear_unreadable_support(reason):
     from grammosaic.research.judgment_impacts import project_impacts
     from grammosaic.research.memory_contracts import MemoryEntry
 
@@ -455,7 +469,8 @@ def test_retaining_child_cannot_clear_unreadable_support():
         text="Unknown input",
         record_type="finding",
         status="needs_review",
-        review_reasons=["The original frozen result binding is unavailable."],
+        review_reasons=[reason],
+        related_record_ids=["separate-change"],
     )
     child = MemoryEntry(
         id="child",
@@ -466,8 +481,16 @@ def test_retaining_child_cannot_clear_unreadable_support():
     )
     project_impacts([child, parent], {"child": {"source": "retain"}})
     assert child.status == "needs_review"
-    assert child.pending_impacts[0].trigger_record_id == "source"
+    assert {impact.trigger_record_id for impact in child.pending_impacts} == {
+        "source", "separate-change"
+    }
     assert parent.status == "needs_review"
+    assert parent.review_reasons == [reason]
+    # Recovering a second source cannot acknowledge an independent lost original.
+    recovered = MemoryEntry(id="separate-change", kind="evidence", text="Available")
+    project_impacts([child, parent, recovered], {"child": {"source": "retain"}})
+    assert [impact.trigger_record_id for impact in child.pending_impacts] == ["source"]
+    assert parent.review_reasons == [reason]
 
 
 def test_user_prose_correction_keeps_actual_adoption_dependency(lab):
@@ -509,7 +532,8 @@ def test_replacement_does_not_need_a_check_against_itself():
     project_impacts(entries, {})
     assert revised.status == "needs_review"
     assert revised.pending_impacts[0].check_record_id == subgroup.id
-    assert revised.review_reasons == [f"Awaiting upstream judgment check: {subgroup.id}"]
+    assert not revised.review_reasons
+    assert revised.review_summary == ["支撑这项结论的判断仍需复核。"]
     assert [item.trigger_record_id for item in subgroup.pending_impacts] == [revised.id]
     assert [item.trigger_record_id for item in downstream.pending_impacts] == [revised.id]
     project_impacts(entries, {subgroup.id: {revised.id: "retain"}})
@@ -562,9 +586,9 @@ def test_recorded_review_reason_follows_its_exact_judgment_change(lab, outcome, 
 
 
 def test_sample_change_projects_expert_correction_to_every_reader(lab):
-    from grammosaic.app.report_judgments import ReportCitation, judgment_updates
     from grammosaic.assistant.tasks.memory import snapshot
     from grammosaic.research.memory_contracts import record_reading
+    from grammosaic.research.report_judgments import ReportCitation, judgment_updates
 
     prior = finding(lab, aspects=["scope"])
     group = lab.client.post(lab.root + "/activities", json=op(title="专家核对")).json()

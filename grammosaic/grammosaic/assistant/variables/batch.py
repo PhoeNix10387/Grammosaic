@@ -4,7 +4,6 @@ from typing import Literal
 
 from pydantic import Field
 
-from grammosaic.app.research.contracts import Model
 from grammosaic.assistant.schema import strict_schema
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.variables.discovery import publish_candidate_group
@@ -21,6 +20,7 @@ from grammosaic.assistant.workflows.contracts import (
     QueryBranch,
     SearchPlan,
 )
+from grammosaic.platform.contracts import Model
 from grammosaic.research.task_history import PENDING_SCREENING_GAP
 
 

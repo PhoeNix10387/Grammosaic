@@ -20,12 +20,13 @@ export const variableStatus = {
 // Direct lookup searches the loaded manifest. It is independent of assistant
 // recommendations and cannot add a catalogue hit to a saved candidate group.
 export function VariableLookup({
-  cards, stateFor, save, openCard, active, research,
+  cards, stateFor, save, saving, openCard, active, research,
 }: {
   research: string;
   cards: CardRef[];
   stateFor: (item: Measurement) => ReturnType<typeof sourceMaterialState>;
   save: (measurements: Measurement[]) => Promise<void>;
+  saving?: "lookup" | "candidates";
   openCard: (card: CardRef) => void;
   active: boolean;
 }) {
@@ -33,7 +34,6 @@ export function VariableLookup({
   const [source, setSource] = useState("");
   const [page, setPage] = useState(0);
   const [chosen, setChosen] = useState<string[]>([]);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -88,14 +88,11 @@ export function VariableLookup({
   const submit = async () => {
     if (!selected.length || saving) return;
     setError("");
-    setSaving(true);
     try {
       await save(selected.map(({ card: { id, sha256 } }) => ({ id, sha256 })));
       setChosen([]);
     } catch (cause) {
       setError((cause as Error).message);
-    } finally {
-      setSaving(false);
     }
   };
   return (
@@ -178,7 +175,7 @@ export function VariableLookup({
                 type="checkbox"
                 aria-label={`选择 ${card.name}（${card.id}）`}
                 checked={checked}
-                disabled={saving || !!state}
+                disabled={saving === "lookup" || !!state}
                 onChange={() => toggle(id)}
               />
               <button
@@ -216,7 +213,7 @@ export function VariableLookup({
               <li key={id}>
                 <button
                   className="candidate-selection-tag"
-                  disabled={saving}
+                  disabled={saving === "lookup"}
                   title={card.name}
                   aria-label={`取消选择 ${card.id}`}
                   onClick={() => toggle(id)}
@@ -231,10 +228,10 @@ export function VariableLookup({
           </ul>
           <button
             className="primary"
-            disabled={saving}
+            disabled={!!saving}
             onClick={() => void submit()}
           >
-            {saving ? "正在加入…" : `加入研究（${selected.length}）`}
+            {saving === "lookup" ? "正在加入…" : `加入研究（${selected.length}）`}
           </button>
         </footer>
       )}

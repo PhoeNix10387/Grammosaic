@@ -24,9 +24,7 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
             notified.set()
 
     monkeypatch.setattr(f.runtime, "submit", submit)
-    pointer = f.config.data_root / "databases/search/current.json"
-    pointer.parent.mkdir(parents=True, exist_ok=True)
-    pointer.write_text('{"manifest_sha256": "synthetic-search"}')
+    assert "variables" not in f.runtime.store.resources()
     cards = [f.variables.card(key) for key in ("grambank:Y1", "dplace:X1")]
     monkeypatch.setattr(
         ResearchTools,

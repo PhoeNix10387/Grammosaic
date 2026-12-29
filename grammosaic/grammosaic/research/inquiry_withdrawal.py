@@ -6,11 +6,11 @@ from uuid import uuid4
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
-from grammosaic.app import storage as db
 from grammosaic.errors import ConflictError
 from grammosaic.research.comparison_links import ResearchComparison
 from grammosaic.research.inquiry import AnalysisUse, visible_revision
 from grammosaic.research.objects import RecordTarget
+from grammosaic.storage import workspace as db
 
 
 def _link(item):

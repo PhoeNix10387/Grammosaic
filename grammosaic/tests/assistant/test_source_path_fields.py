@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from research_literature.search import knowledge_base
 
-from grammosaic.assistant.tasks import http
+from grammosaic.app import assistant_http as http
 from grammosaic.assistant.tasks.runtime import AssistantRuntime, DurableTools
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.code import CodeCommand, execute

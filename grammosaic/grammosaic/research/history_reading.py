@@ -7,7 +7,6 @@ from typing import Literal
 
 from sqlalchemy import case, func, select, true
 
-from grammosaic.app import storage as s
 from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.activities import (
@@ -23,6 +22,7 @@ from grammosaic.research.inquiry import overview as inquiry_overview
 from grammosaic.research.memory_contracts import JudgmentKind, record_reading
 from grammosaic.research.path import PathTarget
 from grammosaic.research.records import read_record_relations
+from grammosaic.storage import workspace as s
 
 
 class HistoryReading(Model):
@@ -222,7 +222,7 @@ def _question_findings(session, record, sources, files, entries):
 
 def _reply_originals(session, research_id, sources):
     """Only links delivered in a visible answer, never a list of retrieval hits."""
-    from grammosaic.research.delivery import reply_citations
+    from grammosaic.platform.prose import reply_citations
 
     task = s.TaskRow.payload
     result = task["result"]
@@ -459,7 +459,6 @@ def _read_message(session, record, event_id):
     extras = session.execute(
         select(
             s.EventRow.payload["data"]["references"],
-            s.EventRow.payload["data"]["trial_focus"],
             s.EventRow.payload["data"]["operation_id"],
         ).where(s.EventRow.id == identity)
     ).one()
@@ -474,11 +473,7 @@ def _read_message(session, record, event_id):
             "source": row.source or ("assistant" if row.kind != "message" else "user_request"),
             "role": row.role or ("assistant" if row.kind != "message" else "user"),
             "references": extras[0] or [],
-            **{
-                key: value
-                for key, value in zip(("trial_focus", "operation_id"), extras[1:], strict=True)
-                if value is not None
-            },
+            **({"operation_id": extras[1]} if extras[1] is not None else {}),
         },
     }
 

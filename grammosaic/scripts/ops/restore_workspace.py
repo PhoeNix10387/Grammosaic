@@ -13,7 +13,6 @@ from tempfile import TemporaryDirectory
 
 from sqlalchemy import select, text
 
-from grammosaic.app.storage import TABLES, PrivacyDomain
 from grammosaic.platform.database import Database
 from grammosaic.research.archives import public_original
 from grammosaic.research.privacy import (
@@ -23,6 +22,7 @@ from grammosaic.research.privacy import (
     write_decisions,
 )
 from grammosaic.research.upload_jobs import is_literature_pdf, restore_text
+from grammosaic.storage.workspace import TABLES, PrivacyDomain
 from scripts.ops.initialize_workspace import repair_workspace_schema
 from scripts.ops.workspace_maintenance import live_database, maintenance, read_database
 

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { Icon } from "../shared/Icon";
 
 export interface WorkPage {
@@ -10,33 +10,33 @@ export interface WorkPage {
 
 const icons = { materials: "search", processing: "flask", analyses: "chart", reports: "book" } as const;
 
-// The report has a permanent place in the directory, but shares the same
-// visit history and keyboard return path as the other readers.
+function PageLabel({ title }: { title: string }) {
+  // Keep the distinguishing number outside the two-line title clamp.
+  const suffix = title.match(/（(?:分析 )?\d+）$/)?.[0];
+  return <>
+    <span className="directory-label">{suffix ? title.slice(0, -suffix.length) : title}</span>
+    {suffix && <span className="directory-label page-suffix">{suffix}</span>}
+  </>;
+}
+
+// Focus the actual destination only after the closed reader has disappeared.
 export function useWorkPageClose(
   pages: WorkPage[],
   active: string,
-  recentPages: RefObject<string[]>,
-  onClose: (id: string, fallback: string) => void,
+  onClose: (id: string) => void,
 ) {
   const closing = useRef<string | null>(null);
   useLayoutEffect(() => {
-    const open = new Set(pages.map(page => page.id));
-    const recent = recentPages.current.filter(id => id !== active && open.has(id));
-    recentPages.current = open.has(active) ? [active, ...recent] : recent;
-    if (closing.current && !open.has(closing.current)) {
+    if (closing.current && !pages.some(page => page.id === closing.current)) {
       closing.current = null;
       const current = document.getElementById(`workspace-tab-${active}`)?.closest("button");
       (current ?? document.getElementById("workspace-overview"))?.focus();
     }
-  }, [active, pages, recentPages]);
+  }, [active, pages]);
 
   return (id: string) => {
-    const previous = recentPages.current.find(other =>
-      other !== id && pages.some(page => page.id === other));
-    const group = pages.find(page => page.id === id)?.group;
-    const sibling = pages.find(page => page.group === group && page.id !== id);
     closing.current = id;
-    onClose(id, previous ?? sibling?.id ?? "overview");
+    onClose(id);
   };
 }
 
@@ -101,7 +101,7 @@ export function WorkPageTabs({ pages, active, onSelect, onClose }: {
             onClick={() => onSelect(page.id)}
           >
             <Icon name={icons[page.group]} size={16} />
-            <span className="directory-label">{page.title}</span>
+            <PageLabel title={page.title} />
             <span className="directory-number" aria-hidden="true">{index + 1}</span>
           </button>
           <button

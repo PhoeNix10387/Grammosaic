@@ -45,7 +45,7 @@ it("resumes the filtered, sorted page and both scroll positions only for the sam
     <CodeArtifactPreview {...props} rowIndices={[512]} />
   </ReaderPlaceProvider></StrictMode>);
   expect((screen.getByLabelText("选择第 513 条记录") as HTMLInputElement).checked).toBe(true);
-  expect(screen.queryByText(/已勾选记录在筛选范围外/)).toBeNull();
+  expect(screen.queryByText(/条在筛选外/)).toBeNull();
   expect(screen.getByText("全部 513").getAttribute("aria-pressed")).toBe("true");
   expect(screen.getByText("score").closest("th")?.hasAttribute("aria-sort")).toBe(false);
 });
@@ -280,10 +280,51 @@ it("uses the filtered pairing rows until explicitly checked, including when a ch
   fireEvent.click(screen.getByRole("checkbox", { name: "选择第 3 条记录" }));
   fireEvent.click(screen.getByRole("button", { name: "待判对应 1" }));
   expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [2] }));
-  expect(screen.getByText("有 1 条已勾选记录在筛选范围外")).toBeTruthy();
+  expect(screen.getByText("已勾选 1 条，1 条在筛选外")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "清除选择" }));
   expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [1] }));
 });
+it("explores all matching original rows or the explicit checks, never a stale comparison or an empty scope", () => {
+  const explore = vi.fn(), cite = vi.fn();
+  render(<CodeArtifactPreview name="pairs.csv" url="/pairs" mediaType="text/csv"
+    text={"glottocode,pairing_status\naaaa1000,usable\nbbbb1000,pending\naaaa1001,usable"}
+    researchId="study" runId="run" pairingCounts={{ usable: 2, pending: 1 }}
+    glottocodeColumn="glottocode" compare={{numerator:[0],denominator:[0,1,2]}}
+    groups={[{ label:"总体", rows:[0,1,2] }]} onReference={cite} onExplore={explore} />);
+  fireEvent.click(screen.getByRole("button", { name: "已取值 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "探索筛选结果" }));
+  expect(explore.mock.lastCall?.[0]).toMatchObject({rows:[0,2], compare:undefined, groups:undefined});
+  fireEvent.click(screen.getByLabelText("选择第 3 条记录"));
+  fireEvent.click(screen.getByRole("button", { name: "待判对应 1" }));
+  expect(screen.getByText("引用筛选的 1 条")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "探索所选分布" }));
+  expect(explore.mock.lastCall?.[0].rows).toEqual([2]);
+  fireEvent.click(screen.getByText("清除选择"));
+  fireEvent.click(screen.getByText("全部 3"));
+  fireEvent.click(screen.getByText("探索整表分布"));
+  expect(explore.mock.lastCall?.[0].compare).toEqual({numerator:[0],denominator:[0,1,2]});
+  expect(cite.mock.lastCall?.[0].row_indices).toBeNull();
+});
+
+it("keeps the search field usable and distinguishes zero matches from previously checked rows", () => {
+  const cite = vi.fn();
+  render(<CodeArtifactPreview name="rows.csv" url="/rows" mediaType="text/csv"
+    text={"glottocode\n"+Array.from({length:30},(_,i)=>"xxxx"+(1000+i)).join("\n")}
+    researchId="study" runId="run" glottocodeColumn="glottocode" onReference={cite} />);
+  fireEvent.click(screen.getByLabelText("选择第 3 条记录"));
+  const q = screen.getByRole("searchbox");
+  q.focus();
+  fireEvent.change(q, {target:{value:"other"}});
+  fireEvent.submit(q.closest("form")!);
+  expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+  expect(screen.getByText("没有匹配的记录")).toBeTruthy();
+  expect(cite.mock.lastCall?.[0].row_indices).toEqual([2]);
+  expect(screen.getByText("探索所选分布")).toBeTruthy();
+  fireEvent.click(screen.getByText("清除选择"));
+  expect(cite.mock.lastCall?.[0]).toBeNull();
+  expect(screen.queryByText(/探索|引用筛选/)).toBeNull();
+});
+
 it("keeps intermediate HTML available as a file without embedding a page", () => {
   render(
     <CodeArtifactPreview

@@ -7,23 +7,23 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.report_publication import require_report_covered
-from grammosaic.app.storage import (
-    ArtifactRow,
-    CodeRunRow,
-    MemoryRow,
-    ReportRow,
-    TaskRow,
-)
 from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tasks.context import bounded_worker_context
 from grammosaic.assistant.tasks.execution import DurableTools
+from grammosaic.assistant.tasks.report_publication import require_report_covered
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.assistant.tools.handlers.workers import ReviewRequest, ReviewResolve, ReviewResponse
 from grammosaic.assistant.tools.types import Invocation, ToolFailure
 from grammosaic.assistant.tools.worker_scope import check_worker_call
 from grammosaic.errors import ConflictError
 from grammosaic.research.memory_contracts import MemoryEntry, ScientificConcern
+from grammosaic.storage.workspace import (
+    ArtifactRow,
+    CodeRunRow,
+    MemoryRow,
+    ReportRow,
+    TaskRow,
+)
 from tests.fixtures.assistant.actions import finish_review as finish
 from tests.fixtures.assistant.native import current_frame
 from tests.fixtures.workspace import clients, create
@@ -556,9 +556,17 @@ def test_resolution_diagnostic_names_ineffective_records_and_keeps_effective_ids
         supersedes="original",
         status="needs_review",
         related_record_ids=["missing-dependency"],
-        review_reasons=["Changed basis requires judgment check: dependency"],
+        review_reasons=["判断引用的原件不可读。"],
     )
     record(runtime, ctx, "effective-treatment", 3, record_type="reason", judgment_kind=None)
+    record(runtime, ctx, "objection", 4, record_type="reason", judgment_kind=None)
+    record(
+        runtime, ctx, "check-revision", 5, record_type="reason", judgment_kind=None,
+        judgment_review=dict(
+            reviewed_record_id="replacement", trigger_record_ids=["objection"],
+            reason="样本的分组依据尚待复核。", outcome="pending",
+        ),
+    )
     with pytest.raises(ConflictError) as error:
         reviewers.resolve(
             runtime,
@@ -576,6 +584,10 @@ def test_resolution_diagnostic_names_ineffective_records_and_keeps_effective_ids
     assert '"replacement_id": "replacement", "replacement_status": "needs_review"' in message
     assert '"record_id": "replacement", "status": "needs_review"' in message
     assert "missing-dependency" in message
+    assert '"record_id": "check-revision"' in message
+    assert '"trigger_record_ids": ["objection"]' in message
+    assert "样本的分组依据尚待复核。" in message
+    assert "判断引用的原件不可读。" in message
     assert '"effective_record_ids": ["effective-treatment"]' in message
     saved = runtime.store.get(ctx.owner, ctx.research_id, child["id"])
     assert not saved.get("review_resolution")
@@ -685,8 +697,8 @@ def research_delegation(
     status="active",
     request="Explain the saved evidence.",
 ):
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.delegations import ResearchDelegation, put
-    from grammosaic.research.workspace import now
 
     with runtime.store.database.session() as session:
         research = runtime.store.service.owned(session, ctx.owner, ctx.research_id)
@@ -700,8 +712,8 @@ def research_delegation(
                 origin="user_action",
                 task_id=parent.id,
                 status=status,
-                created_at=now(),
-                updated_at=now(),
+                created_at=utc_now_iso(),
+                updated_at=utc_now_iso(),
             ).model_dump(mode="json"),
         )
         session.commit()
@@ -1824,7 +1836,7 @@ def test_closure_coverage_keeps_late_concerns_and_supersedes_retried_failure(cas
 def test_review_names_saved_measurements_and_reads_only_supplied_source_locations(case):
     from types import SimpleNamespace
 
-    from grammosaic.app.storage import ArtifactRow
+    from grammosaic.storage.workspace import ArtifactRow
 
     runtime, ctx, _ = case
     source = "result:source-search"
@@ -1928,7 +1940,7 @@ def test_informed_review_reads_current_cited_receipt_without_changing_coverage(c
     """A replacement citation can become readable without becoming reviewed coverage."""
     from copy import deepcopy
 
-    from grammosaic.app.storage import ArtifactRow
+    from grammosaic.storage.workspace import ArtifactRow
 
     runtime, ctx, _ = case
     old, new = "result:initial-definition", "result:current-adoption"
@@ -2056,9 +2068,9 @@ def test_informed_review_reads_current_cited_receipt_without_changing_coverage(c
 
 @pytest.mark.parametrize("review_failed", [False, True])
 def test_report_save_pauses_native_batch_and_resumes_with_saved_readers(case, review_failed):
-    from grammosaic.app.research.user_messages import bound_user_message
     from grammosaic.assistant.tasks.store import TaskCommand
     from grammosaic.assistant.tasks.worker_continuation import after_turn
+    from grammosaic.research.user_messages import bound_user_message
 
     runtime, ctx, submitted = case
     calls = []

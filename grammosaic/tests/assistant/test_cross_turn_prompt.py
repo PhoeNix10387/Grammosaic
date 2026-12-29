@@ -141,7 +141,6 @@ def test_research_object_updates_reconstruct_each_fresh_snapshot():
             "plans": [{"id": "plan", "version": 1}],
             "reductions": [{"id": "reduction", "outputs": ["score"]}],
             "requirements": [guidance],
-            "trial": {"id": "draft"},
             "old_field": None,
         },
         "delegation": {"id": "active", "plan": {"id": "p", "version": 2}, "status": "running"},
@@ -181,7 +180,6 @@ def test_research_object_updates_reconstruct_each_fresh_snapshot():
         plans=[{"id": "plan", "version": 2}],
         reductions=[],
         requirements=[{**guidance, "version": 2, "text": "Use the revised sample"}],
-        trial=None,
         new_field={"future": [2, 1]},
     )
     del current["old_field"]

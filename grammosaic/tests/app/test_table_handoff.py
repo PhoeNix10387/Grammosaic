@@ -8,7 +8,6 @@ from copy import deepcopy
 import pytest
 
 from grammosaic.app.research.discussions import freeze_reference
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.assistant.tasks.context import reference_directory
 from grammosaic.assistant.tasks.object_readings import bind_screen_selection, object_readings
 from grammosaic.assistant.tools.dispatcher import ResearchTools
@@ -20,6 +19,7 @@ from grammosaic.research.code import CodeArtifact, _root
 from grammosaic.research.code_inputs import ArtifactInput, resolve_files
 from grammosaic.research.code_views import ViewSource, save_chart
 from grammosaic.research.objects import ChartMemberFocus, CodeReference
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.saved_chart import command
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients

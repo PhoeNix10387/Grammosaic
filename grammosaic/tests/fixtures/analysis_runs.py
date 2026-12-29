@@ -5,10 +5,10 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import CodeRunRow
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research import code
 from grammosaic.research.code import CodeRun
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.workspace import op
 
 
@@ -17,7 +17,7 @@ def executed(client, root, title="冻结的计算", *, analysis=None, status="su
         id=uuid4().hex,
         research_id=root.rsplit("/", 1)[1],
         operation_id=uuid4().hex,
-        created_at=now(),
+        created_at=utc_now_iso(),
         title=title,
         language="python",
         code="print(7)",

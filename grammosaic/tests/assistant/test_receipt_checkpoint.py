@@ -6,13 +6,13 @@ import json
 import pytest
 from sqlalchemy import event, select, text
 
-from grammosaic.app.storage import EventRow, KnowledgeUseRow, TaskThreadRow
 from grammosaic.assistant.tasks.replacement import replace_message
 from grammosaic.assistant.tasks.store import ReplaceUserMessage, TaskCommand
 from grammosaic.assistant.tasks.surrogate_threads import ResearchThreadBinding
 from grammosaic.platform.codex_cli import ContinuousCodexClient
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.knowledge import personal
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import EventRow, KnowledgeUseRow, TaskThreadRow
 from tests.fixtures.assistant.actions import action_lab, clients, start, task
 from tests.fixtures.workspace import op
 
@@ -165,7 +165,7 @@ def test_late_reply_cannot_republish_a_retired_cursor(action_lab, change, tmp_pa
                         edition_id="note",
                     ))
                     session.flush()
-                    personal.remove(session, "note", now())
+                    personal.remove(session, "note", utc_now_iso())
                     session.commit()
                 return await super().step(*args, **kwargs)
             if change == "replace":

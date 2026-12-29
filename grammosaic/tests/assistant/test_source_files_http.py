@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from grammosaic.assistant.tasks import http
+from grammosaic.app import assistant_http as http
 
 
 @pytest.fixture

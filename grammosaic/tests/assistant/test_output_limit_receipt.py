@@ -6,9 +6,9 @@ import zlib
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import EventRow, ModelResponseRow, TaskRow
 from grammosaic.assistant.tasks.execution import LoggedClient
 from grammosaic.platform.model_requests import ModelResponseError
+from grammosaic.storage.workspace import EventRow, ModelResponseRow, TaskRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 

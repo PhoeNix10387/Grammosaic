@@ -46,7 +46,7 @@ def test_directory_and_open_contract_follow_the_same_workspace_permissions():
         agent = driver()
         agent.requirements.background_delivery = background
         agent.requirements.allowed_tools = []
-        permitted = ["code.workspace", "research.files"]
+        permitted = ["code.workspace", "code.read", "research.files"]
         if not background:
             permitted += ["code.execute", "code.edit", "workspace.inquiry.save"]
         agent.requirements.discoverable_tools = permitted
@@ -54,12 +54,17 @@ def test_directory_and_open_contract_follow_the_same_workspace_permissions():
         index = agent.apply(Decision(step={"kind": "tools", "names": ["discover:functions"]}))
         entries = index["catalogue"]["results"][0]["tools"]
         summary = next(t["description"] for t in entries if t["name"] == "code.workspace")
-        agent.apply(Decision(step={"kind": "tools", "names": ["code.workspace", "research.files"]}))
+        agent.apply(Decision(step={
+            "kind": "tools", "names": ["code.workspace", "code.read", "research.files"],
+        }))
         surface = {fn["name"]: fn for fn in agent.native_surface(hosted=True)[0]}
         workspace = surface["code__workspace"]
         actions = workspace["parameters"]["properties"]["action"]["enum"]
         for verb in ("fork", "create"):
             assert (verb in summary.lower()) == (verb in actions) == (not background)
+        assert ("fork" in str(workspace).lower()) == (not background)
+        assert ("workspace_import" in surface["code__read"]["description"]) == (not background)
+        assert "from_name" in workspace["parameters"]["properties"]
         assert ("code.execute" in surface["research__files"]["description"]) == (not background)
         assert ("finish.direction" in surface["finish"]["description"]) == (not background)
         assert agent.tools.tools["code.workspace"] is original
@@ -115,6 +120,53 @@ def test_registered_tools_are_reachable_from_domains(monkeypatch):
     covered = {name for domain in DOMAINS for group in domain.capabilities for name in group.tools}
     assert covered == set(dispatcher.tools)
     assert all(len(group.tools) <= 3 for domain in DOMAINS for group in domain.capabilities)
+
+
+def test_native_names_open_the_same_tools_as_exact_registry_names():
+    from grammosaic.assistant.workflows.runner import Decision
+
+    def configured_agent():
+        agent = driver()
+        agent.tools.web_provider = "codex"
+        register_tools(agent.tools)
+        agent.requirements.allowed_tools = []
+        agent.requirements.discoverable_tools = list(agent.tools.tools)
+        return agent
+
+    def open_name(name):
+        return configured_agent().apply(Decision(step={"kind": "tools", "names": [name]}))
+
+    for name in configured_agent().tools.tools:
+        expected = open_name(name)
+        assert name in expected["opened_tools"]
+        assert open_name(name.replace(".", "__")) == expected, name
+
+
+def test_restricted_native_name_is_rejected_alongside_explicit_group():
+    from grammosaic.assistant.workflows.runner import Decision
+
+    agent = driver()
+    agent.requirements.allowed_tools = []
+    agent.requirements.discoverable_tools = ["exploration.read"]
+    receipt = agent.apply(Decision(step={
+        "kind": "tools", "names": ["exploration__sample", "open:sample exploration"],
+    }))
+    assert receipt["opened_tools"] == ["exploration.read"]
+    assert receipt["unavailable_tools"] == ["exploration.sample"]
+
+
+def test_discovery_finds_scientific_operations_by_their_published_meaning():
+    permitted = set(driver().tools.tools)
+    for query, tool in [
+        ("auxiliary coverage", "exploration.imputation"),
+        ("paired bootstrap", "exploration.sensitivity"),
+        ("record hypothesis", "research.record.save"),
+    ]:
+        for objects in ((), ("common_sample",)):
+            opened, _ = route_requests(["discover:" + query], permitted, objects)
+            assert opened == [tool]
+            restricted, _ = route_requests(["discover:" + query], permitted - {tool}, objects)
+            assert tool not in restricted
 
 
 def test_combined_purposes_open_starters_alongside_exact_names():
@@ -304,20 +356,25 @@ def test_opening_group_labels_can_be_used_together_without_listing_functions():
     assert any(g["open"] == "open:source data" for g in result["groups"])
 
 
-def test_attached_material_can_read_its_current_counts_without_reselecting_the_source():
+def test_attached_material_reads_sent_counts_after_current_material_changes():
     from types import SimpleNamespace
 
     from grammosaic.assistant.tasks.object_readings import object_readings
     from grammosaic.assistant.tools.native_bindings import direct_readers
 
     ref = {"kind": "material", "material_id": "m"}
-    ctx = SimpleNamespace(references=[{"request": ref}], research={"materials": [{"id": "m"}]})
+    sent = {"id": "m", "adoption": {"id": "m", "digest": "original"}}
+    ctx = SimpleNamespace(
+        references=[{"request": ref, "value": sent}], research={"materials": [{"id": "m"}]}
+    )
     reading, = object_readings(None, ctx, None)
-    assert reading["current_distribution_read"]["arguments"] == {"query": {"variables": ["m"]}}
+    assert reading["distribution_read"]["arguments"] == {
+        "query": {"variables": ["m"], "input_materials": [sent]}
+    }
     assert direct_readers({"exploration.read"}, reading) == ["exploration.read"]
     assert direct_readers({"measurement.read"}, reading) == []
     ctx.research["materials"] = []
-    assert object_readings(None, ctx, None) == []
+    assert object_readings(None, ctx, None) == [reading]
 
 
 def test_domain_starts_from_identified_object_and_preserves_other_purposes():

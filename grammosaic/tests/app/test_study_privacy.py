@@ -17,7 +17,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from grammosaic.app.http import create_app
-from grammosaic.app.storage import (
+from grammosaic.assistant.tasks.surrogate_threads import ResearchThreadBinding
+from grammosaic.platform.codex_cli import cli_environment
+from grammosaic.research import code, code_workspace, privacy, private_files
+from grammosaic.storage.workspace import (
     ArtifactRow,
     CodeRunRow,
     EventRow,
@@ -28,9 +31,6 @@ from grammosaic.app.storage import (
     TaskRow,
     TaskThreadRow,
 )
-from grammosaic.assistant.tasks.surrogate_threads import ResearchThreadBinding
-from grammosaic.platform.codex_cli import cli_environment
-from grammosaic.research import code, code_workspace, privacy, private_files
 from scripts.ops.maintain_privacy import maintain
 from scripts.ops.restore_workspace import restore, restore_runtime, snapshot_runtime
 from scripts.ops.workspace_maintenance import backup_sqlite
@@ -88,14 +88,16 @@ def snapshot(config, target):
             shutil.copytree(source / name, target / name, symlinks=True)
 
 
-def test_verified_snapshot_replays_only_retained_work_and_requires_a_new_login(clients, tmp_path):
+def test_verified_snapshot_replays_only_retained_work_and_requires_a_new_login(
+    clients, recovery_root,
+):
     a, b, cfg = clients
     erased = create(a)["id"]
     kept, file_id, run = save_study(b, "verified")
     old_token = dict(b.cookies)
     root = cfg.runtime_root
-    storage = tmp_path.with_name(tmp_path.name + "-offline")
-    target = tmp_path.with_name(tmp_path.name + "-restored")
+    storage = recovery_root / "offline"
+    target = recovery_root / "restored"
     (root / "uploads" / kept / file_id / "unregistered").write_text("temporary")
     info = snapshot_runtime(root, storage, foundation="release-1")
     assert info["foundation"] == "release-1"
@@ -107,7 +109,7 @@ def test_verified_snapshot_replays_only_retained_work_and_requires_a_new_login(c
         restore_runtime(storage, target, current=storage)
     with pytest.raises(ValueError, match="own current deletion decisions"):
         restore(storage / "state/accounts.sqlite3", target, current=privacy.journal_path(storage))
-    prior = tmp_path.with_name(tmp_path.name + "-also-offline")
+    prior = recovery_root / "also-offline"
     shutil.copytree(storage, prior)
     for archived in (prior, privacy.journal_path(prior)):
         with pytest.raises(ValueError, match="backup cannot certify"):
@@ -144,12 +146,12 @@ def test_verified_snapshot_replays_only_retained_work_and_requires_a_new_login(c
         restore_runtime(storage, target.with_name("changed"), current=root)
 
 
-def test_snapshot_does_not_publish_a_copy_if_the_store_changes(clients, tmp_path, monkeypatch):
+def test_snapshot_does_not_publish_a_copy_if_the_store_changes(clients, recovery_root, monkeypatch):
     from scripts.ops import restore_workspace
 
     a, _, cfg = clients
     create(a)
-    dest = tmp_path.with_name(tmp_path.name + "-invalidated")
+    dest = recovery_root / "invalidated"
     copy = restore_workspace._copy_assets
 
     def during_copy(*args):
@@ -162,13 +164,15 @@ def test_snapshot_does_not_publish_a_copy_if_the_store_changes(clients, tmp_path
     assert not dest.exists()
 
 
-def test_standalone_restore_needs_no_running_api_or_preloaded_account_models(clients, tmp_path):
+def test_standalone_restore_needs_no_running_api_or_preloaded_account_models(
+    clients, tmp_path, recovery_root,
+):
     client, other, cfg = clients
     privacy.before_recovery(client.app.state.database, tmp_path)
     study = create(client)["id"]
     kept = create(other)["id"]
-    old = tmp_path.with_name(tmp_path.name + "-old")
-    target = tmp_path.with_name(tmp_path.name + "-target")
+    old = recovery_root / "old"
+    target = recovery_root / "target"
     snapshot(cfg, old)
     assert delete(client, study, deletion(client, study)).status_code == 200
     subprocess.run(
@@ -192,7 +196,9 @@ def test_standalone_restore_needs_no_running_api_or_preloaded_account_models(cli
         assert not restored.execute("PRAGMA foreign_key_check").fetchall()
 
 
-def test_delete_owned_copies_then_restore_pre_deletion_snapshot(clients, tmp_path, monkeypatch):
+def test_delete_owned_copies_then_restore_pre_deletion_snapshot(
+    clients, tmp_path, recovery_root, monkeypatch,
+):
     a, b, cfg = clients
     root = cfg.runtime_root
     db = a.app.state.database
@@ -262,7 +268,7 @@ def test_delete_owned_copies_then_restore_pre_deletion_snapshot(clients, tmp_pat
         )
         session.commit()
     privacy.before_recovery(db, root)
-    older = tmp_path.with_name(tmp_path.name + "-snapshot")
+    older = recovery_root / "snapshot"
     snapshot(cfg, older)
     assert delete(b, erased, deletion(a, erased)).status_code == 404
     assert delete(a, erased, deletion(a, erased)).status_code == 409
@@ -301,7 +307,7 @@ def test_delete_owned_copies_then_restore_pre_deletion_snapshot(clients, tmp_pat
     assert b"exclusive" not in journal.read_bytes()
     # A stale, running task and even missing private bytes cannot prevent honoring deletion.
     (older / "uploads" / erased / file_id / "original").unlink()
-    restored = tmp_path.with_name(tmp_path.name + "-restored")
+    restored = recovery_root / "restored"
     restore_runtime(older, restored, current=root)
     assert not (restored / "code-runs" / erased).exists()
     assert not (restored / "uploads" / erased).exists()
@@ -389,7 +395,9 @@ def test_inaccessible_while_unlink_is_pending(clients, monkeypatch, recover):
     assert not report["pending_cleanup"]
 
 
-def test_rollback_and_restart_between_database_and_files(clients, monkeypatch, tmp_path, caplog):
+def test_rollback_and_restart_between_database_and_files(
+    clients, monkeypatch, recovery_root, caplog,
+):
     client, _, cfg = clients
     study = create(client)["id"]
     body = deletion(client, study)
@@ -397,7 +405,7 @@ def test_rollback_and_restart_between_database_and_files(clients, monkeypatch, t
     db = client.app.state.database
     privacy.before_recovery(db, root)
     home = private_files.cli_home(cfg, study)
-    older = tmp_path.with_name(tmp_path.name + "-older")
+    older = recovery_root / "older"
     snapshot(cfg, older)
     with db.session() as session:
         from grammosaic.research.deletion import delete_research
@@ -418,7 +426,7 @@ def test_rollback_and_restart_between_database_and_files(clients, monkeypatch, t
         {"research_id": study, "areas": ["assistant", "journal"]}
     ]
     # A restore using current DB state is safe even before the independent mirror catches up.
-    recovered = tmp_path.with_name(tmp_path.name + "-recovered")
+    recovered = recovery_root / "recovered"
     restore_runtime(older, recovered, current=root)
     assert study in privacy.read_decisions(privacy.journal_path(recovered))[1]
     assert privacy.before_recovery(db, root) == 0
@@ -436,14 +444,14 @@ def test_rollback_and_restart_between_database_and_files(clients, monkeypatch, t
         assert not app.state.assistant.active
 
 
-def test_recovery_requires_matching_current_decisions(clients, tmp_path):
+def test_recovery_requires_matching_current_decisions(clients, tmp_path, recovery_root):
     client, _, cfg = clients
     root = cfg.runtime_root
     db = client.app.state.database
     privacy.before_recovery(db, root)
     path = privacy.journal_path(root)
     source = root / "state/accounts.sqlite3"
-    target = tmp_path.with_name(tmp_path.name + "-reject")
+    target = recovery_root / "reject"
     other = tmp_path / "other.json"
     privacy.write_decisions(other, str(uuid4()), {})
     with pytest.raises(ValueError, match="current deletion"):

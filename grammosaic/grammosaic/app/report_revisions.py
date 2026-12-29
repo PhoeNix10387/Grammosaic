@@ -4,15 +4,13 @@ from typing import Literal
 
 from sqlalchemy import select, text
 
-from grammosaic.app.report_contracts import ProgressReport
 from grammosaic.app.report_edits import wording
-from grammosaic.app.report_judgments import DeliveredCitations, check_current
-from grammosaic.app.report_narrative import ReportDraft
-from grammosaic.app.storage import ReportRow, TaskRow
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.platform.time import utc_now
 from grammosaic.research.objects import RecordTarget
+from grammosaic.research.report_content import ReportDraft
+from grammosaic.research.report_contracts import ProgressReport
 from grammosaic.research.report_editions import (
     ReportEdition,
     end_suggestions,
@@ -26,7 +24,9 @@ from grammosaic.research.report_evidence import (
     report_origin,
     visible_report,
 )
+from grammosaic.research.report_judgments import DeliveredCitations, check_current
 from grammosaic.research.source_locations import web_source
+from grammosaic.storage.workspace import ReportRow, TaskRow
 
 
 class RevisionLink(Model):

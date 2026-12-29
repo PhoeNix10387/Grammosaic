@@ -402,6 +402,57 @@ Path("outputs/independent.csv").write_text("constant\n7\n")
     assert "确认" in answers(client, root, live)["unspecified"]["causes"][0]["reason"]
 
 
+def test_applying_a_frozen_count_to_another_population_stays_local(foundation_app):
+    from grammosaic.research.report_judgments import same_original
+
+    client, service = foundation_app
+    columns = ["grambank:GB079", "dplace:SCCS787"]
+    study, root, owner, materials = setup_study(client, service, columns)
+    ids = [materials[key]["id"] for key in columns]
+    snapshot = ok(client.post(root + "/exploration/read", json={"variables": ids, "limit": 1}))
+    sample = dict(kind="common_sample", id=snapshot["descriptive"]["sample_ref"])
+    seed(service, study, "frozen-count", [sample], scope_basis="frozen")
+    receipt = read(service, owner, study, "frozen-count").model_dump(mode="json")
+    seed(service, study, "comparison", [], ["frozen-count"], scope_basis="current")
+    baseline, revised = [
+        save(client, root, dict(kind="question", text=label))
+        for label in ("原样本的构成", "当前样本的构成")
+    ]
+    original, live = baseline["id"], revised["id"]
+    for question in (original, live):
+        decide(client, root, "apply", question_id=question, record_id="comparison")
+    limited = ok(client.post(
+        root + "/materials/categories", json=op(material_id=ids[0], included_codes=["GB079-0"])
+    ))
+    before = answers(client, root, original)["comparison"]
+    assert before["status"] == "current"
+    decide(client, root, "apply", question_id=live, record_id="frozen-count", scope_basis="current")
+    assert {row["status"] for row in answers(client, root, live).values()} == {"pending"}
+    assert answers(client, root, original)["comparison"] == before
+    now = read(service, owner, study, "frozen-count")
+    assert not now.pending_impacts and same_original(now, receipt)
+    assert not same_original(now, {**receipt, "material_dependencies": [{"id": "other"}]})
+
+    # Adopting the original version here closes only this use's material check.
+    def adopt(question, material):
+        return save(client, root, {
+            **question["content"],
+            "material_uses": [dict(adoption=material["adoption"], purpose="样本纳入条件")],
+        }, question)
+
+    revised = adopt(revised, materials[columns[0]])
+    assert {row["status"] for row in answers(client, root, live).values()} == {"current"}
+    adopt(revised, next(m for m in limited["materials"] if m["id"] == ids[0]))
+    assert {row["status"] for row in answers(client, root, live).values()} == {"pending"}
+    assert answers(client, root, original)["comparison"] == before
+
+    # An error in the shared observation itself still affects both interpretations.
+    fact = decide(client, root, "correct_fact", source=sample)
+    for question in (original, live):
+        causes = answers(client, root, question)["comparison"]["causes"]
+        assert fact["id"] in {cause["id"] for cause in causes}
+
+
 def test_shared_claim_can_have_a_local_challenge_and_multiple_levels_of_support(saved_csv):
     from grammosaic.assistant.tasks.memory import directory
 

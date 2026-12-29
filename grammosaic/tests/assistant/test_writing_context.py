@@ -5,7 +5,6 @@ from copy import deepcopy
 from types import SimpleNamespace
 from uuid import uuid4
 
-from grammosaic.app.report_narrative import ReportDraft
 from grammosaic.assistant.schema import strict_schema
 from grammosaic.assistant.tasks.memory import MemoryRead, current_memory, directory, read_memory
 from grammosaic.assistant.tasks.session import SessionPrompt
@@ -13,6 +12,7 @@ from grammosaic.research.choices import SaveRequirement
 from grammosaic.research.claims import Claim
 from grammosaic.research.memory_contracts import MemoryEntry
 from grammosaic.research.records import SaveResearchRecord, read, save
+from grammosaic.research.report_content import ReportDraft
 from tests.fixtures.assistant.native import current_frame, expanded_memory
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
@@ -213,7 +213,10 @@ def test_correction_delta_replaces_old_prose_and_preserves_guidance_review_and_h
         for e in entries.values()
     )
     review = entries[dependent.id]
-    assert review["status"] == "needs_review" and review["review_reasons"]
+    assert review["status"] == "needs_review" and not review.get("review_reasons")
+    (impact,) = review["pending_impacts"]
+    assert impact["trigger_record_id"] == corrected.id
+    assert impact["dependency_record_id"] == old.id
     assert review["qualification"] == dependent.qualification
     assert review["limitations"] == dependent.limitations
     assert review["concern"] == dependent.concern.model_dump(mode="json")
@@ -225,7 +228,7 @@ def test_correction_delta_replaces_old_prose_and_preserves_guidance_review_and_h
     assert {"summary", "qualification"} <= set(old_update["remove"])
     dependent_update = delta["entry_updates"][dependent.id]
     assert dependent_update["replace"]["status"] == "needs_review"
-    assert dependent_update["replace"]["review_reasons"] == review["review_reasons"]
+    assert dependent_update["replace"]["pending_impacts"] == review["pending_impacts"]
     assert not {"qualification", "limitations", "concern"} & set(dependent_update["replace"])
     assert updated[: len(opening)] == opening
 

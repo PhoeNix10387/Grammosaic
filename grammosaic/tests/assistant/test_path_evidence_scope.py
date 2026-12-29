@@ -6,9 +6,9 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.research.files import save_upload
 from grammosaic.research.path import read_selection
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.discussion import Discussion, context, reading
 from tests.fixtures.inquiry import comparison_analysis, decide, save, seed

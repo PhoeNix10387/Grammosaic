@@ -2,7 +2,6 @@
 
 import pytest
 
-from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tasks.context import bounded_worker_context
 from grammosaic.assistant.tasks.store import StartTask
@@ -12,6 +11,7 @@ from grammosaic.research import delegations
 from grammosaic.research.choices import SaveRequirement
 from grammosaic.research.objects import Operation
 from grammosaic.research.reading import current_requirements
+from grammosaic.storage.workspace import TaskRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 

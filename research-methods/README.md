@@ -25,11 +25,21 @@ Statistical tools for Python and R. Choose the sample, model and statistic to su
 | Known targets, auxiliary values and group labels | [Compare predictions on masked observations within groups and across families and areas](docs/masked-validation.md) |
 | Alternative predictors for a specified event, with work identifiers | [Evaluate fixed, strict and fallback strategies on shared outer folds](docs/auxiliary-prediction.md) |
 
-Version 0.1.0 supports Python 3.12 and depends on NumPy, SciPy and Pydantic. From the package directory, install with `python -m pip install -e '.[dev]'` and run `python -m pytest` and `ruff check .`. Install pandas to include the optional data frame and nullable value tests.
+## Installation
+
+Use Python 3.12. Install with `python -m pip install /path/to/research-methods` for Python and the packaged R sources. Python dependencies include NumPy, SciPy and Pydantic. For development, from the package directory install with `python -m pip install -e '.[dev]'` and run `python -m pytest` and `ruff check .`. Install pandas to include the optional data frame and nullable value tests.
 
 The R spatial routines use INLA, fmesher and Matrix. PSIS-LOO uses the R package loo. Install jsonlite in R to read frozen regressions and the reference catalogue or to write result manifests.
 
-Use the [method reference catalogue](src/research_methods/method_references.json) to cite published methods in [Python or R results](docs/results.md#method-references-in-python-and-r). Keep the evidence for study-specific assumptions and the empirical result with the analysis.
+Outside Grammosaic, locate the installed R files and reference catalogue from the same Python environment. Run the following in the shell that starts R to use the [result examples](docs/results.md#save-a-set).
+
+```bash
+methods_dir="$(python -c 'from importlib.resources import files; print(files("research_methods"))')"
+export RESEARCH_RESULTS_R="$methods_dir/results.R"
+export RESEARCH_REFERENCES="$methods_dir/method_references.json"
+```
+
+Other sources such as `validation.R` and `dependence/components.R` are relative to the same directory. Use the [method reference catalogue](src/research_methods/method_references.json) to cite published methods in [Python or R results](docs/results.md#method-references-in-python-and-r). Keep the evidence for study-specific assumptions and the empirical result with the analysis.
 
 ## Quick start
 

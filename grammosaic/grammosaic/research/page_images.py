@@ -8,14 +8,13 @@ from contextlib import nullcontext
 from hashlib import sha256
 from typing import Annotated, Literal
 
-from fastapi import Depends, Response
 from pydantic import Field, StrictInt, StringConstraints, model_validator
 from sqlalchemy import select, text
 
-from grammosaic.app.storage import PagePermissionRow, ResearchRecord
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research import page_rendering
+from grammosaic.storage.workspace import PagePermissionRow, ResearchRecord
 
 Identifier = Annotated[str, StringConstraints(min_length=1)]
 Digest = Annotated[str, StringConstraints(pattern="^[0-9a-f]{64}$")]
@@ -224,31 +223,8 @@ def require_document(service, owner, study, file_id, version, *, session=None):
     return access.revision
 
 
-def install_routes(app, service, user):
-    CurrentUser = Annotated[object, Depends(user)]
-    base = "/api/researches/{research_id}/page-images"
-
-    @app.post(base + "/inspect", response_model=PageAccess, response_model_exclude_none=True)
-    def inspect_page_image(research_id: str, body: InspectPage, current: CurrentUser):
-        return inspect(service, current.id, research_id, body.source)
-
-    @app.post(base + "/grant", response_model=PageAccess | None, response_model_exclude_none=True)
-    def page_grant(research_id: str, body: InspectPage, current: CurrentUser):
-        access = grants(service, current.id, research_id, source=body.source)
-        return access[0] if access else None
-
-    @app.post(base + "/permission", response_model=PageAccess, response_model_exclude_none=True)
-    def set_page_permission(research_id: str, body: SetPagePermission, current: CurrentUser):
-        return permit(service, current.id, research_id, body)
-
-    @app.post(base + "/preview", response_class=Response, responses={
-        200: {"content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}}
-    })
-    def preview_page_image(research_id: str, body: PreviewPage, current: CurrentUser):
-        doc = _resolve(service, current.id, research_id, body.source)
-        if doc.version != body.version:
-            raise ConflictError("图页原件内容已变化，请重新打开。")
-        return Response(
-            content=doc.render(body.page), media_type="image/png",
-            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
-        )
+def preview(service, owner, research_id, body: PreviewPage) -> bytes:
+    doc = _resolve(service, owner, research_id, body.source)
+    if doc.version != body.version:
+        raise ConflictError("图页原件内容已变化，请重新打开。")
+    return doc.render(body.page)

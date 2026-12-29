@@ -19,7 +19,7 @@ import httpx
 import pytest
 
 from grammosaic.config import ResourceConfig
-from scripts.ops import codex_surrogate, publish_internal
+from scripts.ops import cli_runtime, publish_internal
 
 
 @pytest.fixture
@@ -28,36 +28,36 @@ def publication(tmp_path, monkeypatch):
     monkeypatch.delenv("GRAMMOSAIC_BACKEND_PORT", raising=False)
     monkeypatch.setattr(sys, "argv", ["publish_internal"])
     project = tmp_path / "project"
-    for directory in ("grammosaic", "scripts", "frontend", "tests/fixtures", "data"):
+    for directory in ("grammosaic", "scripts", "frontend", "tests/fixtures"):
         (project / directory).mkdir(parents=True)
-    for name in ("scripts/__init__.py", "scripts/ops/__init__.py", "scripts/dev/env.sh",
-                 "scripts/ops/serve_workspace.py", "scripts/ops/codex_surrogate.py", "scripts/ops/Caddyfile"):
+    for name in publish_internal.RELEASE_SCRIPTS:
         (project / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(publish_internal.PROJECT_ROOT / name, project / name)
     style = Path("grammosaic/research/visual_style.json")
     (project / style).parent.mkdir(parents=True)
     shutil.copy2(publish_internal.PROJECT_ROOT / style, project / style)
-    (project / "frontend/package.json").write_text("{}")
+    (project / "frontend/src").mkdir()
+    for name in publish_internal.FRONTEND_INPUTS:
+        path = project / "frontend" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
     (project / "scripts/dev/env.local.sh").write_text("export LOCAL_ONLY_TOKEN=local-secret\n")
     skills = Path("grammosaic/assistant/skills/packages")
     shutil.copytree(publish_internal.PROJECT_ROOT / skills, project / skills)
     (project / "pyproject.toml").write_text('[project]\nname = "test"\n')
     config = ResourceConfig(
-        data_root=project / "data",
+        research_data_root=tmp_path / "public-sources",
+        variable_search_root=tmp_path / "variable-index",
         runtime_root=tmp_path / "runtime",
         database_url_override=None,
-        model_provider="deepseek",
-        deepseek_native_web=False,
-        deepseek_base_url="https://dev:provider-url-secret@example.test/",
-        DEEPSEEK_API_KEY="deepseek-test-key",
-        PARATERA_API_KEY="paratera-test-key",
+        registration_invite_code="isolated-publication-secret",
     )
     # Publication must not interpret or change scientific installation pointers.
-    asset_pointer = config.runtime_root / "data/area-baseline/current.json"
+    asset_pointer = config.variable_search_root / "current.json"
     asset_pointer.parent.mkdir(parents=True)
     asset_pointer.write_bytes(b"installed asset owned by the data installer")
     database = config.runtime_root / "state/accounts.sqlite3"
-    database.parent.mkdir()
+    database.parent.mkdir(parents=True)
     with sqlite3.connect(database) as connection:
         connection.execute("CREATE TABLE preserved_research (input_id TEXT)")
         connection.execute("INSERT INTO preserved_research VALUES ('original-input')")
@@ -68,11 +68,11 @@ def publication(tmp_path, monkeypatch):
     monkeypatch.setattr(publish_internal.shutil, "which", lambda name: name)
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setattr(
-        codex_surrogate,
+        cli_runtime,
         "cli_runtime_info",
         lambda *, codex_home: {
-            "model": codex_surrogate.MODEL,
-            "reasoning_effort": codex_surrogate.REASONING_EFFORT,
+            "model": cli_runtime.MODEL,
+            "reasoning_effort": cli_runtime.REASONING_EFFORT,
             "cli_version": "codex-cli test",
             "codex_home": str(codex_home or tmp_path / "codex"),
         },
@@ -86,7 +86,7 @@ def publication(tmp_path, monkeypatch):
         stdout = ""
         if command[-1] == "--check":
             stdout = json.dumps({
-                "cli": {}, "cli_proxy_configured": True,
+                "cli": {}, "cli_proxy_configured": True, "write_barrier": True,
                 "foundation": "fixture-data",
                 "cuda_visible_devices": kwargs["env"]["CUDA_VISIBLE_DEVICES"],
             })
@@ -128,6 +128,83 @@ def publication(tmp_path, monkeypatch):
         config=config, commands=commands, database=database, asset_pointer=asset_pointer,
         states=states,
     )
+
+
+def test_build_stages_only_current_inputs_and_hashes_every_output(publication, monkeypatch):
+    project = publish_internal.PROJECT_ROOT
+    for name in (
+        "frontend/public/snapshot/source.csv", "frontend/public/preview.json",
+        "frontend/.env.production", "frontend/.npmrc", "grammosaic/.env",
+        "grammosaic/research/preview.json", "grammosaic/research/scratch.sqlite3",
+        "grammosaic/assistant/skills/packages/research/notes.md",
+    ):
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("not a release input")
+    (project / "frontend/src/entry.tsx").write_text("// entry")
+    run = publish_internal.subprocess.run
+
+    def check_inputs(command, **kwargs):
+        if command[:2] == ["npm", "ci"]:
+            build = kwargs["cwd"]
+            assert {
+                str(path.relative_to(build)) for path in build.rglob("*") if path.is_file()
+            } == {*publish_internal.FRONTEND_INPUTS, "src/entry.tsx"}
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(publish_internal.subprocess, "run", check_inputs)
+    publish_internal.main()
+    release = (publication.config.runtime_root / "current-release").resolve()
+    actual = {
+        str(path.relative_to(release)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in release.rglob("*") if path.is_file() and path != release / "manifest.json"
+    }
+    assert actual == json.loads((release / "manifest.json").read_text())["files"]
+    assert hashlib.sha256(b"not a release input").hexdigest() not in actual.values()
+    assert "grammosaic/assistant/skills/packages/research/SKILL.md" in actual
+    assert "export PYTHONDONTWRITEBYTECODE=1" in (release / "launch.sh").read_text()
+
+
+@pytest.mark.parametrize("name", [
+    "frontend/public/world-reference.topo.json", "grammosaic/research/local.py",
+    "grammosaic/research/temporary", "scripts/ops/cli_runtime.py",
+])
+def test_release_cannot_follow_source_links(publication, name):
+    target = publish_internal.PROJECT_ROOT / name
+    target.unlink(missing_ok=True)
+    target.symlink_to(
+        publication.database.parent if name.endswith("temporary") else publication.database
+    )
+    with pytest.raises(RuntimeError, match="symlink|redirection"):
+        publish_internal.main()
+    assert not publication.commands
+    assert not (publication.config.runtime_root / "current-release").exists()
+
+
+def test_publication_does_not_freeze_another_checkout(publication, monkeypatch):
+    other = publication.config.runtime_root.parent / "other/research_methods/__init__.py"
+    other.parent.mkdir(parents=True)
+    other.write_text("# another checkout")
+    monkeypatch.setattr(publish_internal.research_methods, "__file__", str(other))
+    with pytest.raises(RuntimeError, match="research_methods.*this checkout"):
+        publish_internal.main()
+    assert not publication.commands
+    assert not (publication.config.runtime_root / "releases").exists()
+
+
+@pytest.mark.parametrize("option", ["--verification-root", "--recovery-target"])
+def test_private_outputs_never_land_in_public_source(publication, monkeypatch, option):
+    frontend = publish_internal.PROJECT_ROOT / "frontend"
+    alias = publication.database.parent / "target"
+    alias.symlink_to(frontend / "public", target_is_directory=True)
+    target = alias / "candidate"
+    flags = ["--build-only", "--frontend-port", "19019", "--backend-port", "19020"]
+    args = flags if option == "--verification-root" else []
+    monkeypatch.setattr(sys, "argv", ["publish_internal", option, str(target), *args])
+    with pytest.raises(ValueError, match="outside the source trees"):
+        publish_internal.main()
+    assert not target.exists()
+    assert not publication.commands
 
 
 def test_offline_publication_does_not_mask_missing_wal(publication):
@@ -202,12 +279,10 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
     }
     deployment = json.loads((release / "deployment.json").read_text())
     assert deployment["web_provider"] == "codex"
-    assert {
-        "model_provider", "deepseek_model", "deepseek_native_web", "paratera_model",
-    }.isdisjoint(deployment)
-    assert "deepseek_api_key" not in deployment
-    assert "deepseek_base_url" not in deployment
-    assert "paratera_api_key" not in deployment
+    assert "registration_invite_code" not in deployment
+    secret = config.registration_invite_code.get_secret_value()
+    for filename in ("deployment.json", "manifest.json", "launch.sh", "launch-frontend.sh"):
+        assert secret not in (release / filename).read_text()
     assert "scripts/dev/env.local.sh" not in manifest["files"]
     assert not (release / "scripts/dev/env.local.sh").exists()
     assert (release / "frontend/dist/index.html").read_text() == "<main>Current UI</main>"
@@ -223,20 +298,28 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
     assert not (release / "tests").exists()
     assert not (release / "scripts/experiments").exists()
     assert (release / "scripts/ops/serve_workspace.py").is_file()
+    assert (release / "scripts/ops/cli_runtime.py").is_file()
     assert list(release.parent.iterdir()) == [release]
-    assert (release / "data").resolve() == config.data_root
+    assert deployment["research_data_root"] == str(config.research_data_root)
+    assert deployment["variable_search_root"] == str(config.variable_search_root)
+    assert "data_root" not in deployment
+    assert not (release / "data").is_symlink()
+    assert not (release / "data").exists()
     assert publication.asset_pointer.read_bytes() == (
         b"installed asset owned by the data installer"
     )
     service = json.loads((config.runtime_root / "internal-service.json").read_text())
     assert service["apps"][0]["kill_timeout"] == publish_internal.STOP_SECONDS * 1000
     assert service["apps"][0]["env"] == {
-        "CUDA_VISIBLE_DEVICES": "0", "CODEX_HOME": str(config.runtime_root / "cli-state/production"),
+        "CUDA_VISIBLE_DEVICES": "0",
+        "CODEX_HOME": str(config.runtime_root / "cli-state/production"),
     }
     frontend = service["apps"][1]
     assert frontend["name"] == publish_internal.FRONTEND
     assert Path(frontend["env"]["XDG_CONFIG_HOME"]).is_relative_to(config.runtime_root)
-    assert frontend["script"] == "caddy" and frontend["cwd"] == str(config.runtime_root / "current-release")
+    assert frontend["script"] == "caddy" and frontend["cwd"] == str(
+        config.runtime_root / "current-release"
+    )
     launcher = (release / "launch.sh").read_text()
     assert "--host 127.0.0.1 --port 9020" in launcher
     assert "--no-access-log" in launcher
@@ -397,7 +480,9 @@ def test_publication_failure_preserves_original_service(publication, monkeypatch
     assert ["pm2", "stop", publish_internal.FRONTEND] not in publication.commands
 
 
-def test_publication_backs_up_the_same_file_it_pins_with_connection_options(publication, monkeypatch):
+def test_publication_backs_up_the_same_file_it_pins_with_connection_options(
+    publication, monkeypatch
+):
     from grammosaic.platform.database import sqlite_file
 
     monkeypatch.chdir(publication.config.runtime_root)
@@ -410,10 +495,18 @@ def test_publication_backs_up_the_same_file_it_pins_with_connection_options(publ
     deployment = json.loads((release / "deployment.json").read_text())
     monkeypatch.chdir(release)
     target = sqlite_file(deployment["database_url_override"])
-    assert target.path == path and dict(target.url.query) == {"mode": "rw", "timeout": "2", "uri": "true"}
+    assert target.path == path and dict(target.url.query) == {
+        "mode": "rw",
+        "timeout": "2",
+        "uri": "true",
+    }
     with sqlite3.connect(release / "accounts-before.sqlite3") as snapshot:
-        assert snapshot.execute("SELECT * FROM preserved_research").fetchone() == ("original-input",)
-        assert not snapshot.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_tasks'").fetchone()
+        assert snapshot.execute("SELECT * FROM preserved_research").fetchone() == (
+            "original-input",
+        )
+        assert not snapshot.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='workspace_tasks'"
+        ).fetchone()
     with sqlite3.connect(path) as active:
         assert active.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_tasks'").fetchone()
 
@@ -467,7 +560,9 @@ def test_failed_launcher_check_does_not_print_environment_or_stop_service(
     assert not (publication.config.runtime_root / "current-release").exists()
 
 
-def test_publication_preserves_gpu_but_isolates_cli_from_shell_and_previous_release(publication, monkeypatch):
+def test_publication_preserves_gpu_but_isolates_cli_from_shell_and_previous_release(
+    publication, monkeypatch
+):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
     monkeypatch.setenv("CODEX_HOME", "/desktop/codex")
     definition = publication.config.runtime_root / "internal-service.json"
@@ -477,7 +572,8 @@ def test_publication_preserves_gpu_but_isolates_cli_from_shell_and_previous_rele
     ]}))
     publish_internal.main()
     assert json.loads(definition.read_text())["apps"][0]["env"] == {
-        "CUDA_VISIBLE_DEVICES": "1", "CODEX_HOME": str(publication.config.runtime_root / "cli-state/production"),
+        "CUDA_VISIBLE_DEVICES": "1",
+        "CODEX_HOME": str(publication.config.runtime_root / "cli-state/production"),
     }
     release = (publication.config.runtime_root / "current-release").resolve()
     launcher = (release / "launch.sh").read_text()
@@ -605,131 +701,97 @@ def test_new_release_cannot_redirect_an_existing_store(publication):
 
 
 @pytest.mark.parametrize(
-    "outcome", ["accepted", "new_job", "backup_failure", "health_failure", "lost_proxy"]
+    "outcome", ["success", "unverified", "new_job", "late_write", "health_failure"]
 )
-def test_first_handover_closes_original_listener_before_backup(publication, monkeypatch, outcome):
-    """A pre-barrier API can still confirm a write between the idle check and SIGINT."""
+def test_online_switch_uses_one_barrier_and_leaves_run_directories_alone(
+    publication, monkeypatch, outcome,
+):
     root = publication.config.runtime_root
     previous = root / "releases/previous"
     previous.mkdir(parents=True)
     (root / "current-release").symlink_to(previous)
-    (previous / "manifest.json").write_text(json.dumps({"release": previous.name}))
+    service = {"cli_proxy_configured": True}
+    if outcome != "unverified":
+        service["write_barrier"] = True
+    (previous / "manifest.json").write_text(json.dumps({"service": service}))
     (root / "internal-service.json").write_text(json.dumps({
         "apps": [{"name": name} for name in publish_internal.APPS]
     }))
     active = dict.fromkeys(publish_internal.APPS, "online")
     publication.states.update(active)
-    db = publication.database
-    with sqlite3.connect(db) as connection:
-        connection.execute("CREATE TABLE workspace_tasks(status TEXT)")
-        connection.execute("CREATE TABLE workspace_code_runs(payload JSON)")
+    database = publication.database
+    study, run = str(uuid4()), uuid4().hex
+    folder = root / "code-runs" / run
+    folder.mkdir(parents=True)
+    original = folder.stat().st_ino
+    with sqlite3.connect(database) as db:
+        db.execute("CREATE TABLE workspace_tasks(status TEXT)")
+        db.execute("CREATE TABLE workspace_code_runs(id TEXT, research_id TEXT, payload JSON)")
+        db.execute("CREATE TABLE workspace_researches(id TEXT)")
+        db.execute("INSERT INTO workspace_researches VALUES (?)", (study,))
+        db.execute("INSERT INTO workspace_code_runs VALUES (?,?,?)", (
+            run, study, json.dumps({"id": run, "research_id": study, "status": "succeeded"}),
+        ))
+
+    idle = publish_internal.require_idle
     stop = publish_internal.Services.stop
     backup = publish_internal.backup_sqlite
     calls = []
 
-    def draining(services, existing):
-        stop(services, existing)
-        with sqlite3.connect(db) as connection:
-            connection.execute("INSERT INTO preserved_research VALUES ('accepted during drain')")
-            if outcome == "new_job":
-                connection.execute("INSERT INTO workspace_tasks VALUES ('queued')")
-        calls.append("drained")
+    def check_idle(*args):
+        idle(*args)
+        calls.append("idle")
+        if outcome == "new_job":
+            with sqlite3.connect(database) as db:
+                db.execute("INSERT INTO workspace_tasks VALUES ('queued')")
 
-    def stopped_backup(source, target):
-        assert publication.states == dict.fromkeys(active, "stopped")
+    def save(source, target):
+        assert publication.states == active
         calls.append("backup")
-        if outcome == "backup_failure":
-            raise OSError("interrupted backup")
         backup(source, target)
 
-    def endpoints(release, *ports, previous_api=None, **kwargs):
+    def shutdown(services, existing):
+        stop(services, existing)
+        calls.append("shutdown")
+        if outcome == "late_write":
+            with sqlite3.connect(database) as db:
+                db.execute("INSERT INTO preserved_research VALUES ('late')")
+
+    def endpoints(release, *ports, **kwargs):
         if release == previous:
-            assert previous_api == b"before"
+            assert kwargs["active"] == set(active)
             calls.append("original")
         else:
-            assert previous_api is None
             calls.append("candidate")
             if outcome == "health_failure":
                 raise RuntimeError("health failure")
 
-    monkeypatch.setattr(publish_internal, "capture_previous_api", lambda *a: b"before")
+    monkeypatch.setattr(publish_internal, "require_idle", check_idle)
     monkeypatch.setattr(publish_internal, "check_endpoints", endpoints)
-    monkeypatch.setattr(publish_internal.Services, "stop", draining)
-    monkeypatch.setattr(publish_internal, "backup_sqlite", stopped_backup)
+    monkeypatch.setattr(publish_internal.Services, "stop", shutdown)
+    monkeypatch.setattr(publish_internal, "backup_sqlite", save)
     monkeypatch.setattr(publish_internal, "initialize_schema", lambda url, **kwargs: None)
-    if outcome == "lost_proxy":
-        run = publish_internal.subprocess.run
-
-        def missing_proxy(cmd, **kwargs):
-            result = run(cmd, **kwargs)
-            if cmd[-1] == "--check":
-                result.stdout = json.dumps({
-                    **json.loads(result.stdout), "cli_proxy_configured": False
-                })
-            return result
-
-        monkeypatch.setattr(publish_internal.subprocess, "run", missing_proxy)
-        monkeypatch.setattr(publish_internal.Services, "proxy_configured", lambda _: True)
-        with pytest.raises(RuntimeError, match="proxy is missing"):
-            publish_internal.main()
-        assert not calls
-        assert publication.states == active
-        return
-    if outcome == "accepted":
+    switch = ["idle", "idle", "backup", "shutdown"]
+    if outcome == "success":
         publish_internal.main()
-        assert calls == ["original", "drained", "backup", "candidate"]
+        assert calls == [*switch, "candidate"]
         assert (root / "current-release").resolve() != previous
-        with sqlite3.connect(root / "current-release/accounts-before.sqlite3") as conn:
-            assert conn.execute("SELECT count(*) FROM preserved_research").fetchone() == (2,)
     else:
-        error, message = {
-            "new_job": (SystemExit, "active assistant"),
-            "backup_failure": (OSError, "interrupted backup"),
-            "health_failure": (RuntimeError, "health failure"),
+        error, message, expected = {
+            "unverified": (RuntimeError, "write barrier", []),
+            "new_job": (SystemExit, "active assistant", ["idle"]),
+            "late_write": (SystemExit, "database changed", [*switch, "original"]),
+            "health_failure": (RuntimeError, "health failure", [*switch, "candidate", "original"]),
         }[outcome]
         with pytest.raises(error, match=message):
             publish_internal.main()
-        assert calls[:2] == ["original", "drained"] and calls[-1] == "original"
-        assert ("backup" in calls) == (outcome != "new_job")
+        assert calls == expected
         assert (root / "current-release").resolve() == previous
     assert publication.states == active
-    with sqlite3.connect(db) as connection:
-        assert connection.execute("SELECT count(*) FROM preserved_research").fetchone() == (2,)
-
-
-def test_run_placement_only_moves_registered_directories_and_is_reversible(tmp_path):
-    from contextlib import ExitStack
-
-    from scripts.ops.run_directories import group_registered_runs
-
-    database = tmp_path / "account.sqlite3"
-    study, run, unknown = str(uuid4()), uuid4().hex, uuid4().hex
-    base = tmp_path / "code-runs"
-    (base / unknown).mkdir(parents=True)
-    (base / run).mkdir()
-    (base / run / "script").write_text("echo")
-    original = (base / run).stat().st_ino
+    assert folder.stat().st_ino == original and not (folder.parent / study).exists()
     with sqlite3.connect(database) as db:
-        db.execute("CREATE TABLE workspace_researches(id)")
-        db.execute("CREATE TABLE workspace_code_runs(id, research_id, payload)")
-        db.execute("INSERT INTO workspace_researches VALUES(?)", (study,))
-        db.execute("INSERT INTO workspace_code_runs VALUES(?,?,?)",
-                   (run, study, json.dumps({"id": run, "research_id": study})))
-    with ExitStack() as undo:
-        assert group_registered_runs(tmp_path, database, undo) == 1
-        assert (base / study / run).stat().st_ino == original
-        assert not (base / run).exists()
-        assert (base / unknown).is_dir()
-        assert group_registered_runs(tmp_path, database, undo) == 0
-    assert (base / run / "script").read_text() == "echo"
-    (base / study / run).symlink_to(base / unknown)
-    with ExitStack() as undo, pytest.raises(ValueError, match="redirected"):
-        group_registered_runs(tmp_path, database, undo)
-    with sqlite3.connect(database) as db:
-        db.execute("UPDATE workspace_code_runs SET payload='{}'")
-    with ExitStack() as undo, pytest.raises(ValueError, match="ownership"):
-        group_registered_runs(tmp_path, database, undo)
-    assert (base / run).stat().st_ino == original
+        count = db.execute("SELECT count(*) FROM preserved_research").fetchone()[0]
+        assert count == (2 if outcome == "late_write" else 1)
 
 
 def test_lost_proxy_blocks_promotion_before_shutdown(publication, monkeypatch):
@@ -772,9 +834,11 @@ def test_build_only_preserves_offline_baseline_until_promotion(publication, monk
     assert not any(command[0] == "pm2" for command in publication.commands)
 
 
-def test_verification_build_uses_fresh_sqlite_and_alternate_loopback_ports(publication, monkeypatch):
+def test_verification_build_uses_fresh_sqlite_and_alternate_loopback_ports(
+    publication, monkeypatch
+):
     root = publication.config.runtime_root
-    project = publication.config.data_root.parent
+    project = publish_internal.PROJECT_ROOT
     isolated = root / "development" / "verification"
     codex_home = isolated.parent / "codex"
     local_env = project / "scripts/dev/env.local.sh"
@@ -830,7 +894,10 @@ def test_verification_build_uses_fresh_sqlite_and_alternate_loopback_ports(publi
             assert "workspace_tasks" in tables
             assert "preserved_research" not in tables
     with sqlite3.connect(publication.database) as connection:
-        assert connection.execute("SELECT input_id FROM preserved_research").fetchone() == ("original-input",)
+        assert connection.execute("SELECT input_id FROM preserved_research").fetchone() == (
+            "original-input",
+        )
+
 
 def test_open_tab_can_fetch_old_hashed_assets_after_switch(tmp_path):
     caddy = shutil.which("caddy")
@@ -850,19 +917,43 @@ def test_open_tab_can_fetch_old_hashed_assets_after_switch(tmp_path):
         def do_POST(self):
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(json.dumps([self.path, self.headers["Host"], self.headers["Origin"],
-                                         self.headers["Cookie"], self.rfile.read(3).decode()]).encode())
+            self.wfile.write(
+                json.dumps(
+                    [
+                        self.path,
+                        self.headers["Host"],
+                        self.headers["Origin"],
+                        self.headers["Cookie"],
+                        self.rfile.read(3).decode(),
+                    ]
+                ).encode()
+            )
 
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         frontend_port = free.getsockname()[1]
     with ThreadingHTTPServer(("127.0.0.1", 0), Api) as api:
         threading.Thread(target=api.serve_forever, daemon=True).start()
-        env = {**os.environ, "GRAMMOSAIC_FRONTEND_PORT": str(frontend_port),
-               "GRAMMOSAIC_BACKEND_PORT": str(api.server_port), "GRAMMOSAIC_RETAINED_ASSETS": str(shared)}
+        env = {
+            **os.environ,
+            "GRAMMOSAIC_FRONTEND_PORT": str(frontend_port),
+            "GRAMMOSAIC_BACKEND_PORT": str(api.server_port),
+            "GRAMMOSAIC_RETAINED_ASSETS": str(shared),
+        }
         origin = f"http://127.0.0.1:{frontend_port}"
-        with subprocess.Popen([caddy, "run", "--config", str(publish_internal.PROJECT_ROOT / "scripts/ops/Caddyfile")],
-                              cwd=current, env=env) as server, httpx.Client(base_url=origin, trust_env=False) as client:
+        with (
+            subprocess.Popen(
+                [
+                    caddy,
+                    "run",
+                    "--config",
+                    str(publish_internal.PROJECT_ROOT / "scripts/ops/Caddyfile"),
+                ],
+                cwd=current,
+                env=env,
+            ) as server,
+            httpx.Client(base_url=origin, trust_env=False) as client,
+        ):
             try:
                 for _ in range(100):
                     try:
@@ -882,8 +973,18 @@ def test_open_tab_can_fetch_old_hashed_assets_after_switch(tmp_path):
                 missing = client.get("/assets/missing-aaaaaaaa.js")
                 assert missing.status_code == 404
                 assert missing.headers["cache-control"] == "no-store"
-                response = client.post("/api/check", headers={"Origin": origin, "Cookie": "testsession=abc"}, content="abc")
-                assert response.json() == ["/api/check", f"127.0.0.1:{frontend_port}", origin, "testsession=abc", "abc"]
+                response = client.post(
+                    "/api/check",
+                    headers={"Origin": origin, "Cookie": "testsession=abc"},
+                    content="abc",
+                )
+                assert response.json() == [
+                    "/api/check",
+                    f"127.0.0.1:{frontend_port}",
+                    origin,
+                    "testsession=abc",
+                    "abc",
+                ]
             finally:
                 server.terminate()
                 api.shutdown()

@@ -30,6 +30,23 @@ class ReviewExtent(Model):
     checked_rows: list[int] = Field(default_factory=list)
 
 
+class EditionUse(Model):
+    id: str
+    revision: int
+    title: str
+    series: str
+    recorded_by: str
+    scope: str | None
+    unresolved: str | None
+    source_labels: list[str]
+    row_count: int | None
+    table_sha256: str | None
+    criterion: str | None
+    review: ReviewExtent
+    choices: list[dict[str, str]]
+    passages: list[str]
+
+
 class ConfirmationItem(Model):
     edition_id: Text
     title: Text

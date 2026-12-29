@@ -869,7 +869,10 @@ it("keeps multiple questions and full messages out of the bar while preserving e
   expect(values.onOpenTask).toHaveBeenCalledWith("original", "first");
 });
 
-it("flags a failed bound background operation and exposes its full reason without expanding the bar", async () => {
+it.each([
+  ["failed", "失败", "原计算无法读取保存输入"],
+  ["timed_out", "已超时", "Code execution exceeded its time limit"],
+] as const)("flags %s on a bound background run and keeps the full reason in details", async (status, label, reason) => {
   const current = task("current", "succeeded", {
     delegation_id: "delegation",
     result: waiting("run"),
@@ -885,11 +888,11 @@ it("flags a failed bound background operation and exposes its full reason withou
         delegations: [delegation({ status: "waiting" })],
       },
     } as unknown as Study,
-    codeRuns: [run("run", "failed", "样本核查", "原计算无法读取保存输入")],
+    codeRuns: [run("run", status, "样本核查", reason)],
   });
   render(<ResearchWorkStatus {...values} />);
   await screen.findByRole("button", { name: "有 1 项待回答" });
-  expect(screen.queryByText(/原计算无法读取保存输入/)).toBeNull();
+  expect(screen.queryByText((text) => text.includes(reason))).toBeNull();
   expect(screen.getByText("后台计算未成功")).toBeTruthy();
   expect(
     screen
@@ -897,9 +900,9 @@ it("flags a failed bound background operation and exposes its full reason withou
       .map((button) => button.getAttribute("aria-label") ?? button.textContent),
   ).toEqual(["收起工作状态", "有 1 项待回答", "打开对应讨论", "工作详情"]);
   const details = openDetails();
-  expect(details.getByLabelText("本次等待的计算结果").textContent).toMatch(
-    /样本核查.*失败.*原计算无法读取保存输入/,
-  );
+  const results = within(details.getByLabelText("本次等待的计算结果"));
+  expect(results.getByText("样本核查")).toBeTruthy();
+  expect(results.getByText(`${label}。${reason}`)).toBeTruthy();
   expect(screen.queryByText("助手正在等后台结果")).toBeNull();
 });
 

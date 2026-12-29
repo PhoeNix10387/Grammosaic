@@ -7,6 +7,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_validator
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+FieldName = Annotated[str, StringConstraints(pattern=r"\S")]
 Index = Annotated[StrictInt, Field(ge=0)]
 
 
@@ -68,7 +69,7 @@ class Result(_Record):
     label: Text
     kind: Text
     source: Part
-    fields: dict[Text, Text] = Field(default_factory=dict)
+    fields: dict[Text, FieldName] = Field(default_factory=dict)
     labels: dict[Text, Text] | None = None
     unit: Text | None = None
     target: Text | None = None

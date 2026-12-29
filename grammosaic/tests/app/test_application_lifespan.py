@@ -3,7 +3,7 @@
 from fastapi.testclient import TestClient
 
 from grammosaic.app.http import create_app
-from grammosaic.app.storage import CodeRunRow, TaskRow
+from grammosaic.storage.workspace import CodeRunRow, TaskRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create
 

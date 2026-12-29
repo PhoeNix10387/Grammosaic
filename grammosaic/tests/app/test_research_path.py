@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.storage import (
+from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.path import read, read_selection
+from grammosaic.storage.workspace import (
     ArtifactRow,
     CodeRunRow,
     CommonSampleRow,
@@ -16,8 +18,6 @@ from grammosaic.app.storage import (
     TaskRow,
     VisualizationRow,
 )
-from grammosaic.errors import ConflictError, NotFoundError
-from grammosaic.research.path import read, read_selection
 from tests.fixtures.workspace import clients, create
 
 

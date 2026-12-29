@@ -4,8 +4,8 @@ import csv
 import io
 import re
 
+from grammosaic.platform.prose import reply_citations
 from grammosaic.research.artifact_csv import csv_records
-from grammosaic.research.delivery import reply_citations
 
 _SESSION_LINK = re.compile(
     r"[EH][1-9][0-9]*"

@@ -153,3 +153,38 @@ def test_only_saved_csv_is_checked_on_file_read_and_text_is_unchanged():
         else:
             assert "table_link_warning" not in output
         assert output["content"] == content
+
+
+def test_upload_source_reuses_verified_identity_and_keeps_original_row_links():
+    from grammosaic.research.evidence_readings import resolve
+
+    source = {
+        "source_type": "user_uploaded_file", "title": "file.csv", "upload_id": "u",
+        "sha256": "hash", "url": "/file", "download_url": "/file#download",
+        "row_citation": {"header_row": 1, "rows": [7], "url_template": "/file#row=N"},
+    }
+    table = {
+        "file": {"id": "u", "filename": "file.csv", "sha256": "hash"},
+        "source": source, "format": "csv", "rows": [["a"]], "row_numbers": [7],
+        "columns": ["language"], "complete_file": {"kind": "upload", "file_id": "u"},
+    }
+    receipt = {"tool": "research.files", "status": "ok", "result_ref": "result:u",
+               "data": {"value": table}}
+    before = deepcopy(receipt)
+    handles = EvidenceHandles()
+    handles.register(receipt)
+    projected = compact(receipt)
+    ref = projected["data"]["value"]["source_ref"]
+    assert resolve({"result:u": receipt}, ref) == source
+    view = handles.encode_receipt(projected)["data"]["value"]
+    assert view["source_ref"] == "E1#/data/value/source"
+    assert view["source"] == {
+        "source_type": "user_uploaded_file", "row_citation": source["row_citation"]
+    }
+    assert view["reply_row_links"] == ["[7](E1.row7)"]
+    assert view["complete_file"] == table["complete_file"]
+    assert view["attach_ref"] == "E1#/data/value/file"
+    assert before == receipt
+    source["sha256"] = "mismatch"
+    assert compact(receipt)["data"]["value"]["source"] == source
+    assert "reply_row_links" not in handles.encode_receipt(compact(receipt))["data"]["value"]

@@ -61,7 +61,6 @@ vi.mock("../samples/LazyDomainVisualization", () => ({
 }));
 vi.mock("../../shared/api/memory", () => ({
   memoryApi: { record: vi.fn(), findings: vi.fn() },
-  reviewReasonText: (text: string) => text,
 }));
 vi.mock("../../shared/api/code", () => ({ codeApi: { findings: vi.fn() } }));
 vi.mock("../../shared/api/researchActions", () => ({
@@ -1197,4 +1196,106 @@ it("shares one collapsible reading area between direct findings and other judgme
   expect(cited()).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "展开图下解读" }));
   expect(cited()?.textContent).toContain("跨图结论");
+});
+
+it("uses every unresolved check, independent of the order of completed reviews", async () => {
+  const check = {
+    reviewed_record_id: claim.id,
+    trigger_record_ids: ["private-change"],
+  };
+  vi.mocked(codeApi.findings).mockResolvedValue([
+    {
+      ...claim,
+      status: "needs_review",
+      review_reasons: ["原材料的采用版本无法读取。"],
+      judgment_checks: [
+        {
+          record_id: "private-a",
+          judgment_review: {
+            ...check,
+            outcome: "pending",
+            reason: "应核对原始编码。",
+          },
+        },
+        {
+          record_id: "private-b",
+          judgment_review: {
+            ...check,
+            outcome: "pending",
+            reason: "重新确认缺失分母。",
+          },
+        },
+        {
+          record_id: "private-c",
+          judgment_review: {
+            ...check,
+            outcome: "retain",
+            reason: "已处理的另一项。",
+          },
+        },
+      ],
+    },
+  ]);
+  render(<ResearchResults {...props} />);
+  await screen.findByText("应核对原始编码。");
+  expect(screen.getByText("原材料的采用版本无法读取。")).toBeTruthy();
+  expect(screen.getByText("重新确认缺失分母。")).toBeTruthy();
+  expect(screen.queryByText("已处理的另一项。")).toBeNull();
+  expect(document.body.textContent).not.toContain("private-");
+});
+
+it("limits an unresolved check to its own question beside the result", async () => {
+  const use = {
+    record_id: claim.id,
+    scope_basis: "frozen" as const,
+    decision_id: "private-choice",
+    decision: "adopt",
+    researcher_confirmed: true,
+    origin: { actor: "user" as const },
+    reason: "原始样本未变。",
+  };
+  vi.mocked(codeApi.findings).mockResolvedValue([
+    {
+      ...claim,
+      status: "needs_review",
+      research_question: "原样本的分布如何？",
+      question_uses: [
+        {
+          ...use,
+          question_id: "one",
+          question: "原样本的分布如何？",
+          status: "current",
+        },
+        {
+          ...use,
+          question_id: "two",
+          question: "能否推广到新样本？",
+          status: "pending",
+          causes: [
+            {
+              id: "private-change",
+              kind: "material",
+              reason: "新增社会的编码尚未核对。",
+            },
+          ],
+        },
+      ],
+      pending_impacts: [
+        {
+          trigger_record_id: "private-change",
+          kind: "material_adoption",
+          reason: "新增社会的编码尚未核对。",
+        },
+      ],
+    },
+  ]);
+  render(<ResearchResults {...props} />);
+  expect(
+    (await screen.findByText("原样本的分布如何？")).parentElement?.textContent,
+  ).toContain("仍可沿用");
+  expect(
+    screen.getByText("能否推广到新样本？").parentElement?.textContent,
+  ).toContain("需复核");
+  expect(screen.getAllByText("新增社会的编码尚未核对。")).toHaveLength(1);
+  expect(screen.queryByText("待核实")).toBeNull();
 });

@@ -221,12 +221,14 @@ def test_formation_retains_source_scope_placeholders_and_overlapping_exclusions(
         {"column_id": ids[1], "reason": "outside_material_scope"},
     ]
     assert candidate in ledger["actual_correspondence"]
+    stage = next(s for s in summary["stages"] if s["stage"] == "candidate_pairs")
+    assert stage["language_count"] == len({row.object_key for row in rows})
     assert candidate not in ledger["joint_usable"]
     assert candidate["weight"] is None
 
-    from grammosaic.app.research.discussion_contracts import ExplorationSelection
     from grammosaic.data.exploration.missing_diagnosis import diagnose_missing_pattern
     from grammosaic.data.exploration.missing_records import read_missing_records
+    from grammosaic.research.discussion_contracts import ExplorationSelection
 
     summary = describe(columns, rows, query, None, sample=sample)
     site = next(site for site in summary.sample_sites if site.language_key == usable.object_key)
@@ -271,7 +273,7 @@ def test_single_material_freezes_formation_without_reading_the_same_scope_twice(
     from grammosaic.data.exploration.formation import build_sample_formation
     from grammosaic.data.measurements.store import content_reference
     from grammosaic.research import material_description
-    from grammosaic.research.measurement_interpretations import ExplorationInputs
+    from grammosaic.research.exploration_inputs import ExplorationInputs
 
     variable = explore_data(*exploration, {"variables": ["grambank:Y1"]}).variables[0]
     measurement = content_reference(variable.measurement)

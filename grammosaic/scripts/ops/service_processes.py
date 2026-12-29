@@ -60,25 +60,6 @@ class Services:
             result[name] = status
         return result
 
-    def proxy_configured(self):
-        """Older manifests do not describe the proxy loaded *inside* launch.sh."""
-        for process in json.loads(self.run("jlist").stdout):
-            if process["name"] != NAME or process["pm2_env"]["status"] != "online":
-                continue
-            pid = process.get("pid")
-            if not isinstance(pid, int) or pid <= 0:
-                break
-            proc = Path("/proc") / str(pid)
-            if (proc / "cwd").resolve() != (self.root / "current-release").resolve():
-                break
-            # Never log or persist inherited credentials.
-            return any(
-                entry.startswith(b"GRAMMOSAIC_CODEX_PROXY_URL=")
-                and entry.partition(b"=")[2].strip()
-                for entry in (proc / "environ").read_bytes().split(b"\0")
-            )
-        raise RuntimeError("Cannot establish the running API's proxy setting")
-
     def stop(self, existing):
         # Close the API listener first. It drains admitted requests on SIGINT.
         for name in APPS:
@@ -108,27 +89,7 @@ class Services:
             raise RuntimeError("Failed to restore previous PM2 service states")
 
 
-def capture_previous_api(release, backend_port):
-    """Pin an unversioned API *before* stopping it, only for a possible rollback."""
-    url = f"http://127.0.0.1:{backend_port}/openapi.json"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(url, timeout=5) as response:
-        if response.status != 200 or response.geturl() != url:
-            raise RuntimeError("Cannot verify the active API before handover")
-        version = response.headers.get("X-Grammosaic-Release")
-        if version == release.name:
-            return None
-        if version is not None:
-            raise RuntimeError("API is not serving the active release")
-        schema = response.read()
-        if not json.loads(schema).get("paths"):
-            raise RuntimeError("Missing OpenAPI contract on the active API")
-        return hashlib.sha256(schema).digest()
-
-
-def check_endpoints(
-    release, frontend_port, backend_port, *, timeout=90, active=APPS, previous_api=None,
-):
+def check_endpoints(release, frontend_port, backend_port, *, timeout=90, active=APPS):
     """Reject a responding proxy connected to a different release or an old homepage."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     targets = []
@@ -149,11 +110,7 @@ def check_endpoints(
                         if path == "/":
                             if hashlib.sha256(response.read()).digest() == digest:
                                 break
-                        elif response.headers.get("X-Grammosaic-Release") == release.name or (
-                            previous_api is not None
-                            and "X-Grammosaic-Release" not in response.headers
-                            and hashlib.sha256(response.read()).digest() == previous_api
-                        ):
+                        elif response.headers.get("X-Grammosaic-Release") == release.name:
                             break
             except OSError:
                 pass

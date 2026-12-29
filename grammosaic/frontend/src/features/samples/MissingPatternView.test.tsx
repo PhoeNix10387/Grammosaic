@@ -90,7 +90,7 @@ it("shows paired support separately and keeps different combination units on the
     />,
   );
   const overview = screen.getByRole("region", { name: "共同样本概览" });
-  expect(overview.textContent).toContain("2 种语言，4 个社会");
+  expect(overview.textContent).toContain("2 个语言侧对象，4 个社会");
   expect(overview.textContent).not.toContain("12");
   expect(barWidths(overview)).toEqual([]);
   expect(screen.getByText("2 种（社会记录）")).toBeTruthy();
@@ -191,8 +191,8 @@ it("counts unavailable links in their source populations without treating them a
   }}/>);
   const overview = screen.getByRole("region", { name: "共同样本概览" });
   expect(overview.textContent).toContain("1 / 2 对实际配对");
-  expect(overview.textContent).toContain("1 种语言、1 个社会未配对");
-  expect(screen.getByRole("button", {name: /^语言未配对，/}).closest("tr")?.textContent).toContain("种语言");
+  expect(overview.textContent).toContain("1 个语言侧对象、1 个社会未配对");
+  expect(screen.getByRole("button", {name: /^语言未配对，/}).closest("tr")?.textContent).toContain("个语言侧对象");
   expect(screen.getByRole("button", {name: /^社会未配对，/}).closest("tr")?.textContent).toContain("个社会");
   expect(barWidths(overview)).toEqual([50]);
 });

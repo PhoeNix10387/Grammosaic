@@ -17,7 +17,9 @@ from grammosaic.research.publication import public_library_reading
 def _received(tool, value):
     # Persist the same primary position for the access history and the writing index.
     reading = library_reading({"tool": tool, "data": {"value": value}}, "")
-    return {"value": {**value, "reading": reading["reading"]} if reading else value}
+    if reading:
+        value = {**value, "source": reading["source"], "reading": reading["reading"]}
+    return {"value": value}
 
 
 class LiteratureTools:

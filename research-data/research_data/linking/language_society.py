@@ -46,22 +46,26 @@ def _dump(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str, allow_nan=False)
 
 
-def _distance(first, second):
-    points = []
-    for obj in (first, second):
-        lat, lon = obj.get("latitude"), obj.get("longitude")
-        if lat is None or lon is None:
-            return None
-        if isinstance(lat, bool) or isinstance(lon, bool):
-            return None
-        try:
-            lat, lon = float(lat), float(lon)
-        except (ValueError, TypeError, OverflowError):
-            return None
-        if not math.isfinite(lat) or not math.isfinite(lon) or abs(lat) > 90 or abs(lon) > 180:
-            return None
-        points.extend((lat, lon))
-    lat1, lon1, lat2, lon2 = map(math.radians, points)
+def pairing_point(obj) -> tuple[float, float] | None:
+    """Return valid source coordinates in degrees, in latitude, longitude order."""
+    lat, lon = obj.get("latitude"), obj.get("longitude")
+    if lat is None or lon is None or isinstance(lat, bool) or isinstance(lon, bool):
+        return None
+    try:
+        lat, lon = float(lat), float(lon)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if not math.isfinite(lat) or not math.isfinite(lon) or abs(lat) > 90 or abs(lon) > 180:
+        return None
+    return lat, lon
+
+
+def pairing_distance_km(first, second, *, earth_radius_km=EARTH_RADIUS_KM) -> float | None:
+    """Great-circle distance using the pairing store's Earth radius and source points."""
+    a, b = pairing_point(first), pairing_point(second)
+    if a is None or b is None:
+        return None
+    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
     h = min(
         1.0,
         max(
@@ -70,7 +74,7 @@ def _distance(first, second):
             + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2,
         ),
     )
-    return EARTH_RADIUS_KM * 2 * math.atan2(math.sqrt(h), math.sqrt(1 - h))
+    return earth_radius_km * 2 * math.atan2(math.sqrt(h), math.sqrt(1 - h))
 
 
 def _object(source, row, nodes):
@@ -274,7 +278,7 @@ def prepare(root, output=None, *, seed, language_sources=None, collection_ids=No
                                 language_object_id=oid,
                                 relationship=relation,
                                 eligible=relation in PRIORITIES,
-                                distance_km=_distance(language, society),
+                                distance_km=pairing_distance_km(language, society),
                                 selected=False,
                                 reason="not_adopted",
                             )
@@ -392,14 +396,15 @@ class LanguageSocietyReader:
         ]
 
     def profiles(self, language_source=None, collection_ids=None):
-        rows = self._rows("profiles")
+        profiles = self._rows("profiles")
+        rows = profiles
         if language_source is not None:
             if language_source not in {r["language_source"] for r in rows}:
                 raise ValueError(f"Unknown language source {language_source!r}; inspect profiles()")
             rows = [r for r in rows if r["language_source"] == language_source]
         if collection_ids is not None:
             ids = identifiers(collection_ids)
-            available = {r["collection_id"] for r in self._rows("profiles")}
+            available = {r["collection_id"] for r in profiles}
             if set(ids) - available:
                 raise ValueError(
                     f"Unknown society collections: {sorted(set(ids) - available)}; "
@@ -407,6 +412,13 @@ class LanguageSocietyReader:
                 )
             rows = [r for r in rows if r["collection_id"] in ids]
         return rows
+
+    def profile_for(self, language_source, collection_id):
+        """Resolve a source and society collection to one stored pairing profile."""
+        profiles = self.profiles(language_source, [collection_id])
+        if len(profiles) != 1:
+            raise ValueError(f"No unique profile for {language_source!r}, {collection_id!r}")
+        return profiles[0]
 
     def _profile(self, profile_id):
         for row in self.profiles():

@@ -1,12 +1,12 @@
 # Current interface entry points
 
-Use these directions when the researcher needs help navigating. Check saved state through the shared readers before describing what has happened.
+Give the relevant route. Use the saved state to distinguish available actions from work already done.
 
 ## Start and find materials
 
 With the new study form empty, “先进入工作台” creates a study without sending a message. With files alone, “先看材料” saves the originals for inspection. “开始研究” sends the question alone. “连同材料提问” sends it with the registered files once confirmed.
 
-Use “查找与导入” in the top bar. “查找变量” opens a work page. Use “按研究问题” and “请助手寻找” for a description, “补充寻找” to extend existing candidates, or “按名称或编号” for direct lookup. “上传文件”, “查看文献” and “研究笔记” open their respective sections of “全部材料”. “查看文献” also offers “浏览文献目录”. Exit “专注画布” with “退出沉浸” to see the menu and directory.
+Use “查找与导入” in the top bar. “查找变量” opens a work page. Use “按研究问题” and “请助手寻找” for a description, “补充寻找” to extend existing candidates, or “按名称或编号” for direct lookup. “上传文件”, “查看文献” and “研究笔记” open their respective sections of “全部材料”. “查看文献” also offers “浏览文献目录”. Exit “专注画布” with “退出专注” to see the menu and directory.
 
 ## Keep material choices distinct
 
@@ -21,8 +21,10 @@ The left directory lists research questions and open work pages individually. Cl
 
 In “全部材料” select one variable for “探索分布”, several for “探索共同分布”, or use “加工与范围”. From the lower material view, “加入本页” adds a material to an open exploration. “固定材料版本” identifies the versions used in that exploration, independently of the pins in “全部材料”. From an exploration, “加工” and “范围” open the respective tools. “返回观察” returns to the original view. A reduction saves the fit first, then selected axes become materials.
 
-In an analysis, “查看方法” opens the saved method, inputs and script when available. “运行记录” opens individual runs. “主要发现” returns to the results. For new calculations, discuss the intended comparison and sample with the assistant.
+In an analysis, “查看方法” opens the saved method, inputs and script when available. “运行记录” opens individual runs. “主要发现” returns to the results.
 
-“研究报告” opens the report page. Use “已保存报告” to switch editions when several exist, “生成报告” to request writing and “下载报告” to export the selected edition. Use reporting/report for authoring, reviewing and publishing. Read the original with workspace.report.read.
+“研究报告” opens the report page. Use “已保存报告” to switch editions when several exist, “生成报告” to request writing and “下载报告” to export the selected edition.
 
-“研究记录” (“记录” in the collapsed directory) finds exchanges by text or date. Open a result from its turn and use “返回研究记录” to resume reading. “从这里继续讨论” points to the selected source. Drag objects to the assistant to cite them. Explicit attachments take priority over ordinary page focus at send time. “正在处理” in the directory opens the running discussion.
+“研究记录” (“记录” in the collapsed directory) finds exchanges by text or date. Open a result from its turn and use “返回研究记录” to resume reading. “正在处理” in the directory opens the running discussion.
+
+“接着这轮问” continues a discussion while keeping the draft and selected evidence. “引用这句话” attaches selected words or the whole message. “引用这条记录” attaches a saved research record. Drag objects to the assistant to cite them. Explicit attachments take priority over page focus at send time.

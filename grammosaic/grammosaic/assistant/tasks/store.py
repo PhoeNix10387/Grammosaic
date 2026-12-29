@@ -25,28 +25,6 @@ from sqlalchemy import (
 from sqlalchemy.orm import defer
 
 from grammosaic.app.research.action_contracts import ActionContext
-from grammosaic.app.research.contracts import (
-    Model,
-    Operation,
-    ProposalOut,
-    ResearchOut,
-)
-from grammosaic.app.research.discussion_contracts import (
-    ResearchObjectReference,
-    ResearchObjectSnapshot,
-    evidence_references,
-)
-from grammosaic.app.research.user_messages import UserMessage
-from grammosaic.app.storage import (
-    ArtifactRow,
-    EventRow,
-    ModelRequestRow,
-    ModelResponseRow,
-    ReceiptRecord,
-    ResearchRecord,
-    TaskRow,
-    WorkbenchRevisionRow,
-)
 from grammosaic.assistant.tasks.interjections import InterruptionDisposition, WorkResolution
 from grammosaic.assistant.tasks.surrogate_threads import reserve_reply_thread, waiting_thread
 from grammosaic.assistant.tools.contracts import (
@@ -67,17 +45,37 @@ from grammosaic.errors import (
     NotFoundError,
     ResearchVersionChanged,
 )
+from grammosaic.platform.contracts import Model
+from grammosaic.platform.time import utc_now_iso
+from grammosaic.research.choices import ProposalOut
 from grammosaic.research.claims import ReplyClaim, reply_findings
 from grammosaic.research.delegations import DeliveryChange
 from grammosaic.research.delivery import DeliveryArtifact
 from grammosaic.research.discussion import QuestionLink
+from grammosaic.research.discussion_contracts import (
+    ResearchObjectReference,
+    ResearchObjectSnapshot,
+    evidence_references,
+)
 from grammosaic.research.evidence_readings import restore_saved_selection
 from grammosaic.research.knowledge.models import KnowledgeConfirmation
 from grammosaic.research.memory_contracts import ResearchMemory
+from grammosaic.research.objects import Operation
 from grammosaic.research.path import PathTarget
 from grammosaic.research.source_locations import SourceReference, located_source
 from grammosaic.research.task_admission import ACTIVE_TASK_STATES
-from grammosaic.research.workspace import now
+from grammosaic.research.user_messages import UserMessage
+from grammosaic.research.workbench.state import ResearchOut
+from grammosaic.storage.workspace import (
+    ArtifactRow,
+    EventRow,
+    ModelRequestRow,
+    ModelResponseRow,
+    ReceiptRecord,
+    ResearchRecord,
+    TaskRow,
+    WorkbenchRevisionRow,
+)
 
 logger = logging.getLogger(__name__)
 _journal_timings = ContextVar("journal_timings", default=None)
@@ -273,7 +271,6 @@ class TaskPresentation(Model):
     question: str
     created_at: str
     updated_at: str
-    committed_proposals: list[ProposalOut] = Field(default_factory=list)
     partial_candidate_groups: list[CandidateGroup] = Field(default_factory=list)
     partial_search_plan: SearchPlan | None = None
     partial_sources: list[SourceReference] = Field(default_factory=list)
@@ -329,6 +326,25 @@ def _reply_view(directory, result):
     links = directory.reply_links(visible.get("text"))
     links.update(visible.pop("inline_links", {}))
     return {"result": visible, "reply_links": links}
+
+
+def _pin_viewing(view, research):
+    """Keep a passive reading location at send time without creating an attachment."""
+    if view["kind"] not in {"material", "exploration"}:
+        return view
+    saved = {item["id"]: item for item in research.payload["materials"]}
+    if view["kind"] == "material":
+        if view.get("adoption_digest"):
+            return view
+        adoption = saved.get(view["material_id"], {}).get("adoption")
+        return {**view, "adoption_digest": adoption["digest"]} if adoption else None
+    query = view["query"]
+    if query.get("input_materials"):
+        return view
+    ids = dict.fromkeys([*query["variables"], *(query.get("sample_variables") or [])])
+    if not all(saved.get(key, {}).get("adoption") for key in ids):
+        return None
+    return {**view, "query": {**query, "input_materials": [saved[key] for key in ids]}}
 
 
 def task_output(row):
@@ -437,12 +453,13 @@ class TaskStore:
         return row
 
     def summaries(self, owner, research_id, *, session=None) -> list[TaskSummary]:
-        from grammosaic.app.research.user_messages import (
+        from grammosaic.research.history_reading import _visible_generation
+        from grammosaic.research.user_messages import (
             USER_INPUT_SOURCES,
             latest_editable_input,
+            reference_selector,
             request_event_id,
         )
-        from grammosaic.research.history_reading import _visible_generation
 
         def message_event(*filters):
             return select(func.max(EventRow.id)).where(
@@ -511,7 +528,7 @@ class TaskStore:
                     "kind",
                     func.json_extract(reference, "$.kind"),
                     "request",
-                    func.json_extract(reference, "$.request"),
+                    reference_selector(reference),
                     "label",
                     func.coalesce(
                         func.json_extract(reference, "$.visual_selection.title"),
@@ -771,7 +788,7 @@ class TaskStore:
             EventRow(
                 task_id=row.id,
                 generation=row.generation,
-                payload={"kind": kind, "at": now(), "data": data},
+                payload={"kind": kind, "at": utc_now_iso(), "data": data},
             )
         )
 
@@ -826,6 +843,11 @@ class TaskStore:
             receipt = s.get(ReceiptRecord, (owner, body["operation_id"]))
             if receipt:
                 return saved_response(s, receipt)
+            if view := body.get("viewing"):
+                body["viewing"] = _pin_viewing(view, research)
+                if body["viewing"] is None:
+                    # A missing location cannot silently redirect a follow-up to an older page.
+                    body["reading_cleared"] = True
             if action == "start":
                 if research.version != body["expected_version"]:
                     raise ResearchVersionChanged(ResearchVersionChanged.user_message)
@@ -977,8 +999,8 @@ class TaskStore:
                 if action == "stop":
                     if row.status not in ACTIVE_TASK_STATES:
                         raise ConflictError("任务已结束。")
-                    from grammosaic.app.research.user_messages import preserve_user_request
                     from grammosaic.research import background_work
+                    from grammosaic.research.user_messages import preserve_user_request
 
                     preserve_user_request(s, row)
 
@@ -1046,8 +1068,8 @@ class TaskStore:
                         }
                     if action == "reply" and request.references is not None:
                         row.payload = {**row.payload, "references": references}
-                    from grammosaic.app.research.user_messages import preserve_user_request
                     from grammosaic.research import background_work
+                    from grammosaic.research.user_messages import preserve_user_request
 
                     # A stop ends the notification chain. A retry after an outage
                     # must still see the original runs, including saved completions.
@@ -1084,7 +1106,7 @@ class TaskStore:
                 else:
                     raise ValueError("Unknown task command")
                 row.version += 1
-                row.payload = {**row.payload, "updated_at": now()}
+                row.payload = {**row.payload, "updated_at": utc_now_iso()}
                 from grammosaic.research.delegations import update_from_task
 
                 update_from_task(s, self.service, row, row.status)
@@ -1204,7 +1226,7 @@ class TaskStore:
             web_artifacts,
             web_index,
         )
-        from grammosaic.research.delivery import visualization_delivery
+        from grammosaic.research.delivery import visualization_delivery, visualization_delivery_key
 
         web_results = []
         if kind == "progress" and "stage_revision" in data:
@@ -1268,7 +1290,7 @@ class TaskStore:
                 source_notes, missed_note = prepare(
                     (self.service, owner, study), data, citation_index["citation_locations"]
                 )
-        at = now()
+        at = utc_now_iso()
         event_json = json.dumps({"kind": kind, "at": at, "data": data})
         artifact_json = json.dumps(artifact) if artifact and artifact.get("result_ref") else None
         with self.database.session() as s:
@@ -1373,7 +1395,7 @@ class TaskStore:
                     or missed_note
                     or skipped_revision
                 ):
-                    event_json = json.dumps({"kind": kind, "at": now(), "data": data})
+                    event_json = json.dumps({"kind": kind, "at": utc_now_iso(), "data": data})
                 # Derive the presentation from committed work in this generation. Membership
                 # of an older activity or reading a frozen result is not a research change.
                 payload = row.payload
@@ -1445,7 +1467,7 @@ class TaskStore:
                 )
             if kind == "reviewer_initial":
                 row.version += 1
-                row.payload = {**row.payload, "reviewer_initial": data, "updated_at": now()}
+                row.payload = {**row.payload, "reviewer_initial": data, "updated_at": utc_now_iso()}
             if artifact and artifact.get("result_ref"):
                 s.execute(
                     text(
@@ -1466,14 +1488,15 @@ class TaskStore:
                 ):
                     delivery = row.payload.get("visualization_delivery") or {}
                     items = delivery["items"] if delivery.get("generation") == generation else []
-                    if delivered_visualization not in items:
+                    location = visualization_delivery_key(delivered_visualization)
+                    if all(visualization_delivery_key(item) != location for item in items):
                         row.payload = {
                             **row.payload,
                             "visualization_delivery": {
                                 "generation": generation,
                                 "items": [*items, delivered_visualization],
                             },
-                            "updated_at": now(),
+                            "updated_at": utc_now_iso(),
                         }
                 if (
                     artifact.get("tool")
@@ -1486,7 +1509,7 @@ class TaskStore:
                 ):
                     # Existing task-list refreshes expose findings while the worker
                     # continues, rather than waiting for a terminal status change.
-                    row.payload = {**row.payload, "updated_at": now()}
+                    row.payload = {**row.payload, "updated_at": utc_now_iso()}
                 # Only committed, typed reads become visible partial evidence. Context itself is
                 # broader than the compiled task and is not published as partial sample facts.
                 if artifact["tool"] != "research.context":
@@ -1519,7 +1542,7 @@ class TaskStore:
                 record_turn_changes(s, row)
                 row.status = status
                 row.version += 1
-                row.payload = {**row.payload, "updated_at": now()}
+                row.payload = {**row.payload, "updated_at": utc_now_iso()}
                 if kind == "result":
                     row.payload = {**row.payload, "result": data, **citation_index}
                     if row.payload.get("interrupted_work") and status == "succeeded":
@@ -1583,7 +1606,11 @@ class TaskStore:
             event = EventRow(
                 task_id=task_id,
                 generation=generation,
-                payload={"kind": "late_" + kind, "at": now(), "data": {**data, "discarded": True}},
+                payload={
+                    "kind": "late_" + kind,
+                    "at": utc_now_iso(),
+                    "data": {**data, "discarded": True},
+                },
             )
             s.add(event)
             if response_archive is not None:
@@ -1593,9 +1620,9 @@ class TaskStore:
 
     def _confirm_report(self, session, row, cause):
         """A host receipt, never a replay of a tool, model answer or a scientific claim."""
-        from grammosaic.app.reports import confirmed_handover
-        from grammosaic.app.storage import TaskThreadRow
         from grammosaic.assistant.tasks.code_continuation import recovery_reads
+        from grammosaic.research.report_delivery import confirmed_handover
+        from grammosaic.storage.workspace import TaskThreadRow
 
         try:
             report_id = confirmed_handover(session, row)
@@ -1635,24 +1662,25 @@ class TaskStore:
             cursor.consumed = True
         row.status = "succeeded"
         row.version += 1
-        row.payload = {**row.payload, "result": result, "error": None, "updated_at": now()}
+        row.payload = {**row.payload, "result": result, "error": None, "updated_at": utc_now_iso()}
         self.event(session, row, "publication_confirmed", {"report_id": report_id, "cause": cause})
         self.event(session, row, "result", result)
         return True
 
-    def recover(self):
-        from grammosaic.app.research.user_messages import preserve_user_request
-        from grammosaic.app.storage import TaskThreadRow
+    def recover(self, *, task_ids=None):
         from grammosaic.assistant.tasks.code_continuation import can_resume_delivery, recovery_reads
         from grammosaic.assistant.tasks.session import recover_unsent
+        from grammosaic.research.user_messages import preserve_user_request
+        from grammosaic.storage.workspace import TaskThreadRow
 
         ready = []
         resources = self.resources()
         with self.database.session() as s:
             s.execute(text("BEGIN IMMEDIATE"))
-            for row in s.scalars(
-                select(TaskRow).where(TaskRow.status.in_(["queued", "running", "stopping"]))
-            ):
+            tasks = select(TaskRow).where(TaskRow.status.in_(["queued", "running", "stopping"]))
+            if task_ids is not None:
+                tasks = tasks.where(TaskRow.id.in_(task_ids))
+            for row in s.scalars(tasks):
                 calls = s.execute(
                     select(
                         EventRow.payload["kind"].as_string(),
@@ -1722,7 +1750,9 @@ class TaskStore:
                 row.status = "interrupted"
                 row.version += 1
                 row.generation += 1
-                row.payload = {**row.payload, "user_message_event_id": None, "updated_at": now()}
+                row.payload = {
+                    **row.payload, "user_message_event_id": None, "updated_at": utc_now_iso(),
+                }
                 notice = "服务中断。已保留完成的工作，未自动重发请求。"
                 if unresolved:
                     notice = "服务中断，有计算未能确认完成。点“继续”可核对已有结果，不会自动重算。"

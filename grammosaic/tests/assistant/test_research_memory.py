@@ -7,13 +7,13 @@ from sqlalchemy import event, select
 
 from grammosaic.app.research.memory import HostMemoryService
 from grammosaic.app.research.memory_contracts import MemoryCorrection
-from grammosaic.app.storage import ArtifactRow, MemoryRow, TaskRow
 from grammosaic.assistant.tasks.memory import current_memory, directory, select_entries
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.errors import NotFoundError
 from grammosaic.research.choices import RemoveRequirement, SaveRequirement
 from grammosaic.research.memory_contracts import MemoryEntry
 from grammosaic.research.objects import RecordTarget
+from grammosaic.storage.workspace import ArtifactRow, MemoryRow, TaskRow
 from tests.fixtures.assistant.tools import begin, call
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -447,7 +447,7 @@ def test_path_records_select_exact_identity_and_follow_correction_and_dependency
     assert {e["id"] for e in memory["entries"]} == {work.id, analysis.id}
 
 
-def test_trial_and_exploration_select_frozen_materials_without_inventing_trial_identity(tools):
+def test_draft_and_exploration_select_frozen_materials_without_inventing_draft_identity(tools):
     from grammosaic.assistant.tasks.memory import discussion_targets
 
     ctx = begin(tools)
@@ -455,16 +455,17 @@ def test_trial_and_exploration_select_frozen_materials_without_inventing_trial_i
         key: save_record(tools, ctx, targets=[{"kind": "material", "id": key}])
         for key in ("source", "variable", "sample", "unrelated")
     }
-    trial = {
-        "kind": "trial",
-        "value": {
+    draft = {
+        "kind": "processing_draft",
+        "request": {"kind": "processing_draft", "draft": {
             "variables": [
-                {"source_material_id": "source"},
+                {"id": "source", "adoption": {"id": "source", "digest": "sent"}},
+                {"id": "unrelated", "adoption": {"id": "other", "digest": "other"}},
                 {"measurement": {"id": "not-a-material-id"}},
             ]
-        },
+        }},
     }
-    targets, record_ids = discussion_targets([trial])
+    targets, record_ids = discussion_targets([draft])
     assert [(t.kind, t.id) for t in targets] == [("material", "source")]
     assert not record_ids
     reference = {
@@ -476,7 +477,7 @@ def test_trial_and_exploration_select_frozen_materials_without_inventing_trial_i
             }
         },
     }
-    memory = current_memory(tools.service, ctx.owner, ctx.research_id, None, [trial, reference])
+    memory = current_memory(tools.service, ctx.owner, ctx.research_id, None, [draft, reference])
     assert {e["id"] for e in memory["entries"]} == {
         materials[key].id for key in ("source", "variable", "sample")
     }

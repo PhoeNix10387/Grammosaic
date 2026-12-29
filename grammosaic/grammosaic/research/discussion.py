@@ -6,7 +6,6 @@ from typing import Literal
 from pydantic import Field
 from sqlalchemy import select
 
-from grammosaic.app import storage as db
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research import inquiry
@@ -17,6 +16,7 @@ from grammosaic.research.judgment_state import (
     QuestionAssessment,
     ResearcherInstruction,
 )
+from grammosaic.storage import workspace as db
 
 
 class QuestionLink(Model):

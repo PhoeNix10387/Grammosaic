@@ -4,13 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from grammosaic.app import storage as db
-from grammosaic.app.research.user_messages import latest_research_user_event
 from grammosaic.assistant.tasks.replacement import replace_message
 from grammosaic.assistant.tasks.store import ReplaceUserMessage, TaskCommand
 from grammosaic.errors import ConflictError
 from grammosaic.research import inquiry, judgment_evolution
 from grammosaic.research.discussion import discussion_frame
+from grammosaic.research.user_messages import latest_research_user_event
+from grammosaic.storage import workspace as db
 from tests.fixtures.assistant.actions import action_lab, clients, start  # noqa: F401
 from tests.fixtures.inquiry import decide, ok, save
 from tests.fixtures.workspace import op
@@ -420,8 +420,8 @@ def test_pause_recover_continue_and_edit_second_real_input_preserve_first_messag
 def test_restart_between_completion_and_edit_does_not_activate_old_work(study):
     from grammosaic.assistant.tasks.code_continuation import after_turn, recover_notices
     from grammosaic.assistant.tasks.store import StartTask
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.code import CodeRun
-    from grammosaic.research.workspace import now
 
     lab = study
     sent = StartTask(
@@ -442,7 +442,7 @@ def test_restart_between_completion_and_edit_does_not_activate_old_work(study):
         code="pass",
         status="succeeded",
         background=True,
-        created_at=now(),
+        created_at=utc_now_iso(),
     )
     with lab.store.database.session() as session:
         session.add(

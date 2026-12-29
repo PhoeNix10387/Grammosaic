@@ -3,11 +3,11 @@
 import pytest
 from sqlalchemy import func, select
 
-from grammosaic.app.storage import MemoryRow, ReportRow, ResearchRecord
 from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tools.handlers.evidence import EvidenceTools
 from grammosaic.assistant.tools.types import Invocation, ToolFailure
 from grammosaic.research.memory_contracts import MemoryEntry
+from grammosaic.storage.workspace import MemoryRow, ReportRow, ResearchRecord
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create
 

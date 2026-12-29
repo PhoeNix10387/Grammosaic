@@ -1,10 +1,10 @@
 # Grambank
 
-三步已实现：原始表预处理、Python 只读访问、来源缺失与覆盖统计、编码标签联接、便捷宽表，以及 Agent／CLI 接合。
+Python 读取器、Agent 工具和命令行共用同一份只读资料。
 
 ## 已准备资料
 
-当前准备库位于 `prepared/data.sqlite`，来源为固定快照 `37f73da55cf8b426c82383f46a972bc59ce6cf76`。原资料已归入本目录的 `original/`，manifest 从 prepared 记录相对路径。没有改变 Grammosaic 当前读取。
+准备库位于[数据根](../../README.md#安装与读取)下的 `databases/grambank/prepared/data.sqlite`，来源为固定快照 `37f73da55cf8b426c82383f46a972bc59ce6cf76`。原资料位于 `databases/grambank/original/`，manifest 从 prepared 记录相对路径。
 
 | 表 | 行数 |
 |---|---:|
@@ -22,12 +22,12 @@
 
 ## Python 使用
 
-在本项目目录运行，或在独立环境安装本包后指定 `root`。当前不要将新包安装覆盖 Grammosaic 的旧依赖。
+将 `RESEARCH_DATA_ROOT` 指向公开资料根，或在 `open_database` 中传入 `root=`。
 
 ```python
 from research_data.access import open_database
 
-with open_database("grambank", root="/path/to/prepared-data") as data:
+with open_database("grambank") as data:
     candidates = data.variables(query="possession")
     definition = data.describe("GB059")
     objects = list(data.languages(columns=["language_id", "name", "level"]))
@@ -58,7 +58,7 @@ GB059 实际有 2,387 条观察：1,070 个 0、961 个 1、356 个 ?，另有 8
 ## 覆盖统计与宽表
 
 ```python
-with open_database("grambank", root="/path/to/prepared-data") as data:
+with open_database("grambank") as data:
     coverage = data.coverage(variable_ids=["GB059", "GB052"])
     dialect_ids = [r["language_id"] for r in data.languages(levels=["dialect"])]
     scoped = data.coverage(["GB059"], language_ids=dialect_ids)
@@ -95,7 +95,7 @@ python -m research_data.cli --database grambank read --form wide --variables GB0
 
 默认返回概览和可直接接续的查询，mode=preview 为明确分页，full/export 保留全部选中数据。CLI 的宽表 auto 等同于 code；原值表示使用 --representation raw。导出含完整列定义、来源和编码说明。附件目录可提供 Wiki、BibTeX 等本地资料位置。
 
-宿主配置、序列化与错误接续详见[接口说明](../../docs/agent-interface.md)。当前 Grammosaic 仍使用旧依赖，本包在独立环境使用。
+宿主配置、序列化与错误接续详见[接口说明](../../docs/agent-interface.md)。
 
 ## 生成准备库
 
@@ -108,4 +108,4 @@ prepare(Path("/path/to/upstream/cldf"), Path("/path/to/new-prepared"))
 
 source 也可直接指定 CLDF metadata 文件。目标须不存在、为空，或仅有空 `.gitkeep`；已有准备库不能被覆盖。全部原字段保存为 TEXT，读取时按保存的 schema 解码。来源分组文件存在时一并导入，源码仍在原目录。
 
-详细边界与后续计划见[设计书](../../docs/grambank.md)。
+来源边界、字段与核对方式见[结构说明](../../docs/grambank.md)。

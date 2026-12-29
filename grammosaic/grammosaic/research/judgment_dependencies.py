@@ -9,16 +9,16 @@ from functools import cached_property
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import (
-    CodeRunRow,
-    CommonSampleRow,
-)
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.research import code_basis
 from grammosaic.research.code_record_links import RecordSelection, SelectionIndex
 from grammosaic.research.evidence_parts import ChartMemberFocus
-from grammosaic.research.measurement_interpretations import store_for
+from grammosaic.research.material_versions import store_for
 from grammosaic.research.memory_contracts import MATERIAL_ASPECTS
+from grammosaic.storage.workspace import (
+    CodeRunRow,
+    CommonSampleRow,
+)
 
 ASPECTS = MATERIAL_ASPECTS
 
@@ -50,7 +50,8 @@ class FrozenReads:
     def __init__(self, session, research):
         self.session = session
         self.research_id = research["id"] if isinstance(research, dict) else research.id
-        self.adoptions = set()
+        self.adoptions = {}
+        self.meanings = {}
         self.code_files = {}
         self.samples = {}
         self.editions = {}
@@ -84,8 +85,17 @@ class FrozenReads:
     def adoption(self, reference):
         key = (reference.id, reference.digest)
         if key not in self.adoptions:
-            self.store.adoption_content(self.research_id, reference)
-            self.adoptions.add(key)
+            self.adoptions[key] = self.store.adoption_content(self.research_id, reference)
+        return self.adoptions[key]
+
+    def meaning(self, reference):
+        """Share the exact verified content across working and question-specific readings."""
+        from grammosaic.research.adoption_changes import scientific_aspects
+
+        key = (reference.id, reference.digest)
+        if key not in self.meanings:
+            self.meanings[key] = scientific_aspects(self.store, self.adoption(reference))
+        return self.meanings[key]
 
     @staticmethod
     def _run_query():
@@ -268,11 +278,11 @@ def resolve_material_dependencies(session, research, entry):
     return _resolve_material_dependencies(FrozenReads(session, research), _dict(entry))
 
 
-def _resolve_material_dependencies(reads, entry):
+def _resolve_material_dependencies(reads, entry, *, live_override=False):
     result = _validate_dependencies(entry.get("material_dependencies", []), reads.adoption)
     # The original execution remains inspectable. Only explicit dependencies may
     # add live conditions to an otherwise historical statement.
-    if entry.get("scope_basis") == "frozen":
+    if entry.get("scope_basis") == "frozen" and not live_override:
         return result
     seen = {(d["adoption"]["id"], d["adoption"]["digest"]) for d in result}
     inferred = {}
@@ -291,7 +301,6 @@ def _resolve_material_dependencies(reads, entry):
             "aspects": list(aspects or ASPECTS),
             "reason": reason,
         }
-        result.append(inferred[key])
 
     for item in reads.sources(entry):
         if sample := item.get("sample_ref"):
@@ -301,14 +310,14 @@ def _resolve_material_dependencies(reads, entry):
                 columns = {item["target_column"], *(item.get("predictor_columns") or [])}
             for reference in reads.sample(sample,columns):
                 add(reference, "判断依赖当前采用的共同样本条件。"
-                    if entry.get("scope_basis") == "current"
+                    if live_override or entry.get("scope_basis") == "current"
                     else "样本采用条件已变。原读数仍可核对，尚需确认判断是否适用于当前范围。")
         elif item.get("kind") in {"materials","context","sample","observations"}:
             for material in item.get("materials") or ():
                 if material.get("adoption"):
                     add(
                         material["adoption"],
-                        f"Saved adopted reading exported to code {item['input_run']}",
+                        "判断依据的是代码分析实际采用的材料。",
                         material.get("aspects")
                         or (
                             ["measurement", "interpretations"]
@@ -316,30 +325,34 @@ def _resolve_material_dependencies(reads, entry):
                             else None
                         ),
                     )
-    return result
+    return list(inferred.values()) if live_override else [*result, *inferred.values()]
 
 
 def enrich_dependencies(session, research, entries, *, live_uses=(), reads=None):
-    """Attach frozen provenance to projected finding dictionaries in place."""
+    """Enrich readings in place and return conditions inferred only for a live use.
+
+    A frozen count keeps its declared dependencies. Applying it to today's sample
+    elsewhere must never change the content matched against its original receipt.
+    """
     from grammosaic.research.memory_contracts import MaterialDependency
 
     reads = reads or FrozenReads(session, research)
     reads.preload_completed_code(entries)
+    live_only = {}
     for entry in entries:
         value = _dict(entry)
         if value.get("record_type") == "finding":
-            if value.get("id") in live_uses and value.get("scope_basis") == "frozen":
-                value = {**value, "scope_basis": "current"}
+            override = value.get("id") in live_uses and value.get("scope_basis") == "frozen"
             try:
-                dependencies = _resolve_material_dependencies(reads, value)
-            except (KeyError, ValueError) as error:
+                dependencies = _resolve_material_dependencies(reads, value, live_override=override)
+            except (KeyError, ValueError):
                 # Invalid saved bindings remain inspectable. Never substitute
                 # today's adoption or make one broken finding block all memory.
                 reasons = list(
                     dict.fromkeys(
                         [
                             *value.get("review_reasons", []),
-                            f"Frozen adopted dependencies could not be read: {error}",
+                            "原判断采用的材料记录无法读取，需要核实其依据。",
                         ]
                     )
                 )
@@ -349,10 +362,14 @@ def enrich_dependencies(session, research, entries, *, live_uses=(), reads=None)
                 else:
                     entry.status, entry.review_reasons = status, reasons
                 continue
-            if isinstance(entry, dict):
+            if override:
+                live_only[value["id"]] = [
+                    MaterialDependency.model_validate(d) for d in dependencies
+                ]
+            elif isinstance(entry, dict):
                 entry["material_dependencies"] = dependencies
             else:
                 entry.material_dependencies = [
                     MaterialDependency.model_validate(d) for d in dependencies
                 ]
-    return entries
+    return live_only

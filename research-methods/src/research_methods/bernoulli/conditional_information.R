@@ -18,7 +18,7 @@ ess_inverse <- function(S,X) {
 }
 local_ess <- function(X,p,C,contrasts) {
   L <- nrow(X)
-  if(length(p)!=L || !all(dim(C)==c(L,L))) ess_failure('matrix_dimension_mismatch','语言设计、概率和协方差维度不同。')
+  if(is.null(L) || L<1 || length(p)!=L || !identical(dim(C),c(L,L))) ess_failure('matrix_dimension_mismatch','语言设计、概率和协方差维度不同。')
   if(any(!is.finite(C))) ess_failure('nonfinite_covariance','依赖协方差含非有限值。')
   tolerance <- L*.Machine$double.eps*max(1,max(abs(C)))
   if(max(abs(C-t(C)))>tolerance || any(diag(C)<0) ||

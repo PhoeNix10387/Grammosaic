@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from . import geographic_tools, pairing_tools, reference_tools
-from .source_catalog import PUBLIC_SOURCES
+from .source_catalog import PUBLIC_SOURCES, table_row_metadata
 from .source_rows import SUPPLEMENTAL, node_columns
 
 ASSOCIATIONS = {
@@ -13,6 +13,10 @@ ASSOCIATIONS = {
     "language-society": pairing_tools,
 }
 DATABASES = {*PUBLIC_SOURCES, *ASSOCIATIONS}
+_LANGUAGE_UNITS = {
+    "wals": "WALS language object; classification nodes excluded",
+    "grambank": "published language object (including dialect and family records)",
+}
 
 
 def source_metadata(data) -> dict:
@@ -38,7 +42,7 @@ def _grambank_dataset(data):
         "variable_count": data.connection.execute(
             "SELECT COUNT(*) FROM variables"
         ).fetchone()[0],
-        "count_unit": "published language object (including dialect and family records)",
+        "count_unit": _LANGUAGE_UNITS["grambank"],
     }
 
 
@@ -52,7 +56,7 @@ def _wals_dataset(data):
         "variable_count": data.connection.execute(
             "SELECT COUNT(*) FROM variables"
         ).fetchone()[0],
-        "count_unit": "WALS language object; classification nodes excluded",
+        "count_unit": _LANGUAGE_UNITS["wals"],
     }
 
 
@@ -79,11 +83,6 @@ def _supplemental_dataset(data):
 def _supplemental_catalog(data, kind):
     if kind == "datasets":
         return [_supplemental_dataset(data)]
-    if kind == "tables":
-        return [
-            {"table": name, "source_table": data.schema(name).get("source_table")}
-            for name in data.metadata["tables"]
-        ]
     if kind == "attachments":
         return _attachments(data)
     if data.database == "autotyp":
@@ -133,6 +132,13 @@ def _attachments(data):
 
 def catalog_items(data, kind, query, dataset_id, society_collection_id):
     database = data.database
+    if kind == "tables":
+        if dataset_id is not None or society_collection_id is not None:
+            raise ValueError("Table catalog has no dataset/collection filter")
+        return [
+            {"table": name, "source_table": schema.get("source_table")}
+            for name, schema in data.metadata["tables"].items()
+        ]
     if database in SUPPLEMENTAL:
         if dataset_id is not None or society_collection_id is not None:
             raise ValueError(f"{database} has no dataset/collection selectors")
@@ -152,11 +158,6 @@ def catalog_items(data, kind, query, dataset_id, society_collection_id):
             items = [_wals_dataset(data)]
         elif kind == "attachments":
             items = _attachments(data)
-        elif kind == "tables":
-            items = [
-                {"table": name, "source_table": data.schema(name)["source_table"]}
-                for name in data.metadata["tables"]
-            ]
         else:
             raise ValueError(
                 "WALS catalog kind must be datasets, variables, languages, chapters, topics, attachments or tables"
@@ -174,11 +175,6 @@ def catalog_items(data, kind, query, dataset_id, society_collection_id):
             items = [_grambank_dataset(data)]
         elif kind == "attachments":
             items = _attachments(data)
-        elif kind == "tables":
-            items = [
-                {"table": name, "source_table": data.schema(name)["source_table"]}
-                for name in data.metadata["tables"]
-            ]
         else:
             raise ValueError(
                 "Grambank kind must be datasets, variables, languages, attachments or tables"
@@ -220,13 +216,6 @@ def catalog_items(data, kind, query, dataset_id, society_collection_id):
                 "Attachment catalog has no dataset/collection filter; use data_read"
             )
         items = list(data.table("media"))
-    elif kind == "tables":
-        if dataset_id is not None or society_collection_id is not None:
-            raise ValueError("Table catalog has no dataset/collection filter")
-        items = [
-            {"table": name, "source_table": data.schema(name)["source_table"]}
-            for name in data.metadata["tables"]
-        ]
     else:
         raise ValueError(
             "kind must be datasets, variables, societies, attachments or tables"
@@ -279,14 +268,15 @@ def describe_object(data, kind, identifier):
         raise ValueError(
             "identifier is required for variable, dataset, society, language or table"
         )
+    if kind == "table":
+        schema = data.schema(identifier)
+        return {**schema, **table_row_metadata(database, identifier, schema)}
     if database in SUPPLEMENTAL:
         if kind == "source":
             value = {
                 **data.metadata["source"],
                 "resolved_attachments": _attachments(data),
             }
-        elif kind == "table":
-            value = data.schema(identifier)
         elif kind == "dataset" and identifier == database:
             value = _supplemental_dataset(data)
         elif kind == "language" and database in {"autotyp", "edge"}:
@@ -332,8 +322,6 @@ def describe_object(data, kind, identifier):
         value = next(data.table(table, filters={field: identifier}), None)
         if value is None:
             raise KeyError(f"Unknown {kind}: {identifier}")
-    elif kind == "table":
-        value = data.schema(identifier)
     elif kind == "source":
         value = (
             {**data.metadata["source"], "resolved_attachments": _attachments(data)}
@@ -404,10 +392,7 @@ def protected_source_paths(data, *, root, path):
 def row_summary(data, query):
     database, form, raw = data.database, query["form"], query["raw"]
     if form == "wide":
-        count_unit = {
-            "wals": "WALS language object; classification nodes excluded",
-            "grambank": "published language object (including dialect and family records)",
-        }.get(database, "society")
+        count_unit = _LANGUAGE_UNITS.get(database, "society")
     else:
         count_unit = "observation" if form == "long" else "table_row"
     missingness = (

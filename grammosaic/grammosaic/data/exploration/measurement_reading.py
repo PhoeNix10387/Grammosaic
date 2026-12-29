@@ -1,8 +1,8 @@
 """Source measurement reading for exploration, independent of presentation cards."""
 
-import json
 from math import isfinite
 
+from grammosaic.data.exploration.sampling import has_source_record
 from grammosaic.data.measurements.semantics import code_key
 from grammosaic.data.measurements.semantics import numeric_measurement as numeric_definition
 from grammosaic.errors import InvalidInputError
@@ -62,46 +62,37 @@ def observation_value(definition, interpreted, *, interpretations=()):
     )
 
 
-def source_code_counts(observations, definition=None, interpretations=()):
-    """Count originals, preserving JSON code identity including null and repeated codes."""
+def source_code_counts(rows, definition):
+    """Count the already interpreted rows, including duplicates but never coverage gaps."""
     counts = {}
-    literal_counts = {}
-    if definition is not None:
-        from grammosaic.data.measurements.semantics import compile_interpretation
-
-        interpret = compile_interpretation(definition, interpretations)
-    for observation in observations:
-        code = observation.code
-        identity = json.dumps(code, sort_keys=True, ensure_ascii=False)
-        if identity not in counts:
-            counts[identity] = {"code": code, "count": 0}
-        item = counts[identity]
+    literals = {}
+    original_categories = (
+        definition and not definition.derivation and definition.value_domain.categories
+    )
+    for row in rows:
+        if not has_source_record(row):
+            continue
+        key = code_key(row.raw_code)
+        item = counts.setdefault(key, {"code": row.raw_code, "count": 0, "semantic_counts": {}})
         item["count"] += 1
-        if (definition is not None and definition.value_domain.categories
-                and "raw_value" in observation.conditions):
-            # Count the source cell before missing markers are decoded. No row is
-            # a coverage fact and does not contribute a synthetic null here.
-            literal = observation.conditions["raw_value"]
-            key = json.dumps(literal, sort_keys=True, ensure_ascii=False)
-            by_literal = literal_counts.setdefault(identity, {})
-            raw = by_literal.setdefault(key, {"value": literal, "observations": 0})
-            raw["observations"] += 1
-        if definition is not None:
-            meaning = interpret(observation)
-            semantics = item.setdefault("semantic_counts", {})
-            semantics[meaning.semantic] = semantics.get(meaning.semantic, 0) + 1
-            if len(semantics) == 1:
-                item.update(
-                    semantic=meaning.semantic, support=meaning.support, reason=meaning.reason
-                )
-            else:
-                item.update(
-                    semantic="mixed",
-                    support="conflicting",
-                    reason="Original code has observations with distinct interpreted meanings",
-                )
-    for identity, literals in literal_counts.items():
-        counts[identity]["source_cell_counts"] = list(literals.values())
+        meanings = item["semantic_counts"]
+        meanings[row.semantic] = meanings.get(row.semantic, 0) + 1
+        if len(meanings) == 1:
+            item.update(semantic=row.semantic, support=row.support, reason=row.semantic_reason)
+        else:
+            item.update(
+                semantic="mixed",
+                support="conflicting",
+                reason="One code has observations with distinct interpreted meanings",
+            )
+        if original_categories and row.value_present:
+            cells = literals.setdefault(key, {})
+            cell = cells.setdefault(
+                code_key(row.raw_value), {"value": row.raw_value, "observations": 0}
+            )
+            cell["observations"] += 1
+    for key, cells in literals.items():
+        counts[key]["source_cell_counts"] = list(cells.values())
     return list(counts.values())
 
 

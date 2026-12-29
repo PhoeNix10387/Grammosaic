@@ -192,9 +192,3 @@ class Adoption(Model):
     scope: dict[str, JsonValue] = Field(default_factory=dict)
     representation: dict[str, JsonValue] = Field(default_factory=dict)
     reason: str | None = None
-
-
-class AdoptedReadingReference(Model):
-    adoption: ContentReference | None = None
-    measurement: ContentReference
-    interpretations: list[ContentReference]

@@ -189,8 +189,8 @@ def test_hidden_sample_reading_keeps_its_binding_and_full_counts_when_paginated(
 
 
 def test_discussion_retains_selected_parallel_column_after_material_edit(journey):
-    from grammosaic.app.research.discussion_contracts import ExplorationReference
-    from grammosaic.app.research.discussions import freeze_reference, register_discussion_references
+    from grammosaic.app.research.discussions import check_discussion_references, freeze_reference
+    from grammosaic.research.discussion_contracts import ExplorationReference
     from grammosaic.research.objects import ResearchExplorationQuery
 
     f = journey
@@ -208,12 +208,12 @@ def test_discussion_retains_selected_parallel_column_after_material_edit(journey
     )
     frozen = freeze_reference(f.service, f.owner, f.research["id"], request)
     assert frozen["request"]["reading"]["column_id"] == other["id"]
-    assert len(frozen["column_bindings"]) == 2
+    assert frozen["read_query"]["variables"] == query["variables"]
     assert frozen["value"]["column_ids"] == query["variables"]
     assert {r["column_id"] for r in frozen["members"]["observations"]} == set(query["variables"])
     with f.service.database.session() as session:
         record = f.service.owned(session, f.owner, f.research["id"])
-        register_discussion_references(record, [frozen])
+        check_discussion_references(record, [frozen])
         session.commit()
     scope(f, other, {"kind": "language", "family_roots": []})
     retained = f.service.read_exploration(
@@ -221,7 +221,7 @@ def test_discussion_retains_selected_parallel_column_after_material_edit(journey
         f.research["id"],
         ResearchExplorationQuery.model_validate(frozen["read_query"]),
     ).model_dump(mode="json")
-    column = frozen["column_bindings"][other["id"]]
+    column = other["id"]
     assert next(v for v in retained["variables"] if v["column_id"] == column)["scope"][
         "family_roots"
     ] == ["lang0001", "lang0002"]
@@ -234,9 +234,9 @@ def test_discussion_retains_selected_parallel_column_after_material_edit(journey
 
 
 def test_coverage_selection_requires_specific_column_for_parallel_readings(journey):
-    from grammosaic.app.research.discussion_contracts import ExplorationReference
     from grammosaic.app.research.discussions import freeze_reference
     from grammosaic.errors import ConflictError
+    from grammosaic.research.discussion_contracts import ExplorationReference
 
     f = journey
     original = adopt(f, "grambank:Y1")
@@ -260,7 +260,7 @@ def test_coverage_selection_requires_specific_column_for_parallel_readings(journ
 
 
 def test_discussion_keeps_separate_columns_with_identical_content(journey):
-    from grammosaic.app.research.discussions import freeze_reference, register_discussion_references
+    from grammosaic.app.research.discussions import check_discussion_references, freeze_reference
     from grammosaic.research.objects import ExplorationReference, ResearchExplorationQuery
 
     f = journey
@@ -273,10 +273,10 @@ def test_discussion_keeps_separate_columns_with_identical_content(journey):
         ExplorationReference(query={"variables": [original["id"], other["id"]]}),
     )
     assert len(set(snapshot["read_query"]["variables"])) == 2
-    assert len(snapshot["materials"]) == 2
+    assert len(snapshot["read_query"]["input_materials"]) == 2
     with f.service.database.session() as session:
         record = f.service.owned(session, f.owner, f.research["id"])
-        register_discussion_references(record, [snapshot])
+        check_discussion_references(record, [snapshot])
         session.commit()
     value = f.service.read_exploration(
         f.owner,

@@ -91,7 +91,7 @@ def test_code_without_precreated_analysis_and_comparisons(clients, monkeypatch):
     a, _, _ = clients
     research = create(a)
     service = a.app.state.actions.research
-    from grammosaic.app.storage import ResearchRecord
+    from grammosaic.storage.workspace import ResearchRecord
 
     with service.database.session() as session:
         owner = session.get(ResearchRecord, research["id"]).owner_id
@@ -165,7 +165,7 @@ def test_http_code_projects_auto_ownership_without_changing_retry_input(clients,
     assert (
         a.post(root + "/code-runs", json={**body, "analysis_id": analysis["id"]}).status_code == 409
     )
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.storage.workspace import CodeRunRow
 
     with a.app.state.actions.research.database.session() as session:
         assert session.get(CodeRunRow, run["id"]).payload["analysis_id"] is None

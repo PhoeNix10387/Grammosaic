@@ -12,10 +12,25 @@ dependencies = ["numpy>=2.3,<3", "scipy>=1.16,<2", "pydantic>=2.12,<3"]
 [project.optional-dependencies]
 dev = ["pytest>=9.1,<10", "ruff>=0.16,<0.17"]
 
+[tool.hatch.build]
+ignore-vcs = true
+only-packages = true
+skip-excluded-dirs = true
+include = [
+    "/src/research_methods/**/*.py",
+    "/src/research_methods/**/*.R",
+    "/src/research_methods/method_references.json",
+]
+exclude = ["/.venv*", "/runtime", "/build"]
+
+[tool.hatch.build.targets.sdist]
+artifacts = ["/README.md", "/docs/*.md", "/tests/**/*.py", "/tests/*.R"]
+
 [tool.hatch.build.targets.wheel]
-packages = ["src/research_methods"]
+sources = ["src"]
 
 [tool.pytest.ini_options]
+tmp_path_retention_policy = "failed"
 pythonpath = ["src"]
 cache_dir = "runtime/cache/pytest"
 

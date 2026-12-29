@@ -43,6 +43,10 @@ def test_research_selected_interpretation_does_not_mutate_shared(exploration):
     )
     changed = explore_data(*exploration, query, interpretations={"grambank:Y1": [local]})
     assert changed.descriptive.variables[0].valid_units == 0
+    for result, meaning in ((before, "substantive"), (changed, "unknown")):
+        counts = next(c for c in result.variables[0].source_code_counts if c["code"] == "Y1-0")
+        assert counts["semantic_counts"] == {meaning: 2}
+        assert counts["source_cell_counts"] == [{"value": "0", "observations": 2}]
     assert changed.variables[0].interpretation == shared
     assert changed.variables[0].adopted_interpretations == [local]
     assert explore_data(*exploration, query).descriptive.variables[0].valid_units == 1
@@ -64,32 +68,31 @@ def test_numeric_measurement_uses_source_declaration(exploration):
     )
 
 
-def test_source_code_count_preserves_json_code_identity():
-    from types import SimpleNamespace
-
+def test_source_code_count_preserves_json_code_identity(exploration):
     from grammosaic.data.exploration.measurement_reading import source_code_counts
 
-    counts = source_code_counts([SimpleNamespace(code=value) for value in [1, "1", True, 1, None]])
-    assert counts == [
-        {"code": 1, "count": 2},
-        {"code": "1", "count": 1},
-        {"code": True, "count": 1},
-        {"code": None, "count": 1},
-    ]
+    result = explore_data(*exploration, {"variables": ["grambank:Y1"]})
+    row = next(r for r in result.observations if r.observation_id == "zero")
+    records = [row.model_copy(update={"raw_code": value}) for value in [1, "1", True, 1, None]]
+    counts = source_code_counts(records, result.variables[0].measurement)
+    assert [r["code"] for r in counts] == [1, "1", True, None]
+    assert [r["count"] for r in counts] == [2, 1, 1, 1]
 
 
-def test_original_cells_are_counted_separately_within_a_decoded_code(monkeypatch):
-    from types import SimpleNamespace
-
+def test_original_cells_are_counted_separately_within_a_decoded_code(exploration):
     from grammosaic.data.exploration.measurement_reading import source_code_counts
 
-    meaning = SimpleNamespace(semantic="uninterpreted", support="insufficient", reason="unknown")
-    monkeypatch.setattr("grammosaic.data.measurements.semantics.compile_interpretation",
-                        lambda *_: lambda row: meaning)
-    definition = SimpleNamespace(value_domain=SimpleNamespace(categories=["one"]))
-    conditions = [{"raw_value": "?"}, {"raw_value": "?"}, {"raw_value": ""}, {"raw_value": None}, {}]
-    [row] = source_code_counts([SimpleNamespace(code=None, conditions=c) for c in conditions], definition)
+    result = explore_data(*exploration, {"variables": ["grambank:Y1"]})
+    definition = result.variables[0].measurement
+    empty = next(r for r in result.observations if r.observation_id == "null")
+    assert empty.raw_value == ""
+    unknown = empty.model_copy(update={"raw_value": "?", "semantic": "unknown"})
+    null = empty.model_copy(update={"raw_value": None})
+    absent = null.model_copy(update={"value_present": False})
+    [row] = source_code_counts([unknown, unknown, empty, null, absent], definition)
     assert row["count"] == 5
+    assert row["semantic"] == "mixed"
+    assert row["semantic_counts"] == {"unknown": 2, "source_missing": 3}
     assert row["source_cell_counts"] == [
         {"value": "?", "observations": 2}, {"value": "", "observations": 1},
         {"value": None, "observations": 1},
@@ -265,6 +268,7 @@ def test_adopted_derived_reading_changes_use_without_rewriting_saved_outputs(exp
     }
     codes = {item["code"]: item for item in variable.source_code_counts}
     assert codes["1"]["semantic"] == "unknown" and codes["1"]["count"] == 2
+    assert all("source_cell_counts" not in code for code in codes.values())
     assert product.model_dump(mode="json") == frozen
     unchanged = explore_data(
         *exploration, {"variables": [product.variable_id]}, products={product.variable_id: product}

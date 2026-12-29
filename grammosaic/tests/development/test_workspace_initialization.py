@@ -12,11 +12,11 @@ from sqlalchemy import Engine, event
 from grammosaic.app.accounts.initialization import initialize_accounts
 from grammosaic.app.accounts.service import AuthService
 from grammosaic.app.http import create_app
-from grammosaic.app.storage import ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.store import TaskStore
 from grammosaic.config import ResourceConfig
 from grammosaic.platform.database import Database
 from grammosaic.research.privacy import before_recovery, journal_path, write_decisions
+from grammosaic.storage.workspace import ResearchRecord, TaskRow
 from scripts.ops.initialize_workspace import initialize, initialize_schema
 from scripts.ops.restore_workspace import restore_runtime, snapshot_runtime
 from tests.fixtures.workspace import clients as clients

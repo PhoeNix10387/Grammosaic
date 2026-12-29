@@ -4,17 +4,14 @@ import hashlib
 
 import pytest
 
-from grammosaic.app.report_narrative import (
-    ReportContentError,
-    ReportDraft,
-    report_evidence,
-)
+from grammosaic.app.report_narrative import report_evidence
 from grammosaic.app.reports import generate_report, publish_saved_report, read_report
-from grammosaic.app.storage import CodeRunRow, TaskRow
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.tools.handlers.code import CodeRunRead, CodeTableRead
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.code import CodeArtifact, CodeRun
+from grammosaic.research.report_content import ReportContentError, ReportDraft
+from grammosaic.storage.workspace import CodeRunRow, TaskRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create
 

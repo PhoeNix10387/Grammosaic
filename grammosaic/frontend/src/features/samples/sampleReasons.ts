@@ -112,8 +112,11 @@ export function pairingChangeLabel(option: PairingComparison) {
     : `改动 ${option.changes} 个社会的对应`;
 }
 
+// A language-side key can identify a dialect or a higher-level group.
+export const languageCountUnit = "个语言侧对象";
+
 export function languageEntries(total: number, levels?: AuditCounts["language_object_levels"] | null) {
-  if (!total) return "0 个语言侧对象";
+  if (!total) return "0 " + languageCountUnit;
   if (levels?.language === total) return total + " 种语言";
   return auditObjects({ languages: total, societies: 0, language_object_levels: levels ?? undefined });
 }
@@ -129,7 +132,7 @@ export function auditObjects(
     levels.unknown && "层级未明 " + levels.unknown,
   ].filter(Boolean).join("、");
   return [
-    counts.languages && counts.languages + " 个语言侧对象" + (detail ? "（" + detail + "）" : ""),
+    counts.languages && counts.languages + " " + languageCountUnit + (detail ? "（" + detail + "）" : ""),
     counts.societies && counts.societies + " 个社会",
   ].filter(Boolean).join("、");
 }

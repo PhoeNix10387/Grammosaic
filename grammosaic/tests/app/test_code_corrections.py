@@ -5,14 +5,14 @@ import json
 
 import pytest
 
-from grammosaic.app.research.discussion_contracts import CodeReference
 from grammosaic.app.research.discussions import freeze_reference
-from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks.actions import read_discussion
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.discussion_contracts import CodeReference
+from grammosaic.storage.workspace import TaskRow
 from tests.fixtures.workspace import clients, create, op
 
 

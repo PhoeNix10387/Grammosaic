@@ -7,11 +7,13 @@
 从仓库根目录运行。资料根目录须含两个数据库的 CLDF 快照、D-PLACE 的准备库、语言与社会对应表，以及[共同配对名录](snapshot.py)读取的地区库。输出写入新目录。已有 `outputs` 时拒绝覆盖。
 
 ```bash
+set -e
+export GRAMMOSAIC_SECRETS_FILE=/dev/null
 source grammosaic/scripts/dev/env.sh
 umask 077
-data="${RESEARCH_DATA_ROOT:-$PWD/research-data}"
+data="${RESEARCH_DATA_ROOT:-${GRAMMOSAIC_RESEARCH_DATA_ROOT:?请先指定公开资料根目录}}"
 cd grammosaic
-out="$(mktemp -d "$PWD/runtime/development/group-recovery-XXXXXXXX")"
+out="$(bash scripts/dev/new_experiment.sh group-recovery)"
 python -m scripts.experiments.sample_evaluation.group_recovery "$data" "$out"
 ```
 

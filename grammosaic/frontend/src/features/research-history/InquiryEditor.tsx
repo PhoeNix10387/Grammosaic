@@ -102,13 +102,13 @@ function QuestionMaterials({ catalogue, uses, change }: {
   const available = new Map<string, MaterialUse["adoption"]>();
   const registered = new Set<string>();
   for (const material of catalogue.materials.values()) {
-    if (!material.reference_only && material.adoption?.id === material.id) {
+    if (material.adoption?.id === material.id) {
       registered.add(material.id);
       available.set(material.adoption.digest, material.adoption);
     }
   }
   for (const { material } of catalogue.readings?.values() ?? []) {
-    if (!material.reference_only && registered.has(material.id) && material.adoption?.id === material.id)
+    if (registered.has(material.id) && material.adoption?.id === material.id)
       available.set(material.adoption.digest, material.adoption);
   }
   for (const use of uses) available.delete(use.adoption.digest);

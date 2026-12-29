@@ -4,12 +4,12 @@ import pytest
 from research_methods.method_references import method_references
 
 from grammosaic.app.report_narrative import (
-    ReportDraft,
     cited_method_evidence,
     report_evidence,
     report_source_issues,
 )
 from grammosaic.app.reports import read_report
+from grammosaic.research.report_content import ReportDraft
 from tests.fixtures.assistant.report_author import draft, writing_task
 from tests.fixtures.assistant.source_receipts import web_receipt
 from tests.fixtures.workspace import clients, create  # noqa: F401

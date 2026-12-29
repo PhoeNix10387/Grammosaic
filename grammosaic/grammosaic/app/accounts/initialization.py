@@ -2,8 +2,8 @@
 
 from sqlalchemy import Connection
 
-from grammosaic.app.accounts.records import SessionRecord, UserRecord
 from grammosaic.platform.database import Base, Database
+from grammosaic.storage.accounts import SessionRecord, UserRecord
 
 
 def initialize_accounts(database: Database | Connection) -> None:

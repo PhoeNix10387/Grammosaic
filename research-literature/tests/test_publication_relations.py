@@ -400,3 +400,34 @@ def test_cached_chapter_matches_are_independent_of_page_mutations(published):
     page = published.catalogue_page("WALS第1章")
     page["items"][0]["matched_chapters"].clear()
     assert published.catalogue_page("WALS第1章")["items"][0]["matched_chapters"]
+
+
+@pytest.mark.parametrize("field,value", [("pages", [999]), ("section_path", ["Other section"])])
+def test_same_text_in_wrong_index_location_is_rejected(published, monkeypatch, field, value):
+    original = published.index.get
+
+    def misplaced(ordinal):
+        return {**original(ordinal), field: value}
+
+    monkeypatch.setattr(published.index, "get", misplaced)
+    with pytest.raises(ValueError, match="Search hit and source chunk differ"):
+        published.lexical("IPA /tʃ/", literal=True)
+
+
+def test_indexed_chapter_and_work_must_match_opened_source(published):
+    from research_literature.search.retrieval import materialize
+
+    passage = next(published.index.literal_matches("IPA /tʃ/"))
+    with pytest.raises(ValueError, match="another chapter"):
+        materialize(published, {**passage, "chapter_id": "s4"})
+    book = published.lexical("The World Atlas of Language Structures Online")[0]
+    with pytest.raises(ValueError, match="another work"):
+        materialize(
+            published,
+            {
+                **book["hit"],
+                "work_id": "other",
+                "chapter_id": None,
+                "ranking": book["ranking"],
+            },
+        )

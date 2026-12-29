@@ -14,6 +14,30 @@ def _origin(row, audit):
     return record["id"]
 
 
+def outcome_variation(rows, audit):
+    """A repeated pairing contributes another row, not another outcome observation."""
+    observations, values = set(), set()
+    observed_rows = 0
+    for row in rows:
+        if (origin := _origin(row, audit)) is not None:
+            observed_rows += 1
+            observations.add(origin)
+            values.add(row["outcome"])
+    n = len(observations)
+    return {
+        "observed_rows": observed_rows,
+        "observed": n,
+        "different_values": len(values),
+        "variation": "unknown"
+        if n == 0
+        else "single_observation"
+        if n == 1
+        else "constant_observed"
+        if len(values) == 1
+        else "observed_difference",
+    }
+
+
 def direct_support(rows, audit):
     support = observed_sides(
         [r["arm"] for r in rows], [_origin(r, audit) for r in rows], contrast=audit.contrast.codes
@@ -24,11 +48,13 @@ def direct_support(rows, audit):
 
 def evidence_concentration(rows, audit, *, details):
     """Study the contrast and outcome together. Source counts include no inferred matches."""
-    eligible = [r for r in rows if _origin(r, audit) is not None]
-    sources = []
-    origins = []
+    eligible, sources, origins = [], [], []
     partial = set()
-    for row in eligible:
+    for row in rows:
+        origin = _origin(row, audit)
+        if origin is None:
+            continue
+        eligible.append(row)
         trace = work_trace(
             record
             for col in dict.fromkeys([audit.contrast.column_id, audit.outcome])
@@ -36,9 +62,9 @@ def evidence_concentration(rows, audit, *, details):
             for record in row["original"]["materials"][col]["records"]
         )
         if trace.status == "partial":
-            partial.add(_origin(row, audit))
+            partial.add(origin)
         sources.append(trace.keys)
-        origins.append(_origin(row, audit))
+        origins.append(origin)
     result = work_overlap(sources, origins)
     result["partial_at_least_once"] = len(partial)
     records = result.pop("details")

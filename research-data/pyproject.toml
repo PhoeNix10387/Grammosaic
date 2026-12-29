@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
 
 [project]
 name = "research-data"
@@ -21,8 +21,24 @@ research-data = "research_data.cli:main"
 [project.optional-dependencies]
 test = ["pytest>=8"]
 
-[tool.setuptools.packages.find]
-include = ["research_data*"]
+[tool.hatch.build]
+ignore-vcs = true
+only-packages = true
+skip-excluded-dirs = true
+include = [
+    "/research_data/**/*.py",
+    "/research_data/preprocessing/public_sources.json",
+]
+exclude = [
+    "/.venv*", "/runtime", "/build",
+    "/databases/*/original", "/databases/*/prepared", "/associations/*/prepared",
+]
 
-[tool.setuptools.package-data]
-"research_data.preprocessing" = ["public_sources.json"]
+[tool.hatch.build.targets.sdist]
+artifacts = [
+    "/README.md", "/docs/*.md", "/tests/**/*.py",
+    "/databases/*/README.md", "/associations/*/README.md",
+]
+
+[tool.pytest.ini_options]
+tmp_path_retention_policy = "failed"

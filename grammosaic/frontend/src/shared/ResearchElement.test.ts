@@ -41,19 +41,17 @@ it("rejects incomplete comparison and invalid reduction identities at drop", () 
     expect(drop(ref)).toBeNull();
 });
 
-it("accepts inline trial drafts and rejects retired live trial references", () => {
+it("requires an inline processing draft with a valid focus", () => {
   const draft = {
     variables: [],
     focus: { variable_ids: [], sample_variables: null },
     transform_draft: null,
   };
-  expect(drop({ kind: "trial", draft })?.references).toEqual([
-    { kind: "trial", draft },
+  expect(drop({ kind: "processing_draft", draft })?.references).toEqual([
+    { kind: "processing_draft", draft },
   ]);
-  expect(
-    drop({ kind: "trial", trial_id: "old", expected_version: 1 }),
-  ).toBeNull();
-  expect(drop({ kind: "trial", draft: { ...draft, focus: null } })).toBeNull();
+  expect(drop({ kind: "processing_draft" })).toBeNull();
+  expect(drop({ kind: "processing_draft", draft: { ...draft, focus: null } })).toBeNull();
 });
 
 it("retains the exact saved transform and selected original objects", () => {

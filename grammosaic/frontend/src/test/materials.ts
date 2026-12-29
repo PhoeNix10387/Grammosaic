@@ -13,14 +13,3 @@ export function material(
       : { kind: "society", society_areas: null, excluded_society_areas: [] },
   };
 }
-export function draft(
-  value: S["Material"],
-): S["ResearchTrial"]["variables"][number] {
-  return {
-    ...value,
-    adoption: value.adoption ?? null,
-    included_codes: value.included_codes ?? null,
-    id: `draft:${value.id}`,
-    source_material_id: value.id,
-  };
-}

@@ -2,11 +2,11 @@
 
 from uuid import uuid4
 
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.assistant.tasks.session import initialize_turn, new_turn
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.research.activities import ActivitySourceRef, AssociateSources, associate
 from grammosaic.research.activity_organization import context_summary
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 

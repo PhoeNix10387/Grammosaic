@@ -207,30 +207,6 @@ def derived_observation(row, *, categorical):
     return row
 
 
-def derived_code_counts(rows):
-    """Count actual derived output rows, never the source inputs or outside-domain cells."""
-    import json
-
-    counts = {}
-    for row in rows:
-        if row.observation_id is None:
-            continue
-        key = json.dumps(row.raw_code, sort_keys=True, ensure_ascii=False)
-        item = counts.setdefault(key, {"code": row.raw_code, "count": 0, "semantic_counts": {}})
-        item["count"] += 1
-        meanings = item["semantic_counts"]
-        meanings[row.semantic] = meanings.get(row.semantic, 0) + 1
-        if len(meanings) == 1:
-            item.update(semantic=row.semantic, support=row.support, reason=row.semantic_reason)
-        else:
-            item.update(
-                semantic="mixed",
-                support="conflicting",
-                reason="Output code has observations with distinct interpreted meanings",
-            )
-    return list(counts.values())
-
-
 def product_sha256(payload):
     """Content identity shared by saved product references and exploration projections."""
     import hashlib

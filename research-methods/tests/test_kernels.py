@@ -107,6 +107,24 @@ def test_equal_group_median_is_invariant_to_dividing_a_group_into_many_members()
             inverse_empirical_quantile([(1, 1)], p)
 
 
+def test_histogram_assigns_exact_reported_cut_to_upper_bin():
+    rows = [(v, 1) for v in (0.1, 0.25, 0.25, 0.4)]
+    lower, upper = weighted_distribution("continuous", rows)["histogram"]
+    assert lower["upper"] == upper["lower"] == 0.25
+    assert (lower["weight"], upper["weight"]) == (1, 3)
+
+
+def test_display_order_cannot_change_ordinal_cumulative_proportions():
+    rows = [("low", 1), ("high", 3)]
+    result = weighted_distribution(
+        "ordinal", rows, display_order=["high", "low"], category_order=["low", "high"]
+    )
+    assert [(c["code"], c["cumulative_proportion"]) for c in result["categories"]] == [
+        ("high", 1.0),
+        ("low", 0.25),
+    ]
+
+
 def test_category_order_is_explicit_scientific_input():
     rows = [("a", 1), ("b", 3), ("z", 0)]
     result = weighted_distribution("ordinal", rows, display_order=["b", "a"])
@@ -123,6 +141,8 @@ def test_category_order_is_explicit_scientific_input():
 def test_composite_stable_sum_and_binary_validation():
     from research_methods import composite_value
 
+    assert composite_value("count", iter([1, 1, 0])) == 2
+    assert composite_value("weighted_mean", iter([2, 6]), weights=iter([3, 1])) == 3
     assert composite_value("sum", [1e16, 1, -1e16]) == 1
     assert composite_value("weighted_mean", [2, 6], weights=[3, 1]) == 3
     assert composite_value("count", [1, 0, 1]) == 2

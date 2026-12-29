@@ -10,6 +10,17 @@ def exploration(tmp_path):
     return make_sources(tmp_path, ambiguous=True)
 
 
+def adopted_columns(clients, exploration, measurements):
+    """Select columns from the miniature release through the study's material API."""
+    from tests.fixtures.foundation import setup_study
+
+    client, _, _ = clients
+    service = client.app.state.research
+    service.evidence = exploration[1]
+    study, _, owner, materials = setup_study(client, service, measurements)
+    return service, owner, study, [materials[key]["id"] for key in measurements]
+
+
 def with_pairs(monkeypatch, assets, language, societies):
     """Hold the pair decision fixed when varying scope and contribution."""
     installed = assets.connections.decisions

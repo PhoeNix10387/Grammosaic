@@ -5,9 +5,7 @@ from typing import Annotated
 from fastapi import Depends
 
 from grammosaic.app.accounts.types import User
-from grammosaic.app.report_contracts import ReportPreview, ReportSummary
 from grammosaic.app.report_edits import EditableText, ReplaceText, replace_text, saved_text
-from grammosaic.app.report_judgments import ReportPassage
 from grammosaic.app.report_revisions import (
     RevisionComparison,
     RevisionDecision,
@@ -21,7 +19,9 @@ from grammosaic.app.reports import (
     read_report_updates,
 )
 from grammosaic.research.reading_updates import ReadingUpdate, reading_updates
+from grammosaic.research.report_contracts import ReportPreview, ReportSummary
 from grammosaic.research.report_editions import ReportPreference, SelectReport, select_primary
+from grammosaic.research.report_judgments import ReportPassage
 
 
 def install_routes(app, researches, user):

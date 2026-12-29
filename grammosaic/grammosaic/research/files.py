@@ -22,6 +22,7 @@ from grammosaic.data.sources.record_files import (
     delimited_start,
     read_record_json,
     text_encoding,
+    worksheet_rows,
 )
 from grammosaic.data.sources.table_schemas import declared_tables
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
@@ -155,7 +156,7 @@ def read_file(service, owner, research_id, file_id):
 
 def skipped_members(service, owner, research_id, archive_id):
     """Resolve one active batch to its original receipt, without copying paths into the study."""
-    from grammosaic.app.storage import ReceiptRecord
+    from grammosaic.storage.workspace import ReceiptRecord
 
     with service.database.session() as session:
         study = service.owned(session, owner, research_id)
@@ -255,34 +256,23 @@ def _content(data, filename, offset, limit, page, sheet=None, *, inspect_layout=
                 **({"visual_gap": True} if gap else {}),
             }
     if suffix == ".xlsx":
-        import openpyxl
-
-        with io.BytesIO(data) as handle:
-            book = openpyxl.load_workbook(handle, read_only=True, data_only=False)
-            try:
-                if sheet is not None and sheet not in book.sheetnames:
-                    raise ValueError("工作表不存在，请从返回的工作表名称中选择。")
-                selected = book[sheet] if sheet else book.worksheets[0]
-                iterator = selected.iter_rows(values_only=True)
-                columns = [_cell(v) for v in next(iterator, ())]
-                rows = []
-                count = 0
-                for index, row in enumerate(iterator):
-                    count = index + 1
-                    if offset <= index < offset + limit:
-                        rows.append([_cell(v) for v in row])
-                return {
-                    "format": "xlsx",
-                    "offset": offset,
-                    "columns": columns,
-                    "rows": rows,
-                    "total_rows": count,
-                    "next_offset": offset + len(rows) if offset + len(rows) < count else None,
-                    "sheets": book.sheetnames,
-                    "sheet": selected.title,
-                }
-            finally:
-                book.close()
+        with worksheet_rows(data, sheet) as (names, title, iterator):
+            columns = [_cell(v) for v in next(iterator, ())]
+            rows = []
+            count = 0
+            for count, row in enumerate(iterator, 1):
+                if offset < count <= offset + limit:
+                    rows.append([_cell(v) for v in row] if row else [""] * len(columns))
+            return {
+                "format": "xlsx",
+                "offset": offset,
+                "columns": columns,
+                "rows": rows,
+                "total_rows": count,
+                "next_offset": offset + len(rows) if offset + len(rows) < count else None,
+                "sheets": names,
+                "sheet": title,
+            }
     fmt = delimited_format(filename)
     if fmt and not delimited_start(data, fmt)[1]:
         iterator = delimited_rows(data, fmt)
@@ -547,7 +537,7 @@ def _save_bytes(root, identity, data, targets):
 
 
 def _register_original(root, name, data, purpose, archive, targets, public_source=None):
-    from grammosaic.research.workspace import now
+    from grammosaic.platform.time import utc_now_iso
 
     filename = Path(name).name
     extension = Path(filename).suffix.lower()
@@ -573,7 +563,7 @@ def _register_original(root, name, data, purpose, archive, targets, public_sourc
         media_type=media_type,
         size=len(data),
         sha256=hashlib.sha256(data).hexdigest(),
-        created_at=now(),
+        created_at=utc_now_iso(),
         readable=error is None,
         read_error=error,
         declared_tables=table_count,
@@ -604,10 +594,10 @@ def _save_upload(
     service, owner, research_id, staged, filename, purpose, operation_id, *, archive,
     public_urls, task_context,
 ):
-    from grammosaic.app.storage import ReceiptRecord
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.operation_receipts import read_receipt, request_digest
     from grammosaic.research.upload_jobs import is_literature_pdf
-    from grammosaic.research.workspace import now
+    from grammosaic.storage.workspace import ReceiptRecord
 
     digest = hashlib.file_digest(staged, "sha256").hexdigest()
     staged.seek(0)
@@ -677,7 +667,7 @@ def _save_upload(
                     prepare.append(target)
             record.payload = {**record.payload, "files": [*record.payload.get("files", []), *items]}
             record.version += 1
-            record.updated_at = now()
+            record.updated_at = utc_now_iso()
             session.add(
                 ReceiptRecord(
                     owner_id=owner,

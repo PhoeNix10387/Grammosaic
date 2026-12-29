@@ -5,12 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.storage import ResearchRecord, TransformRow
 from grammosaic.assistant.tools.handlers.workspace import TransformRead, WorkspaceTools
 from grammosaic.data.exploration.types import ExplorationObservation
 from grammosaic.data.measurements.store import content_reference
 from grammosaic.errors import NotFoundError
-from grammosaic.research.objects import ResearchTrial
+from grammosaic.storage.workspace import ResearchRecord, TransformRow
 from tests.fixtures.transforms import product
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create
@@ -80,10 +79,6 @@ def saved_comparison(clients, monkeypatch):
     with service.database.session() as session:
         record = session.get(ResearchRecord, rid)
         owner = record.owner_id
-        record.payload = {
-            **record.payload,
-            "trial": ResearchTrial(id="existing-trial", version=3).model_dump(mode="json"),
-        }
         for saved in (parent, child):
             session.add(
                 TransformRow(
@@ -105,7 +100,7 @@ def saved_comparison(clients, monkeypatch):
     return a, b, service, owner, rid, other["id"], child, before
 
 
-def test_http_and_assistant_share_saved_facts_and_leave_trial_unchanged(saved_comparison):
+def test_http_and_assistant_share_saved_facts_and_leave_research_unchanged(saved_comparison):
     a, _, service, owner, rid, _, child, before = saved_comparison
     response = a.get(f"/api/researches/{rid}/transforms/{child.variable_id}/comparison")
     assert response.status_code == 200, response.text
@@ -132,7 +127,6 @@ def test_http_and_assistant_share_saved_facts_and_leave_trial_unchanged(saved_co
     with service.database.session() as session:
         record = session.get(ResearchRecord, rid)
         assert record.payload == before
-        assert record.payload["trial"]["version"] == 3
         assert session.get(TransformRow, child.variable_id).payload == child.model_dump(mode="json")
 
 

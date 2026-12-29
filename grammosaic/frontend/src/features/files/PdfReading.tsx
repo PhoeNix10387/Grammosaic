@@ -158,7 +158,8 @@ export function PdfReading({ research, file }: { research: string; file: string 
                 setPassageError("");
                 setSelected({ id: item.passage_id });
               }}>
-                读取第 {item.page_label || item.page} 页段落
+                读取文件第 {item.page} 页段落
+                {item.page_label && item.page_label !== String(item.page) && `（页标 ${item.page_label}）`}
               </button>
               <p className="file-text">{excerpt(item.text, search.query)}</p>
               {selected?.id === item.passage_id && (

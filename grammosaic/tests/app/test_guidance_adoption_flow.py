@@ -2,7 +2,7 @@
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import MemoryRow, ResearchRecord
+from grammosaic.storage.workspace import MemoryRow, ResearchRecord
 from tests.fixtures.measurements import (
     definition,
     install_definitions,

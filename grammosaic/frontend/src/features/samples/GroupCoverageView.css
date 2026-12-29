@@ -228,9 +228,10 @@
   flex-wrap: wrap;
   font-size: 12px;
 }
-.group-coverage-detail strong {
-  flex-basis: 100%;
-  overflow-wrap: anywhere;
+.group-coverage-detail > button:last-child {
+  margin-inline-start: auto;
+  border-color: transparent;
+  color: var(--color-primary);
 }
 .group-coverage-pages {
   display: flex;

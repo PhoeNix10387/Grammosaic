@@ -28,8 +28,8 @@ def _metadata(db):
     metadata = {key: json.loads(value) for key, value in db.execute("SELECT key,value FROM metadata")}
     if "source" in metadata:
         metadata["source"] = _source(metadata["source"])
-        if "tables" in metadata and metadata["source"].get("provenance", {}).get("archive_sha256"):
-            metadata["format"] = source_format(metadata)
+        if "tables" in metadata:
+            source_format(metadata)
     if "inputs" in metadata:
         # These paths document the build host. The installed readers use the
         # selected root, and the snapshot includes each actual source separately.

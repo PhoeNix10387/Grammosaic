@@ -168,7 +168,7 @@ def test_new_claim_does_not_resurrect_a_corrected_reading(study):  # noqa: F811
     links = ok(f.a.post(f.root + "/evidence/trace", json=first["target"]))["uses"]
     records = [link["target"]["id"] for link in links if link["target"]["kind"] == "record"]
     assert records == [f"task:{earlier}:claim:0"]
-    from grammosaic.app.storage import TaskRow
+    from grammosaic.storage.workspace import TaskRow
 
     with f.service.database.session() as session:
         current = session.get(TaskRow, later).payload

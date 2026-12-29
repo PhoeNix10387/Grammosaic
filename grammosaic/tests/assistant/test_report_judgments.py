@@ -343,7 +343,7 @@ def test_checked_draft_rejects_unrelated_or_changed_applications(author, case):
 
 
 def test_resumed_task_cannot_supply_a_previous_attempts_application(author):
-    from grammosaic.app.report_judgments import DeliveredCitations
+    from grammosaic.research.report_judgments import DeliveredCitations
 
     a = author
     questions = [
@@ -365,10 +365,10 @@ def test_resumed_task_cannot_supply_a_previous_attempts_application(author):
 
 
 def test_same_reply_application_completes_the_report_scope_before_later_changes(author):
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.research.discussion import DiscussionUpdate
     from grammosaic.research.inquiry import published_reports
     from grammosaic.research.records import read_records
+    from grammosaic.storage.workspace import ResearchRecord
 
     a = author
     rid = a.write(report=draft(reference(a, "save")))
@@ -425,9 +425,9 @@ def test_later_application_is_not_inferred_as_the_reports_own_scope(author):
 
 
 def test_two_causes_on_one_paragraph_are_individually_addressable(author):
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.research.inquiry import published_reports
     from grammosaic.research.records import read_records
+    from grammosaic.storage.workspace import ResearchRecord
 
     a = author
     q = save(a.client, a.root, {"kind": "question", "text": "Does the direction hold?"})["id"]
@@ -470,10 +470,10 @@ def test_two_causes_on_one_paragraph_are_individually_addressable(author):
 
 
 def test_report_origin_cannot_cross_task_generations(author):
-    from grammosaic.app.storage import ReportRow, ResearchRecord
     from grammosaic.research.discussion import DiscussionUpdate
     from grammosaic.research.inquiry import published_reports
     from grammosaic.research.records import read_records
+    from grammosaic.storage.workspace import ReportRow, ResearchRecord
 
     a = author
     rid = a.write(report=draft(reference(a, "save")))
@@ -558,8 +558,8 @@ def test_direct_citation_tracks_only_the_named_use_and_edition(author):
     ]
 
     def editions():
-        from grammosaic.app.storage import ResearchRecord
         from grammosaic.research.records import read_records
+        from grammosaic.storage.workspace import ResearchRecord
 
         with a.args[0].database.session() as session:
             records = read_records(session, session.get(ResearchRecord, a.args[2]))
@@ -688,8 +688,8 @@ def test_repeated_excerpt_and_only_its_changed_evidence_are_replaced(author):
 
 
 def test_original_identity_ignores_only_live_review_state(author):
-    from grammosaic.app.report_judgments import same_original
     from grammosaic.research.records import read
+    from grammosaic.research.report_judgments import same_original
 
     snapshot = author.saved.data["value"]
     author.amend()

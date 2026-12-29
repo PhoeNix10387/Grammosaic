@@ -214,7 +214,7 @@ def test_each_explicit_attachment_keeps_its_reader_available():
         "literature": "literature.contents",
         "material": "measurement.read",
         "exploration": "exploration.read",
-        "trial": "exploration.read",
+        "processing_draft": "exploration.read",
         "code": "code.read",
         "research_path": "workspace.path.read",
         "visualization": "workspace.visualization.read",

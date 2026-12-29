@@ -60,6 +60,20 @@ def control_parameters(model):
     return schema
 
 
+def opening_question(parameters):
+    """Keep the standalone open action without pulling in analysis and judgment types."""
+    question = parameters["$defs"]["DiscussionUpdate"]
+    fields = question["properties"]
+    question["properties"] = {
+        "action": {"type": "string", "const": "open"},
+        "text": next(s for s in fields["text"]["anyOf"] if s.get("type") == "string"),
+    }
+    question["required"] = ["action", "text"]
+    parameters["properties"]["direction"]["description"] = (
+        "Open an independent research question in the reader's language."
+    )
+
+
 def execution_parameters(schema, profile):
     """Project the same executor onto the active bindings, without changing validation."""
     fields = schema["properties"]
@@ -82,7 +96,9 @@ def execution_parameters(schema, profile):
         )
         if "upload" in kinds:
             instructions.append(
-                "complete_file mounts the whole upload. Respect any selected sheet or rows."
+                "complete_file mounts the whole upload. Respect selected sheets or rows. "
+                "For grouping, inspect actual levels and their meaning or report groups as "
+                "file labels. A list of guessed missing codes cannot establish membership."
             )
         if "source_table" in kinds:
             instructions.append(
@@ -95,14 +111,35 @@ def execution_parameters(schema, profile):
             )
     else:
         fields.pop("files")
-    if "script" not in profile and "run_input" not in kinds:
+    reuse = "script" in profile or "run_input" in kinds
+    if not reuse:
         for name in ("workspace_entry", "workspace_snapshot", "inherit_inputs_from_run_id",
                      "repeat_run_id", "fresh_inputs"):
             fields.pop(name)
+        usage = schema["$defs"]["CalculationInput"]["properties"]
+        if "pairing_scenario" not in kinds:
+            usage.pop("pairing_side")
+        if kinds == {"source_table"}:
+            # A source table is mounted as native JSON, not an indexable CSV.
+            usage.pop("row_indices")
+            usage["source_rows_column"]["description"] = (
+                "For outputs/<file.csv> only. Name the summary CSV column containing each "
+                "contribution's zero-based detail row indices (no header). Use [] for none. "
+                "Do not use source-table ordinals. Omit unknown links."
+            )
     else:
+        fields["repeat_run_id"]["description"] = (
+            "Repeat a saved run unchanged in this runtime. Omit new code, inputs and "
+            "science choices. The working copy is unaffected."
+        )
+        if not kinds:
+            fields["inherit_inputs_from_run_id"]["description"] = (
+                "Reuse this run's frozen values and files independently of the script revision. "
+                "Override or add values by name with inputs or input_refs."
+            )
         instructions.append(
-            "For a script use workspace_entry or a pinned workspace_snapshot, retaining its "
-            "inputs and helpers unless you choose fresh_inputs."
+            "workspace_entry uses the bound run's helpers and inputs. workspace_snapshot pins "
+            "each script. fresh_inputs skips inherited data."
         )
         if "run_input" in kinds:
             instructions.append("To rename a frozen input, keep input_name fixed and change name.")
@@ -115,7 +152,7 @@ def execution_parameters(schema, profile):
     ])
 
 
-def group_projection(name, groups):
+def group_projection(name, groups, *, inputs=()):
     """Union useful inputs. If a group needs the full function, never narrow it."""
     variants = {group.projection for group in groups if name in group.tools}
     if not variants or None in variants or any(tool != name for tool, _ in variants):
@@ -124,7 +161,7 @@ def group_projection(name, groups):
     if name == "code.execute":
         if "general" in modes:
             modes.remove("general")
-            modes.update(("source_table", "upload", "artifact", "script", "run_input"))
+            modes.update(inputs or ("source_table", "upload", "artifact", "script", "run_input"))
         return frozenset(modes)
     return modes.pop() if len(modes) == 1 else None
 
@@ -144,6 +181,16 @@ def projected_parameters(name, schema, mode):
         text = (
             "Read overview, inquiry (research graph), or judgments (earlier findings and "
             "their evidence by question_id, mode current/history/changes). For evidence tracing"
+        )
+    elif name == "workspace.read" and mode == "table":
+        address = defs["RecordTarget"]["properties"]
+        for key in ("member_focus", "sample_reading", "source_record"):
+            address.pop(key)
+        address["kind"] = {"type": "string", "const": "code"}
+        text = (
+            "Read the overview, inquiry or judgments. For table evidence copy basis_read.arguments "
+            "unchanged to trace inputs and uses. Available files alone do not establish use. "
+            "For other evidence targets"
         )
     elif name in {"knowledge.save", "knowledge.find"} and mode == "source":
         # These targets accept issued references directly. Embedded chart, sample
@@ -225,10 +272,9 @@ def projected_parameters(name, schema, mode):
 def tool_instructions(agent, name, schema, permitted, *, hosted):
     """Describe only actions allowed to the role and arguments in its current menu."""
     if name == "code.execute" and hosted and agent._execution_profile:
-        from grammosaic.assistant.workflows.research_guidance import MISSINGNESS_SCOPE
-
-        description = execution_parameters(schema, agent._execution_profile)
-        return f"{description} {MISSINGNESS_SCOPE}"
+        return execution_parameters(schema, agent._execution_profile)
     if hosted and name in agent._tool_profiles:
         return projected_parameters(name, schema, agent._tool_profiles[name])
+    if name in {"code.read", "code.workspace", "code.edit"}:
+        permitted = agent.code_writes
     return agent.model_tool(name).instructions(permitted)

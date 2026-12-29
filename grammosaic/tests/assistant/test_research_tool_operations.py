@@ -99,8 +99,8 @@ def test_report_writing_and_reading_are_available_in_ordinary_tasks(tools):
 def test_explicit_tool_discovery_exposes_readers_and_artifact_without_skill_permissions(tools):
     from uuid import uuid4
 
-    from grammosaic.app.research.contracts import CreateResearch
     from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+    from grammosaic.research.workbench.state import CreateResearch
 
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     ctx = tools.begin("alice", study["id"])

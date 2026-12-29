@@ -1,4 +1,5 @@
 import type { Research, ViewState } from "../shared/api/client";
+import { viewLabel } from "../features/samples/readingLabels";
 import type { BrowserDrafts } from "../shared/browserDrafts";
 import type { ProcessingPage } from "../shared/processingEdits";
 import type { ReaderPlaces } from "../shared/readerPlace";
@@ -9,6 +10,7 @@ import type { HistoryReadingPlace } from "../features/research-history/useHistor
 import type { HistorySelection } from "../features/research-history/researchHistoryProjection";
 import type { ReadingPin } from "./ParallelReading";
 import type { WorkspaceDestination } from "./workspaceNavigation";
+import type { WorkPage } from "./WorkPageTabs";
 import type { CodeRunSummary } from "../shared/api/code";
 import type { FindingOriginal } from "../features/research-history/ResearchHistoryView";
 import { codePart } from "../features/evidence/codeLocator";
@@ -119,6 +121,25 @@ export function fileAt(page: PageAddress) {
     return page.position;
 }
 
+// Back reopens the citation. A separate shortcut to the report text is
+// useful only when the current reader holds the original from that citation.
+export function citedReport(previous: Stop | undefined, current: PageAddress) {
+  if (previous?.page.kind !== "report" || !previous.page.citation) return;
+  const { reportId, pin: { reference } } = previous.page.citation;
+  if (reference.kind === "code") {
+    if (current.kind === "analysis" && current.reading.analysis_section === "method") return;
+    const file = fileAt(current);
+    if (file?.run_id === reference.run_id && file.artifact_name === reference.artifact_name)
+      return reportId;
+  }
+  if (reference.kind === "visualization") {
+    const view = current.kind === "analysis" ? current.visualization
+      : current.kind === "reading" ? current.position : undefined;
+    if (view?.kind === "visualization" && view.visualization_id === reference.visualization_id)
+      return reportId;
+  }
+}
+
 /** A window may be restored before the list of saved files has arrived. */
 export function savedDigest(
   page: PageAddress | undefined,
@@ -173,21 +194,7 @@ export function stopName(stop: Stop) {
     return "计算记录";
   if (p.kind === "exploration") {
     const ref = p.page.reference;
-    const mode = ref.reading?.view;
-    const view =
-      mode === "table"
-        ? "原始记录"
-        : mode === "missing"
-          ? "缺失"
-          : mode === "map"
-            ? "地图"
-            : mode === "phylogeny"
-              ? "谱系"
-              : "分布";
-    const count = ref.object_keys?.length;
-    const selection =
-      ref.selection_label || (count ? "已选 " + count + " 条" : "");
-    return [stop.title, view, selection].filter(Boolean).join("，");
+    return [stop.title, viewLabel(ref)].join("，");
   }
   const ref = fileAt(p);
   if (ref?.artifact_name) {
@@ -264,6 +271,22 @@ export class ReadingTrail {
     this.closed = saved?.closed ?? [];
     this.pages = new Map(saved?.pages.map((p) => [p.id, p]));
   }
+  // The last reader in the map was visited most recently. Keep that order
+  // in the window bookmark, independently of the Back and Forward stacks.
+  remember(place: Stop) {
+    this.pages.delete(place.id);
+    this.pages.set(place.id, place);
+  }
+  afterClose(id: string, pages: readonly Pick<WorkPage, "id" | "group">[]) {
+    const remaining = pages.filter(page => page.id !== id);
+    const open = new Set(remaining.map(page => page.id));
+    // A report can be read directly over the graph. Keep its point of entry.
+    if (id === "report") open.add("overview");
+    const recent = [...this.pages.keys()].reverse().find(key => open.has(key));
+    if (recent) return recent;
+    const group = pages.find(page => page.id === id)?.group;
+    return remaining.find(page => page.group === group)?.id ?? "overview";
+  }
   // Only an intentional navigation creates a step. Scrolling and selecting
   // are updates to the current stop until the next such navigation.
   visit(from: Stop, to: Stop) {
@@ -300,9 +323,13 @@ export class ReadingTrail {
     this.next = this.next.filter((p) => p.id !== id);
   }
   atDestination(current: Stop) {
-    const previous = this.previous.at(-1);
-    if (previous && addressKey(previous) === addressKey(current))
-      this.previous.pop();
+    // Closing the active tab selects the most recent open page, which
+    // can be ahead of us if we reached the closed tab by going back.
+    const address = addressKey(current);
+    for (const path of [this.previous, this.next]) {
+      const adjacent = path.at(-1);
+      if (adjacent && addressKey(adjacent) === address) path.pop();
+    }
   }
   save(
     book: BrowserDrafts,

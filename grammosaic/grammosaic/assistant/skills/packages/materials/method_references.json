@@ -5,20 +5,24 @@
     "sampling-diversity",
     "feature-dependence"
   ],
-  "sample-validation": [
+  "sample-sensitivity": [
     "unit-weighting",
     "within-group-weighting",
     "direct-standardization",
     "rate-decomposition",
     "sampling-diversity",
     "bootstrap",
-    "blocked-validation",
-    "mixed-distance",
-    "probability-score",
     "stratified-design",
     "cluster-variance"
   ],
-  "validation": [
+  "prediction-checks": [
+    "blocked-validation",
+    "prediction-leakage",
+    "nested-selection",
+    "mixed-distance",
+    "probability-score"
+  ],
+  "assessment-code": [
     "blocked-validation",
     "prediction-leakage",
     "nested-selection",
@@ -35,6 +39,8 @@
     "value-of-information"
   ],
   "imputation": [
+    "chained-equations",
+    "predictive-mean-matching",
     "hot-deck",
     "nested-selection",
     "prediction-leakage",

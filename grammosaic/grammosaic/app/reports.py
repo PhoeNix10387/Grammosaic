@@ -7,7 +7,13 @@ from uuid import uuid4
 from sqlalchemy import JSON, func, select
 from sqlalchemy import text as sql_text
 
-from grammosaic.app.report_contracts import (
+from grammosaic import policy
+from grammosaic.app.report_narrative import report_source_issues
+from grammosaic.app.report_rendering import render_report
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.platform.time import utc_now
+from grammosaic.research.report_content import ReportContentError, ReportDraft, ReportEvidence
+from grammosaic.research.report_contracts import (
     ProgressReport,
     ReportDiscussion,
     ReportMaterials,
@@ -16,29 +22,21 @@ from grammosaic.app.report_contracts import (
     ReportResearch,
     ReportSummary,
 )
-from grammosaic.app.report_judgments import (
+from grammosaic.research.report_delivery import report_request_id
+from grammosaic.research.report_editions import add_preferences, next_edition, require_current
+from grammosaic.research.report_evidence import evidence_updates, report_origin, visible_report
+from grammosaic.research.report_judgments import (
     DeliveredCitations,
     affected_passages,
     bind_citations,
     check_current,
     judgment_updates,
 )
-from grammosaic.app.report_narrative import (
-    ReportDraft,
-    ReportEvidence,
-    report_source_issues,
-)
-from grammosaic.app.report_rendering import render_report
-from grammosaic.app.storage import (
+from grammosaic.storage.workspace import (
     ReceiptRecord,
     ReportRow,
-    ResearchRecord,
     TaskRow,
 )
-from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
-from grammosaic.platform.time import utc_now
-from grammosaic.research.report_editions import add_preferences, next_edition, require_current
-from grammosaic.research.report_evidence import evidence_updates, report_origin, visible_report
 
 
 def _report_projection(model):
@@ -304,7 +302,7 @@ def closure_record(records, identity, *, complete):
 
 
 def _closure_delivery_basis(research, records, review):
-    from grammosaic.assistant.tasks.reviewers import record_stamp
+    from grammosaic.assistant.tasks.record_basis import record_stamp
 
     return {
         "records": record_stamp(
@@ -317,7 +315,6 @@ def _closure_delivery_basis(research, records, review):
 
 def _check_report_artifacts(researches, owner, research_id, materials, session):
     from grammosaic.app.code_reports import validate_current_artifacts
-    from grammosaic.app.report_narrative import ReportContentError
 
     selections = (
         (item["run_id"], item["name"])
@@ -349,8 +346,6 @@ def _check_report_sources(materials):
 def _mandate_closure_limitations(
     session, current, row, report, delegation_id, closure_record_id, records
 ):
-    from grammosaic.assistant.tasks.reviewers import require_closure_covered
-
     review = closure_record(records, closure_record_id, complete=True)
     if report.materials.closure_record_id != closure_record_id:
         raise InvalidInputError(
@@ -370,14 +365,11 @@ def _mandate_closure_limitations(
         raise InvalidInputError(
             "The scientific basis changed; save and review an updated report."
         )
+    if not policy.MULTI_AGENT_ENABLED:
+        return []
+    from grammosaic.assistant.tasks.reviewers import require_closure_covered
+
     return require_closure_covered(session, current, review, records)
-
-
-def _report_request(session, task):
-    from grammosaic.app.research.user_messages import bound_user_message
-
-    message = bound_user_message(session, task)
-    return message.event_id if message is not None else None
 
 
 def _require_latest_draft(session, row):
@@ -414,7 +406,7 @@ def _require_latest_draft(session, row):
 def _require_bounded_report_request(session, current, task, row, report):
     from grammosaic.research.delegations import find
 
-    request_id = _report_request(session, task)
+    request_id = report_request_id(session, task)
     delegation_id = task.payload.get("delegation_id")
     delegation = find(current, delegation_id) if delegation_id else None
     belongs = (
@@ -433,65 +425,12 @@ def _require_bounded_report_request(session, current, task, row, report):
         raise ConflictError("Publish an authored draft saved for this report request.")
 
 
-def confirmed_handover(session, task):
-    """Can the exact committed edition itself discharge this interrupted request?"""
-    from grammosaic.research.delegations import find
-
-    scope = task.payload
-    mandate = scope.get("delegation_id")
-    if (
-        task.status != "running" or scope.get("withdrawn") or scope.get("worker")
-        or scope.get("interrupted_work")
-    ):
-        return None
-    if mandate:
-        study = session.get(ResearchRecord, task.research_id)
-        agreement = find(study, mandate)
-        if agreement["status"] != "completed" or agreement["task_id"] != task.id:
-            return None
-        match = ReportRow.payload["final_for_delegation_id"].as_string() == mandate
-    elif (scope.get("request") or {}).get("requested_output") == "report":
-        # An ordinary chat can also publish a report as one part of a larger request.
-        # Only a dedicated handover may get a receipt in place of the lost reply.
-        request_id = _report_request(session, task)
-        if request_id is None:
-            return None
-        match = (
-            (ReportRow.payload["request_id"].as_integer() == request_id)
-            & ReportRow.payload["authored_for_delegation_id"].as_string().is_(None)
-            # A maintenance suggestion, even if accepted by the reader, is
-            # not the requested handover by the assistant.
-            & ReportRow.payload["proposal"]["state"].as_string().is_(None)
-        )
-        # The host can confirm only one work. Include drafts left by earlier
-        # attempts at this request. Superseded drafts share (or precede) the
-        # delivered edition number, whereas an unfinished revision advances it.
-        edition = ReportRow.payload["edition"]
-        number = edition["number"].as_integer()
-        works, latest = session.execute(
-            select(func.count(edition["work_id"].as_string().distinct()), func.max(number))
-            .where(ReportRow.research_id == task.research_id, match)
-        ).one()
-        if works != 1:
-            return None
-        match &= number == latest
-    else:
-        return None
-    editions = session.scalars(select(ReportRow.id).where(
-        ReportRow.research_id == task.research_id,
-        ReportRow.payload["source_task_id"].as_string() == task.id,
-        ReportRow.payload["source_task_generation"].as_integer() == task.generation,
-        visible_report(), match,
-    ).limit(2)).all()
-    return editions[0] if len(editions) == 1 else None
-
-
 def publish_saved_report(
     researches, owner, research_id, report_id, *, task_context, delegation_id=None,
     closure_record_id=None,
 ):
     """Publish the exact reviewed edition and, for a mandate, close it in the same transaction."""
-    from grammosaic.app.report_publication import require_report_covered
+    from grammosaic.assistant.tasks.report_publication import require_report_covered
     from grammosaic.research.autoresearch import active_for_task, finalize
     from grammosaic.research.records import read_records
 
@@ -581,7 +520,7 @@ def publish_saved_report(
 
 def checked_caption_revision(session, task, report, revision):
     """Reuse the author's actual body read only for a verified, local rendered delta."""
-    from grammosaic.app.report_publication import report_body_read
+    from grammosaic.research.report_evidence import report_body_read
 
     base_id, before, after = revision
     base = session.get(ReportRow, base_id)
@@ -829,7 +768,7 @@ def generate_report(
             if isinstance(proposal, ProgressReport):
                 return _annotated(session, proposal)
         if narrative is not None and task is not None:
-            report.request_id = _report_request(session, task)
+            report.request_id = report_request_id(session, task)
         if caption_revision is not None and task is not None and delegation_id is None:
             report._checked_caption_changes = checked_caption_revision(
                 session, task, report, caption_revision

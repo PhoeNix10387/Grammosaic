@@ -4,7 +4,7 @@ import json
 
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.research.code_inputs import CommonSampleInput, resolve_files
-from grammosaic.research.measurement_interpretations import store_for
+from grammosaic.research.material_versions import store_for
 
 
 def ok(response):

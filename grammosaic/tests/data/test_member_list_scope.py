@@ -87,3 +87,34 @@ def test_fixed_pair_reallocates_language_weight_without_restoring_the_sibling(
     assert {row.object_key for row in one.observations} == {language, keys["s1"]}
     assert [m["weight"] for m in one.restricted_sample["members"]] == [1]
     assert [s["society_key"] for s in one.restricted_sample["sample_sites"]] == [keys["s1"]]
+
+
+def test_fixed_list_preserves_original_cells_and_counts_only_observed_rows(exploration):
+    from grammosaic.data.exploration.formation import build_sample_formation
+    from grammosaic.data.exploration.sampling import coverage_stages
+
+    assets, catalog = exploration
+    population = read_observations(assets, catalog, {"variables": ["grambank:Y1"]})
+    # The first observation has a physical row but no published ID. l2 is a
+    # recorded null, l3 has no observation, and l4 has two source records.
+    rows = population.observations
+    next(row for row in rows if row.object_id == "l1").observation_id = None
+    keys = {row.object_key for row in rows if row.object_id != "l5"}
+    members = [original_member(k, [k], None) for k in sorted(keys)]
+    selected = restrict_to_list(assets, population, "fixed", "一组语言", members)
+    column, = selected.variables
+    coverage = column.coverage
+    assert coverage.units == 4
+    assert coverage.observed_units == coverage_stages(selected)["columns"][0][
+        "source_observed_objects"
+    ] == 3
+    assert coverage.observation_records == 4
+    assert coverage.multiple_observation_units == 1
+    assert coverage.unobserved_units == 1
+    counts = {r["code"]: r for r in column.source_code_counts}
+    original = {r["code"]: r for r in population.variables[0].source_code_counts}
+    assert counts == {code: original[code] for code in ("Y1-0", "Y1-1", None)}
+    assert sum(r["count"] for r in counts.values()) == coverage.observation_records
+    assert counts["Y1-0"]["source_cell_counts"] == [{"value": "0", "observations": 2}]
+    summary, _ = build_sample_formation(selected, selected.restricted_sample)
+    assert [r["count"] for r in summary["stages"]] == [4, 4, 1]

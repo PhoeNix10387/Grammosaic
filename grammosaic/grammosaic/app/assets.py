@@ -6,7 +6,6 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Literal
 
-from fastapi import Depends
 from pydantic import Field
 
 from grammosaic.platform.contracts import Model
@@ -100,6 +99,8 @@ class DataAssets:
 
 
 def install_routes(app, assets, user):
+    from fastapi import Depends
+
     @app.get("/api/data-assets", response_model=DataAssetStatus)
     def status(current: Annotated[object, Depends(user)], retry: bool = False):
         return assets.status(retry=retry)

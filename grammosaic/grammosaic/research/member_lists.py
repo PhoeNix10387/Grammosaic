@@ -9,7 +9,6 @@ from pydantic import Field, model_validator
 from sqlalchemy import select, text
 from sqlalchemy.dialects.sqlite import insert
 
-from grammosaic.app.storage import MemberListRow
 from grammosaic.data.exploration.list_membership import original_member
 from grammosaic.data.exploration.selected_sites import ambiguous_site
 from grammosaic.data.exploration.types import ListMember
@@ -21,6 +20,7 @@ from grammosaic.research.common_samples import materialize
 from grammosaic.research.objects import CodeReference, ExplorationReference, Material
 from grammosaic.research.sample_diagnosis import diagnose_sample
 from grammosaic.research.sample_filters import AuditPosition, AuditQuery
+from grammosaic.storage.workspace import MemberListRow
 
 Source = Annotated[ExplorationReference | CodeReference, Field(discriminator="kind")]
 

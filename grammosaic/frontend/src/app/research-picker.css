@@ -27,7 +27,7 @@
   background: var(--color-chrome);
 }
 .modal.research-picker-dialog .modal-heading h2 {
-  font: 550 21px/1.35 var(--research-reading-title-font);
+  font: 600 var(--text-section)/1.5 var(--research-reading-title-font);
 }
 .research-picker-dialog .research-picker,
 .research-picker-dialog .picker-confirm {
@@ -68,6 +68,7 @@
 .picker-row:last-child { border-bottom: 0; }
 .research-picker-dialog .research-choice {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   min-width: 0;
   margin: 0;
@@ -106,6 +107,13 @@
   font-size: var(--text-reading);
   overflow-wrap: anywhere;
   line-height: 1.55;
+}
+.picker-hint {
+  color: var(--color-text-secondary);
+  font-size: var(--text-body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .research-picker-dialog .research-choice small {
   color: var(--color-text-secondary);
@@ -289,7 +297,6 @@
 
 .picker-imprint { display: flex; align-items: center; gap: 8px; font: 600 21px/1.25 var(--font-imprint); letter-spacing: -.025em; order: -1; }
 .picker-imprint::after { content: ""; width: 1px; height: 20px; background: var(--color-border); margin-left: 9px; }
-.modal.research-picker-dialog .modal-heading h2 { font: 600 var(--text-section)/1.5 var(--research-reading-title-font); }
 .picker-unsent {
   min-width: 0;
   color: var(--ink);

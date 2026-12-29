@@ -6,9 +6,6 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.app.research.user_messages import read_user_message
-from grammosaic.app.storage import TABLES, TaskRow
 from grammosaic.assistant.tasks.actions import read_discussion
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskStore
 from grammosaic.assistant.tools.types import Invocation
@@ -16,10 +13,13 @@ from grammosaic.config import ResourceConfig
 from grammosaic.data.exploration.types import ExplorationResult
 from grammosaic.platform.database import Base, Database
 from grammosaic.research.activities import SaveActivity, save
+from grammosaic.research.user_messages import read_user_message
+from grammosaic.research.workbench.state import CreateResearch
 from grammosaic.research.workspace import ResearchService
+from grammosaic.storage.workspace import TABLES, TaskRow
 from tests.fixtures.assistant.native import native_parameters
 from tests.fixtures.assistant.native import response as native_response
-from tests.fixtures.workspace import op, seed_trial, trial_item
+from tests.fixtures.workspace import op
 
 
 class Evidence:
@@ -102,10 +102,10 @@ def adopted_materials(w, measurements):
 def test_context_refresh_after_saved_product_reads_current_measurement_definition(
     workspace, monkeypatch
 ):
-    from grammosaic.app.storage import TransformRow
     from grammosaic.assistant.tasks.context import model_research_state
     from grammosaic.research.measurement_interpretations import register_product
     from grammosaic.research.transforms import product_storage
+    from grammosaic.storage.workspace import TransformRow
     from tests.fixtures.transforms import product, source_definition
 
     w = workspace
@@ -146,26 +146,15 @@ def test_ordinary_message_keeps_processing_draft_out_of_discussion_scope(workspa
     w = workspace
     measurement = {"id": "grambank:Y", "sha256": "original-y"}
     originals = adopted_materials(w, [measurement])
-    scoped = trial_item(measurement, scope={"kind": "language", "family_roots": ["original-root"]})
-    client = SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(database=w.service.database))
-    )
-    trial = seed_trial(
-        client,
-        w.research["id"],
-        variables=[scoped],
-        focus={"variable_ids": [scoped["id"]]},
-    )
     task = start(w, text="Ask an ordinary question")
     with w.service.database.session() as session:
         message = read_user_message(session, session.get(TaskRow, task["id"]))
-    assert message.trial_focus is None
+    assert message.references == []
     current = w.service.get(w.owner, w.research["id"])
     assert current["materials"] == originals
-    assert current["trial"] == trial
     ctx = Invocation(w.owner, w.research["id"], task["input"])
     frame = worker_context(ctx, task, message.text, message, {}, [])
-    assert frame["current_request"]["original_message"]["trial_focus"] is None
+    assert frame["references"] == []
 
 
 def test_multiple_attachments_capture_original_semantics_and_user_text(workspace):
@@ -664,8 +653,8 @@ def test_literature_tools_share_metadata_and_respect_stop(workspace, monkeypatch
         "work_id": material["work_id"],
         "release": material["release"],
     }
-    from grammosaic.app.research.discussion_contracts import LiteratureReference
     from grammosaic.app.research.discussions import freeze_reference
+    from grammosaic.research.discussion_contracts import LiteratureReference
 
     frozen = freeze_reference(
         w.service, w.owner, w.research["id"], LiteratureReference.model_validate(reference)
@@ -696,7 +685,6 @@ def test_native_transform_schema_uses_saved_material_ids_and_supported_methods()
     agent.requirements.allowed_tools.append("materials.transform")
     schema = native_parameters(agent, "materials.transform")
     assert {"input_variable_ids", "method"} <= set(schema["required"])
-    assert "expected_trial_version" not in schema["properties"]
     retired = {"ScaleMethod", "WinsorizeMethod"}
     assert not any(name.rsplit("_", 1)[-1] in retired for name in schema["$defs"])
     numeric = schema["$defs"]["NumericMethod"]["properties"]

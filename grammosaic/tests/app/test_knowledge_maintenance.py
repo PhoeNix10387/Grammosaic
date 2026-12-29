@@ -8,10 +8,10 @@ import sys
 from uuid import uuid4
 
 from grammosaic.app.accounts.service import AuthService
-from grammosaic.app.storage import KnowledgeUseRow, KnowledgeWithdrawal, ResearchRecord
 from grammosaic.config import ResourceConfig
 from grammosaic.platform.database import Database
 from grammosaic.research import privacy, private_files
+from grammosaic.storage.workspace import KnowledgeUseRow, KnowledgeWithdrawal, ResearchRecord
 from scripts.ops.initialize_workspace import initialize
 
 

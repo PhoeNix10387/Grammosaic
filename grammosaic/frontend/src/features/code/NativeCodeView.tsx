@@ -501,6 +501,11 @@ export function NativeCodeView({
     setMemberKey(undefined);
     setSelection({ ids, origin: "local" });
   };
+  const returnToChart = () => {
+    const target = svg.current?.querySelector<SVGElement>('[data-source-row][aria-pressed=true]') ?? svg.current;
+    setTableOpen(false);
+    requestAnimationFrame(() => target?.focus({ preventScroll: true }));
+  };
   if (error) return <p role="alert">图形读取失败：{error}</p>;
   if (!value) return <p role="status">正在读取原生图形…</p>;
   const spatial = !draft && distribution?.key === artifactKey ? <SavedSampleDistribution
@@ -738,6 +743,7 @@ export function NativeCodeView({
         return {
           category,
           members,
+          selectable: members.length > 1 ? members.filter(p => selectionByRow.has(value.row_indices[p.index])) : [],
           lines,
           start,
           height,
@@ -860,9 +866,10 @@ export function NativeCodeView({
     return measure ? name + "　" + measure : name;
   };
   const selectFrom = (anchor: Element, title: string, candidates: typeof points, extend: boolean) => {
+    if (candidates.length === 1) return toggleMarks(markIds(candidates[0]), extend);
     setMarkChoice({anchor, title, extend, rows: candidates.map(p => ({
       ids: markIds(p), row: value.row_indices[p.index], text: markDescription(p),
-    })).filter(item => item.ids.length)});
+    }))});
   };
   const cited = !held && operand ? operand : selectedItems.length === 1 ? selectedItems[0] : undefined;
   const selectedPoints = cited && !composition
@@ -962,9 +969,13 @@ export function NativeCodeView({
     return ids;
   };
   const visibleSelection = brush ? brushSelection(brush, brush.extend) : new Set(selected);
-  const toggleMarks = (ids: string[], multi: boolean) => choose(multi
-    ? [...selected.filter(id => !ids.includes(id)), ...ids.filter(id => !selected.includes(id))]
-    : ids);
+  const toggleMarks = (ids: string[], multi: boolean) => {
+    // Re-activating a mark must not silently replace its chosen member scope.
+    if (!multi && !invalid && ids.length === selected.length && ids.every(id => selected.includes(id))) return;
+    choose(multi
+      ? [...selected.filter(id => !ids.includes(id)), ...ids.filter(id => !selected.includes(id))]
+      : ids);
+  };
   // Only annotate a point if a single binding resolves to a single plotted
   // row. Never infer a sample size or an observation from the prose.
   const bound = value.selections?.filter(s => s.sources.some(source => source.sample_members));
@@ -1060,9 +1071,7 @@ export function NativeCodeView({
         if (tableOpen) {
           event.preventDefault();
           event.stopPropagation();
-          setTableOpen(false);
-          requestAnimationFrame(() => (svg.current?.querySelector<SVGElement>('[data-source-row][aria-pressed=true]') ??
-            svg.current)?.focus({ preventScroll: true }));
+          returnToChart();
           return;
         }
         if (!selected.length && !gesture.current) return;
@@ -1223,7 +1232,7 @@ export function NativeCodeView({
                   className="icon-button"
                   title={tableOpen ? "清除图上选择并返回图表" : "清除选择"}
                   aria-label={tableOpen ? "清除图上选择并返回图表" : "清除选择"}
-                  onClick={() => { setTableOpen(false); choose([]); }}
+                  onClick={() => { returnToChart(); choose([]); }}
                 >
                   <Icon name="close" />
                 </button>
@@ -1304,7 +1313,8 @@ export function NativeCodeView({
             event.stopPropagation();
           }}
           onClick={draft ? undefined : (event) => {
-            if (!event.shiftKey && !(event.target as Element).closest("[data-source-row], .native-code-legend, [data-role=category]")) choose([]);
+            if (!event.shiftKey && !event.ctrlKey && !event.metaKey &&
+              !(event.target as Element).closest("[data-source-row], .native-code-legend, [data-role=category]")) choose([]);
           }}
           fill={plotColors.text}
           fontFamily="var(--font-workbench, system-ui, sans-serif)"
@@ -1325,7 +1335,7 @@ export function NativeCodeView({
             selections={selectionByRow} selected={visibleSelection} emphasis={new Set([...emphasis, ...overlap.highlights, ...linkedMarks])} toggle={toggleMarks}/> :
           <g data-chart-plot="">
             {categoryBlocks.map(
-              ({ category, lines, start, height, center, members }) => (
+              ({ category, lines, start, height, center, selectable }) => (
                 <g key={category}>
                   <path d={`M4 ${start + height}H${plotSize.width - 4}`}
                     stroke={plotColors.axis} strokeOpacity=".22" />
@@ -1335,14 +1345,15 @@ export function NativeCodeView({
                     fontSize={groupSize}
                     fill={plotColors.text}
                     data-role="category"
-                    {...(members.length > 1 && !draft && members.some(p => markIds(p).length) ? {
-                      role: "button", tabIndex: 0, "aria-label": categoryLabel(category) + "，选择系列",
+                    {...(selectable.length ? {
+                      role: "button", tabIndex: 0, style: { cursor: "pointer" },
+                      "aria-label": selectable.length === 1 ? "选择 " + markDescription(selectable[0]) : categoryLabel(category) + "，选择系列",
                       onClick: (event: React.MouseEvent<SVGTextElement>) =>
-                        selectFrom(event.currentTarget, "选择系列", members, event.shiftKey || event.ctrlKey || event.metaKey),
+                        selectFrom(event.currentTarget, "选择系列", selectable, event.shiftKey || event.ctrlKey || event.metaKey),
                       onKeyDown: (event: React.KeyboardEvent<SVGTextElement>) => {
                         if (event.key !== "Enter" && event.key !== " ") return;
                         event.preventDefault();
-                        selectFrom(event.currentTarget, "选择系列", members, event.shiftKey || event.ctrlKey || event.metaKey);
+                        selectFrom(event.currentTarget, "选择系列", selectable, event.shiftKey || event.ctrlKey || event.metaKey);
                       },
                     } : {})}
                   >

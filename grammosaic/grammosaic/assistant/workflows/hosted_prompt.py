@@ -10,6 +10,7 @@ from grammosaic.assistant.tasks.session import (
     reference_call_input,
     reference_code_submission,
 )
+from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 from grammosaic.assistant.workflows.code_feedback import selected_output, selection_bindings
 from grammosaic.assistant.workflows.conversation import ModelExchange
 from grammosaic.assistant.workflows.object_facts import frozen_sample_read, large_table_position
@@ -131,6 +132,7 @@ def _after_compaction(previous, frame):
         "selected_recommendation", "current_measurements", "inquiry", "pairing_scopes",
         "research_memory", "memory_reader", "memory_refresh_note", "history_reader", "on_demand",
         "source_recovery", "saved_evidence", "evidence_scopes", "source_access",
+        "authorized_page_readings",
         "current_work", "completed_code_runs", "completed_work", "delegated_request", "delegation",
         "resume_original_work", "interrupted_work", "execution_recovery",
         "capabilities", "tool_discovery", "active_skills",
@@ -170,15 +172,36 @@ def _present_selections(frame):
         r["result_ref"] + "#/data/value": r["data"]["value"]["request"]
         for r, shown in zip(originals, projected, strict=True) if shown is not r
     }
-    if not linked:
+    # These receipts have already been summarized by selected_exploration_reading.
+    # Only the exact frozen receipt linked by reference_directory can stand in for
+    # a list of members. A view with no such reading must keep its whole request.
+    selections = {
+        r["result_ref"] + "#/data/value": r["data"]["kind"]
+        for r in originals
+        if r.get("tool") == "workspace.reference" and r.get("status") == "ok"
+        and r.get("result_ref")
+        and (r.get("data") or {}).get("kind") in {"exploration", "visualization"}
+        and "selected_objects" in r["data"]
+    }
+    if not linked and not selections:
         return
 
     def directory_item(entry):
         read = entry.get("read") or {}
         ref = (read.get("arguments") or {}).get("result_ref")
-        if (read.get("tool") == "evidence.result" and ref in linked
-                and entry.get("request") == linked[ref]):
+        if read.get("tool") != "evidence.result":
+            return entry
+        if ref in linked and entry.get("request") == linked[ref]:
             return {k: v for k, v in entry.items() if k != "request"}
+        request = entry.get("request") or {}
+        if ref in selections and selections[ref] == entry.get("kind") == request.get("kind"):
+            members = ("object_keys", "site_indices")
+            if any(not compact_table(request.get(k) or []) for k in members):
+                return {
+                    "kind": entry["kind"], "read": read,
+                    "request_read": evidence_read(ref + "/request"),
+                    "selection": {k: v for k, v in request.items() if k not in members},
+                }
         return entry
 
     if frame.get("references"):
@@ -254,13 +277,17 @@ class HostedPrompt(ResearchPrompt):
     def __init__(self, frame, history, registry, state, handles):
         super().__init__(frame, history, registry)
         self.exchanges = []
-        self.state = state
         self.question_sent = False
+        self.shared_replies = set()
+        self.handles = handles
+        self.restore_cursor(state)
+
+    def restore_cursor(self, state):
+        """Use the returned thread's delivery state, including reads made by a follow-up."""
+        self.state = state
         # Only receipts delivered to this exact thread are already available.
         # The address book also contains host-only and historical locations.
         self.seen_refs = set() if state.get("compacted") else set(state.get("seen_refs", ()))
-        self.shared_replies = set()
-        self.handles = handles
         self.has_sources = state.get("has_sources", False)
 
     def messages(self, guidance, skill_materials, evidence_index):

@@ -24,10 +24,12 @@
 
 ## Python 使用
 
-```python
-from research_data.autotyp import AutotypReader
+按[安装与读取](../README.md#安装与读取)指定数据根后，可从任意目录读取。
 
-with AutotypReader('databases/autotyp/prepared/data.sqlite') as db:
+```python
+from research_data.access import open_database
+
+with open_database('autotyp') as db:
     nama = list(db.languages(['199']))
     register = list(db.table('register', filters={'LID': '199'}, raw=True))
     area_definitions = db.areas()

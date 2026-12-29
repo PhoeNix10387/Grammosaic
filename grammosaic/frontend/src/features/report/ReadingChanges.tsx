@@ -89,7 +89,7 @@ function MatchedRates({ pair, read, research }: { pair: Pair; read: (row: CitedR
       {pair.contributions && <ContributionChanges pair={pair} research={research} />}
       {members && members.length > 0 && (
         <details className="reading-members">
-          <summary>查看分母里变动的 {members.length} 条记录</summary>
+          <summary>查看 {members.length} 项分母变动，涉及 {new Set(members.map(({ row }) => row.number)).size} 条原始记录</summary>
           <div
             className="reading-member-scroll"
             tabIndex={0}
@@ -100,6 +100,7 @@ function MatchedRates({ pair, read, research }: { pair: Pair; read: (row: CitedR
               <thead>
                 <tr>
                   <th>回到原表</th>
+                  <th>比较对象</th>
                   <th>变化</th>
                   {members[0].row.columns.map((column) => (
                     <th key={column}>{column}</th>
@@ -119,6 +120,7 @@ function MatchedRates({ pair, read, research }: { pair: Pair; read: (row: CitedR
                         第 {row.number} 行
                       </button>
                     </td>
+                    <td>{group}</td>
                     <td>{entered ? "本次计入" : "本次未计入"}</td>
                     {row.cells.map((cell, i) => (
                       <td key={i}>{cell}</td>
@@ -314,12 +316,13 @@ export function ReadingChanges({ study, target, revision, openEdition, openChart
                   value={active.id}
                   onChange={(event) => {
                     if (shown) seen(shown.id);
+                    setRow(undefined);
                     setSelected(event.target.value);
                   }}
                 >
-                  {items.map((item) => (
+                  {items.map((item, index) => (
                     <option key={item.id} value={item.id}>
-                      {item.after.title || item.question}
+                      {index + 1}. {[...new Set([item.question, item.after.title].filter(Boolean))].join("　")}
                     </option>
                   ))}
                 </select>

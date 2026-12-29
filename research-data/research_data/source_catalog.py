@@ -47,7 +47,11 @@ def source_format(metadata):
     commit = source.get("snapshot_commit", provenance.get("commit"))
     if provenance.get("commit", commit) != commit:
         raise ValueError("Conflicting prepared source revisions")
-    declared = metadata.get("format")
+    if "format" not in metadata:
+        raise ValueError("Missing prepared source format")
+    declared = metadata["format"]
+    if declared not in SOURCE_FORMATS.values():
+        raise ValueError(f"Unsupported prepared source format {declared!r}")
     for name, spec in pinned_sources().items():
         if archive != spec["archive_sha256"] and not (commit and commit == spec.get("commit")):
             continue
@@ -57,20 +61,55 @@ def source_format(metadata):
         )
         if archive != spec["archive_sha256"] or not matches_revision:
             raise ValueError(f"Prepared {name} archive and revision do not match the source lock")
-        if "format" in metadata and declared != SOURCE_FORMATS[name]:
+        if declared != SOURCE_FORMATS[name]:
             raise ValueError(f"Prepared format {declared!r} conflicts with the {name} archive")
-        return SOURCE_FORMATS[name]
-    if declared not in SOURCE_FORMATS.values():
-        raise ValueError(f"Unidentified prepared source or unsupported format {declared!r}")
+        break
     return declared
 
 
-def record_kind_metadata(schema: dict) -> dict:
-    """Describe mixed row populations without promoting derived fields to source cells."""
-    kind = schema.get("derived_columns", {}).get("record_kind")
-    if not kind:
-        return {}
-    return {"record_kind": {"column": "record_kind", "derived_from": kind["description"]}}
+_TABLE_POPULATIONS = {
+    ("dplace", "societies"): (
+        "One society_id per row. Multiple societies can share a glottocode."
+    ),
+    ("dplace", "observations"): (
+        "One observation_id per row. Multiple observations can share a (society_id, variable_id) pair."
+    ),
+    ("glottolog", "nodes"): (
+        "One glottocode per node. Check level (family, language or dialect). "
+        "Empty parent_id marks a root, which can be a language."
+    ),
+    ("edge", "nodes"): (
+        "One node per (tree_id, node_id). parent_id refers to the same tree. "
+        "Use leaves to identify language tips."
+    ),
+}
+
+
+def table_row_metadata(source: str, table: str, schema: dict) -> dict:
+    """Explain source row identities independently of selected columns and filters."""
+    if (source, table) == ("wals", "languages"):
+        kind = schema["derived_columns"]["record_kind"]
+        record_kind = {
+            "column": "record_kind",
+            "derived_from": kind["description"],
+            "language_rows": (
+                "Select record_kind=language for language entries. Other rows are classification nodes. "
+                "Distinct WALS language_id values may share a glottocode."
+            ),
+        }
+        if "parent_id" in schema["columns"]:
+            record_kind["parent_id"] = (
+                "Source parent_id links to the parent classification. Languages can have parents. "
+                "Empty parent_id selects roots."
+            )
+        return {"record_kind": record_kind}
+    if (source, table) == ("grambank", "languages"):
+        note = "One published language_id per row. Check level (language, dialect or family)."
+        if "language_level_id" in schema["columns"]:
+            note += " Several records can share a language_level_id."
+        return {"population": note}
+    population = _TABLE_POPULATIONS.get((source, table))
+    return {"population": population} if population else {}
 
 
 def source_directory():

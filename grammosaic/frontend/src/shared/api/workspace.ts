@@ -35,7 +35,6 @@ export type ResearchDelivery = ReportDelivery | S["ReplyDelivery"];
 export type PathTarget = S["PathTarget"];
 export type PathNode = S["PathNode"];
 export type PathEdge = S["PathEdge"];
-export type ResearchTrial = S["ResearchTrial"];
 export type ExplorationQuery = S["ExplorationQuery"];
 export type ResearchExplorationQuery = S["ResearchExplorationQuery"];
 export type ExplorationResult = S["ExplorationResult"];
@@ -146,10 +145,6 @@ export const workspaceApi = {
       `${root(research)}/transforms/${encodeURIComponent(variable)}/comparison`,
       { signal },
     ),
-  saveTrialMaterials: (research: string, body: S["SaveTrialMaterials"]) =>
-    post<S["ResearchOut"]>(`${root(research)}/trial/save-materials`, body),
-  discardTrial: (research: string, body: S["DiscardResearchTrial"]) =>
-    post<S["ResearchOut"]>(`${root(research)}/trial/discard`, body),
   add: (research: string, measurements: Measurement[]) =>
     post<S["ResearchOut"]>(`${root(research)}/bag`, {
       variables: measurements,

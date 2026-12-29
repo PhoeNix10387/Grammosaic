@@ -12,7 +12,6 @@ from research_literature.catalog.bibliography import (
     apply_batch,
     audit,
     doi_conflicts,
-    initialize_bibliography,
     rollback_batch,
 )
 from research_literature.catalog.source_store import encoded
@@ -20,7 +19,7 @@ from research_literature.releases import catalog_path
 
 
 def validate_batch(root, batch_id, proposals):
-    """Exercise migration and application against SQLite backup, never the real catalogue."""
+    """Exercise application against SQLite backup, never the real catalogue."""
     original = catalog_path(root).as_uri() + "?mode=ro"
     with tempfile.TemporaryDirectory(
         prefix="research-literature-bibliography-validation-"
@@ -33,7 +32,6 @@ def validate_batch(root, batch_id, proposals):
         finally:
             target.close()
             source.close()
-        initialize_bibliography(candidate)
         result = apply_batch(candidate, batch_id, proposals)
         with sqlite3.connect(candidate / "catalog.sqlite") as db:
             integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
@@ -52,7 +50,7 @@ def validate_batch(root, batch_id, proposals):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["initialize", "audit", "validate", "apply", "rollback"])
+    parser.add_argument("action", choices=["audit", "validate", "apply", "rollback"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--batch-id")
     parser.add_argument("--proposals", type=Path)
@@ -66,9 +64,7 @@ def main(argv=None):
     if isinstance(proposals, dict):
         proposals = proposals["proposals"]
     try:
-        if args.action == "initialize":
-            result = initialize_bibliography(args.root)
-        elif args.action == "audit":
+        if args.action == "audit":
             result = audit(args.root)
         elif args.action == "validate":
             result = validate_batch(args.root, args.batch_id, proposals)

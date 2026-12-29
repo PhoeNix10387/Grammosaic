@@ -5,7 +5,6 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.data.exploration.reader import read_observations
 from grammosaic.data.exploration.sampling import select_population_sample
@@ -21,7 +20,10 @@ from grammosaic.research.common_samples import (
 )
 from grammosaic.research.comparison_target import GroupContrast
 from grammosaic.research.sample_design import SampleDesign, SampleUse, _use_target
+from grammosaic.research.sample_diagnosis import diagnose_sample
+from grammosaic.research.sample_filters import AuditQuery
 from grammosaic.research.sample_validation import sensitivity
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.data.code_foundation import code_foundation as code_foundation
 from tests.fixtures.foundation import foundation_app as foundation_app
 from tests.fixtures.foundation import saved_sample
@@ -163,6 +165,20 @@ def test_declared_empty_event_is_stable_from_design_to_stratified_readback(sampl
         r["language_key"] for r in read(context, after, part="comparison_event")["members"]
     ] == [row.object_key]
     assert compare(context, after, category="Y1-1")["baseline"]["estimate"] == 0.5
+
+
+def test_diagnosis_can_count_an_empty_event_but_cannot_use_it_as_a_contrast_arm(sample):
+    population, freeze, context = sample
+    row = next(r for r in population.observations if r.column_id == "y" and r.object_id == "l1")
+    row.value = row.raw_code = ""
+    ref = freeze()
+    event = dict(base="joint", outcome="y", codes=[{"column_id": "y", "codes": [""]}])
+    diagnosis = diagnose_sample(*context, AuditQuery(sample_ref=ref, audit=event))
+    assert diagnosis["outcome"]["observed"] == 1
+    for blank in ("", "  "):
+        audit = dict(base="joint", contrast={"column_id": "y", "codes": [blank, "Y1-1"]})
+        with pytest.raises(InvalidInputError, match="nonempty group"):
+            diagnose_sample(*context, AuditQuery(sample_ref=ref, audit=audit))
 
 
 def test_empty_code_must_be_declared_substantive_and_selected_in_each_sample(sample):

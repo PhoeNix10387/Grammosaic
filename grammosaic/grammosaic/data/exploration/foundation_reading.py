@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 
+from grammosaic.data.exploration.coverage import coverage
 from grammosaic.data.exploration.measurement_reading import (
     numeric_definition,
     observation_status,
@@ -67,7 +68,6 @@ def read_population(
 ):
     """Return complete per-variable source populations and scoped canonical keys."""
     from grammosaic.data.exploration.reader import SCOPE_BASIS
-    from grammosaic.data.exploration.transforms import coverage
 
     data.check()
     connections = data.connections
@@ -75,7 +75,8 @@ def read_population(
     known = set(nodes) | {"__unknown__"}
     if (set(query.family_roots or []) | set(query.excluded_family_roots or [])) - known:
         raise InvalidInputError(
-            "Unknown node in installed Glottolog classification. Use Glottocodes in query.family_roots and query.excluded_family_roots."
+            "Unknown node in installed Glottolog classification. Use Glottocodes in "
+            "query.family_roots and query.excluded_family_roots."
         )
     known_areas = {r["Area"] for r in connections.areas()} | {"__unknown__"}
     if (set(query.society_areas or []) | set(query.excluded_society_areas or [])) - known_areas:
@@ -189,19 +190,16 @@ def read_population(
             adopted = list((interpretations or {}).get(identity, []))
             readings = [shared, *adopted]
             interpret = compile_interpretation(measurement, readings)
-            originals = []
+            society = database == "dplace"
+            source_collections = set()
             by_object = defaultdict(list)
             raw = {}
             for observation, cells in source.observation_records(measurement):
-                originals.append(observation)
+                if society:
+                    source_collections.add(observation.conditions["society_collection_id"])
                 raw[observation.location.ordinal] = cells
                 by_object[observation.conditions["object_id"]].append(observation)
-            society = database == "dplace"
-            collections = (
-                sorted({o.conditions["society_collection_id"] for o in originals})
-                if society
-                else []
-            )
+            collections = sorted(source_collections)
             collection = collections[0] if len(collections) == 1 else None
             if society and query.society_collection_id is not None:
                 if query.society_collection_id not in collections:
@@ -330,11 +328,7 @@ def read_population(
                     },
                     interpretation=shared,
                     adopted_interpretations=adopted,
-                    source_code_counts=source_code_counts(
-                        [o for o in originals if o.conditions["object_id"] in selected],
-                        measurement,
-                        readings,
-                    ),
+                    source_code_counts=source_code_counts(variable_rows, measurement),
                     recode_code_ids=list(
                         dict.fromkeys(
                             str(r.value)

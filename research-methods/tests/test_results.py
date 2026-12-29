@@ -1,4 +1,7 @@
 import json
+import shutil
+import subprocess
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -49,3 +52,31 @@ def test_result_set_is_a_reference_not_a_copy(tmp_path: Path):
 def test_invalid_locations_fail_while_writing(kwargs):
     with pytest.raises(ValidationError):
         Part(**kwargs)
+
+
+@pytest.mark.skipif(not shutil.which("Rscript"), reason="requires R")
+def test_r_preserves_named_vectors_and_checks_trimmed_keys(tmp_path):
+    path = tmp_path / "estimate.science.json"
+    result = subprocess.run(
+        ["Rscript", "--vanilla", "-", str(files("research_methods") / "results.R"), str(path)],
+        input="""
+        if (!requireNamespace("jsonlite", quietly = TRUE)) quit(status = 77)
+        args <- commandArgs(trailingOnly = TRUE)
+        source(args[1])
+        x <- list(key="x", label="Estimate", kind="mean", source=list(file="data.csv", rows=0L),
+                  fields=c(point=" mean"), labels=c(point="Mean count"))
+        save_results(args[2], "Test", list(x))
+        y <- x
+        y$key <- " x "
+        duplicate <- try(save_results(args[2], "Test", list(x, y)), silent=TRUE)
+        stopifnot(inherits(duplicate, "try-error"))
+        """,
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode == 77:
+        pytest.skip("requires jsonlite")
+    assert result.returncode == 0, result.stderr
+    (item,) = ResultSet.model_validate_json(path.read_bytes()).items
+    assert item.fields == {"point": " mean"}
+    assert item.labels == {"point": "Mean count"}

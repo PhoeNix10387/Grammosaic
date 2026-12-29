@@ -4,9 +4,9 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskStore
+from grammosaic.research.workbench.state import CreateResearch
 from tests.fixtures.assistant.native import response
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

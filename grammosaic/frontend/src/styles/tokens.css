@@ -13,7 +13,7 @@
   --font-workbench: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "Noto Serif SC", "DejaVu Sans", system-ui, sans-serif;
   --font-code: "SFMono-Regular", Menlo, "Cascadia Mono", Consolas, "Liberation Mono", "DejaVu Sans Mono", var(--font-workbench);
   --font-imprint: Georgia, "Times New Roman", serif;
-  --research-reading-title-font: Georgia, "Times New Roman", "Noto Serif SC", "Songti SC", SimSun, serif;
+  --research-reading-title-font: Georgia, "Noto Serif SC", "Songti SC", SimSun, "Times New Roman", serif;
   --research-reading-title-size: clamp(21px, 3cqi, 31px);
   --analysis-title-size: clamp(19px, 2.45cqi, 27px);
   --analysis-subtitle-size: clamp(16px, 1.65cqi, 20px);

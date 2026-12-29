@@ -20,10 +20,10 @@ def current_uses(session, study):
     """Only the live choice for each question and purpose, in the study being read."""
     from sqlalchemy import select
 
-    from grammosaic.app.storage import JudgmentChangeRow as Change
     from grammosaic.research import inquiry
     from grammosaic.research.judgment_state import QuestionChange
     from grammosaic.research.knowledge.models import CurrentUse
+    from grammosaic.storage.workspace import JudgmentChangeRow as Change
 
     rows = session.scalars(
         select(Change.payload).where(

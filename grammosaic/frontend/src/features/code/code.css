@@ -1025,7 +1025,8 @@ button.figure-operand:hover { background: transparent; }
 }
 .table-row-actions .cite-selection { flex: 1 1 0; }
 .table-row-actions > button { flex-shrink: 0; }
-.table-row-actions:has(.text-button, .table-selection-warning) { flex-wrap: wrap; }
+.table-row-actions:has(.text-button) { flex-wrap: wrap; }
+.table-row-actions .cite-selection .cite-selection-summary { white-space: normal; }
 .table-row-actions .cite-selection:has(.text-button) { flex-wrap: wrap; flex-basis: 16em; }
 .code-artifact-table {
   border: 1px solid var(--color-border);

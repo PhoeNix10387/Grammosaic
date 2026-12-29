@@ -10,27 +10,21 @@ from grammosaic.assistant.tasks.execution import LoggedClient, ResearchModelSlot
 from grammosaic.platform.database import Database
 
 
+def cli(thread, total, resumed=True, **flags):
+    return {
+        "codex_thread_id": thread,
+        "codex_resumed": resumed,
+        "codex_thread_usage": dict(zip(accounting.CODEX_FIELDS, total, strict=False)),
+        **flags,
+    }
+
+
 def test_receipt_uses_actual_split_and_counts_output_once():
-    assert (
-        accounting.weighted_receipt(
-            {},
-            {
-                "input_tokens": 120,
-                "output_tokens": 7,
-                "input_tokens_details": {"cached_tokens": 115},
-                "output_tokens_details": {"reasoning_tokens": 6},
-            },
-        )
-        == 33
-    )
-    assert accounting.weighted_receipt({"cache_miss_tokens": 5, "output_tokens": 7}, {}) == 33
-    assert accounting.weighted_receipt({"input_tokens": 120, "output_tokens": 7}, {}) is None
-    assert (
-        accounting.weighted_receipt(
-            {"input_tokens": 5, "cache_miss_tokens": 8, "output_tokens": 7}, {}
-        )
-        is None
-    )
+    metrics = cli("thread", (120, 115, 7), resumed=False)
+    metrics["codex_thread_usage"]["reasoning_output_tokens"] = 6
+    assert accounting.codex_usage_delta(metrics, {}).weighted_tokens == 33
+    for total in ((120,), (5, 8, 7)):
+        assert accounting.codex_usage_delta(cli("thread", total, resumed=False), {}) is None
 
 
 def test_same_research_serializes_calls_without_enforcing_totals(tmp_path):
@@ -57,17 +51,14 @@ def test_same_research_serializes_calls_without_enforcing_totals(tmp_path):
             s.commit()
         return True
 
-    # Late and incomplete billed replies still count; errors without a receipt do not.
-    journal(
-        "main", "late_model_completed",
-        {"metrics": {"cache_miss_tokens": 10_000_000, "output_tokens": 1}},
-    )
-    journal(
-        "review",
-        "model_failed",
-        {"metrics": {"response_id": "failed", "cache_miss_tokens": 2, "output_tokens": 0}},
-    )
-    journal("main", "model_failed", {"outcome": "not_sent"})
+    # Count confirmed late and failed turns, but skip attempts known to be unsent.
+    journal("main", "late_model_completed", {
+        "metrics": cli("original", (10_000_000, 0, 1), resumed=False),
+    })
+    journal("review", "model_failed", {"metrics": cli("original", (10_000_002, 0, 1))})
+    journal("main", "model_failed", {
+        "outcome": "not_sent", "metrics": cli("unsent", (5, 0, 1), resumed=False),
+    })
     calls = []
     running = False
 
@@ -79,13 +70,7 @@ def test_same_research_serializes_calls_without_enforcing_totals(tmp_path):
             calls.append(kwargs["name"])
             await asyncio.sleep(0.05)
             running = False
-            return {
-                "usage": {
-                    "input_tokens": 3,
-                    "input_tokens_details": {"cached_tokens": 2},
-                    "output_tokens": 1,
-                }
-            }, {}
+            return {}, cli(kwargs["name"], (3, 2, 1), resumed=False)
 
     def caller(tid, rid):
         return LoggedClient(
@@ -103,15 +88,16 @@ def test_same_research_serializes_calls_without_enforcing_totals(tmp_path):
         )
 
     asyncio.run(simultaneous())
-    report = accounting.ResearchUsage(db, provider="responses")
+    report = accounting.ResearchUsage(db)
     assert sorted(calls) == ["main", "review"]
     assert report.total("a") == (10_000_016, False)
     asyncio.run(caller("review", "a").respond(name="retry", input=[]))
     assert report.total("a") == (10_000_021, False)
-    journal("other", "model_completed", {"metrics": {"response_id": "usage-missing"}})
+    journal("other", "model_completed", {"metrics": {"codex_thread_id": "missing"}})
     asyncio.run(caller("other", "b").respond(name="unmetered", input=[]))
     assert len(calls) == 4
     assert report.total("b") == (5, True)
+    assert report.total("a") == (10_000_021, False)
 
 
 def test_cancel_while_waiting_never_sends_and_other_study_remains_free(tmp_path):
@@ -159,14 +145,6 @@ def test_codex_differences_cross_tasks_and_exclude_legacy_usage(tmp_path):
 
     def read():
         return accounting.ResearchUsage(db)
-
-    def cli(thread, total, resumed=True, **flags):
-        return {
-            "codex_thread_id": thread,
-            "codex_resumed": resumed,
-            "codex_thread_usage": dict(zip(accounting.CODEX_FIELDS, total, strict=False)),
-            **flags,
-        }
 
     ledger = read()
     save("main", {"cache_miss_tokens": 6_000_000, "output_tokens": 1_000_001})

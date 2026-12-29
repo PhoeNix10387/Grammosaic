@@ -1,5 +1,8 @@
 """Foundation projections preserve original observation identities and nulls."""
 
+import json
+import sqlite3
+
 import pytest
 
 from grammosaic.data.measurements.foundation import FoundationMeasurementSource
@@ -74,6 +77,51 @@ def test_real_source_projection(database, variable, public_data_root):
             assert read(coded).semantic != "unknown"
         if database == "wals":
             assert source.describe(variable)["chapter"]["chapter_id"] == "81"
+
+
+@pytest.mark.parametrize(
+    "column, decoded, datatype, markers",
+    [
+        ({}, [5, None], "integer", ["NA"]),
+        ({"datatype": "string", "null": []}, ["005", "NA"], "string", []),
+    ],
+)
+def test_value_domain_matches_prepared_decoding(tmp_path, column, decoded, datatype, markers):
+    access = pytest.importorskip("research_data.access")
+    path = tmp_path / "data.sqlite"
+    metadata = {
+        "format": access.SOURCE_FORMATS["grambank"],
+        "source": {"snapshot_commit": "synthetic", "metadata": {"datatype": "string"}},
+        "tables": {
+            "codes": {"columns": {}},
+            "observations": {
+                "source_metadata": {"datatype": "integer", "null": ["?"]},
+                "schema_metadata": {"null": "NA"},
+                "columns": {"value_raw": column},
+            }
+        },
+    }
+    connection = sqlite3.connect(path)
+    try:
+        with connection:
+            connection.execute("CREATE TABLE metadata (key TEXT, value TEXT)")
+            connection.executemany(
+                "INSERT INTO metadata VALUES (?, ?)",
+                [(key, json.dumps(value)) for key, value in metadata.items()],
+            )
+            connection.execute("CREATE TABLE observations (_source_row INTEGER, value_raw TEXT)")
+            connection.execute("INSERT INTO observations VALUES (1, '005'), (2, 'NA')")
+    finally:
+        connection.close()
+
+    with access.open_database("grambank", path=path) as reader:
+        records = list(reader.table_records("observations"))
+        assert [raw["value_raw"] for raw, _ in records] == ["005", "NA"]
+        assert [row["value_raw"] for _, row in records] == decoded
+        domain = FoundationMeasurementSource(reader).value_domain({})
+        assert domain.datatype == datatype
+        assert domain.missing_markers == markers
+        assert reader.metadata == metadata
 
 
 class DuplicateReader:

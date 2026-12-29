@@ -1,3 +1,4 @@
+import { languageCountUnit, languageEntries } from "./sampleReasons";
 import { explorationSiteKey, selectedExplorationSites } from "./explorationMap";
 import type { ColumnMembers } from "./explorationMembers";
 import { explorationColumnId } from "./explorationColumns";
@@ -11,8 +12,8 @@ import "./ExplorationDescription.css";
 import { MissingPatternView } from "./MissingPatternView";
 import {
   completenessColors,
-  type GroupCoverageSelection,
 } from "./GroupCoverageView";
+import { type GroupCoverageSelection } from "./coverageSelection";
 
 function DetailWindow({
   children,
@@ -93,7 +94,7 @@ const proportion = (value: number | null | undefined) =>
   value == null ? "不可计算" : `${number(value * 100)}%`;
 const unitLabel = (unit: string) =>
   unit === "original_language"
-    ? "语言"
+    ? "语言侧对象"
     : unit === "original_society"
       ? "社会记录"
       : "固定连接与未配对原记录";
@@ -494,7 +495,7 @@ function PairedReading({
   const pairs = coverage?.pairs;
   const total = pairs != null && pairs > 0 ? pairs : null;
   const count = (v: number) => v.toLocaleString("zh-CN");
-  const members = `${count(value.language_count)} 种语言，${count(value.society_count)} 个社会`;
+  const members = `${languageEntries(value.language_count)}，${count(value.society_count)} 个社会`;
   const label = total === null ? (pairs === 0 ? "范围内没有实际配对" : "共同可用")
     : `${count(total - n)} 对未纳入`;
   return (
@@ -738,7 +739,7 @@ export function ExplorationDescription({
         ? "社会记录"
         : value.variables.length === 1 &&
             value.candidate_unit !== "fixed_link_or_unlinked_original"
-          ? `${unitLabel(value.candidate_unit)}${value.candidate_unit === "original_language" ? "记录" : ""}`
+          ? (value.candidate_unit === "original_language" ? "语言记录" : "社会记录")
           : "原记录";
   };
   const singleMembers = singleReading && members?.get(explorationColumnId(singleReading));
@@ -750,7 +751,7 @@ export function ExplorationDescription({
     ? singleReading.valid_units + singleReading.excluded_units
     : value.candidate_units;
   const unavailable = singleReading?.excluded_units ?? total - valid;
-  const familyUnit = value.basis === "society_equal" ? "社会记录" : "种语言";
+  const familyUnit = value.basis === "society_equal" ? "个社会" : languageCountUnit;
   const hasCoverage =
     !jointPairing && Number.isFinite(total) && total > 0 && total >= valid && valid >= 0;
   const content = (
@@ -777,12 +778,12 @@ export function ExplorationDescription({
               </>
             ) : onOpenSample && value.sample_ref ? (
               <button className="text-button" onClick={onOpenSample}>
-                查看共同样本（{value.common_units} {value.candidate_unit === "original_language" ? "条语言记录" : "条社会记录"}） →
+                查看共同样本（{value.common_units} {value.candidate_unit === "original_language" ? languageCountUnit : "个社会"}） →
               </button>
             ) : (
               <>
                 共同有效 <strong>{value.common_units}</strong>{" "}
-                {value.candidate_unit === "original_language" ? "种语言" : unitLabel(value.candidate_unit)}
+                {value.candidate_unit === "original_language" ? languageCountUnit : "个社会"}
               </>
             )}
           </span>
@@ -913,7 +914,7 @@ export function ExplorationDescription({
                   <p className="description-basis">
                     {paired
                       ? scoped ? "比例下方显示权重之比。每对保留它在完整样本中的权重。"
-                        : "比例下方显示权重之比。每种语言共计 1，均分给它纳入比较的社会。"
+                        : "比例下方显示权重之比。每个语言侧对象的权重合计为 1，均分给与它配对且纳入比较的社会。"
                       : "比例下方显示该格记录数 / " + (denominator === "joint" ? "共同样本总数" : denominator === "row" ? "该行总数" : "该列总数") + "。"}
                     {!scoped && (selectedPattern || selectedCoverage || !!selectedObjects?.length) && "当前选区不改变本表的统计范围。"}
                   </p>

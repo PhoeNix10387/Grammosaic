@@ -6,12 +6,12 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.app.research.actions import ResearchActionService
-from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.app.research.user_messages import read_user_message
-from grammosaic.app.storage import EventRow, TaskRow
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskStore
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import ConflictError
+from grammosaic.research.user_messages import read_user_message
+from grammosaic.research.workbench.state import CreateResearch
+from grammosaic.storage.workspace import EventRow, TaskRow
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
@@ -226,8 +226,8 @@ def test_delegation_start_keeps_requested_shelf_work_pending_across_retry(contin
     assert delegation["shelf_delivery"][0]["source_message_event_id"] == f.original.event_id
     assert delegation["shelf_delivery"][0]["material"] is None
 
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.errors import InvalidInputError
+    from grammosaic.storage.workspace import ResearchRecord
 
     with (
         f.store.database.session() as session,

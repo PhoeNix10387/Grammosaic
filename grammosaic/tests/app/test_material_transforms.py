@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from tests.fixtures.measurements import install_definitions
 from tests.fixtures.transforms import product, source_definition
 from tests.fixtures.workspace import clients as clients  # noqa: F401
-from tests.fixtures.workspace import create, op, seed_trial
+from tests.fixtures.workspace import create, op
 
 
 def adopt_originals(client, root, values, monkeypatch):
@@ -152,7 +152,7 @@ def test_reduction_component_keeps_original_input_materials(clients, monkeypatch
     assert client.post(url, json=op(components=[1])).json() == result
 
 
-def test_direct_transform_and_scope_preserve_trial_and_saved_inputs(clients, monkeypatch):
+def test_direct_transform_and_scope_preserve_draft_and_saved_inputs(clients, monkeypatch):
     client, _, _ = clients
     service = client.app.state.research
     monkeypatch.setattr(service.evidence, "measurements", lambda _: None)
@@ -165,15 +165,11 @@ def test_direct_transform_and_scope_preserve_trial_and_saved_inputs(clients, mon
     )
     root = "/api/researches/" + create(client)["id"]
     original = adopt_originals(client, root, [draft()], monkeypatch)[0]
-    trial = seed_trial(
-        client,
-        root,
-        variables=[draft()],
-        focus=dict(variable_ids=["draft:x"]),
-        transform_draft=dict(
-            input_variable_ids=["draft:x"], method=dict(kind="numeric", function="ln")
-        ),
-    )
+    page = {
+        "id": "unfinished", "title": "Other edit", "mode": "transform",
+        "material_ids": [original["id"]], "draft": {"editor": "unfinished"},
+    }
+    saved_page = client.put(root + "/processing-drafts", json=op(page=page)).json()["page"]
     scoped_request = op(
         material_ids=[original["id"]],
         scope=dict(kind="society", society_areas=["A"], excluded_society_areas=[]),
@@ -217,7 +213,7 @@ def test_direct_transform_and_scope_preserve_trial_and_saved_inputs(clients, mon
     assert client.post(root + "/materials/transform", json=command).json() == result
     assert len(calls) == 1
     saved = client.get(root).json()
-    assert saved["trial"] == trial
+    assert saved["processing_drafts"] == [saved_page]
     assert {original["id"], scoped["id"], result["material"]["id"]} <= {
         item["id"] for item in saved["materials"]
     }
@@ -237,14 +233,20 @@ def test_direct_transform_and_scope_preserve_trial_and_saved_inputs(clients, mon
     restored = client.get(root).json()
     output = restored["processing_drafts"][0]["draft"]["output_material_id"]
     assert output == result["material"]["id"]
-    assert restored["trial"] == trial
+    assert saved_page in restored["processing_drafts"]
     assert len(calls) == 1
-    from grammosaic.research.materials import exploration_query
-    from grammosaic.research.objects import ResearchExplorationQuery
+    from grammosaic.storage.workspace import ResearchRecord
 
-    query = exploration_query(saved, ResearchExplorationQuery(variables=[result["material"]["id"]]))
-    assert query.variables == [result["product"]["measurement"]["id"]]
-    assert query.society_areas == ["A"]
+    with service.database.session() as session:
+        owner = session.get(ResearchRecord, restored["id"]).owner_id
+    _, inputs, products = service.exploration_parameters(
+        owner, restored["id"], {"variables": [output]}
+    )
+    (material, reading), = inputs
+    assert reading.measurement.id == result["product"]["measurement"]["id"]
+    assert reading.measurement.id in products
+    assert material["adoption"] == result["material"]["adoption"]
+    assert material["scope"]["society_areas"] == ["A"]
 
 
 def test_processing_drafts_live_outside_the_view(clients, monkeypatch):
@@ -295,7 +297,6 @@ def test_processing_drafts_live_outside_the_view(clients, monkeypatch):
     assert saved["scope"]["scopes"]["society"]["society_areas"] == ["A"]
     assert current["view"]["open_processing_ids"] == ["transform"]
     assert "processing_pages" not in current["view"]
-    assert current["trial"] is None
     assert (
         client.put(
             root + "/view", json=op(expected_version=study["view_version"], view=view)

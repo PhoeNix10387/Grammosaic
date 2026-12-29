@@ -1,4 +1,4 @@
-import { material, draft } from "../test/materials";
+import { material } from "../test/materials";
 // @vitest-environment jsdom
 import { useContext, useState, type ReactNode } from "react";
 import {
@@ -116,8 +116,6 @@ const state = vi.hoisted(() => ({
   stop: vi.fn(),
   report: vi.fn(),
   savePlan: vi.fn(),
-  saveTrialMaterials: vi.fn(),
-  discardTrial: vi.fn(),
   lateProcessingOpen: undefined as undefined | (() => void),
   tasks: [] as Task[],
   runs: [] as CodeRun[],
@@ -152,8 +150,6 @@ vi.mock("../shared/api/workspace", async (original) => {
       ...actual.workspaceApi,
       activityWork: state.catalog,
       delivery: state.delivery,
-      saveTrialMaterials: state.saveTrialMaterials,
-      discardTrial: state.discardTrial,
     },
   };
 });
@@ -556,7 +552,6 @@ afterEach(() => {
   state.openFinding = undefined;
   state.lateExplorationRead = undefined;
   state.lateProcessingOpen = undefined;
-  state.saveTrialMaterials.mockReset();
   state.catalog
     .mockReset()
     .mockResolvedValue({ activities: [], items: [], runs: [] });
@@ -705,7 +700,7 @@ it("retains the explicit graph question through records, evidence and back, and 
   const toolbar = screen.getByRole("group", { name: "研究图工具" });
   expect(toolbar.closest(".study-bar")).toBeTruthy();
   expect(within(toolbar).getByText("展开发现")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "退出沉浸" }));
+  fireEvent.click(screen.getByRole("button", { name: "退出专注" }));
   expect(within(home).getByText("展开发现")).toBeTruthy();
   const canvas = within(home).getByRole("region", { name: "研究图画布" });
   canvas.scrollTop = 138;
@@ -1009,7 +1004,6 @@ function View({
   delegations = [],
   updatedAt,
   viewVersion = 1,
-  trial,
   initialContext,
   processingDrafts,
   emptyBag = false,
@@ -1030,7 +1024,6 @@ function View({
   updatedAt?: string;
   viewVersion?: number;
   analyses?: ResearchAnalysis[];
-  trial?: Research["trial"];
   initialContext?: Partial<ViewState>;
   processingDrafts?: Research["processing_drafts"];
   emptyBag?: boolean;
@@ -1051,7 +1044,6 @@ function View({
     question: "研究问题",
     delegations,
     analyses,
-    trial,
     bag: emptyBag ? [] : materials.map((item) => item.id),
     materials,
     products: [
@@ -1227,7 +1219,7 @@ it("keeps the bag reachable and adds explicit variable references to the message
   fireEvent.click(
     within(screen.getByRole("region", { name: "全部材料" })).getByRole(
       "button",
-      { name: "关闭全部材料" },
+      { name: "返回原工作页" },
     ),
   );
   expect(screen.getByRole("button", { name: "全部材料" })).toBeTruthy();
@@ -1280,7 +1272,7 @@ it("returns from the rail's research graph to the same analysis section and draf
   expect(screen.getByLabelText("助手草稿")).toHaveProperty("value", "这个比较包括哪些语言？");
   fireEvent.click(screen.getByRole("button", { name: "专注画布" }));
   expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "退出沉浸" }));
+  fireEvent.click(screen.getByRole("button", { name: "退出专注" }));
   expect(screen.getByRole("tab", { name: "保存分析", selected: true })).toBeTruthy();
 });
 it("keeps the source during delivery but reveals the requested report on an explicit click", async () => {
@@ -1346,6 +1338,33 @@ it("opens the report in the workspace and preserves the same editor, assistant a
   expect(screen.getByRole("button", { name: "报告已生成" })).toBeTruthy();
 });
 
+it.each(["研究图", "保存分析"])("skips a closed reader behind the report and returns to %s", async (destination) => {
+  render(<View />);
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  if (destination === "保存分析") {
+    selectWorkPage(destination);
+    click("查看方法");
+  }
+  click("查找与导入");
+  fireEvent.click(screen.getByRole("menuitem", { name: "查找变量" }));
+  expect(screen.getByRole("tab", { name: "查找变量", selected: true })).toBeTruthy();
+  selectWorkPage("研究报告");
+  const report = await screen.findByRole("tabpanel", { name: "研究报告" });
+  click("关闭工作页 查找变量");
+  expect(screen.getByRole("tabpanel", { name: "研究报告" })).toBe(report);
+  click("关闭工作页 研究报告");
+  expect(document.querySelector("#workspace-panel-candidates:not([hidden])")).toBeNull();
+  expect(screen.queryByRole("tab", { name: "查找变量" })).toBeNull();
+  if (destination === "保存分析") {
+    expect(screen.getByRole("button", { name: "查看方法", pressed: true })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: destination, selected: true }));
+  } else {
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: destination, current: "page" }));
+  }
+  click("撤销关闭");
+  expect(screen.getByRole("tabpanel", { name: "研究报告" })).toBeTruthy();
+});
+
 it("opens candidates from the shelf on request, retains selection and returns to the original work", () => {
   const original = (
     <View
@@ -1389,6 +1408,15 @@ it("opens candidates from the shelf on request, retains selection and returns to
                 source_summary: "原始定义",
                 read_status: "read",
               },
+              {
+                measurement: { id: "grambank:GB002", sha256: "second" },
+                name: "变量二",
+                database: "Grambank",
+                unit: "language",
+                definition: "另一项定义",
+                source_summary: "另一项定义",
+                read_status: "read",
+              },
             ],
           },
         ],
@@ -1406,9 +1434,12 @@ it("opens candidates from the shelf on request, retains selection and returns to
   expect(
     JSON.parse(screen.getByLabelText("窗口讨论对象").textContent!),
   ).toMatchObject({ kind: "variable", measurement });
-  fireEvent.click(
-    within(dialog).getByRole("checkbox", { name: "选择 变量一" }),
-  );
+  const saved = within(dialog).getByRole("checkbox", { name: "选择 变量一" });
+  expect(saved).toHaveProperty("disabled", true);
+  expect(saved).toHaveProperty("checked", false);
+  const pending = within(dialog).getByRole("checkbox", { name: "选择 变量二" });
+  expect(pending).toHaveProperty("disabled", false);
+  fireEvent.click(pending);
   selectWorkPage("探索 变量一");
   expect(screen.getByRole("tabpanel", { name: "探索 变量一" })).toBeTruthy();
   expect(screen.getByLabelText("探索范围")).toHaveProperty(
@@ -1416,7 +1447,7 @@ it("opens candidates from the shelf on request, retains selection and returns to
     "正在查看的语系",
   );
   selectWorkPage("查找变量");
-  expect(screen.getByRole("checkbox", { name: "选择 变量一" })).toHaveProperty(
+  expect(screen.getByRole("checkbox", { name: "选择 变量二" })).toHaveProperty(
     "checked",
     true,
   );
@@ -1604,9 +1635,9 @@ it("opens distinct processing pages for exact observed inputs and restores a clo
   expect(
     JSON.parse(screen.getByLabelText("窗口讨论对象").textContent!),
   ).toMatchObject({
-    kind: "trial",
+    kind: "processing_draft",
     draft: {
-      variables: ids.map((id) => ({ id, source_material_id: id })),
+      variables: [second, observedMaterial],
       focus: { variable_ids: ids },
       transform_draft: { ...testTransform, input_variable_ids: ids },
     },
@@ -1644,142 +1675,8 @@ it("opens distinct processing pages for exact observed inputs and restores a clo
   });
   fireEvent.click(screen.getByRole("button", { name: "返回观察" }));
   expect(panel("探索 变量二、变量一")).toBeTruthy();
-  expect(state.saveTrialMaterials).not.toHaveBeenCalled();
 });
 
-it("recovers only the saved trial's original processing inputs in method order", async () => {
-  const second = material({ id: "grambank:GB002", sha256: "second" }, "变量二");
-  const unrelated = material(
-    { id: "grambank:GB003", sha256: "third" },
-    "未参与加工",
-  );
-  const inputs = [draft(second).id, draft(observedMaterial).id];
-  const method = { kind: "reduction", algorithm: "pca" } as const;
-  const trial = {
-    id: "saved-trial",
-    version: 2,
-    variables: [draft(observedMaterial), draft(second), draft(unrelated)],
-    focus: { variable_ids: [draft(unrelated).id], sample_variables: null },
-    transform_draft: {
-      method,
-      name: "原降维",
-      estimation_basis: "variable",
-      input_variable_ids: inputs,
-    },
-  } satisfies NonNullable<Research["trial"]>;
-  state.saveTrialMaterials.mockResolvedValue({
-    materials: [observedMaterial, second],
-  });
-  render(
-    <View trial={trial} materials={[observedMaterial, second, unrelated]} />,
-  );
-  await openDrafts();
-  fireEvent.click(
-    screen.getByRole("button", { name: "保存原输入并继续已有加工" }),
-  );
-  const panel = await screen.findByRole("tabpanel", {
-    name: "加工 原降维",
-  });
-  expect(state.saveTrialMaterials).toHaveBeenCalledExactlyOnceWith("r", {
-    operation_id: expect.any(String),
-    save_as_new: false,
-    expected_trial_version: 2,
-    item_ids: inputs,
-  });
-  expect(
-    JSON.parse(within(panel).getByLabelText("加工页面状态").textContent!),
-  ).toMatchObject({
-    ids: [second.id, observedMaterial.id],
-    mode: "reduction",
-    draft: {
-      transform: { method, name: "原降维", estimation_basis: "variable" },
-    },
-  });
-});
-
-it("saves all original draft materials including outputs outside its focus", async () => {
-  const input = draft(observedMaterial);
-  const output = draft(
-    material({ id: "grambank:derived", sha256: "output" }, "原加工产物"),
-  );
-  const trial = {
-    id: "saved-trial",
-    version: 4,
-    variables: [input, output],
-    focus: { variable_ids: [input.id], sample_variables: null },
-    transform_draft: null,
-  } satisfies NonNullable<Research["trial"]>;
-  const refresh = vi.fn(async () => {});
-  state.saveTrialMaterials.mockResolvedValue({ materials: [observedMaterial] });
-  render(<View trial={trial} studyOverrides={{ refresh }} />);
-  await openDrafts();
-  fireEvent.click(
-    screen.getByRole("button", { name: "保存原草稿中的全部材料" }),
-  );
-
-  await screen.findByRole("region", { name: "全部材料" });
-  expect(state.saveTrialMaterials).toHaveBeenCalledExactlyOnceWith("r", {
-    operation_id: expect.any(String),
-    save_as_new: false,
-    expected_trial_version: trial.version,
-    item_ids: [input.id, output.id],
-  });
-  expect(refresh).toHaveBeenCalledTimes(1);
-  expect(state.discardTrial).not.toHaveBeenCalled();
-  expect(state.savePlan).not.toHaveBeenCalled();
-  expect(screen.queryByRole("tab", { name: "材料加工" })).toBeNull();
-});
-
-it("keeps the analysis on scope and background trial focus changes", () => {
-  const trial = {
-    id: "t",
-    version: 1,
-    variables: [
-      draft(material(measurement)),
-      draft(material({ id: "dplace:EA1", sha256: "x" })),
-    ],
-    focus: {
-      variable_ids: [draft(material(measurement)).id],
-      sample_variables: null,
-    },
-    transform_draft: null,
-  } satisfies NonNullable<Research["trial"]>;
-  const view = render(<View trial={trial} />);
-  selectWorkPage("保存分析");
-  view.rerender(
-    <View
-      trial={{
-        ...trial!,
-        version: 2,
-        variables: trial!.variables.map((item) => ({
-          ...item,
-          scope:
-            item.scope.kind === "language"
-              ? {
-                  kind: "language",
-                  family_roots: ["afro1255"],
-                  excluded_family_roots: [],
-                }
-              : item.scope,
-        })),
-      }}
-    />,
-  );
-  expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
-  view.rerender(
-    <View
-      trial={{
-        ...trial!,
-        version: 3,
-        focus: {
-          variable_ids: [draft(material({ id: "dplace:EA1", sha256: "x" })).id],
-          sample_variables: null,
-        },
-      }}
-    />,
-  );
-  expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
-});
 it("restores analysis activity and supports keyboard activity navigation", () => {
   render(
     <View initialContext={{ center: "analysis", active_analysis_id: "a" }} />,
@@ -1939,7 +1836,7 @@ it("preserves both panels, the active reader and the draft across focus mode", (
   fireEvent.click(screen.getByRole("button", { name: /^分析用表/ }));
   fireEvent.click(screen.getByRole("button", { name: "专注画布" }));
   expect(screen.queryByRole("complementary")).toBeNull();
-  const exit = screen.getByRole("button", { name: "退出沉浸" });
+  const exit = screen.getByRole("button", { name: "退出专注" });
   fireEvent.keyDown(exit, { key: "Escape", isComposing: true });
   expect(exit.getAttribute("aria-pressed")).toBe("true");
   fireEvent.keyDown(exit, { key: "Escape" });
@@ -1987,7 +1884,7 @@ it("keeps the same draft when expanding a selection question, and dismisses it b
   expect(screen.getByRole("button", { name: "展开讨论" })).toBeTruthy();
   fireEvent.keyDown(draft, { key: "Escape" });
   expect(screen.queryByRole("button", { name: "展开讨论" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "退出沉浸" }));
+  fireEvent.click(screen.getByRole("button", { name: "退出专注" }));
   expect(screen.getByLabelText("助手草稿")).toBe(draft);
   expect(draft.value).toBe("只比较两条原行");
 });
@@ -3084,7 +2981,7 @@ it.each([false, true])(
   },
 );
 
-it("opens processing and scope with the exploration's exact saved inputs", () => {
+it.each([true, false])("keeps historical inputs distinct from a processing page with pinned inputs %s", (pinnedPage) => {
   const pinned = {
     ...observedMaterial,
     name: "历史材料",
@@ -3119,9 +3016,8 @@ it("opens processing and scope with the exploration's exact saved inputs", () =>
             title: "当前加工",
             material_ids: [pinned.id],
             mode: "transform",
-            draft: { input_materials: [observedMaterial] },
+            draft: pinnedPage ? { input_materials: [observedMaterial] } : {},
             revision: 1,
-            source_trial_id: null,
           },
         ]}
     />,
@@ -3433,6 +3329,31 @@ function separateAssistant() {
     },
   };
 }
+
+it("cancels a pending assistant window when the user resets docking before its styles load", () => {
+  const popup = separateAssistant();
+  const sheet = document.createElement("link");
+  sheet.rel = "stylesheet";
+  sheet.href = "/pending.css";
+  document.head.append(sheet);
+  try {
+    render(<View />);
+    const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    const input = screen.getByLabelText("助手草稿");
+    click("工作台布局");
+    click("助手独立窗口");
+    const pending = popup.child.document.querySelector('link[rel="stylesheet"]')!;
+    expect(pending).toBeTruthy();
+    click("工作台布局");
+    click("恢复默认停靠");
+    expect(popup.close).toHaveBeenCalledOnce();
+    fireEvent.load(pending);
+    expect(screen.getByLabelText("助手草稿")).toBe(input);
+  } finally {
+    sheet.remove();
+    popup.dismiss();
+  }
+});
 
 it("shares one unread reply across windows without interrupting the separate draft", async () => {
   const popup = separateAssistant();

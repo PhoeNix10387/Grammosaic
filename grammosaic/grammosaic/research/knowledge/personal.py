@@ -4,23 +4,23 @@ from uuid import uuid4
 
 from sqlalchemy import delete, func, select, text
 
-from grammosaic.app.storage import (
-    KnowledgeWithdrawal,
-    PersonalKnowledgeRow,
-    StudyKnowledgeRow,
-    TurnChangeRow,
-)
 from grammosaic.errors import (
     ConflictError,
     InvalidAuthorizationError,
     InvalidInputError,
     NotFoundError,
 )
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.knowledge import assets, confirmations
 from grammosaic.research.knowledge.models import CopyReading, EditNote, Retain, Withdraw
 from grammosaic.research.knowledge.store import index_text, local, remember, replay, summary
 from grammosaic.research.operation_receipts import request_digest
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import (
+    KnowledgeWithdrawal,
+    PersonalKnowledgeRow,
+    StudyKnowledgeRow,
+    TurnChangeRow,
+)
 
 
 def edition(session, owner, identity):
@@ -39,7 +39,7 @@ def user_authority(session, task, instruction):
     """The model selects meaning. The actual words must come from this user turn."""
     if task is None:
         return
-    from grammosaic.app.research.user_messages import bound_user_message
+    from grammosaic.research.user_messages import bound_user_message
 
     message = bound_user_message(session, task)
     if not message or not instruction or instruction not in message.text:
@@ -111,7 +111,7 @@ def _retain(session, owner, study, choice, task, prepared):
         title=title,
         payload=payload,
         search_text=index_text(title, payload),
-        created_at=now(),
+        created_at=utc_now_iso(),
         series=series,
         revision=revision,
     )
@@ -230,7 +230,7 @@ def copy_to_study(
             revision=revision,
             kind=original.kind,
             title=title,
-            created_at=now(),
+            created_at=utc_now_iso(),
             search_text=index_text(title, payload),
             payload=payload,
         )
@@ -268,7 +268,7 @@ def withdraw(service, owner, study, command: Withdraw):
         service.require_owner(session, owner, study)
         if replay(session, owner, command.operation_id, digest) is None:
             edition(session, owner, command.id)
-            remove(session, command.id, now())
+            remove(session, command.id, utc_now_iso())
             remember(session, owner, study, command.operation_id, digest, [])
             session.commit()
     finish_withdrawal(service)

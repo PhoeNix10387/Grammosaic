@@ -153,6 +153,16 @@ def _applicability(rows):
     return "attested" if "usable" in actual else "unknown"
 
 
+def scoped_language_key(row):
+    """Keep out-of-scope assignments for replay without counting them as endpoints."""
+    if any(
+        item.get("column_id") is None and item["reason"] == "fixed_language_outside_scope"
+        for item in row.get("exclusions", ())
+    ):
+        return None
+    return row.get("language_key")
+
+
 def language_object_level(row):
     """Only a published level for this exact anchor may qualify the language key."""
     key = row.get("language_key")
@@ -168,7 +178,7 @@ def language_level_counts(rows):
     """Count each original key once even when it contributes to several pairs."""
     levels = {}
     for row in rows:
-        if key := row.get("language_key"):
+        if key := scoped_language_key(row):
             value = language_object_level(row)
             if value or key not in levels:
                 levels[key] = value
@@ -182,7 +192,7 @@ def _stage(stage, unit, rows, **fields):
         stage=stage,
         unit=unit,
         count=len(rows),
-        language_count=len({r["language_key"] for r in rows} - {None}),
+        language_count=len({scoped_language_key(r) for r in rows} - {None}),
         **language_level_counts(rows),
         society_count=len({r["society_key"] for r in rows} - {None}),
         total_weight=fsum(r["weight"] for r in rows if r["weight"] is not None)

@@ -21,7 +21,7 @@ def coding(clients):
     research = create(a)
     service = a.app.state.research
     with service.database.session() as session:
-        from grammosaic.app.storage import ResearchRecord
+        from grammosaic.storage.workspace import ResearchRecord
 
         owner = session.get(ResearchRecord, research["id"]).owner_id
     return service, owner, research["id"], a, b, config
@@ -115,14 +115,14 @@ def test_rows_and_partial_downloads_use_exact_bytes_even_during_restore(coding, 
     assert client.get(artifact.url).status_code == 409
 
 
-def test_restore_checks_saved_code_artifacts_before_exposing_the_copy(coding, tmp_path):
+def test_restore_checks_saved_code_artifacts_before_exposing_the_copy(coding, recovery_root):
     from scripts.ops.restore_workspace import restore_runtime
 
     service, owner, rid, _, _, config = coding
     run = code.execute(service, owner, rid, command("open('outputs/table.csv', 'w').write('a,b\\n1,2\\n')"))
     assert run.status == "succeeded"
     path, _ = code.read_artifact(service, owner, rid, run.id, "table.csv")
-    target = tmp_path.with_name(tmp_path.name + "-restore")
+    target = recovery_root / "restore"
     path.write_bytes(b"a,b\n1,3\n")
     with pytest.raises(ValueError, match="differs"):
         restore_runtime(config.runtime_root, target, current=config.runtime_root)
@@ -331,7 +331,7 @@ Path('outputs/scores.json').write_text(json.dumps(scores))
 
 
 def test_stopped_originating_task_cannot_complete_code(coding):
-    from grammosaic.app.storage import TaskRow
+    from grammosaic.storage.workspace import TaskRow
 
     service, owner, research_id, *_ = coding
     task_id = uuid4().hex
@@ -380,7 +380,7 @@ def test_code_inventory_omits_execution_payload_and_keeps_original_detail(coding
     """Refreshing the workspace must not load original datasets or source text."""
     from sqlalchemy import event
 
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.storage.workspace import CodeRunRow
 
     service, owner, research_id, client, other, _ = coding
     run = code.CodeRun(
@@ -453,7 +453,7 @@ def test_code_inventory_omits_execution_payload_and_keeps_original_detail(coding
 
 
 def test_code_inventory_projects_only_declared_published_file_links(coding):
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.storage.workspace import CodeRunRow
 
     service, _, research_id, client, *_ = coding
     raw = {"name": "survey", "output": "members.csv", "row_indices": list(range(10_000))}

@@ -10,10 +10,10 @@ from sqlalchemy import func, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import defer
 
-from grammosaic.app.storage import CodeFileRevisionRow, CodeRunRow, CodeWorkingRunRow
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError, StaleVersionError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.workspace import now
+from grammosaic.platform.time import utc_now_iso
+from grammosaic.storage.workspace import CodeFileRevisionRow, CodeRunRow, CodeWorkingRunRow
 
 _SCRIPT_NAME = re.compile(
     r"(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63}/)?[A-Za-z0-9_][A-Za-z0-9_-]{0,95}\.(?:py|[Rr])"
@@ -356,7 +356,7 @@ def save_file(
             source_run_id=source_run_id,
             parent_name=parent.name if parent else None,
             parent_revision=parent.id if parent else None,
-            created_at=now(),
+            created_at=utc_now_iso(),
         )
         session.add(row)
         session.flush()

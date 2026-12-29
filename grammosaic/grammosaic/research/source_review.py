@@ -1,8 +1,31 @@
 """Frozen work identities and comparison of evidence for nominated predictors."""
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
+
+from research_data.observation_context import snapshot_bibliography
+from research_literature.reading.citations import cited_works
+
+
+def cited_bibliography(root, citations):
+    """Resolve only keys cited by the selected rows in the same database edition."""
+    works = defaultdict(set)
+    for source, keys in citations:
+        if keys:
+            works[source["source"], source["version"]].update(keys)
+    references = []
+    for (source, version), keys in sorted(works.items()):
+        path = snapshot_bibliography(root, source, version)
+        for key, title in cited_works(path, sorted(keys)).items():
+            work = dict(source=source, version=version, key=key, **title)
+            if query := (title.get("doi") or title.get("title") or "").strip():
+                work["catalogue_read"] = {
+                    "tool": "literature.catalogue",
+                    "arguments": {"query": query, "include_study": True},
+                }
+            references.append(work)
+    return references
 
 
 @dataclass(frozen=True)

@@ -106,8 +106,10 @@ export function turnParts(turn: HistoryTurn) {
     labels[0];
   const subtitle = main?.question_at_time ? main.reason || main.text : main?.reason || main?.links?.[0]?.purpose;
   const quoted = !question && !main && !products.length && !!messages[0];
-  const pending = judgments.some(j => useChanged(j, "pending"));
-  const historical = judgments.some(j => useChanged(j, "history"));
+  // A decision such as retain can still have a pending use if the source is unreadable.
+  const uses = [...judgments, ...changes.filter(n => n.scopes?.length)];
+  const pending = uses.some(j => useChanged(j, "pending"));
+  const historical = uses.some(j => useChanged(j, "history"));
   const alert = !!turn.later?.length || pending || historical;
   return {
     messages,

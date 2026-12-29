@@ -1,9 +1,9 @@
 """Compare existing and pending work without changing the analyst's answer or its scope."""
 
-from grammosaic.app.storage import CodeRunRow, MemoryRow, ResearchRecord, TaskRow
 from grammosaic.research.discussion import discussion_frame
 from grammosaic.research.evidence_trace import read_trace
 from grammosaic.research.objects import RecordTarget
+from grammosaic.storage.workspace import CodeRunRow, MemoryRow, ResearchRecord, TaskRow
 from tests.fixtures.inquiry import answers, ok, save, seed
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients

@@ -298,7 +298,7 @@ it("fills one editable composer with the exact object selection and sends only t
   expect(message().value).toBe(primary.message);
   expect(document.activeElement).toBe(message());
   expect(
-    screen.getByRole("button", { name: "领域视图（所选 2 个对象）" }),
+    screen.getByRole("button", { name: "地图，所选原对象 2 个" }),
   ).toBeTruthy();
   expect(send).not.toHaveBeenCalled();
   expect(command).not.toHaveBeenCalled();
@@ -520,7 +520,7 @@ it("keeps an explicitly filled recommendation bound to its source when a newer t
   expect(message().disabled).toBe(false);
   expect(message().value).toBe(primary.message);
   expect(
-    screen.getByRole("button", { name: "领域视图（所选 2 个对象）" }),
+    screen.getByRole("button", { name: "地图，所选原对象 2 个" }),
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "提交回答" })).toBeNull();
   fireEvent.change(message(), { target: { value: "只检查明确列出的对象。" } });

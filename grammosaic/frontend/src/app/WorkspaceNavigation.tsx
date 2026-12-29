@@ -33,8 +33,7 @@ type Props = {
   activeQuestion?: string;
   onQuestion: (id: string) => void;
   onResource: (kind: typeof resources[number]["kind"]) => void;
-  onClosePage: (id: string, fallback: string) => void;
-  recentPages: RefObject<string[]>;
+  onClosePage: (id: string) => void;
   running?: { label: string; open: () => void };
   assistantOpen: boolean;
   onAssistant: (open: boolean) => void;
@@ -126,7 +125,7 @@ function ResourceMenu({ onResource }: Pick<Props, "onResource">) {
 export function WorkspaceNavigation(props: Props) {
   const { title, active, pages, focused, assistantOpen, questions, running } = props;
   const report = pages.find(page => page.id === "report");
-  const closePage = useWorkPageClose(pages, active, props.recentPages, props.onClosePage);
+  const closePage = useWorkPageClose(pages, active, props.onClosePage);
   const [desktop, setDesktop] = useState(() => window.innerWidth >= 960);
   const [wideOpen, setWideOpen] = useState(true);
   const [narrowOpen, setNarrowOpen] = useState(false);
@@ -145,7 +144,7 @@ export function WorkspaceNavigation(props: Props) {
   };
   const activeTitle = pages.find(page => page.id === active)?.title ?? "研究图";
   const heading = focused ? activeTitle : title;
-  const focusLabel = focused ? "退出沉浸" : "专注画布";
+  const focusLabel = focused ? "退出专注" : "专注画布";
   const select = (id: string) => {
     dismissNarrowDirectory();
     props.onSelect(id);
@@ -190,7 +189,7 @@ export function WorkspaceNavigation(props: Props) {
       </button>
       <span className="study-divider" hidden={focused} />
       <button type="button" id="workspace-focus" className="study-tool"
-        aria-pressed={focused} aria-label={focusLabel} title={focused ? "退出沉浸（Esc）" : focusLabel}
+        aria-pressed={focused} aria-label={focusLabel} title={focused ? `${focusLabel}（Esc）` : focusLabel}
         onClick={props.onFocus}>
         <Icon name={focused ? "contract" : "expand"} size={16}/>
         <span>{focusLabel}</span>

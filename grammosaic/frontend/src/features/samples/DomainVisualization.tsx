@@ -1,8 +1,5 @@
 import { columnMembers } from "./explorationMembers";
-import {
-  explorationColumnId,
-  explorationCoverageColumnId,
-} from "./explorationColumns";
+import { explorationColumnId } from "./explorationColumns";
 import { formatNumericText } from "../../shared/formatNumber";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import {
@@ -24,8 +21,9 @@ import { ExplorationTopology } from "./ExplorationTopology";
 import { ExplorationDescription } from "./ExplorationDescription";
 import {
   GroupCoverageView,
-  type GroupCoverageSelection,
 } from "./GroupCoverageView";
+import { coverageSelectionLabel, type GroupCoverageSelection } from "./coverageSelection";
+import { domainViews as viewNames } from "./readingLabels";
 import {
   explorationRangeObjects,
   explorationSelectionLabel,
@@ -36,7 +34,7 @@ import {
   commonSpatialCoverage,
   selectionExcludedSite,
 } from "./explorationMap";
-import { availabilityLabel } from "./sampleReasons";
+import { availabilityLabel, languageEntries } from "./sampleReasons";
 import { SpatialReadingLegend } from "./SpatialReadingLegend";
 import "./domain-visualization.css";
 
@@ -83,13 +81,6 @@ function CorrespondenceDetails({
   );
 }
 
-const viewNames: Record<DomainView, string> = {
-  linked: "地图与谱系",
-  map: "地图",
-  phylogeny: "谱系",
-  missing: "缺失",
-  sample: "共同样本",
-};
 export function DomainVisualizationReading({
   research,
   id,
@@ -249,28 +240,25 @@ export function DomainVisualization({
       .filter((item) => item.kind === "continuous")
       .map((item) => explorationColumnId(item)),
   );
-  const rows = variableId
-    ? data.observations.filter((r) => explorationColumnId(r) === variableId)
-    : [];
   const spatial = view === "linked" || view === "map" || view === "phylogeny";
-  const objects = explorationRangeObjects(data.observations, data.topology);
+  const objects = useMemo(() => explorationRangeObjects(data.observations, data.topology), [data]);
   const selectedMembers = objects.filter((item) =>
-    selected.includes(item.object_key),
+    selectedSet.has(item.object_key),
   );
   const memberPageIndex = Math.min(
     memberPage,
     Math.max(0, Math.ceil(selectedMembers.length / 30) - 1),
   );
-  const selectedLanguages = data.topology.languages.filter(
-    (language) =>
-      selected.includes(language.object_key) ||
-      sites.some(
-        (site) =>
-          site.language_key === language.object_key &&
-          site.society_key !== null &&
-          selected.includes(site.society_key),
-      ),
-  );
+  // A paired society opens its language's correspondence. A tree highlight
+  // can additionally come from any selected observation at the same site.
+  const linked = new Set(selected);
+  const highlighted = new Set(selected);
+  for (const site of sites) {
+    if (!site.language_key) continue;
+    if (site.society_key && selectedSet.has(site.society_key)) linked.add(site.language_key);
+    if (spatial && site.object_keys.some(key => selectedSet.has(key))) highlighted.add(site.language_key);
+  }
+  const selectedLanguages = data.topology.languages.filter(language => linked.has(language.object_key));
   const choose = (
     keys: string[],
     operation: "replace" | "toggle" = "replace",
@@ -303,7 +291,7 @@ export function DomainVisualization({
         scope, selectedPattern, labelColumns(data.descriptive, name)).label : null,
     [selectedPattern, scope, data, value.materials]);
   const selectionLabel = selectedPattern != null ? comparisonName ?? missingPatternLabel(data.descriptive, selectedPattern) : selectedCoverage
-    ? `${data.descriptive.grouped_coverage?.find((d) => d.dimension === selectedCoverage.dimension)?.rows.find((r) => r.key === selectedCoverage.group_key)?.label ?? "所选组别"} · ${explorationCoverageColumnId(selectedCoverage) ? name(explorationCoverageColumnId(selectedCoverage)!) : "共同样本"}`
+    ? coverageSelectionLabel(data.descriptive, selectedCoverage, name)
     : explorationSelectionLabel(selected, objects, selectionName, sites);
   const reference: VisualizationReference = {
     kind: "visualization",
@@ -329,24 +317,20 @@ export function DomainVisualization({
     });
   }, [referenceKey]);
   const spatialProjection = useMemo(
-    () => spatialOverview(data, variableId, "value", selected, usableOnly, selectedCoverageSites(data, selectedPattern, selectedCoverage, scope?.group ? selected : undefined), scope),
-    [data, variableId, selected, usableOnly, selectedPattern, selectedCoverage, scope],
+    () => spatial && spatialOverview(data, variableId, "value", selected, usableOnly, selectedCoverageSites(data, selectedPattern, selectedCoverage, scope?.group ? selected : undefined), scope),
+    [spatial, data, variableId, selected, usableOnly, selectedPattern, selectedCoverage, scope],
   );
-  const points = spatialProjection.points;
-  const coverage = variableId
-    ? explorationCoverage(rows, name(variableId), data.topology.languages)
-    : commonSpatialCoverage(data.topology, sites);
-  const mapObjectKeys = (keys: string[]) => [
+  const mapObjectKeys = (keys: string[]) => spatialProjection ? [
     ...new Set(
       keys.flatMap((key) => spatialProjection.pointObjects.get(key) ?? []),
     ),
-  ];
-  const map = (
+  ] : [];
+  const map = spatialProjection && view !== "phylogeny" && (
     <div className="domain-map">
       <FrozenRecordMap
         key={spatialId}
         placeKey={spatialId}
-        points={points}
+        points={spatialProjection.points}
         selectionMode={mapSelectionMode}
         areaUnitLabel={spatialProjection.areaUnitLabel}
         areaWeightLabel={spatialProjection.areaWeightLabel}
@@ -358,7 +342,7 @@ export function DomainVisualization({
       />
     </div>
   );
-  const tree = (
+  const tree = spatialProjection && view !== "map" && data.topology.languages.length > 0 && (
     <ExplorationTopology
       layoutKey={sampleKey}
       placeKey={spatialId}
@@ -373,17 +357,11 @@ export function DomainVisualization({
         choose([key]);
         setInspectedLanguage(key);
       }}
-      coverage={coverage}
+      coverage={variableId
+        ? explorationCoverage(data.observations.filter(r => explorationColumnId(r) === variableId), name(variableId), data.topology.languages)
+        : commonSpatialCoverage(data.topology, sites)}
       highlightedLanguageIds={data.topology.languages
-        .filter(
-          (language) =>
-            selected.includes(language.object_key) ||
-            sites.some(
-              (site) =>
-                site.language_key === language.object_key &&
-                site.object_keys.some((key) => selected.includes(key)),
-            ),
-        )
+        .filter(language => highlighted.has(language.object_key))
         .map((language) => language.language_id)}
       onSelection={(selection, operation, mapMode) => {
         choose(
@@ -406,7 +384,7 @@ export function DomainVisualization({
         reference={currentSelection}
         summary={selectionLabel ?? `所选原对象 ${selected.length} 个`}
       />
-      <small>仅高亮 · 统计范围沿用保存时的样本</small>
+      <small>仅高亮，统计范围沿用保存时的样本</small>
       <button onClick={() => choose([])}>清除选择</button>
       <button
         onClick={() => {
@@ -464,10 +442,10 @@ export function DomainVisualization({
       </header>
       {audit && data.descriptive.sample_ref && <CommonSampleDialog research={value.research_id}
         sampleRef={data.descriptive.sample_ref} paired={data.descriptive.basis === "language_equal_paired"} focus={audit} close={()=>setAudit(undefined)}/>}
-      {spatial && (
+      {spatialProjection && (
         <div className={view === "linked" && data.topology.languages.length > 0 ? "domain-linked" : "domain-single"}>
-          {view !== "phylogeny" && map}
-          {view !== "map" && data.topology.languages.length > 0 && tree}
+          {map}
+          {tree}
           <div className="spatial-canvas-overlay">
             {selectionBar}
             <div className="spatial-canvas-controls">
@@ -491,6 +469,8 @@ export function DomainVisualization({
             </div>
             <SpatialReadingLegend
               usableOnly={usableOnly}
+              hasTree={!!tree}
+              unlocatedSites={map ? spatialProjection.unlocatedSites : 0}
               data={data}
               variableId={variableId}
               mode={variableId ? "value" : "availability"}
@@ -535,7 +515,7 @@ export function DomainVisualization({
         <section aria-label="样本对象">
           {view === "sample" && (
             <p>
-              共同可用：{data.descriptive.language_count} 种语言 ·{" "}
+              共同可用：{languageEntries(data.descriptive.language_count)} ·{" "}
               {data.descriptive.society_count} 个社会 ·{" "}
               {data.descriptive.contribution_count} 条贡献
             </p>
@@ -608,11 +588,11 @@ export function DomainVisualization({
                   .map((r, index) => (
                     <tr
                       key={`${explorationColumnId(r)}:${r.object_key}:${index}`}
-                      aria-selected={selected.includes(r.object_key)}
+                      aria-selected={selectedSet.has(r.object_key)}
                     >
                       <td>
                         <button
-                          aria-pressed={selected.includes(r.object_key)}
+                          aria-pressed={selectedSet.has(r.object_key)}
                           onClick={(event) =>
                             choose(
                               [r.object_key],
@@ -677,13 +657,13 @@ export function DomainVisualization({
                 (item) => item.unit === "original_language_record",
               ).length
             }{" "}
-            种原语言 ·{" "}
+            条语言记录 ·{" "}
             {
               selectedMembers.filter(
                 (item) => item.unit === "original_society_record",
               ).length
             }{" "}
-            个原社会
+            条社会记录
           </p>
           {selectedMembers.length < selected.length && (
             <p>
@@ -759,7 +739,7 @@ export function DomainVisualization({
             }}
             label={
               objects
-                .filter((r) => selected.includes(r.object_key))
+                .filter((r) => selectedSet.has(r.object_key))
                 .map((r) => r.name ?? r.object_id)
                 .join(" · ") ||
               data.observations.find((r) => r.object_key === inspectedLanguage)

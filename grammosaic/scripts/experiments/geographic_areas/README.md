@@ -8,6 +8,7 @@
 | 原码、纬度界线和论文近邻方法的比较 | compare_area_methods |
 | 全球近邻赋值与原码标签的比较 | evaluate_global_area |
 | 手绘轮廓与已冻结的全球比较结果 | evaluate_coordinate_area |
-| 重现旧工作台的冻结目录 | build_frozen_catalog |
 
-在应用根目录加载开发环境，使用 `python -m scripts.experiments.geographic_areas.<模块名> --help` 查看参数。各命令需显式传入历史快照的 `--data-root` 和运行目录内的全新输出路径。旧表位于快照的 `databases/prepared`，轮廓评估还校验快照的底图。冻结目录及试验结果的校验、读写在 evaluation_bundle.py；应用读取旧目录时使用 grammosaic/data/samples/area_catalog.py。历史方法的测试与轮廓夹具放在 tests/data/area_experiments。
+在四项目根目录运行 `source grammosaic/scripts/dev/env.sh`，进入 `grammosaic/` 后使用 `python -m scripts.experiments.geographic_areas.<模块名> --help` 查看参数。各命令的 `--data-root` 指向已安装的 research-data 根目录，`--output` 指向本次实验的新输出目录。
+
+前三条命令通过 [evaluation_bundle.py](evaluation_bundle.py) 读取 D-PLACE 和 AUTOTYP，记录来源版本并保存比较结果。轮廓评估还需要以 `--baseline` 指定全球比较结果，以 `--draft` 指定待评估轮廓，复用基线中的近邻结果。测试与轮廓样例见 [tests/data/area_experiments](../../../tests/data/area_experiments)。

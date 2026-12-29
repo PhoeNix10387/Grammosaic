@@ -6,11 +6,11 @@ import json
 from html.parser import HTMLParser
 
 from grammosaic.app import reports
-from grammosaic.app.report_narrative import ReportDraft
-from grammosaic.app.research.discussion_contracts import CodeReference
 from grammosaic.app.research.discussions import freeze_reference
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+from grammosaic.research.discussion_contracts import CodeReference
+from grammosaic.research.report_content import ReportDraft
 from tests.fixtures.workspace import clients, create, op
 
 

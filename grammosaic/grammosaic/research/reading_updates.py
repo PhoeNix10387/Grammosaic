@@ -8,7 +8,6 @@ from functools import cache
 from pydantic import Field
 from sqlalchemy import select
 
-from grammosaic.app.storage import InquiryRevisionRow, ReportRow
 from grammosaic.errors import ConflictError, GrammosaicError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research import inquiry, judgment_evolution
@@ -18,6 +17,7 @@ from grammosaic.research.member_changes import MembershipChange, compare_members
 from grammosaic.research.records import read_records
 from grammosaic.research.report_editions import ReportEditionRef
 from grammosaic.research.report_evidence import visible_report
+from grammosaic.storage.workspace import InquiryRevisionRow, ReportRow
 
 
 class MatchedComparison(Model):

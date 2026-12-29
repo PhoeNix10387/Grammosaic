@@ -82,11 +82,11 @@ def record_operation(
     outcome="succeeded",
 ):
     """Retain actual work and append its explicit scientific reason when supplied."""
-    from grammosaic.app.storage import MemoryRow
     from grammosaic.errors import ConflictError
     from grammosaic.research.activities import record_operation_sources
     from grammosaic.research.memory_contracts import MemoryEntry
     from grammosaic.research.records import revision
+    from grammosaic.storage.workspace import MemoryRow
 
     if outcome not in {"succeeded", "submitted"}:
         raise ValueError("Only successful changes or actual submissions can be recorded")

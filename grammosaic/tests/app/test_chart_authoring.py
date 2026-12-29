@@ -6,13 +6,13 @@ import hashlib
 
 import pytest
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.errors import ConflictError, InvalidInputError
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.code import CodeArtifact, _root, read_run
 from grammosaic.research.code_figures import render_view_svg
 from grammosaic.research.code_views import read_view, save_chart
 from grammosaic.research.visual_style import PLOT, category_color
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.saved_chart import command
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients
@@ -114,7 +114,7 @@ def test_invalid_chart_values_and_conflicting_operation(saved_csv):
 
 @pytest.fixture
 def comparison_evidence(saved_csv):
-    from grammosaic.app.storage import ArtifactRow, TaskRow
+    from grammosaic.storage.workspace import ArtifactRow, TaskRow
 
     _, service, _, research, run, _ = saved_csv
     with service.database.session() as session:
@@ -233,9 +233,9 @@ def test_weighted_finding_preserves_csv_cells_in_chart_and_report(saved_csv, com
     import re
     from io import StringIO
 
-    from grammosaic.app.report_narrative import ReportDraft
     from grammosaic.app.reports import generate_report
     from grammosaic.research.records import SaveResearchRecord, save
+    from grammosaic.research.report_content import ReportDraft
 
     client, service, owner, research, run, _ = saved_csv
     source = {"artifact_name": "data.csv", "run_id": run.id}
@@ -617,8 +617,9 @@ def test_report_shares_only_identical_plotted_rows_and_columns(saved_csv, monkey
     from types import SimpleNamespace
 
     from grammosaic.app.code_reports import collect_artifacts
-    from grammosaic.app.report_narrative import ReportDraft, render_narrative
+    from grammosaic.app.report_narrative import render_narrative
     from grammosaic.research import code_views
+    from grammosaic.research.report_content import ReportDraft
 
     _, service, owner, research, run, raw = saved_csv
     first_command = command()
@@ -1260,15 +1261,15 @@ def test_chart_values_cover_only_encoding_and_never_sample_a_large_chart():
 def test_attached_mark_and_its_original_rows_survive_correction_and_report(saved_csv):
     import json
 
-    from grammosaic.app.report_judgments import ReportCitation, judgment_updates
     from grammosaic.app.report_narrative import report_evidence
     from grammosaic.app.research.discussions import freeze_reference
-    from grammosaic.app.storage import ArtifactRow, TaskRow
     from grammosaic.research.activities import read_source
     from grammosaic.research.cited_objects import cited_objects
     from grammosaic.research.code_views import read_findings
     from grammosaic.research.objects import CodeReference
     from grammosaic.research.records import SaveResearchRecord, read, read_records, save
+    from grammosaic.research.report_judgments import ReportCitation, judgment_updates
+    from grammosaic.storage.workspace import ArtifactRow, TaskRow
 
     _, service, owner, study, run, _ = saved_csv
     chart = save_chart(service, owner, study, run.id, command())
@@ -1341,15 +1342,16 @@ def test_one_mark_in_reply_history_and_published_report_stays_local_on_revision(
     import json
     import re
 
-    from grammosaic.app.report_narrative import ReportDraft, report_evidence
+    from grammosaic.app.report_narrative import report_evidence
     from grammosaic.app.reports import generate_report
     from grammosaic.app.research.discussions import freeze_reference
-    from grammosaic.app.storage import ArtifactRow, ReportRow, TaskRow
     from grammosaic.research.cited_objects import cited_objects
     from grammosaic.research.evidence_trace import read_trace
     from grammosaic.research.history_reading import activity_work
     from grammosaic.research.objects import CodeReference, RecordTarget
     from grammosaic.research.records import SaveResearchRecord, read, save, task_citation_index
+    from grammosaic.research.report_content import ReportDraft
+    from grammosaic.storage.workspace import ArtifactRow, ReportRow, TaskRow
 
     client, service, owner, study, run, _ = saved_csv
     ctx = service, owner, study
@@ -1377,8 +1379,10 @@ def test_one_mark_in_reply_history_and_published_report_stays_local_on_revision(
                  evidence_refs=[ref], qualification="")
     reply = {"text": claim["text"], "claims": [claim]}
     with service.database.session() as session:
-        task = TaskRow(id="reply", research_id=study, kind="assistant", status="succeeded",
-                       version=1, generation=1, payload={"result": reply, "created_at":now()})
+        task = TaskRow(
+            id="reply", research_id=study, kind="assistant", status="succeeded",
+            version=1, generation=1, payload={"result": reply, "created_at": utc_now_iso()},
+        )
         session.add(task)
         session.flush()
         for key, obj in artifacts.items():

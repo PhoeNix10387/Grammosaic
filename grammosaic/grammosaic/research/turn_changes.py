@@ -3,7 +3,7 @@
 from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session
 
-from grammosaic.app import storage as rows
+from grammosaic.storage import workspace as rows
 
 # Large executions retain their own origin binding and are retired by their stores.
 TRACKED = {
@@ -228,10 +228,10 @@ def restore_changes(session, research, thresholds, resumed=None):
             continue
         change = row.payload
         if retained := change.get("personal_edition"):
+            from grammosaic.platform.time import utc_now_iso
             from grammosaic.research.knowledge.personal import remove
-            from grammosaic.research.workspace import now
 
-            remove(session, retained, now())
+            remove(session, retained, utc_now_iso())
             session.info["knowledge_withdrawn"] = True
             session.delete(row)
             continue

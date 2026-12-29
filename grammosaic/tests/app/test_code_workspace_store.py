@@ -5,9 +5,9 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.app.storage import CodeFileRevisionRow, CodeRunRow
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError, StaleVersionError
 from grammosaic.research import code_workspace as workspace
+from grammosaic.storage.workspace import CodeFileRevisionRow, CodeRunRow
 from tests.fixtures.workspace import clients, create
 
 

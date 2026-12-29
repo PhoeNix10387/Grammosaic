@@ -125,7 +125,7 @@ def test_cross_domain_detour_keeps_selected_scope_and_its_source_coverage(tools)
     try:
         from sqlalchemy import select
 
-        from grammosaic.app.storage import CommonSampleRow
+        from grammosaic.storage.workspace import CommonSampleRow
 
         turn("查一下这两项测量能配到多少。")
         with tools.service.database.session() as session:

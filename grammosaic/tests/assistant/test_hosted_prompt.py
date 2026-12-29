@@ -331,6 +331,54 @@ def test_compaction_reopens_sources_without_replaying_search_results():
     assert follow.messages("guidance", [], []) == []
 
 
+def test_compaction_restores_authorized_page_directory_once_and_respects_removal():
+    directory = {
+        "reader": "evidence.page", "total": 1,
+        "locations": [{
+            "title": "Grammar.pdf", "source": {"kind": "upload", "id": "book"},
+            "authorized_regions_on_pages": [17],
+            "read_text": {"tool": "research.files", "arguments": {"file_id": "book"}},
+        }],
+    }
+    prompt = HostedPrompt({"authorized_page_readings": directory}, [], SkillRegistry(), {},
+                          EvidenceHandles())
+    assert "Grammar.pdf" in str(prompt.messages("g", [], []))
+    prompt.state["compacted"] = True
+    restored = prompt.messages("g", [], [])
+    changes = restored[1]["content"]["research_state_changes"]
+    assert [p for p in changes if p["path"] == ["authorized_page_readings"]] == [
+        {"path": ["authorized_page_readings"], "value": directory}
+    ]
+    assert prompt.messages("g", [], []) == []
+    prompt.frame.pop("authorized_page_readings")
+    prompt.state["compacted"] = True
+    revoked = prompt.messages("g", [], [])
+    assert "Grammar.pdf" not in str(revoked)
+    assert {"path": ["authorized_page_readings"], "remove": True} in (
+        revoked[1]["content"]["research_state_changes"]
+    )
+
+
+def test_returned_thread_uses_followup_sources_and_only_confirmed_receipt_positions():
+    prompt = HostedPrompt({}, [], SkillRegistry(), {"seen_refs": ["E1"]}, EvidenceHandles())
+    prompt.messages("g", [], [])
+    side = HostedPrompt({}, [], SkillRegistry(), prompt.state, EvidenceHandles())
+    side.messages("g", [], [{"tool": "literature.web", "result_ref": "E3",
+                             "source": {"url": "https://example.org"}}])
+    prompt.restore_cursor({**side.state, "seen_refs": ["E1", "E2"]})
+    prompt.resume_after_interjection()
+    assert prompt.has_sources and prompt.seen_refs == {"E1", "E2"}
+    assert prompt.messages("g", [], []) == []
+    prompt.restore_cursor({**prompt.state, "compacted": True})
+    prompt.resume_after_interjection()
+    assert not prompt.seen_refs
+    restored = str(prompt.messages("g", [], []))
+    assert "evidence.sources" in restored and "example.org" not in restored
+    assert prompt.messages("g", [], []) == []
+    prompt.restore_cursor({})
+    assert not prompt.has_sources and not prompt.seen_refs
+
+
 def test_hosted_tool_menu_only_promises_controls_the_thread_can_honor():
     agent = driver()
 
@@ -348,7 +396,7 @@ def test_compression_restores_the_selected_guide_and_its_sources_once():
     registry = SkillRegistry()
     frame = {"tool_discovery": "find tools", "capabilities": {"domains": ["samples"]}}
     prompt = HostedPrompt(frame, [], registry, {}, EvidenceHandles())
-    guide = registry.load("materials", "sample-validation")
+    guide = registry.load("materials", "sample-sensitivity")
     url = guide["method_references"][0]["url"]
     first = prompt.messages("guidance", [guide], [])
     assert url in str(first)
@@ -368,6 +416,39 @@ def test_compression_restores_the_selected_guide_and_its_sources_once():
 
 def _hosted_menu(agent):
     return {tool["name"]: tool["parameters"] for tool in agent.native_surface(hosted=True)[0]}
+
+
+def test_new_question_needs_no_menu_and_ordinary_lookup_loads_no_judgment_forms():
+    agent = driver()
+    agent.brief_delivery = True
+    agent.ctx.results.clear()
+    agent.ctx.research = {"files": [], "analyses": []}
+    agent.requirements.discoverable_tools = list(agent.tools.tools)
+    compact = _hosted_menu(agent)["finish"]
+    assert set(compact["properties"]) == {"disposition", "text", "direction", "next_steps"}
+    open_only = compact["$defs"]["DiscussionUpdate"]
+    assert set(open_only["required"]) == set(open_only["properties"]) == {"action", "text"}
+    assert open_only["properties"]["action"]["const"] == "open"
+    assert not {"AnalysisUse", "ReplyClaim", "FindingUse"} & compact["$defs"].keys()
+    step = Decision(step={
+        "kind": "finish", "disposition": "answer", "text": "已记下。",
+        "direction": {"action": "open", "text": "词序和格标记相关吗？"},
+    })
+    assert step.step.direction.action == "open"
+    agent.ctx.results.update({
+        "definition": {"tool": "variables.read", "status": "ok"},
+        "unavailable": {"tool": "code.artifact", "status": "error"},
+    })
+    assert _hosted_menu(agent)["finish"] == compact
+    for names in (["finish.direction", "original observations"], ["edit inquiry"]):
+        agent.apply(Decision(step={"kind": "tools", "names": names}))
+        full = _hosted_menu(agent)["finish"]
+        assert {"AnalysisUse", "ReplyClaim", "FindingUse"} <= full["$defs"].keys()
+        assert "report" in full["properties"]
+        agent.close_stage_contracts()
+        assert _hosted_menu(agent)["finish"] == compact
+    agent.discussion_objects.add("visualization")
+    assert _hosted_menu(agent)["finish"] == full
 
 
 def test_research_reply_can_organize_findings_without_a_menu_or_a_second_round():
@@ -438,11 +519,57 @@ def test_requested_groups_compose_and_script_and_source_inputs_survive_together(
     assert {"files", "workspace_entry", "workspace_snapshot"} <= fields.keys()
     assert "assessment" not in fields
     assert "table" in menu["knowledge__save"]["$defs"]["ReadingDraft"]["properties"]
-    from grammosaic.assistant.workflows.research_guidance import MISSINGNESS_SCOPE
+    from grammosaic.assistant.workflows.research_guidance import (
+        MISSINGNESS_SCOPE,
+        research_instructions,
+    )
 
-    code = next(t for t in agent.native_surface(hosted=True)[0] if t["name"] == "code__execute")
-    assert code["description"].count(MISSINGNESS_SCOPE) == 1
-    assert agent.tools.tools["code.execute"].description.count(MISSINGNESS_SCOPE) == 1
+    menu = agent.native_surface(hosted=True)[0]
+    code = next(t for t in menu if t["name"] == "code__execute")
+    assert "fresh_inputs" in code["description"]
+    for worker in (False, True):
+        guidance = research_instructions(worker=worker)
+        assert guidance.count(MISSINGNESS_SCOPE) == 1
+    assert MISSINGNESS_SCOPE not in json.dumps(menu)
+    assert MISSINGNESS_SCOPE not in agent.tools.tools["code.execute"].description
+
+
+def test_mandate_guide_and_finish_follow_the_authorized_task_only():
+    agent = driver()
+    agent.brief_delivery = True
+    mandate = {"id": "mandate", "task_id": "parent", "status": "active"}
+    agent.ctx.research["delegations"] = [mandate]
+    agent.interrupted_work = {"task_id": "parent"}
+
+    def finish_description():
+        return next(t["description"] for t in agent.native_surface(hosted=True)[0]
+                    if t["name"] == "finish")
+
+    agent.refresh_delegated_tools()
+    assert not agent.active_skills
+    assert "Plain text" in finish_description()
+    assert "workspace.delegation.materials" not in agent.requirements.discoverable_tools
+
+    agent.interrupted_work = None
+    mandate["task_id"] = agent.ctx.task_id
+    # Both saving a mandate and opening a resumed step refresh these instructions.
+    agent.refresh_delegated_tools()
+    agent.refresh_delegated_tools()
+    assert [(s["id"], s["part"]) for s in agent.active_skills] == [("research", "delegation")]
+    assert "workspace.delegation.materials" in agent.requirements.discoverable_tools
+    assert "Plain text" not in finish_description()
+    assert "explicit disposition" in finish_description()
+
+
+def test_hosted_section_menu_comes_from_the_readers_visible_registry():
+    agent = driver()
+    skill = next(t for t in agent.native_surface(hosted=True)[0] if t["name"] == "skill")
+    menu = skill["parameters"]["properties"]["part"]["description"]
+    assert "worker" not in menu
+    for item in agent.skills.catalogue():
+        sections = item["parts"][1:]
+        if sections:
+            assert menu.count(item["id"] + ": " + ", ".join(sections)) == 1
 
 
 def test_plain_delivery_keeps_suggestions_and_opens_only_the_selected_record():
@@ -457,7 +584,7 @@ def test_plain_delivery_keeps_suggestions_and_opens_only_the_selected_record():
     assert menu["skill"]["required"] == ["name"]
     section = menu["skill"]["properties"]["part"]
     assert section["default"] == "entry"
-    assert "sample-validation" in section["description"] and "regression" in section["description"]
+    assert "sample-sensitivity" in section["description"] and "regression" in section["description"]
     assert not agent.active_skills
     names = ["finish.direction", "library catalogue"]
     receipt = agent.apply(Decision(step={"kind": "tools", "names": names}))
@@ -519,6 +646,138 @@ def test_script_table_and_full_inputs_share_the_same_executor_with_scoped_permis
     assert agent.ctx.results == existing
 
 
+def _table_opening(*, selection=None, analyses=(), brief=True, computation=True):
+    agent = driver()
+    agent.brief_delivery = brief
+    agent.ctx.results.clear()
+    item = {"id": "file", "filename": "survey.csv", "purpose": "data"}
+    agent.ctx.research = {"files": [item], "analyses": list(analyses)}
+    agent.ctx.references = [{"kind": "upload", "request": {"file_id": "file", **(selection or {})}}]
+    agent.reference_kinds = {"upload"}
+    agent.requirements.allowed_tools = ["research.files"]
+    if computation:
+        agent.requirements.discoverable_tools = list(agent.tools.tools)
+    reading = {"file": item, "complete_file": {"kind": "upload", "file_id": "file"}}
+    agent.offer_opening_inputs({"requested_reads": [{
+        "tool": "workspace.reference", "status": "ok", "data": {"value": reading},
+    }]})
+    return agent, reading
+
+
+def test_whole_upload_can_be_read_alone_or_opened_with_its_execution_contract():
+    agent, _ = _table_opening()
+    assert "code__execute" not in _hosted_menu(agent)
+    agent.apply(Decision(step={"kind": "tools", "names": ["code execution"]}))
+    menu = _hosted_menu(agent)
+    assert not {"code__workspace", "code__edit", "data__source_schema"} & menu.keys()
+    narrow = menu["code__execute"]
+    assert narrow["properties"]["files"]["items"]["$ref"] == "#/$defs/UploadInput"
+    agent.apply(Decision(step={"kind": "tools", "names": ["code execution", "source data"]}))
+    combined = _hosted_menu(agent)["code__execute"]
+    assert {"SourceTableInput", "UploadInput"} <= combined["$defs"].keys()
+    assert "FrozenRunInput" not in combined["$defs"]
+    agent.apply(Decision(step={"kind": "tools", "names": ["code.execute"]}))
+    full = _hosted_menu(agent)["code__execute"]
+    assert {"FrozenRunInput", "PredictionStudy", "UploadInput"} <= full["$defs"].keys()
+
+
+def test_upload_expands_for_a_partial_preview_and_preserves_an_explicit_selection():
+    from grammosaic.assistant.tools.native_bindings import receipt_inputs
+
+    agent, reading = _table_opening()
+
+    def offer(**page):
+        value = {**reading, "rows": [["a"], ["b"]], **page}
+        receipt = {"tool": "research.files", "status": "ok", "data": {"value": value}}
+        agent.offer_execution(*receipt_inputs(receipt, defer_upload=agent._defer_upload_execution))
+        return "code__execute" in _hosted_menu(agent)
+
+    assert not offer(total_rows=2)
+    assert not offer(total_rows=200, lookup={"row_indices": [3, 40]})
+    assert offer(total_rows=200, next_offset=2)
+    assert offer(total_rows=2)
+    for options in (
+        {"selection": {"row_indices": [0]}}, {"selection": {"sheet": "Survey"}},
+        {"analyses": [{"id": "prior"}]}, {"brief": False},
+    ):
+        selected, _ = _table_opening(**options)
+        assert "code__execute" in _hosted_menu(selected)
+    restricted, _ = _table_opening(computation=False)
+    assert "code.execute" not in restricted.permitted_routes()
+    assert "code__execute" not in _hosted_menu(restricted)
+
+
+def test_new_source_calculation_exposes_usable_bindings_and_can_still_reuse_files():
+    agent = driver()
+    agent.requirements.discoverable_tools = list(agent.tools.tools)
+    agent.ctx.results.clear()
+    agent.ctx.research = {"files": [], "analyses": []}
+
+    def request(*names):
+        agent.apply(Decision(step={"kind": "tools", "names": list(names)}))
+        return _hosted_menu(agent)
+
+    menu = request("code execution", "source data")
+    assert not {"code__workspace", "code__edit"} & menu.keys()
+    narrow = menu["code__execute"]
+    assert narrow["properties"]["files"]["items"]["$ref"] == "#/$defs/SourceTableInput"
+    links = narrow["$defs"]["CalculationInput"]["properties"]
+    assert not {"pairing_side", "row_indices"} & links.keys()
+    assert "source_rows_column" in links
+    assert "science_choices" in narrow["properties"]
+    agent.close_stage_contracts()
+    script = request("reusable source files")["code__execute"]
+    assert "files" not in script["properties"]
+    assert "case_keys" not in script["properties"]["repeat_run_id"]["description"]
+    wider = request("code execution", "source data")["code__execute"]
+    assert "workspace_entry" in wider["properties"]
+    assert "SourceTableInput" in wider["$defs"]
+    agent.close_stage_contracts()
+    agent.ctx.research["analyses"] = [{"id": "prior"}]
+    regular = request("source data", "code execution")["code__execute"]
+    assert {"FrozenRunInput", "ArtifactInput", "UploadInput"} <= regular["$defs"].keys()
+    assert "inherit_inputs_from_run_id" in regular["properties"]
+    assert {"workspace_entry", "assessment", "cases"} <= request("code__execute")[
+        "code__execute"
+    ]["properties"].keys()
+
+
+def test_issued_table_location_expands_an_overview_and_keeps_the_exact_rows_callable():
+    from grammosaic.assistant.tools.handlers.code import table_basis
+    from grammosaic.assistant.tools.native_bindings import direct_readers
+
+    agent = driver()
+    agent.requirements.discoverable_tools = list(agent.tools.tools)
+    agent.apply(Decision(step={"kind": "tools", "names": ["research questions"]}))
+    assert "target" not in _hosted_menu(agent)["workspace__read"]["properties"]
+    basis = table_basis("saved", "data.csv", [0, 4])
+    artifact = {"tool": "code.artifact", "data": {"value": {"basis_read": basis}}}
+    sample = {"tool": "workspace.read", "arguments": {
+        "part": "evidence", "target": {"kind": "common_sample", "id": "sample"},
+    }}
+
+    def offer(*receipts):
+        groups = []
+        readers = direct_readers(agent.permitted_routes(), *receipts, selected=groups)
+        agent.open_tools(readers, groups=groups)
+        return _hosted_menu(agent)["workspace__read"]
+
+    table = offer(artifact)
+    target = table["$defs"]["RecordTarget"]["properties"]
+    assert set(basis["arguments"]["target"]) <= target.keys()
+    assert target["kind"]["const"] == "code"
+    assert "selection_ref" in str(table["properties"]["target"])
+    assert "member_offset" in table["properties"]
+    assert not {"SampleReading", "AuditPosition", "ChartMemberFocus"} & table["$defs"].keys()
+    both = offer(artifact, sample)
+    assert "SampleReading" in both["$defs"]
+    assert offer(artifact) == both
+    agent.close_stage_contracts()
+    assert offer(artifact) == table
+    agent.apply(Decision(step={"kind": "tools", "names": ["workspace__read"]}))
+    assert _hosted_menu(agent)["workspace__read"] == both
+
+
 def test_reading_documentation_cannot_accept_an_unused_object_query():
     agent = driver()
     agent.requirements.allowed_tools = ["variables.read", "variables.source"]
@@ -549,7 +808,12 @@ def test_project_only_current_file_kinds_and_expand_the_same_executor_on_request
         {**upload, "value": {"filename": "paper.pdf", "purpose": "literature"}}
     )
     agent.offer_execution(*receipt_inputs(receipt))
-    short = _hosted_menu(agent)["code__execute"]
+    executor = next(
+        tool for tool in agent.native_surface(hosted=True)[0] if tool["name"] == "code__execute"
+    )
+    assert "file labels" in executor["description"]
+    short = executor["parameters"]
+    assert "reusable" in short["properties"]["code"]["description"]
     assert short["properties"]["files"]["items"] == {"$ref": "#/$defs/UploadInput"}
     assert {"science_choices", "operation_basis", "input_refs"} <= short["properties"].keys()
     assert not {"cases", "workspace_snapshot", "assessment"} & short["properties"].keys()
@@ -799,7 +1063,7 @@ def test_reactivate_only_the_same_guide_and_references_on_this_thread():
 
 
 def test_removed_guides_require_delivery_and_surviving_thread_context():
-    guide = SkillRegistry().load("materials", "sample-validation")
+    guide = SkillRegistry().load("materials", "sample-sensitivity")
     url = guide["method_references"][0]["url"]
     prompt = HostedPrompt({}, [], SkillRegistry(), {}, EvidenceHandles())
 

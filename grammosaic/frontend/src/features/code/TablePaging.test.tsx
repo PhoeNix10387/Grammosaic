@@ -78,6 +78,32 @@ it("uses original positions across page, sort, search, citations and the project
   });
 });
 
+it("withdraws the old reading while loading a search and restores only the current focus", async () => {
+  const cite = vi.fn();
+  let finish!: () => void;
+  vi.spyOn(codeApi,"table").mockImplementation(async (_s,_r,_n,q) => {
+    if (q.search) await new Promise<void>(resolve => { finish = resolve; });
+    return read(q);
+  });
+  render(<><button>别处</button><SavedCodeArtifact {...input} onReference={cite} /></>);
+  const q = await screen.findByRole("searchbox");
+  q.focus();
+  fireEvent.change(q, {target:{value:"记录"}});
+  fireEvent.submit(q.closest("form")!);
+  expect(cite.mock.lastCall?.[0]).toBeNull();
+  finish();
+  await screen.findByText("共 3 条");
+  expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+  expect(cite.mock.lastCall?.[0].row_indices).toEqual([1,61,122]);
+  fireEvent.change(screen.getByRole("searchbox"), {target:{value:"引文"}});
+  fireEvent.submit(screen.getByRole("search"));
+  const elsewhere = screen.getByText("别处");
+  elsewhere.focus();
+  finish();
+  await screen.findByText("共 3 条");
+  expect(document.activeElement).toBe(elsewhere);
+});
+
 it("locates the cited page and rejects a different row returned as an exact cell", async () => {
   const pages = vi.spyOn(codeApi,"table").mockImplementation(async (_s,_r,_n,q) =>
     q.exact ? {...read(q), row_indices:[60]} : read(q));

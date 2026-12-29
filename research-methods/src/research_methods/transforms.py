@@ -76,10 +76,13 @@ def numerical_value(kind, value, *, multiplier=1.0, offset=0.0, cutpoints=(), fu
 
 def composite_value(mode, values, *, weights=()):
     """Combine explicitly aligned numerical inputs with the requested arithmetic rule."""
+    values = tuple(values)
     if mode in {"count", "any", "all"} and any(v not in (0, 1) for v in values):
         raise ValueError("binary_inputs_required")
     if mode == "weighted_mean":
-        return math.fsum(v * w for v, w in zip(values, weights, strict=True)) / sum(weights)
+        weights = tuple(weights)
+        total = math.fsum(v * w for v, w in zip(values, weights, strict=True))
+        return total / math.fsum(weights)
     if mode in {"sum", "count", "mean"}:
         return math.fsum(values) / (len(values) if mode == "mean" else 1)
     if mode == "any":

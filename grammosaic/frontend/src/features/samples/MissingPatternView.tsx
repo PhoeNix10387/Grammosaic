@@ -1,14 +1,14 @@
 import type { ColumnMembers } from "./explorationMembers";
 import { selectedExplorationSites } from "./explorationMap";
-import { sampleReason } from "./sampleReasons";
+import { languageCountUnit, languageEntries, sampleReason } from "./sampleReasons";
 import { explorationColumnId } from "./explorationColumns";
 import { Fragment, useId, useMemo, useState } from "react";
 import type { ExplorationResult } from "../../shared/api/workspace";
 import {
   completenessColors,
   GroupCoverageView,
-  type GroupCoverageSelection,
 } from "./GroupCoverageView";
+import { type GroupCoverageSelection } from "./coverageSelection";
 import "./MissingPatternView.css";
 import { PatternComparison } from "./PatternComparison";
 import type { PatternContext } from "./patternComparison";
@@ -145,7 +145,9 @@ export function MissingPatternView({
   const detailsId = useId();
   const single = (value.sample_column_ids ?? value.sample_variables).length === 1;
   const [reading, setReading] = useState(
-    selectedCoverage ? "coverage" : single && selectedPattern == null ? "original" : "joint",
+    selectedCoverage?.status === "candidate" || selectedCoverage?.status === "not_common"
+      ? "sample"
+      : selectedCoverage ? "coverage" : single && selectedPattern == null ? "original" : "joint",
   );
   const [rowPage, setRowPage] = useState<number | null>(null);
   const [localColumn, setLocalColumn] = useState("");
@@ -171,7 +173,7 @@ export function MissingPatternView({
   const rowUnit = (reasons: Record<string, string>) => {
     if (!reasons.__link__) return "对";
     const source = sourcePopulation(reasons);
-    return source === "社会" ? "个社会" : source === "语言" ? "种语言" : "条未配对记录";
+    return source === "社会" ? "个社会" : source === "语言" ? languageCountUnit : "条未配对记录";
   };
   const columns = [
     ...new Set([
@@ -398,9 +400,9 @@ export function MissingPatternView({
             </div>
             {paired && (
               <div className="missing-paired-support">
-                <h3>{count(value.language_count)} 种语言，{count(value.society_count)} 个社会</h3>
-                <p>{scoped ? "每对保留它在完整样本中的权重。" : "每种语言等权。同一种语言对应多个社会时，平分这份权重。"}</p>
-                {links && <p>实际配对涉及 {count(links.paired_languages)} 种语言。另有 {count(links.unpaired_languages)} 种语言、{count(links.unpaired_societies)} 个社会未配对。</p>}
+                <h3>{languageEntries(value.language_count)}，{count(value.society_count)} 个社会</h3>
+                <p>{scoped ? "每对保留它在完整样本中的权重。" : "语言侧各对象等权。一个对象对应多个社会时，平分这份权重。"}</p>
+                {links && <p>实际配对涉及 {languageEntries(links.paired_languages)}。另有 {languageEntries(links.unpaired_languages)}、{count(links.unpaired_societies)} 个社会未配对。</p>}
               </div>
             )}
           </section>

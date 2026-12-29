@@ -72,3 +72,4 @@ CREATE INDEX documents_title ON documents(title);
 CREATE INDEX documents_work_id ON documents(work_id);
 CREATE INDEX source_document ON source_passages(document_id);
 CREATE INDEX source_original ON source_passages(original_id);
+INSERT INTO metadata VALUES ('schema_version','7');

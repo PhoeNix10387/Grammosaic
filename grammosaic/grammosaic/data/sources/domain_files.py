@@ -7,8 +7,8 @@ from research_data.selection import column_names, source_row_number
 from research_data.source_catalog import (
     PUBLIC_SOURCES,
     PublicSource,
-    record_kind_metadata,
     source_directory,
+    table_row_metadata,
 )
 
 from grammosaic.data.sources.foundation import FoundationData
@@ -28,14 +28,14 @@ def _installed_table(names, source, requested):
     )
 
 
-def _raw_layout(name, schema):
+def _raw_layout(source, name, schema):
     """The directory, a named table and its mount share one raw-row contract."""
     pk = schema.get("primary_key")
     entry = {
         "table": name,
         "columns": [*schema["columns"], "_source_row"],
         "record_id_column": pk if isinstance(pk, str) else "_source_row",
-        **record_kind_metadata(schema),
+        **table_row_metadata(source, name, schema),
     }
     if kind := entry.get("record_kind"):
         kind["path"] = "rows[].record_kind"
@@ -58,7 +58,8 @@ def source_schema(foundation, source, table=None):
         selected = [_installed_table(names, source, table)] if table is not None else names
         for name in selected:
             schema = reader.schema(name)
-            entry = {**_raw_layout(name, schema), "source_table": schema.get("source_table")}
+            entry = _raw_layout(source, name, schema)
+            entry["source_table"] = schema.get("source_table")
             if table is not None:
                 entry["field_definitions"] = schema["columns"]
             entries.append(entry)
@@ -141,7 +142,7 @@ def _foundation_source_table(foundation, source, table, columns, record_ids, con
 
         def info(name):
             schema = reader.schema(name)
-            return {**_raw_layout(name, schema), "schema": schema}
+            return {**_raw_layout(source, name, schema), "schema": schema}
 
         if table is None:
             directory = {**common, "tables": [info(name) for name in reader.metadata["tables"]]}

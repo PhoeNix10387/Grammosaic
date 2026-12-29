@@ -4,10 +4,10 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import ArtifactRow
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.research.claims import Claim
+from grammosaic.storage.workspace import ArtifactRow
 from tests.fixtures.assistant.tools import begin, create, edit
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

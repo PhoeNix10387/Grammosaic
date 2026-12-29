@@ -1,3 +1,4 @@
+import { languageCountUnit } from "./sampleReasons";
 import { explorationColumnId } from "./explorationColumns";
 import { formatNumber } from "../../shared/formatNumber";
 import type { ExplorationQuery } from "../../shared/api/workspace";
@@ -60,7 +61,7 @@ export function missingPatternLabel(data: ExplorationResult["descriptive"], patt
     Object.entries(pattern).every(([id, reason]) => p.reasons[id] === reason)
   )?.units : data.common_units;
   const unit = incomplete ? data.missing_pattern_unit : data.candidate_unit;
-  return n == null ? title : `${title} · ${n} ${unit === "original_language" ? "种语言" : unit === "original_society" ? "条社会记录" : "条候选记录"}`;
+  return n == null ? title : `${title} · ${n} ${unit === "original_language" ? languageCountUnit : unit === "original_society" ? "条社会记录" : "条候选记录"}`;
 }
 
 export function explorationPatternObjects(sites: ExplorationSampleSite[], reasons: Record<string, string>) {
@@ -69,6 +70,17 @@ export function explorationPatternObjects(sites: ExplorationSampleSite[], reason
 
 /** Domain supplies complete, full-range joint labels and denominators; geometry
  * alone caps sectors at one fifth. No original values are re-evaluated here. */
+export function coordinates({ latitude, longitude }: {
+  latitude: number | null;
+  longitude: number | null;
+}) {
+  if (latitude === null || longitude === null ||
+      !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 || Math.abs(longitude) > 180)
+    return undefined;
+  return { latitude, longitude };
+}
+
 export function explorationJointPoints(
   descriptive: {
     basis: string;
@@ -82,16 +94,8 @@ export function explorationJointPoints(
   );
   const paired = descriptive.basis === "language_equal_paired";
   return descriptive.sample_sites.flatMap((site) => {
-    const { longitude, latitude } = site;
-    if (
-      longitude === null ||
-      latitude === null ||
-      !Number.isFinite(longitude) ||
-      !Number.isFinite(latitude) ||
-      Math.abs(longitude) > 180 ||
-      Math.abs(latitude) > 90
-    )
-      return [];
+    const position = coordinates(site);
+    if (!position) return [];
     const eligible =
       site.common_usable === true
         ? "yes"
@@ -112,8 +116,7 @@ export function explorationJointPoints(
         key: explorationSiteKey(site),
         name: site.name,
         role: site.society_key !== null ? "society" : "language",
-        longitude,
-        latitude,
+        ...position,
         state: excluded
           ? "excluded_by_selection"
           : eligible === "yes"
@@ -232,8 +235,8 @@ export function explorationSelectionLabel(
   const unknown = selected.size - languages - societies;
   return [
     groupName,
-    languages ? `${languages} 种原语言` : undefined,
-    societies ? `${societies} 个原社会` : undefined,
+    languages ? `${languages} 条语言记录` : undefined,
+    societies ? `${societies} 条社会记录` : undefined,
     unknown ? `${unknown} 个原对象` : undefined,
   ]
     .filter(Boolean)

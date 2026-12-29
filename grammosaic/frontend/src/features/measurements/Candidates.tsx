@@ -207,7 +207,9 @@ export function Candidates({
   const [detail, setDetail] = useState(draft?.detail ?? false);
   const [page, setPage] = useState(draft?.page ?? 0);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState("");
+  const [activity, setActivity] = useState("");
+  const [saving, setSaving] = useState<"lookup" | "candidates">();
+  const busy = !!activity || saving === "candidates";
   const [added, setAdded] = useState<Measurement[]>([]);
   const list = useRef<HTMLDivElement>(null);
   const previewButton = useRef<HTMLButtonElement | null>(null);
@@ -346,12 +348,16 @@ export function Candidates({
   };
   const addSelected = async (submitted: Measurement[]) => {
     if (!save) return;
-    await save(submitted);
-    setAdded(values => [...values, ...submitted]);
+    setSaving(browsing ? "lookup" : "candidates");
+    try {
+      await save(submitted);
+      setAdded(values => [...values, ...submitted]);
+    } finally {
+      setSaving(undefined);
+    }
   };
   const submit = async () => {
-    if (!save || !pending.length || busy) return;
-    setBusy("save");
+    if (!save || !pending.length || activity || saving) return;
     setError("");
     const submitted = pending;
     const submittedTask = draftRef.current?.task_id;
@@ -367,13 +373,11 @@ export function Candidates({
       }
     } catch (cause) {
       setError((cause as Error).message);
-    } finally {
-      setBusy("");
     }
   };
   const ask = async () => {
     if (!assess || !current || busy) return;
-    setBusy(current.measurement.id);
+    setActivity(current.measurement.id);
     setError("");
     try {
       await assess(
@@ -385,7 +389,7 @@ export function Candidates({
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
-      setBusy("");
+      setActivity("");
     }
   };
   const turnPage = (nextPage: number) => {
@@ -541,6 +545,7 @@ export function Candidates({
           active={browsing}
           cards={cards}
           stateFor={stateFor}
+          saving={saving}
           save={addSelected}
           openCard={openCard}
         />
@@ -589,7 +594,7 @@ export function Candidates({
               type="button"
               className="text-button candidate-supplement-trigger"
               ref={supplementButton}
-              disabled={!!busy}
+              disabled={busy}
               onClick={() => setSupplement(!supplement)}
               aria-expanded={supplement}
               aria-controls={supplement ? supplementId : undefined}
@@ -605,7 +610,7 @@ export function Candidates({
             onSubmit={async (event) => {
               event.preventDefault();
               if (!description.trim() || busy) return;
-              setBusy("search");
+              setActivity("search");
               setError("");
               try {
                 await retry(description.trim(), !firstSearch);
@@ -614,7 +619,7 @@ export function Candidates({
               } catch (cause) {
                 setError((cause as Error).message);
               } finally {
-                setBusy("");
+                setActivity("");
               }
             }}
           >
@@ -667,17 +672,17 @@ export function Candidates({
             )}
             <button
               className="primary"
-              disabled={!description.trim() || !!busy}
+              disabled={!description.trim() || busy}
               type="submit"
             >
-              {busy === "search" ? "正在提交…" : "请助手寻找"}
+              {activity === "search" ? "正在提交…" : "请助手寻找"}
             </button>
             {starting && feedback}
             {!firstSearch && (
               <button
                 type="button"
                 className="text-button"
-                disabled={busy === "search"}
+                disabled={activity === "search"}
                 onClick={() => setSupplement(false)}
               >
                 取消
@@ -751,8 +756,8 @@ export function Candidates({
                       <input
                         type="checkbox"
                         aria-label={`选择 ${candidate.name}`}
-                        checked={state ? state !== "excluded" : selected.includes(candidate.measurement.id)}
-                        disabled={!!state}
+                        checked={!state && selected.includes(candidate.measurement.id)}
+                        disabled={!!state || saving === "candidates"}
                         onChange={() => toggle(candidate.measurement.id)}
                       />
                       <button
@@ -954,10 +959,10 @@ export function Candidates({
                   assess && (
                     <button
                       className="primary"
-                      disabled={!!busy}
+                      disabled={busy}
                       onClick={() => void ask()}
                     >
-                      {busy === current.measurement.id
+                      {activity === current.measurement.id
                         ? "正在提交评估…"
                         : "请助手评估概念对应"}
                     </button>
@@ -1047,6 +1052,7 @@ export function Candidates({
                 <li key={measurement.id}>
                   <button
                     className="candidate-selection-tag"
+                    disabled={saving === "candidates"}
                     aria-label={`取消选择 ${name}`}
                     title={name}
                     onClick={() => toggle(measurement.id)}
@@ -1060,10 +1066,10 @@ export function Candidates({
           </ul>
           <button
             className="primary"
-            disabled={!save || !pending.length || !!busy}
+            disabled={!save || !pending.length || !!activity || !!saving}
             onClick={() => void submit()}
           >
-            {busy === "save" ? "正在加入…" : `加入研究（${pending.length}）`}
+            {saving === "candidates" ? "正在加入…" : `加入研究（${pending.length}）`}
           </button>
         </footer>
       </div>

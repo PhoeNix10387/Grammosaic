@@ -37,21 +37,29 @@ class PredictionTask:
             raise ValueError("Name the outcome, scale, unit, holdout and target population")
 
 
-def _loo_point(item, key):
-    """Read the same support fields through either pointwise LOO interface."""
-    if item.get("test_units", 1) != 1 or item.get("purged_units", 0) != 0:
-        raise ValueError("Grouped or purged predictions require their actual training folds")
-    return dict(
-        key=item.get(key),
-        y=item.get("y"),
-        fold=item.get(key),
-        log_score=item.get("elpd_loo"),
-        **{
-            field: item[field]
-            for field in ("weight", "training_units", "test_units", "train_test_overlap")
-            if field in item
-        },
-    )
+def _loo_points(items, key):
+    """Read pointwise LOO without replacing declared test groups by singleton folds."""
+    seen_folds = set()
+    for item in items:
+        item = item.model_dump() if hasattr(item, "model_dump") else dict(item)
+        if item.get("test_units", 1) != 1 or item.get("purged_units", 0) != 0:
+            raise ValueError("Grouped or purged predictions require their actual training folds")
+        if "fold" in item:
+            identity = _cluster_key(item["fold"])
+            if identity in seen_folds:
+                raise ValueError("A shared test fold requires grouped prediction scores")
+            seen_folds.add(identity)
+        yield item, dict(
+            key=item.get(key),
+            y=item.get("y"),
+            fold=item.get("fold", item.get(key)),
+            log_score=item.get("elpd_loo"),
+            **{
+                field: item[field]
+                for field in ("weight", "training_units", "test_units", "train_test_overlap")
+                if field in item
+            },
+        )
 
 
 @dataclass(frozen=True)
@@ -77,7 +85,7 @@ class Scores:
         if limit is not None and not math.isfinite(limit):
             raise ValueError("A supplied Pareto threshold must be finite")
         points = []
-        for item in result["pointwise"]:
+        for item, point in _loo_points(result["pointwise"], key):
             k = item.get("pareto_k")
             if k is None or not math.isfinite(k):
                 flag = "diagnostic_unavailable"
@@ -90,7 +98,7 @@ class Scores:
                 flag = "within_threshold"
             points.append(
                 dict(
-                    **_loo_point(item, key),
+                    **point,
                     diagnostic=flag,
                     pareto_k=k,
                     threshold=limit,
@@ -340,9 +348,7 @@ def compare_scores(baseline, candidates):
     An approximate standard error on the sum assumes independent contribution units.
     """
     old = baseline.index()
-    independent = len(_partition(old)) == len(old) and (
-        baseline.refit_support is None or baseline.task.holdout == "leave_one_out"
-    )
+    independent = baseline.task.holdout == "leave_one_out" and len(_partition(old)) == len(old)
     compared, side = {}, {}
     for name, candidate in candidates.items():
         new = candidate.index()

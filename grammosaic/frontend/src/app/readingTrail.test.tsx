@@ -12,6 +12,7 @@ import { useReadingTrail } from "./useReadingTrail";
 import { ReadingControls } from "./ReadingControls";
 import {
   cannotReopen,
+  citedReport,
   ReadingTrail,
   savedDigest,
   startReading,
@@ -50,6 +51,32 @@ const view: ViewState = {
   open_analysis_ids: ["analysis"],
   code_reading: reading(7),
 };
+
+it("selects the most recent open reader after reloading, with a sibling fallback for unvisited pages", () => {
+  const pages = [
+    { id: "analysis", group: "analyses" },
+    { id: "earlier", group: "analyses" },
+    { id: "candidates", group: "materials" },
+    { id: "report", group: "reports" },
+  ] as const;
+  const book = new BrowserDrafts("visits");
+  const trail = new ReadingTrail();
+  expect(trail.afterClose("analysis", pages)).toBe("earlier");
+  expect(trail.afterClose("candidates", pages)).toBe("overview");
+  trail.remember(graph);
+  trail.remember(row(3));
+  trail.remember({ id: "candidates", title: "查找变量", page: { kind: "candidates", position: undefined } });
+  trail.remember(row(7));
+  trail.remember({ id: "report", title: "研究报告", page: { kind: "report" } });
+  trail.save(book, "visit", view, "report", new Set(pages.map(page => page.id)), []);
+  const restored = new ReadingTrail(book.read<WindowReading>("reader", "visit"));
+  expect(restored.afterClose("report", pages)).toBe("analysis");
+  expect(restored.afterClose("report", pages.slice(1))).toBe("candidates");
+  expect(restored.afterClose("analysis", pages)).toBe("report");
+  restored.remember(graph);
+  expect(restored.afterClose("report", pages)).toBe("overview");
+  expect(restored.afterClose("analysis", pages.slice(0, 3))).toBe("candidates");
+});
 const research = {
   id: "study",
   view,
@@ -301,6 +328,17 @@ it("names the destination of a report citation even when the section and file ar
   expect(stopName(trail.previous[0])).toBe("报告引注「summary.csv 第 7 行」");
   trail.move("previous", citation(8));
   expect(stopName(trail.next[0])).toBe("报告引注「summary.csv 第 8 行」");
+  expect(citedReport(citation(7), row(7).page)).toBe("edition");
+  expect(citedReport(citation(7), graph.page)).toBeUndefined();
+  expect(citedReport(citation(7), {
+    kind: "analysis", reading: { code_reading: { ...reading(7), run_id: "other" } },
+  })).toBeUndefined();
+  expect(citedReport(citation(7), {
+    kind: "analysis", reading: { code_reading: { ...reading(7), artifact_name: "other.csv" } },
+  })).toBeUndefined();
+  expect(citedReport(citation(7), {
+    kind: "analysis", reading: { code_reading: reading(7), analysis_section: "method" },
+  })).toBeUndefined();
 });
 
 it("keeps pins and both reading paths independent, and only forgets a deliberately discarded editor", () => {
@@ -334,6 +372,25 @@ it("keeps pins and both reading paths independent, and only forgets a deliberate
   expect(trail.next).toEqual([]);
   trail.atDestination(graph);
   expect(trail.previous).toEqual([graph]);
+});
+
+it("skips the page already displayed after closing a tab reached by going back", () => {
+  const trail = new ReadingTrail();
+  const editor: Stop = {
+    id: "edit",
+    title: "语序草稿",
+    page: { kind: "processing", mode: "transform" },
+  };
+  trail.visit(graph, editor);
+  trail.visit(editor, row(7));
+  trail.visit(row(7), row(8));
+  trail.move("previous", row(8));
+  trail.move("previous", row(7));
+  trail.close(editor);
+  trail.atDestination(row(7));
+  expect(trail.next).toEqual([row(8)]);
+  expect(trail.previous).toEqual([graph]);
+  expect(trail.closed).toEqual([editor]);
 });
 
 it("restores this window's question and row with the current shared bookmark, independently of the last server position", () => {
@@ -376,6 +433,41 @@ it("restores this window's question and row with the current shared bookmark, in
   one.removeResearch("study");
   trail.save(one, "study", view, "analysis", new Set(["analysis"]), []);
   expect(one.read("reader", "study")).toBeUndefined();
+});
+
+it("restores a message's selection and original adoption after the same material is edited", () => {
+  const input = {
+    id: "material:GB059", name: "语法特征",
+    measurement: { id: "grambank:GB059", sha256: "original" },
+    scope: { kind: "language" as const },
+    adoption: { id: "material:GB059", digest: "a".repeat(64) },
+  };
+  const page = {
+    id: "exploration:one", title: "消息中所选",
+    reference: {
+      kind: "exploration" as const, object_keys: ["language:one"],
+      query: { variables: [input.id], input_materials: [input], offset: 0, limit: 100 },
+    },
+  };
+  const stop: Stop = { id: page.id, title: page.title, page: { kind: "exploration", page } };
+  const saved: ViewState = {
+    center: "exploration", inspector: "assistant",
+    active_exploration_id: page.id, explorations: [page],
+  };
+  const trail = new ReadingTrail();
+  trail.pages.set(page.id, stop);
+  trail.save(new BrowserDrafts("one"), research.id, saved, page.id, new Set([page.id]), []);
+  const current = {
+    ...research, view: saved,
+    materials: [{ ...input, included_codes: ["GB059-1"],
+      adoption: { id: input.id, digest: "b".repeat(64) } }],
+  };
+  const local = startReading(current, new BrowserDrafts("one"));
+  expect(local.view.explorations).toEqual([page]);
+  expect(local.saved?.pages).toEqual([stop]);
+  expect(startReading(current).resume).toEqual(stop);
+  expect(cannotReopen(stop, current, [], false)).toBeUndefined();
+  expect(current.materials[0].included_codes).toEqual(["GB059-1"]);
 });
 
 it("relinquishes old stops before compromising a selection or an unsent message on a full disk", () => {

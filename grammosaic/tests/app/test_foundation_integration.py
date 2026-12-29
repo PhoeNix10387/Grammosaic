@@ -5,9 +5,9 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.assistant.tools.contracts import CardInput
 from grammosaic.assistant.tools.handlers.variables import VariableSourceRead, VariablesTools
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.foundation import foundation_app as foundation_app
 
 

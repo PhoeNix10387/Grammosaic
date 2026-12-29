@@ -82,9 +82,10 @@ EA012 的 `variables.csv` 中仍有一段关于偏向妻方或夫方的双边居
 
 ## 3. 预处理产物
 
+以下路径相对于[公开资料根目录](../README.md#安装与读取)。
+
 ```text
 databases/dplace/
-├── README.md                 # 面向消费者的使用指南
 ├── original/                 # 来源发布资料与附件
 └── prepared/
     ├── data.sqlite           # 可直接查询的预处理数据库
@@ -110,7 +111,7 @@ databases/dplace/
 | `trees`、`media` | 来源附带资料目录，文件仍在 original 中 |
 | `variable_coverage` | 按变量与社会集预生成的轻量覆盖统计 |
 
-核心字段使用清楚的英文名称，原字段对应关系写入使用指南。补充字段保留于所属表，列表按 schema 解析，SQLite 中以 JSON 数组保存。无需另存一份整行 JSON 与核心列重复。
+核心字段使用清楚的英文名称，原字段对应关系写入使用指南。补充字段保留于所属表，列表字段在 SQLite 中保留原始单元格，普通读取时按 schema 的分隔符解析。无需另存一份整行 JSON 与核心列重复。
 
 ### 3.2 观察长表
 
@@ -154,7 +155,7 @@ dataset、社会集、编码标签和社会坐标通过索引联接读取。轻�
 - 有编码的类别变量：列值使用 code_id，随表提供标签、定义和顺序；允许显式读取标签表示。
 - 未具备明确编码的非空值：保留原值并标明该列的表示，不猜类别。
 - 来源 Value 为空时，分析单元格为空，即使原 Code_ID 指向 Missing data；原编码仍能通过长表读取。
-- 如果所选列存在“一格多观察”，默认不给出任意压成一值的宽表，返回涉及组合及长表读取入口。消费者可在代码中显式选择或汇总后自行 pivot。其他变量和长表照常读取。
+- 如果所选列存在“一格多观察”，默认不给出任意压成一值的宽表，返回涉及组合及长表读取入口。消费者可在代码中显式选择或汇总后自行 pivot。例如 B377 的 B010 在 1898–1909、1934–1950 和 1951–1959 三个时期分别为 8.9、18.5 和 7.8。长表保留 `binford-3317` 至 `binford-3319` 三条观察。
 - 允许读取多个社会集并列的记录；按原社会身份排列，不自动借 xd_id 跨集拼接，也不推断这些记录可在某项分析中直接混用。
 
 宽表随结果提供列定义及观察行回查方式。缺失详情通过长表或查询概览取回，避免在每个单元格重复携带完整定义。
@@ -169,10 +170,10 @@ dataset、社会集、编码标签和社会坐标通过索引联接读取。轻�
 | `variables(query=None, dataset_id=None, society_collection_id=None)` | 按名称、定义、主题或 ID 找变量，同时可区分测量来源与编码社会集 |
 | `describe(variable_id)` | 完整变量定义、编码表、来源类型／单位、各社会集覆盖及读法 |
 | `societies(collection_ids=None, society_ids=None, columns=None)` | 社会目录和所需原属性 |
-| `observations(variable_ids, collection_ids=None, society_ids=None, columns=None)` | 完整匹配长表，保留重复记录和缺失 |
+| `observations(variable_ids=None, collection_ids=None, society_ids=None, columns=None)` | 完整匹配长表，保留重复记录和缺失 |
 | `coverage(variable_ids=None, collection_ids=None)` | 读取来源记录覆盖，显式未覆盖组合返回全未记录统计 |
 | `wide(variable_ids, collection_ids=None, society_ids=None, representation="auto")` | 按前述规则形成便捷分析表与列说明 |
-| `table(name, columns=None, filters=None)` | 读取其余来源表或额外字段，返回结构化记录 |
+| `table(name, columns=None, filters=None, *, raw=False)` | 读取其余来源表或额外字段，返回结构化记录 |
 
 目录查询返回简短记录列表；观察读取返回可迭代记录，便于流式处理。宽表返回行、列定义及必要的表示说明。默认不引入 DataFrame 专用类型依赖。Python 使用者还可以直接通过只读 SQLite 进行自定义 SQL 查询，或交给 Pandas 读取。
 
@@ -214,7 +215,7 @@ EA066 在 EA 上有 1,291 行、1,109 个非空值。BirdRichness 有 1,291 行�
 | jenkins-1959 | Aa1 | BirdRichness | 205.0519137 | 空 |
 | ea-83932 | Ab16 | EA066 | 空 | EA066-NA |
 
-数值读取保留来源精度，三位小数等展示格式由消费者决定。
+精确小数以 `value_raw` 为准，`value_number` 为 SQLite REAL。展示精度由消费者决定。
 
 ## 7. 原件核查与复算
 

@@ -4,11 +4,10 @@ import json
 
 from sqlalchemy import JSON, and_, case, func, or_, select, true
 
-from grammosaic.app.research.discussion_contracts import evidence_references
-from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
 from grammosaic.assistant.tasks.followup import followup_frame, ordinary_turn, study_counts
 from grammosaic.assistant.tasks.web_sources import WEB_SOURCE_EVENTS
 from grammosaic.assistant.workflows.read_segment import ReadSegment
+from grammosaic.research.discussion_contracts import evidence_references
 from grammosaic.research.task_history import (
     VISIBLE,
     event_view,
@@ -17,6 +16,7 @@ from grammosaic.research.task_history import (
     parent_links,
     recommendation_wording,
 )
+from grammosaic.storage.workspace import ArtifactRow, EventRow, TaskRow
 
 
 def current_turn_text(session, task):
@@ -54,10 +54,10 @@ def new_turn(
     """Create the common durable turn envelope inside the caller's transaction."""
     from uuid import uuid4
 
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.activities import bind_task
-    from grammosaic.research.workspace import now
 
-    stamp = now()
+    stamp = utc_now_iso()
     row = TaskRow(
         id=str(uuid4()),
         research_id=research.id,
@@ -95,9 +95,9 @@ def new_turn(
 
 def selected_parent_turn(session, parent, event_id):
     """Bind an owned visible utterance to its original attempt, without replaying it."""
-    from grammosaic.app.research.user_messages import USER_INPUT_SOURCES
     from grammosaic.errors import NotFoundError
     from grammosaic.research.history_reading import visible_discussion
+    from grammosaic.research.user_messages import USER_INPUT_SOURCES
 
     kind = EventRow.payload["kind"].as_string()
     data = EventRow.payload["data"]
@@ -136,8 +136,8 @@ def selected_parent_turn(session, parent, event_id):
 
 def _later_remarks(session, task, parent_id):
     """Keep recent words from the same question's descendants, without their evidence."""
-    from grammosaic.app.research.user_messages import USER_INPUT_SOURCES
     from grammosaic.research.history_reading import _visible_generation
+    from grammosaic.research.user_messages import USER_INPUT_SOURCES
 
     inquiry = task.payload.get("inquiry_id")
     if not inquiry:
@@ -208,16 +208,16 @@ def recover_unsent(session, row, current_resources):
     The caller has ruled out model activity under the writer lock. Keep the
     frozen input and retire the old attempt just as for an explicit Continue.
     """
-    from grammosaic.app.research.user_messages import (
+    from grammosaic.assistant.tasks.surrogate_threads import reserve_reply_thread
+    from grammosaic.errors import ConflictError
+    from grammosaic.platform.time import utc_now_iso
+    from grammosaic.research.background_work import responsibility_columns
+    from grammosaic.research.user_messages import (
         bound_user_message,
         latest_research_user_event,
         preserve_user_request,
     )
-    from grammosaic.app.storage import CodeRunRow, ResearchRecord, TaskThreadRow
-    from grammosaic.assistant.tasks.surrogate_threads import reserve_reply_thread
-    from grammosaic.errors import ConflictError
-    from grammosaic.research.background_work import responsibility_columns
-    from grammosaic.research.workspace import now
+    from grammosaic.storage.workspace import CodeRunRow, ResearchRecord, TaskThreadRow
 
     payload = row.payload
     if (
@@ -257,7 +257,7 @@ def recover_unsent(session, row, current_resources):
     row.status = "queued"
     row.version += 1
     row.generation += 1
-    row.payload = {**row.payload, "updated_at": now(), "user_message_event_id": None}
+    row.payload = {**row.payload, "updated_at": utc_now_iso(), "user_message_event_id": None}
     if cursor:
         reserve_reply_thread(session, cursor, row)
     initialize_turn(
@@ -282,27 +282,24 @@ def initialize_turn(
     selected_recommendation=None,
 ):
     """Freeze inputs and record exactly one host-typed turn message and attempt."""
-    from grammosaic.app.research.contracts import ResearchOut
-    from grammosaic.app.research.discussions import (
-        register_discussion_references,
-    )
-    from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, record_user_message
-    from grammosaic.app.storage import AttemptRow
+    from grammosaic.app.research.discussions import check_discussion_references
     from grammosaic.assistant.tasks.context import backend_research
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.activities import bind_message, bind_task
     from grammosaic.research.turn_changes import record_turn_changes
-    from grammosaic.research.workspace import now, output
+    from grammosaic.research.user_messages import USER_INPUT_SOURCES, record_user_message
+    from grammosaic.research.workbench.state import ResearchOut
+    from grammosaic.research.workspace import output
+    from grammosaic.storage.workspace import AttemptRow
 
     turn = row.payload.get("parent_turn")
     if turn and continuation_from and continuation_from["task_id"] == turn["task_id"]:
         continuation_from = {**continuation_from, "generation": turn["generation"]}
     record_turn_changes(session, row)
     references = row.payload.get("references", [])
-    # Inherited attachments describe the original discussion, not a new send.
-    # Their materials were retained when first registered; keep that snapshot
-    # while the input below captures the current workspace.
+    # Only new sends validate against the workspace. Inherited references carry frozen inputs.
     if new_references:
-        register_discussion_references(research, references)
+        check_discussion_references(research, references)
     bind_task(
         session,
         research,
@@ -330,7 +327,7 @@ def initialize_turn(
                 generation=row.generation,
                 payload={
                     "kind": "message",
-                    "at": now(),
+                    "at": utc_now_iso(),
                     "data": {"role": "user", "source": source, "text": message},
                 },
             )
@@ -375,7 +372,7 @@ def initialize_turn(
                 "input": row.payload["input"],
                 "question": row.payload["question"],
                 "user_message_event_id": row.payload.get("user_message_event_id"),
-                "created_at": now(),
+                "created_at": utc_now_iso(),
             },
         )
     )
@@ -389,8 +386,8 @@ def turn_context(
     Caller owns authorization, frozen input, persistence and scheduling. This function
     returns JSON only; no new table, queue or model invocation. Source is host supplied.
     """
-    from grammosaic.app.research.user_messages import USER_INPUT_SOURCES
     from grammosaic.errors import ConflictError
+    from grammosaic.research.user_messages import USER_INPUT_SOURCES
 
     if source not in (*USER_INPUT_SOURCES, "host_continuation"):
         raise ValueError("Unknown turn source")
@@ -398,7 +395,7 @@ def turn_context(
         raise ConflictError("Research references differ from the saved message")
     session.flush()
     if source in USER_INPUT_SOURCES:
-        from grammosaic.app.research.user_messages import read_user_message
+        from grammosaic.research.user_messages import read_user_message
 
         if user_message_event_id is None:
             raise ConflictError("A user request requires its real message identity")
@@ -1245,11 +1242,9 @@ class ResearchPrompt:
             "history_reader": {
                 "tool": "research.history",
                 "instructions": (
-                    "Use each entry's task_id. Read a task from after=0, limit=50 and follow "
-                    "next_after for its complete original history, including other generations. "
-                    "For one exact event (event_id, call_event_id or latest_delivery.event_id), "
-                    "use after=event_id-1, limit=1. Index outcomes describe observed replies; "
-                    "they do not establish repair of historical errors or current blockage."
+                    "Use the entry's task_id. For one event use after=event_id-1, limit=1. "
+                    "For all generations start at after=0, limit=50 and follow next_after. "
+                    "Past outcomes describe only that reply."
                 ),
             },
             "active_skills": [

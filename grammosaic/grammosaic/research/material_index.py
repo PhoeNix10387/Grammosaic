@@ -5,10 +5,10 @@ from typing import Literal
 from pydantic import Field
 from sqlalchemy import JSON, func, select, true
 
-from grammosaic.app.storage import CommonSampleRow, MemberListRow
 from grammosaic.data.exploration.types import SampleMatchingBinding
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import Material
+from grammosaic.storage.workspace import CommonSampleRow, MemberListRow
 
 
 class SavedColumn(Model):
@@ -68,9 +68,7 @@ def _summaries(session, record):
         .where(CommonSampleRow.research_id == record.id)
         .order_by(CommonSampleRow.ref)
     )
-    registered = {
-        m["id"]: m for m in record.payload.get("materials", []) if not m.get("reference_only")
-    }
+    registered = {m["id"]: m for m in record.payload.get("materials", [])}
     found = {}
     for ref, counts, matching, roster, unit, trial, key, item in session.execute(stmt):
         if ref not in found:

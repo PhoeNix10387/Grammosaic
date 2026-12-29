@@ -44,7 +44,7 @@ export function ExplorationWorkspace({
   const [error, setError] = useState("");
   const [groupReading, setGroupReading] = useState<ExplorationReference>();
   const ids = reference.query.variables;
-  const available = study.server.materials.filter(m => !m.reference_only && !materialExcluded(study.server,m));
+  const available = study.server.materials.filter(m => !materialExcluded(study.server,m));
   const pinned = reference.query.input_materials;
   const materialFor = (id: string) =>
     pinned?.find((m) => m.id === id) ??

@@ -17,7 +17,7 @@ class _MaterialWorkspaceTools(MaterialsTools, WorkspaceTools):
 
 def test_publication_calls_shared_service():
     calls = []
-    research = {"id": "research", "bag": [], "materials": [], "trial": None}
+    research = {"id": "research", "bag": [], "materials": []}
 
     class Tools(_MaterialWorkspaceTools):
         service = SimpleNamespace(
@@ -74,28 +74,28 @@ def test_material_publication_requires_durable_task():
         _MaterialWorkspaceTools().material_scope(ctx, command)
 
 
-def test_reference_consumer_delivers_sent_trial_and_selected_records():
+def test_reference_consumer_delivers_sent_draft_and_selected_records():
     from copy import deepcopy
 
-    from grammosaic.app.research.discussion_contracts import TrialReference
     from grammosaic.assistant.tasks.actions import read_discussion
     from grammosaic.assistant.tools.types import Invocation
     from grammosaic.assistant.workflows.tool_feedback import compact
-    from tests.fixtures.workspace import trial_item
+    from grammosaic.research.discussion_contracts import ProcessingDraftReference
 
-    request = TrialReference(
+    request = ProcessingDraftReference(
         draft={
-            "variables": [trial_item({"id": "grambank:Y", "sha256": "sent-y"})],
+            "variables": [{
+                "id": "draft:grambank:Y", "name": "Sent name", "scope": {"kind": "language"},
+                "measurement": {"id": "grambank:Y", "sha256": "sent-y"},
+            }],
             "focus": {"variable_ids": ["draft:grambank:Y"]},
         }
     ).model_dump(mode="json")
     references = [
         {
-            "kind": "trial",
+            "kind": "processing_draft",
             "request": request,
-            "value": deepcopy(request["draft"]),
-            "materials": [{"id": "original", "name": "Sent name"}],
-            "read_query": {"variables": ["original"]},
+            "read_query": None,
         },
         {
             "kind": "exploration",
@@ -113,7 +113,7 @@ def test_reference_consumer_delivers_sent_trial_and_selected_records():
     ctx = Invocation(
         "owner",
         "research",
-        {"trial": {"id": "other", "version": 9}},
+        {"materials": []},
         references=references,
     )
     reads = read_discussion(None, ctx)

@@ -28,7 +28,7 @@ def test_validation_and_cli_audit_leave_source_schema_and_metadata_unchanged(tmp
     assert result["candidate_result"]["fields"] == 1
     with sqlite3.connect(root / "catalog.sqlite") as db:
         assert (
-            db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone()[0] == "4"
+            db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone()[0] == "7"
         )
         assert json.loads(db.execute("SELECT payload FROM works").fetchone()[0]) == {}
     output = tmp_path / "audit.json"

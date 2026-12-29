@@ -3,8 +3,8 @@
 import pytest
 
 from grammosaic.app import reports
-from grammosaic.app.storage import ReportRow
 from grammosaic.research.inquiry import published_reports
+from grammosaic.storage.workspace import ReportRow
 from tests.fixtures.assistant.report_author import draft, writing_task
 from tests.fixtures.inquiry import decide
 from tests.fixtures.knowledge import amend, coding, ok, read, run, save, upload

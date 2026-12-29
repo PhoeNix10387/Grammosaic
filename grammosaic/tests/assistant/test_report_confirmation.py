@@ -62,7 +62,7 @@ def test_report_in_wider_chat_does_not_close_unconfirmed_work_or_other_request(c
 
 @pytest.mark.parametrize("state", ["active", "lost_foreground", "lost_background"])
 def test_report_does_not_supersede_unfinished_computation(clients, state):
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.storage.workspace import CodeRunRow
 
     client, _, config = clients
     tools, ctx, store, identity = draft_report(client, config)

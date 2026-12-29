@@ -218,8 +218,12 @@ def test_execution_receipt_leaves_full_data_readable_without_replaying_it():
 
 @pytest.mark.parametrize("tool", ["code.execute", "code.read"])
 @pytest.mark.parametrize(("stdout", "inline"), [
-    ('{"count":2}', True), ("row\n" * 81, True), ("多行\n" * 2316, True),
-    ("row\n" * 2000, True), ("1" * 8001, False), ("columns: " + "x" * 3_725_000, False),
+    pytest.param('{"count":2}', True, id="json"),
+    pytest.param("row\n" * 81, True, id="short-rows"),
+    pytest.param("多行\n" * 2316, True, id="multibyte-rows"),
+    pytest.param("row\n" * 2000, True, id="at-inline-limit"),
+    pytest.param("1" * 8001, False, id="over-inline-limit"),
+    pytest.param("columns: " + "x" * 3_725_000, False, id="large-single-line"),
 ])
 def test_requested_stdout_is_inline_only_when_complete_and_small(tool, stdout, inline):
     ref = "result:run"
@@ -630,3 +634,37 @@ def test_unprojected_table_values_cannot_issue_aliases(tool, field):
     }
     assert handles.encode(read)["data"] == read["data"]
     assert not handles.thread_addresses()["objects"]
+
+
+@pytest.mark.parametrize("tool,status", [
+    ("code.execute", "succeeded"), ("code.read", "succeeded"), ("code.execute", "failed"),
+])
+def test_only_successful_execution_shares_equal_source_metadata_shapes(tool, status):
+    files = [
+        {
+            "name": name, "kind": "source_table", "sha256": name,
+            "provenance": {"source": "wals", "table": name, "population": name},
+            "preview": {"status": "available", "structure": {
+                "collections": {"rows": {"count": index}},
+                "objects": {"metadata": {"type": "object", "fields": ["schema", key]}},
+            }},
+        }
+        for index, (name, key) in enumerate([("a", "id"), ("b", "id"), ("c", "other")])
+    ]
+    receipt = {"tool": tool, "status": "ok", "result_ref": "result:run",
+               "data": {"value": {"id": "run", "status": status, "resolved_files": files}}}
+    before = deepcopy(receipt)
+    shown = compact(receipt)["data"]["value"]["resolved_files"]
+    for index, item in enumerate(shown):
+        original = files[index]
+        shape = item["preview"]["structure"]
+        if tool == "code.execute" and status == "succeeded" and index == 1:
+            assert shape == {"objects_same_as_input": "a", "collections": {"rows": {"count": 1}}}
+        else:
+            assert item["preview"] == original["preview"]
+        assert item["source_table"] == original["provenance"]
+        assert item["preview_read"]["arguments"]["input_file"] == original["name"]
+        assert item["mount_again"]["input_name"] == original["name"]
+        ref = item["file_read"]["arguments"]["result_ref"]
+        assert resolve({"result:run": receipt}, ref) == original
+    assert before == receipt

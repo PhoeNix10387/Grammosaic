@@ -1,6 +1,7 @@
 """Check domain dependencies and current documentation without opening installed resources."""
 
 import ast
+from importlib.util import resolve_name
 from pathlib import Path
 
 from grammosaic.config import PROJECT_ROOT
@@ -25,6 +26,42 @@ RETIRED_PACKAGES = (
 )
 
 
+def _imports(path, package):
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Import):
+            yield from (item.name for item in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            source = resolve_name("." * node.level + (node.module or ""), package)
+            if source == "grammosaic":
+                yield from (f"{source}.{item.name}" for item in node.names)
+            else:
+                yield source
+
+
+def _boundary(module, name):
+    if not module.startswith("grammosaic."):
+        return None
+    layer = module.split(".")[1]
+    source = name.split(".")
+    if source[0] in {"fastapi", "starlette"} and layer != "app":
+        return "HTTP transport belongs in the app"
+    if source[0] != "grammosaic" or len(source) < 2:
+        return None
+    dependency = source[1]
+    if layer == "research":
+        if dependency == "assistant":
+            return "research records depend on assistant orchestration"
+        if dependency == "app":
+            return "research records depend on the app"
+    if layer == "data" and dependency in {"app", "research", "assistant", "storage"}:
+        return "sample/source facts depend on a workflow"
+    if layer == "storage" and dependency in {"app", "research", "assistant", "data"}:
+        return "SQL records depend on a domain"
+    if layer == "platform" and dependency in {"app", "data", "research", "assistant", "storage"}:
+        return "platform depends on a domain"
+    return None
+
+
 def check(root: Path = PROJECT_ROOT):
     errors = []
     for name in ("application", "capabilities", "auth", "infrastructure", "modeling"):
@@ -39,21 +76,7 @@ def check(root: Path = PROJECT_ROOT):
                 if path.name == "__init__.py"
                 else module.rpartition(".")[0]
             )
-            imports = []
-            for node in ast.walk(ast.parse(path.read_text())):
-                if isinstance(node, ast.Import):
-                    imports.extend(item.name for item in node.names)
-                elif isinstance(node, ast.ImportFrom):
-                    if node.level:
-                        from importlib.util import resolve_name
-
-                        source = resolve_name("." * node.level + (node.module or ""), package)
-                    else:
-                        source = node.module or ""
-                    imports.append(source)
-                    if source == "grammosaic":
-                        imports.extend(f"{source}.{item.name}" for item in node.names)
-            for name in imports:
+            for name in _imports(path, package):
                 if (
                     name.startswith("test_")
                     or (name.startswith("tests.") and ".test_" in name)
@@ -62,32 +85,8 @@ def check(root: Path = PROJECT_ROOT):
                     errors.append(f"{relative}: obsolete import {name}")
                 if "archive" in name.split("."):
                     errors.append(f"{relative}: archive runtime dependency {name}")
-                if module.startswith("grammosaic.research.") and (
-                    name == "grammosaic.assistant" or name.startswith("grammosaic.assistant.")
-                ):
-                    errors.append(
-                        f"{relative}: research records depend on assistant orchestration: {name}"
-                    )
-                if module.startswith("grammosaic.platform.") and name.startswith(
-                    (
-                        "grammosaic.app",
-                        "grammosaic.data",
-                        "grammosaic.research",
-                        "grammosaic.assistant",
-                    )
-                ):
-                    errors.append(f"{relative}: platform depends on a domain: {name}")
-                if (
-                    module.startswith("grammosaic.data.")
-                    and path.name != "http.py"
-                    and name.startswith(
-                        (
-                            "grammosaic.app",
-                            "grammosaic.assistant",
-                        )
-                    )
-                ):
-                    errors.append(f"{relative}: sample/source facts depend on a workflow: {name}")
+                if violation := _boundary(module, name):
+                    errors.append(f"{relative}: {violation}: {name}")
     errors.extend(check_docs(root))
     if errors:
         raise SystemExit("\n".join(errors))

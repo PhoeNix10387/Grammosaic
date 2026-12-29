@@ -195,3 +195,20 @@ def test_private_mode_keeps_document_evidence_without_opening_a_registry(tmp_pat
     assert result["metadata_status"] == "local"
     assert result["title"] == _TITLE
     assert not (tmp_path / "cache").exists()
+
+
+def test_embedded_doi_and_front_page_resolver_agree(tmp_path):
+    path = _pdf(
+        tmp_path,
+        embedded={"subject": "DOI: 10.1234/A;B#2"},
+        body="https://dx.doi.org/10.1234%2FA%3BB%232?view=1#page=2",
+    )
+    local, _ = upload_metadata._evidence(path)
+    assert local["doi"] == "10.1234/a;b#2"
+    assert local["metadata_provenance"]["doi"]["kind"] == "pdf_page"
+
+
+def test_distinct_embedded_dois_do_not_identify_the_upload(tmp_path):
+    path = _pdf(tmp_path, embedded={"keywords": "10.1234/a;10.1234/b"})
+    local, _ = upload_metadata._evidence(path)
+    assert "doi" not in local

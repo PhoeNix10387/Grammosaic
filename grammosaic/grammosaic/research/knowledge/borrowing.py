@@ -12,10 +12,10 @@ from tempfile import TemporaryFile
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import PersonalKnowledgeRow
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research.knowledge import assets
 from grammosaic.research.knowledge.models import TablePage
+from grammosaic.storage.workspace import PersonalKnowledgeRow
 
 
 def fingerprint(value):

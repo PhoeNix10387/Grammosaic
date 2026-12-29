@@ -4,7 +4,7 @@ from grammosaic.assistant.tools.native_schema import function_parameters
 from grammosaic.config import ResourceConfig
 from grammosaic.data.measurements.models import Interpretation
 from grammosaic.data.variables.catalog import FoundationCatalog
-from grammosaic.research.measurement_interpretations import store_for
+from grammosaic.research.material_versions import store_for
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

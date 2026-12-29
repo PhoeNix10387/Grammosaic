@@ -4,15 +4,12 @@
 
 默认分析对象排除缺码、无法定位及 Grambank 四条具名范围记录。直接叶优先，缺叶方言沿用父语言；其他缺叶对象在 EDGE 候选共同祖先处加入平均路径长度的枝，单候选生成等末端长度的姐妹枝。没有可用树叶的分组／独立效应另列。
 
-规则与科学含义见[设计与接口](../../docs/language-references.md)。对应库位于 `prepared/data.sqlite`。生成与读取使用 `research_data.linking.language_references`，原库只读。Grammosaic 通过对象键分别读取分类路径和数值谱系参照。未取得数值参照的对象仍可查阅原始记录。
+规则与科学含义见[设计与接口](../../docs/language-references.md)。对应库位于[数据根](../../README.md#安装与读取)下的 `associations/language-references/prepared/data.sqlite`。生成与读取使用 `research_data.linking.language_references`，原库只读。Grammosaic 通过对象键分别读取分类路径和数值谱系参照。未取得数值参照的对象仍可查阅原始记录。
 
 ```python
-from research_data.linking.language_references import prepare, open_language_references
+from research_data.linking.language_references import open_language_references
 
-# 维护时执行一次；拒绝覆盖已有资产。
-# prepare('/path/to/research-data')
-
-with open_language_references(root='/path/to/research-data') as data:
+with open_language_references() as data:
     overview = data.summary()
     # object_ids 使用带来源前缀的 object_id；source_id 保留原数据库 ID。
     objects = list(data.objects(source='grambank', object_ids=['grambank:aghu1254']))

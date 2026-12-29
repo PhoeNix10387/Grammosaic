@@ -3,10 +3,10 @@
 # ruff: noqa: F401,F811
 import pytest
 
-from grammosaic.app.research.user_messages import read_user_message
-from grammosaic.app.storage import EventRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand
 from grammosaic.errors import ConflictError
+from grammosaic.research.user_messages import read_user_message
+from grammosaic.storage.workspace import EventRow, ResearchRecord, TaskRow
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.actions import context, no_runs
 from tests.fixtures.assistant.actions import start as task

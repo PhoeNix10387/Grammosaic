@@ -61,16 +61,17 @@ _NATIVE_INSTRUCTIONS = (
     "top level. Use results in order; apply updates and tools "
     "before the next action. Pass a returned reference directly when it determines the next "
     "input. "
-    "For the terminal reply use plain text with empty calls, or one finish in the final "
-    "calls array with arguments encoded as a JSON object string. Never send finish to workbench."
+    "Follow the finish contract for delivery. Put one finish in the final calls array with "
+    "arguments encoded as a JSON object string, or use plain text with empty calls when "
+    "permitted. Never send finish to workbench."
 )
 
 _ACTION_INSTRUCTIONS = (
     "Return one step for Grammosaic. Interpret the supplied Responses input in order. "
     "Request workbench operations by returning their exact available function names in calls, "
     "with arguments encoded as a JSON object string. Only Grammosaic executes workbench operations. "
-    "Use empty text with calls. A reply can be a finish call (see its contract for "
-    "structured replies) or plain text with no calls."
+    "Use empty text with calls. Follow the finish contract for delivery. When it allows "
+    "plain text, reply with no calls."
 )
 _WEB_INSTRUCTIONS = (
     "Use built-in web search when helpful, outside calls. Respect the researcher's scope. "

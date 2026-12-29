@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 
-from research_literature.catalog.bibliography import apply_batch, initialize_bibliography
+from research_literature.catalog.bibliography import apply_batch
 from research_literature.catalog.enrichment import (
     assess_candidate,
     fill_missing,
@@ -66,7 +66,6 @@ def test_editor_role_and_abstract_storage_rights():
 
 def test_rejected_doi_is_scoped_to_work_and_active_history(tmp_path):
     fixture(tmp_path)
-    initialize_bibliography(tmp_path)
     with sqlite3.connect(tmp_path / "catalog.sqlite") as db:
         db.execute(
             'UPDATE works SET payload=? WHERE work_id="work"',
@@ -102,7 +101,6 @@ def test_rejected_doi_is_scoped_to_work_and_active_history(tmp_path):
 def test_targeting_and_network_proposals_are_read_only_and_stale_safe(tmp_path):
     root, output = tmp_path / "library", tmp_path / "batch"
     fixture(root)
-    initialize_bibliography(root)
     with sqlite3.connect(root / "catalog.sqlite") as db:
         db.execute('UPDATE works SET payload=? WHERE work_id="work"', (json.dumps(ARTICLE),))
     before = (root / "catalog.sqlite").read_bytes()

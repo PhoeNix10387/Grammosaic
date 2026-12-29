@@ -5,12 +5,13 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import select
 
-from grammosaic.app import storage as s
 from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.code_basis import RunStatus
-from grammosaic.research.comparison_target import DesignUse, comparison_for, question_version
+from grammosaic.research.comparison_binding import comparison_for, question_version
+from grammosaic.research.comparison_target import DesignUse
 from grammosaic.research.objects import RecordTarget
+from grammosaic.storage import workspace as s
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Condition = Annotated[Text | None, Field(exclude_if=lambda value: value is None)]

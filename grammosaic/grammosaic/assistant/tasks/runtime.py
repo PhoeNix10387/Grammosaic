@@ -10,9 +10,9 @@ from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from sqlalchemy.exc import OperationalError
 
 from grammosaic import policy
-from grammosaic.app.research.discussion_contracts import evidence_references
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.assistant.tasks.actions import (
+    missing_proposals,
     read_discussion,
     read_user_request,
     recover_actions,
@@ -36,9 +36,8 @@ from grammosaic.assistant.tasks.surrogate_threads import (
     ResearchThreadBinding,
     ResearchThreadClaimRejected,
 )
-from grammosaic.assistant.tools import contracts as c
-from grammosaic.assistant.tools.dispatcher import REUSABLE_READS, Invocation, ToolFailure, digest
-from grammosaic.assistant.tools.handlers.actions import ACTION_TOOLS
+from grammosaic.assistant.tools.dispatcher import REUSABLE_READS, Invocation, ToolFailure
+from grammosaic.assistant.tools.handlers.actions import ACTION_TOOLS, ACTION_WRITES
 from grammosaic.assistant.tools.native_bindings import direct_readers, opening_tools
 from grammosaic.assistant.tools.types import supports_read
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
@@ -46,6 +45,7 @@ from grammosaic.config import ResourceConfig
 from grammosaic.errors import ConflictError, diagnostic
 from grammosaic.platform.codex_cli import REASONING_EFFORT, CodexClient, ContinuousCodexClient
 from grammosaic.platform.study_queue import StudyQueue
+from grammosaic.research.discussion_contracts import evidence_references
 from grammosaic.research.source_locations import located_source
 from grammosaic.research.task_admission import ACTIVE_TASK_STATES
 
@@ -237,9 +237,9 @@ class AssistantRuntime:
                 worker_after_turn(self, owner, research_id, *key)
 
     def _next_question(self, owner, research_id, link):
-        from grammosaic.app.storage import TaskRow
         from grammosaic.assistant.tasks.store import task_output
         from grammosaic.research.task_admission import queued_question
+        from grammosaic.storage.workspace import TaskRow
 
         with self.store.database.session() as session:
             stmt = queued_question(research_id, link["task_id"], link["generation"])
@@ -311,7 +311,6 @@ class AssistantRuntime:
         ):
             return
         try:
-            current = self.store.service.get(owner, research_id)
             tools = DurableTools(
                 self, row, generation, emit,
                 allow_web=self.config.web_available and web_allowed(
@@ -356,97 +355,66 @@ class AssistantRuntime:
         possible = (set(tools.tools) | {"literature.web"}) - excluded
         # The resource snapshots belong to this invocation and stay pinned.
         versions_now = tools.resource_versions()
+        saved_actions = {}
         for prior in prior_tasks:
             identity = prior["id"]
-            artifacts = self.store.artifacts(owner, research_id, identity, reusable_tools=possible)
+            include = possible
+            if identity == row["id"] and not row.get("worker"):
+                include = possible | ACTION_WRITES
+            artifacts = self.store.artifacts(owner, research_id, identity, reusable_tools=include)
+            recovered = {}
+            if identity == row["id"] and "workspace.proposal.create" in possible:
+                recovered = missing_proposals(tools, ctx, artifacts, versions_now)
+                artifacts.update(recovered)
             inherited = []
             for ref, value in artifacts.items():
+                if value["tool"] in ACTION_WRITES:
+                    # Verify the original command before exposing its saved result.
+                    saved_actions[value["input"]["operation_id"]] = value
+                    continue
                 # A continued task already owns these artifacts. Repeated historical copies
                 # carry no new evidence and must not rewrite its partial progress.
                 if ref in ctx.results:
                     continue
-                reusable = True
-                if (
-                    value["tool"] == "workspace.proposal.create"
-                    and value.get("status") == "ok"
-                ):
+                # The store has already filtered successful results to the allowed tools.
+                name = value["tool"]
+                if name == "workspace.proposal.create":
                     from grammosaic.errors import NotFoundError
 
+                    offer = value["data"]["value"]
                     try:
                         proposal = tools.service.proposal(
-                            owner, research_id, value["data"]["value"]["id"]
+                            owner, research_id, offer["id"], verify_measurements=True
                         )
                     except NotFoundError:
-                        reusable = False
-                    else:
-                        reusable = (
-                            proposal == value["data"]["value"]
-                            and proposal["status"] == "pending"
-                            and proposal["kind"] == "measurements"
-                        )
-                        if reusable:
-                            with tools.service.database.session() as session:
-                                research = tools.service.owned(session, owner, research_id)
-                                tools.service.validate_measurements(
-                                    research, proposal["measurements"]
-                                )
+                        continue
+                    if proposal != offer or proposal["status"] != "pending":
+                        continue
                 versions = value.get("resource_versions", {})
-                if (value["tool"] not in tools.tools and value["tool"] != "literature.web") or (
-                    value["tool"] in REUSABLE_READS
-                    and not (
-                        value["tool"] == "literature.read"
-                        and value.get("input", {}).get("source_ref")
-                    )
-                    and tools.read_versions(value["tool"], versions, value.get("data") or {})
-                    != tools.read_versions(value["tool"], versions_now, value.get("data") or {})
+                data = value["data"] or {}
+                if (
+                    name in REUSABLE_READS
+                    and not (name == "literature.read" and value["input"].get("source_ref"))
+                    and tools.read_versions(name, versions, data)
+                    != tools.read_versions(name, versions_now, data)
                 ):
-                    reusable = False
-                if reusable and value.get("status") == "ok":
-                    ctx.results[ref] = value
-                    ctx.trace.append({"arguments": value.get("input", {}), "result": value})
-                    if identity != row["id"]:
-                        inherited.append(ref)
+                    continue
+                if ref in recovered and not self.store.write(
+                    identity, generation, "receipt_recovered",
+                    {"operation_id": value["input"]["operation_id"], "result_ref": ref},
+                    artifact=value,
+                ):
+                    tools.close()
+                    return
+                ctx.results[ref] = value
+                ctx.trace.append({"arguments": value["input"], "result": value})
+                if identity != row["id"]:
+                    inherited.append(ref)
             if not self.store.record_inherited_reads(
                 row["id"], generation, identity, inherited
             ):
                 tools.close()
                 return
-        from sqlalchemy import select, text
-
-        from grammosaic.app.storage import PROPOSAL_START_FILTER, EventRow, ReceiptRecord
-
-        with self.store.database.session() as session:
-            for event in session.scalars(
-                select(EventRow)
-                .where(EventRow.task_id == row["id"], text(PROPOSAL_START_FILTER))
-                .order_by(EventRow.id)
-            ):
-                data = event.payload.get("data", {})
-                if event.payload["kind"] != "tool_started" or data.get("tool") not in {
-                    "workspace.proposal.create",
-                }:
-                    continue
-                args = data["arguments"]
-                receipt = session.get(ReceiptRecord, (owner, args["operation_id"]))
-                if receipt and receipt.result.get("research_id") == research_id:
-                    payload = {"value": receipt.result}
-                    ref = "result:" + digest([research_id, ctx.research, data["tool"], payload])
-                    recovered = c.ToolResult(
-                        input=args,
-                        tool=data["tool"],
-                        status="ok",
-                        research_id=research_id,
-                        result_ref=ref,
-                        data=payload,
-                    ).model_dump()
-                    ctx.results[ref] = recovered
-                    self.store.write(
-                        row["id"],
-                        generation,
-                        "receipt_recovered",
-                        {"result_ref": ref},
-                        artifact=recovered,
-                    )
         ctx.progress = len(ctx.results)
         with self.lock:
             self.contexts[key] = ctx
@@ -455,8 +423,8 @@ class AssistantRuntime:
         try:
             tools.check(ctx)
             if not row.get("worker"):
-                recover_actions(tools, ctx, row)
-            from grammosaic.app.storage import TaskRow
+                recover_actions(tools, ctx, row, saved_actions)
+            from grammosaic.storage.workspace import TaskRow
 
             with self.store.database.session() as session:
                 task = session.get(TaskRow, row["id"])
@@ -472,7 +440,7 @@ class AssistantRuntime:
                     if original is None:
                         row["interrupted_work"] = None
                     else:
-                        from grammosaic.app.research.user_messages import bound_user_message
+                        from grammosaic.research.user_messages import bound_user_message
 
                         request = bound_user_message(session, original)
                         row["interrupted_question"] = (
@@ -483,10 +451,9 @@ class AssistantRuntime:
                     context.get("continuation_from") or {}
                 ).get("reason") in {"continue", "background_work"}:
                     row["completed_code_runs"] = recovery_reads(session, task)
-            # Direction and guidance are live shared content, alongside delegations.
-            # Keep actual task inputs frozen; never rebind scientific results here.
-            for field in ("question", "goal_origin", "requirements", "delegations", "version"):
-                ctx.research[field] = current.get(field)
+                ctx.research.update(
+                    self.store.service.assistant_direction(session, owner, research_id)
+                )
             output = asyncio.run(self._assist(tools, ctx, row, emit))
             if (
                 output is not None
@@ -551,8 +518,8 @@ class AssistantRuntime:
                     else (
                         "解释步骤未完成；已取得的证据仍可查看，继续时将复用这些证据。"
                         if code == "no_progress"
-                        else "模型接口未满足 JSON Schema 约定；已有证据已保留。这是接口兼容问题。"
-                        if code in {"schema_incompatible", "provider_schema_violation"}
+                        else "这次回复的格式无法读取。已取得的证据仍可查看，可以继续提问。"
+                        if code == "provider_schema_violation"
                         else (
                             "尚未确认上次操作是否成功。请先查看已保存的记录，系统不会自动重复操作。"
                         )
@@ -616,15 +583,16 @@ class AssistantRuntime:
                 bind_research_thread(logged.thread)
             if row.get("worker"):
                 return await self._assist_worker(tools, ctx, row, emit, logged)
-            from grammosaic.assistant.tasks import reviewers
+            from grammosaic.research.report_delivery import saved_draft_id
 
-            saved_draft = reviewers.recover_report(self, ctx)
-            report_resume = saved_draft if policy.MULTI_AGENT_ENABLED else None
-            draft_delivery = saved_draft["report_id"] if saved_draft else None
-            if report_resume:
-                report_id = report_resume["report_id"]
-                if report_resume.get("publish"):
-                    draft_delivery = report_id
+            with self.store.database.session() as session:
+                task = self.store.owned(session, ctx.owner, ctx.research_id, ctx.task_id)
+                draft_delivery = saved_draft_id(session, task)
+            report_resume = None
+            if draft_delivery and policy.MULTI_AGENT_ENABLED:
+                from grammosaic.assistant.tasks import reviewers
+
+                report_id = draft_delivery
                 worker_ids = reviewers.request_report(self, ctx, report_id)
                 review_statuses = [
                     self.store.get(ctx.owner, ctx.research_id, identity)
@@ -653,18 +621,14 @@ class AssistantRuntime:
                         "request. Record actual treatment with research.review.resolve and an "
                         "effective linked record. A failed review may be explicitly retried "
                         "when needed. "
-                        + (
-                            "For report delivery, apply needed edits to the draft and publish the "
-                            "same report_id if it still holds. An unresolved failure leaves the "
-                            "draft available."
-                            if draft_delivery
-                            else "Return the review outcome at the requested scope."
-                        )
+                        "For report delivery, apply needed edits to the draft and publish the "
+                        "same report_id if it still holds. An unresolved failure leaves the "
+                        "draft available."
                     ),
                 }
             review_delivery = None
             if row.get("origin") == "host_continuation":
-                from grammosaic.app.storage import TaskRow
+                from grammosaic.storage.workspace import TaskRow
 
                 with self.store.database.session() as session:
                     review_delivery = session.get(TaskRow, row["id"]).payload.get(
@@ -683,7 +647,7 @@ class AssistantRuntime:
                 (
                     row.get("delegation_id"),
                     row.get("delegated_request"),
-                    saved_draft,
+                    draft_delivery,
                     row.get("background_delivery"),
                 )
             )
@@ -724,8 +688,8 @@ class AssistantRuntime:
             if request is not None:
                 text = request.text
             else:
-                from grammosaic.app.storage import TaskRow
                 from grammosaic.assistant.tasks.session import current_turn_text
+                from grammosaic.storage.workspace import TaskRow
 
                 with self.store.database.session() as session:
                     text = current_turn_text(session, session.get(TaskRow, row["id"]))
@@ -828,7 +792,7 @@ class AssistantRuntime:
                 initial.add("workspace.activity.source")
             if history or continuing_thread:
                 initial.add("research.history")
-            if saved_draft:
+            if draft_delivery:
                 initial.add("workspace.report.read")
             requirements = TaskRequirements(
                 requested_output=row.get("requested_output"),
@@ -858,27 +822,23 @@ class AssistantRuntime:
             driver.user_event_id = row.get("user_message_event_id")
             driver.draft_delivery = draft_delivery
             if (
-                requirements.requested_output == "report" or saved_draft or report_resume
+                requirements.requested_output == "report" or draft_delivery
             ) and "workspace.report.generate" in allowed:
                 from grammosaic.assistant.tools.capability_routes import (
                     REPORT_DRAFT,
                     REPORT_EDITION,
                 )
 
-                report_group = REPORT_EDITION if saved_draft or report_resume else REPORT_DRAFT
+                report_group = REPORT_EDITION if draft_delivery else REPORT_DRAFT
                 driver.open_tools(["workspace.report.generate"], groups=[report_group])
             driver.review_delivery_id = review_delivery
             driver.emit = emit
             driver.on_skill_load = lambda value: emit(
                 "skill_loaded", {k: value[k] for k in ("id", "version", "sha256", "part")}
             )
-            if research_delegation:
-                from grammosaic.assistant.tasks.autoresearch import frame as autoresearch_frame
-
-                automatic_frame = autoresearch_frame(delegation)
-                driver.activate("research", "entry")
-                driver.activate("research", "delegation")
-            frame = worker_context(ctx, row, text, request, state, reads)
+            frame = worker_context(
+                ctx, row, text, request, state, reads, code_writes=driver.code_writes,
+            )
             if row.get("completed_code_runs"):
                 frame["completed_code_runs"] = row["completed_code_runs"]
                 if needs_confirmation:
@@ -916,7 +876,7 @@ class AssistantRuntime:
                     "Publish a research report in the workbench and hand it over in chat."
                 )
                 driver.activate("reporting", "entry")
-            if saved_draft and not report_resume:
+            if draft_delivery and not report_resume:
                 frame["saved_report_draft"] = {
                     "report_id": draft_delivery,
                     "instruction": (
@@ -968,7 +928,7 @@ class AssistantRuntime:
                     )
                     if release:
                         cursor = client.refresh_after_interjection() or {}
-                        conversation.surface.state = cursor
+                        conversation.surface.restore_cursor(cursor)
                         driver.handles.restore_addresses(cursor.get("addresses", {}))
                         if lent and lent == client.thread_id and not cursor.get("compacted"):
                             conversation.surface.shared_replies.update(
@@ -1000,7 +960,9 @@ class AssistantRuntime:
                     "or completion of a research mandate."
                 )
             if research_delegation:
-                frame["autoresearch"] = automatic_frame
+                from grammosaic.assistant.tasks.autoresearch import frame as autoresearch_frame
+
+                frame["autoresearch"] = autoresearch_frame(delegation)
             from grammosaic.assistant.tasks.followup import ordinary_turn
             from grammosaic.assistant.tasks.object_readings import (
                 bind_previous_tables,
@@ -1011,7 +973,9 @@ class AssistantRuntime:
             if focused_request and ordinary_turn(frame):
                 frame["_user_followup"] = True
                 frame["_followup_parent"] = row.get("parent_id")
-                readings = object_readings(tools.service, ctx, screen_focus)
+                readings = object_readings(
+                    tools.service, ctx, screen_focus, code_writes=driver.code_writes,
+                )
                 if located := bind_screen_selection(ctx, screen_focus, readings):
                     self.store.write(
                         row["id"], row["generation"], "reference_read",
@@ -1176,7 +1140,7 @@ class AssistantRuntime:
                 {"result_ref": observed["result_ref"]},
                 artifact=observed,
             )
-        frame = bounded_worker_context(ctx, row, reads)
+        frame = bounded_worker_context(ctx, row, reads, code_writes=driver.code_writes)
         if row.get("completed_code_runs"):
             frame["completed_code_runs"] = row["completed_code_runs"]
         if scope.get("review"):

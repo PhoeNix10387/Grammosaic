@@ -3,7 +3,7 @@
   "skills": [
     {
       "id": "research",
-      "version": "1.2.11",
+      "version": "1.2.12",
       "summary": "Advance bounded requests and explicit investigations using domain knowledge, empirical evidence and expert guidance",
       "files": [
         "SKILL.md",
@@ -19,11 +19,11 @@
         "worker": "Perform a bounded independent reading or return its findings",
         "delegation": "Deliver an explicitly delegated study, retain requested materials, and decide whether the scientific investigation can stop"
       },
-      "sha256": "07ba4c76ed76eed9cc182faf1eefab10f89ba62c4c934925664960b4f3160ea6"
+      "sha256": "37d00e0e97df252e408014d26837b309451029c8266ad6efc6442ca69fa6136b"
     },
     {
       "id": "materials",
-      "version": "1.0.53",
+      "version": "1.0.58",
       "summary": "Connect constructs to interpretable materials, samples, scopes and derived measurements",
       "files": [
         "SKILL.md",
@@ -36,8 +36,9 @@
         "uploads.md",
         "pairing.md",
         "missingness.md",
-        "sample-validation.md",
-        "validation.md",
+        "sample-sensitivity.md",
+        "prediction-checks.md",
+        "assessment-code.md",
         "auxiliary-prediction.md",
         "imputation.md",
         "method_references.json"
@@ -52,8 +53,9 @@
         "uploads": "uploads.md",
         "pairing": "pairing.md",
         "missingness": "missingness.md",
-        "sample-validation": "sample-validation.md",
-        "validation": "validation.md",
+        "sample-sensitivity": "sample-sensitivity.md",
+        "prediction-checks": "prediction-checks.md",
+        "assessment-code": "assessment-code.md",
         "imputation": "imputation.md",
         "auxiliary-prediction": "auxiliary-prediction.md"
       },
@@ -68,16 +70,17 @@
         "uploads": "Read uploaded tables and ZIP members with their original rows, keys, missing values and identity",
         "pairing": "Audit society assignments, verify candidate evidence, compare a hypothesis or researcher correction and trace the affected work",
         "missingness": "Trace missing combinations and group losses, bound conclusions, compare single or joint source checks, and revise after adoption",
-        "sample-validation": "Compare sample choices, within-group support, repeated designs and paired language bootstrap intervals",
-        "validation": "Test auxiliary predictions or adaptive selection in isolated code.execute folds with shared endpoint and support audits",
+        "sample-sensitivity": "Compare sample choices, within-group support, repeated designs and paired language bootstrap intervals",
+        "prediction-checks": "Choose the transfer task, masked tests, evidence isolation and prediction support",
+        "assessment-code": "Implement isolated code.execute folds, custom fitting, prediction and recovery of contrasts",
         "imputation": "Bound missing society outcomes, assess support and compare completion scenarios including wholly missing groups",
         "auxiliary-prediction": "Compare auxiliary gains on shared outer folds with bibliography isolation and record-level fallback"
       },
-      "sha256": "a486a31e0668dd02a84ec2ada916f0fb5a1345c08bfd3e61928ab514aab8ed16"
+      "sha256": "1cfffa14b7e15ddc6f1d927cae149ed19ebbb88cf59e8ee376e3e1f67ebc4647"
     },
     {
       "id": "analysis",
-      "version": "1.3.19",
+      "version": "1.3.22",
       "summary": "Define the comparison and choose methods for the data. Run, check and interpret calculations in Python or R",
       "files": [
         "SKILL.md",
@@ -103,8 +106,8 @@
       },
       "part_summaries": {
         "entry": "Analysis responsibilities and method choice; available implementations do not delimit research",
-        "computation": "Code inputs, work ownership, sandbox scope, missing packages and actual failures",
-        "methods": "Open-code regression, dependent observations, sample support, auxiliary coverage and multiple-imputation sensitivity",
+        "computation": "Script revisions, mounts, saving reusable Python/R results, background work and failures",
+        "methods": "Python calls for weighted summaries, cluster SEs and paired LOO scores, changes of support and disputed coding",
         "design": "Specify the estimand, contribution model, observation units, grouping and support",
         "regression": "Fit language regressions, audit geography and Brownian tree references, and check spatial mesh resolution",
         "interpretation": "Read saved estimates, joint contrasts and their support in the original population",
@@ -112,11 +115,11 @@
         "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
         "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
       },
-      "sha256": "80e30becfab26ed7e7b95efa4978f1d9e94d112835afef3dc689c7583a508df7"
+      "sha256": "601b3ce1ae330374cb7c4ceeec8ca7f67d4982e6bbf817e4827448a6e16d2191"
     },
     {
       "id": "workbench",
-      "version": "1.1.50",
+      "version": "1.1.53",
       "summary": "Make research visible, follow precise user selections and expert corrections, and share judgments and actual connections",
       "files": [
         "SKILL.md",
@@ -138,11 +141,11 @@
         "operations": "Explain current interface entry points and operation effects when directions are needed",
         "history": "Organize nested research questions, supported transitions, expert corrections and synthesis for readable retrospective and ongoing work"
       },
-      "sha256": "fa8c8ea74b8101c941ad4e708abfd044408c46533e702fa2cbf4d3ebe29c4536"
+      "sha256": "5374a70ac03d844cecaa4a5bb6d8a8c93a732b6275b26259ded69d68c57546ec"
     },
     {
       "id": "reporting",
-      "version": "1.4.13",
+      "version": "1.4.14",
       "summary": "Explain substantive findings and uncertainty, correct interpretations and deliver evidence-based research narratives",
       "files": [
         "SKILL.md",
@@ -155,11 +158,11 @@
         "entry": "General interpretation, uncertainty, shared findings and final numerical-result delivery",
         "report": "Write a standalone report for a typologist new to the study: read definitions and sample context, explain comparisons, and connect original figures to supported findings"
       },
-      "sha256": "31fffd5b1ad46941dcb6dc87b4b203d9ab054296be04b8ef27c307f0887253e4"
+      "sha256": "6861ed4e1db7f9e7076e5cbde9356c96d21790e69b41f9961b315c902aecdbc2"
     },
     {
       "id": "literature",
-      "version": "1.5.7",
+      "version": "1.5.9",
       "summary": "Resolve consequential knowledge gaps using saved readings, the installed library or the web",
       "files": [
         "SKILL.md"
@@ -168,7 +171,7 @@
       "part_summaries": {
         "entry": "Identify what reading can change, choose relevant sources, check applicability and retain useful attributed judgments"
       },
-      "sha256": "b973f69eceda0d0cb6d0791a870a5acb757a354ddcb03f28986fa7fb658c27e1"
+      "sha256": "529a8fcc56732c0614e5665cfbb69e8bc3c2f36ae68857fc4ceab10cbcbb57fb"
     }
   ]
 }

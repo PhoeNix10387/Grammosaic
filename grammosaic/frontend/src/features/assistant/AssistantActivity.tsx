@@ -4,6 +4,7 @@ import { Icon } from "../../shared/Icon";
 import { request } from "../../shared/api/client";
 import type { PathTarget } from "../../shared/api/workspace";
 import type { components } from "../../shared/api/generated";
+import { isCalculationActive, isCalculationFailure, runStatus } from "../code/runStatus";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import type { MessageCommands } from "../../shared/MessageDiscussion";
 import { AssistantMessageActions } from "./AssistantMessageActions";
@@ -180,8 +181,6 @@ const toolLabels: Record<string, string> = {
   "workspace.report.generate": "撰写研究报告",
   "workspace.report.progress": "保存研究进展报告",
   "workspace.report.read": "阅读研究报告",
-  "workspace.trial.transform": "加工研究资料",
-  "workspace.trial.save_materials": "保存加工后的材料",
   "workspace.reduction.read": "读取降维结果",
   "workspace.transform.read": "核查加工前后资料",
   "exploration.read": "探索资料分布",
@@ -324,14 +323,11 @@ function toolLabel(event: Event, names: ActivityNames, task?: Task) {
     operationDetail(tool, args) ?? toolLabels[tool] ??
     (recordOnly.has(tool)
       ? "查看研究记录"
-      : tool.startsWith("workspace.trial.")
-        ? "整理试验材料"
-        : tool.startsWith("workspace.material.") ||
-            tool.startsWith("workspace.bag.")
-          ? "整理研究材料"
-          : tool.startsWith("workspace.")
-            ? "更新研究工作台"
-                : "处理研究资料");
+      : tool.startsWith("workspace.material.") || tool.startsWith("workspace.bag.")
+        ? "整理研究材料"
+        : tool.startsWith("workspace.")
+          ? "更新研究工作台"
+          : "处理研究资料");
   const measurement = record(args.measurement);
   const variables = Array.isArray(args.ids)
     ? args.ids
@@ -395,6 +391,7 @@ type Operation = {
     | "failed"
     | "unfinished"
     | "execution_failed"
+    | "execution_timed_out"
     | "execution_stopped";
   quiet: boolean;
   count: number;
@@ -446,12 +443,9 @@ function operations(events: Event[], names: ActivityNames, live: boolean) {
         state:
           event.data.status === "error" || event.data.error
             ? "failed"
-            : execution.status === "failed"
-              ? "execution_failed"
-              : execution.status === "stopped" ||
-                  execution.status === "cancelled"
-                ? "execution_stopped"
-                : "completed",
+            : isCalculationFailure(execution.status) || execution.status === "stopped"
+              ? `execution_${execution.status}`
+              : "completed",
       });
       if (!operation) result.push(item as Operation);
     }
@@ -499,7 +493,8 @@ export function LastConfirmation({ at }: { at: string }) {
 function operationState(item: Operation) {
   if (item.state === "failed") return "失败";
   if (item.state === "execution_failed") return "执行未完成";
-  if (item.state === "execution_stopped") return "执行已停止";
+  if (item.state === "execution_timed_out") return `执行${runStatus.timed_out}`;
+  if (item.state === "execution_stopped") return `执行${runStatus.stopped}`;
   if (item.state === "unfinished") return "未确认完成";
   if (item.state === "running") return "进行中";
   // A successful tool response is not scientific validation of an analysis.
@@ -778,6 +773,12 @@ export function useAssistantPhase(
   };
 }
 
+function executionStatus(event: Event) {
+  if (event.kind === "code_work") return event.data.status;
+  if (event.kind === "tool_completed" && event.data.tool === "code.execute")
+    return record(event.data.execution).status;
+}
+
 export function assistantPhase(task: Task, events: Event[], names: ActivityNames = {}) {
   const event = [...events].reverse().find(
     (item) => item.generation === task.generation && (
@@ -802,9 +803,11 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
   if (task.status !== "running" || !event) return current;
   const status = event.data.status;
   const label = (text: string, active = true) => ({ label: text, event, active });
-  if ((event.kind === "code_work" && status === "stopped") ||
-      (event.kind === "tool_completed" && record(event.data.execution).status === "stopped"))
-    return label("这项计算已停止", false);
+  const currentExecution = executionStatus(event);
+  if (currentExecution === "stopped") return label(`这项计算${runStatus.stopped}`, false);
+  if (currentExecution === "timed_out") return label(`这项计算${runStatus.timed_out}，助手正在处理`);
+  if (event.kind === "tool_completed" && status === "ok" && isCalculationActive(currentExecution))
+    return label(currentExecution === "queued" ? "后台计算排队中" : "计算正在后台运行");
   if (event.kind === "tool_completed" && record(event.data.error).code === "page_unavailable")
     return label("暂时无法取得网页，助手正在处理");
   // A tool receipt confirms delivery. Only the code run itself confirms execution.
@@ -815,11 +818,10 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
     if (step.kind !== "code_work" && step.kind !== "tool_completed") continue;
     const codeWork = step.kind === "code_work";
     const tool = codeWork ? "code.execute" : String(step.data.tool ?? "");
-    const outcome = codeWork ? step.data.status : record(step.data.execution).status;
+    const outcome = executionStatus(step);
     if (outcome === "stopped") {
       pending.delete(tool);
-    } else if (step.data.error || step.data.status === "error" ||
-        ["failed", "cancelled"].includes(String(outcome))) {
+    } else if (step.data.error || step.data.status === "error" || isCalculationFailure(outcome)) {
       pending.add(tool);
     } else if (tool === "code.execute" ? outcome === "succeeded" : step.data.status === "ok") {
       pending.delete(tool);
@@ -831,7 +833,7 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
     if (event.kind === "code_work" && status === "running") return label("助手正在再次执行代码");
     if (event.kind === "model_started" || event.kind === "model_completed" ||
         (event.kind === "tool_completed" && pending.has(String(event.data.tool))) ||
-        (event.kind === "code_work" && ["failed", "stopped", "cancelled"].includes(String(status)))) {
+        (event.kind === "code_work" && isCalculationFailure(status))) {
       if (record(event.data.error).code === "invalid_input") return label("操作参数有误，助手正在处理");
       return label(pending.has("code.execute") ? "助手正在检查代码执行问题" : "助手正在检查操作反馈");
     }
@@ -909,13 +911,10 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
     case "tool_started":
       return label(toolLabel(event, names, task).label);
     case "tool_completed": {
-      const execution = record(event.data.execution).status;
       if (record(event.data.error).code === "invalid_input")
         return label("操作参数有误，助手正在处理");
       if (status === "error" || event.data.error)
         return label("操作失败，正在处理反馈", false);
-      if (["failed", "stopped", "cancelled"].includes(String(execution)))
-        return label("执行未完成，正在处理反馈", false);
       if (event.data.tool === "web.fetch" && Array.isArray(event.data.web_sources)) {
         const scope = record(event.data.web_sources[0]).scope;
         if (scope === "abstract_only") return label("网页仅返回摘要");
@@ -930,9 +929,10 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
       return label(confirmed ?? "助手正在整理研究资料");
     }
     case "code_work":
-      if (readable(event.data.title) && ["queued", "running", "succeeded"].includes(String(status))) {
+      if (readable(event.data.title) && (isCalculationActive(status) || status === "succeeded")) {
         const action = status === "running" ? "正在计算" : status === "queued" ? "排队等待计算" : "已完成计算";
-        return label(`${action}《${readable(event.data.title)}》`);
+        const background = event.data.background && status !== "succeeded" ? "后台" : "";
+        return label(`${background}${action}《${readable(event.data.title)}》`);
       }
       if (status === "queued") return label(event.data.background ? "后台代码排队中" : "代码排队中");
       if (status === "running") return label(event.data.background ? "正在执行后台代码" : "正在执行代码");

@@ -4,16 +4,13 @@ from datetime import UTC, datetime
 from html import escape
 from uuid import uuid4
 
-from markdown_it import MarkdownIt
-
-from grammosaic.app.report_contracts import ProgressReport
 from grammosaic.app.report_narrative import (
     NARRATIVE_STYLE,
-    ReportDraft,
     render_narrative,
 )
-
-PROSE = MarkdownIt("commonmark", {"html": False}).enable("table")
+from grammosaic.platform.prose import render_prose
+from grammosaic.research.report_content import ReportDraft
+from grammosaic.research.report_contracts import ProgressReport
 
 
 def text(value):
@@ -32,38 +29,32 @@ def table(headers, rows):
     )
 
 
-def review_reason_text(reason):
-    if reason.startswith("Awaiting upstream judgment check: "):
-        return "这项解释取决于一条正在核对的研究判断。"
-    if reason.startswith("Changed basis requires judgment check: "):
-        return "原判断所依赖的依据发生变化，尚待核对其影响。"
-    if reason.startswith("Judgment check pending for record "):
-        return "已有检查仍待定，尚缺决定性信息。"
-    if reason.startswith("Original frozen scope unknown: "):
-        return "原判断的依据或适用条件记录不完整，需要核实。"
-    if reason == "The judgment contains unresolved evidence references.":
-        return "原判断引用的依据尚未找到或核实。"
-    if reason.startswith("Explicit supporting record ") and reason.endswith(
-        " is unavailable or needs review."
-    ):
-        return "原判断明确依赖的记录无法读取或仍待核实，需要重新检查。"
-    return reason
-
-
-def impact_reason_text(reason):
-    if reason.startswith("Saved adopted reading exported to code "):
-        return "代码分析实际采用的材料含义发生变化，需要核对对本判断的影响。"
-    return {
-        "Explicit supporting record is unavailable.": "原判断明确依赖的记录无法读取。",
-        "Explicit supporting record was revised or withdrawn.": (
-            "原判断明确依赖的判断已修订或撤回。"
-        ),
-        "Explicit supporting record was withdrawn.": "原判断明确依赖的判断已撤回。",
-        "Explicit supporting record needs review.": "原判断明确依赖的判断仍待核实。",
-        "Explicit supporting judgment requires this check.": (
-            "上游判断尚有未完成的检查，需要核对对本判断的影响。"
-        ),
-    }.get(reason, reason)
+def _pending_notes(entry):
+    """Group matching explanations without extending them to other questions."""
+    if entry.question_uses:
+        questions = {}
+        for use in entry.question_uses:
+            if use.status != "pending":
+                continue
+            for cause in use.causes:
+                questions.setdefault(cause.reason, []).append(use.question)
+        for reason, names in questions.items():
+            label = "、".join(f"「{text(q)}」" for q in dict.fromkeys(names) if q)
+            yield f"<p><strong>{label}待核实</strong>　{text(reason)}</p>"
+        return
+    if entry.status != "needs_review" and not entry.fact_checks:
+        return
+    yield "<p><strong>待核实：原判断或所依赖的依据需要重新检查。</strong></p>"
+    # Checks below carry their own disposition and rationale.
+    pending = {
+        check.judgment_review.reason
+        for check in entry.judgment_checks
+        if check.judgment_review.outcome == "pending"
+    }
+    reasons = [*entry.review_summary, *(cause.reason for cause in entry.fact_checks)]
+    for reason in dict.fromkeys(reasons):
+        if reason not in pending:
+            yield "<p>" + text(reason) + "</p>"
 
 
 def render_records(records, *, summary_only=False, heading="研究记录与解释"):
@@ -108,37 +99,13 @@ def render_records(records, *, summary_only=False, heading="研究记录与解�
             if item.research_question:
                 parts.append("<p>研究问题：" + text(item.research_question) + "</p>")
             parts.append(
-                PROSE.render(
+                render_prose(
                     (item.summary or item.content or item.text)
                     if summary_only
                     else (item.content or item.text)
                 )
             )
-            if item.status == "needs_review":
-                parts.append("<p><strong>待核实：原判断或所依赖的依据需要重新检查。</strong></p>")
-                represented = (
-                    {
-                        "Changed basis requires judgment check: " + impact.trigger_record_id
-                        for impact in item.pending_impacts
-                    }
-                    | {
-                        f"Explicit supporting record {impact.trigger_record_id} "
-                        "is unavailable or needs review."
-                        for impact in item.pending_impacts
-                    }
-                    | {
-                        f"Judgment check pending for record {trigger}."
-                        for check in item.judgment_checks
-                        if check.judgment_review.outcome == "pending"
-                        for trigger in check.judgment_review.trigger_record_ids
-                    }
-                )
-                for reason in dict.fromkeys(
-                    review_reason_text(reason)
-                    for reason in item.review_reasons
-                    if reason not in represented
-                ):
-                    parts.append("<p>" + text(reason) + "</p>")
+            parts.extend(_pending_notes(item))
             if item.qualification:
                 label = "记录中的判断适用范围：" if summary_only else "限定："
                 parts.append("<p>" + label + text(item.qualification) + "</p>")
@@ -149,24 +116,24 @@ def render_records(records, *, summary_only=False, heading="研究记录与解�
             checks = [check.judgment_review for check in item.judgment_checks]
             if (
                 item.record_type != "finding"
+                and item.id not in embedded_checks
                 and item.judgment_review is not None
-                and item.judgment_review not in checks
             ):
                 checks.append(item.judgment_review)
-            for review in checks:
+            dispositions = dict.fromkeys(
+                (review.outcome, review.reason) for review in checks
+                if not (item.question_uses and review.outcome == "pending")
+            )
+            for outcome, reason in dispositions:
                 disposition = {
                     "retain": "保留原判断",
                     "revise": "修订判断",
                     "withdraw": "撤回判断",
                     "coexist": "条件并存",
                     "pending": "仍待检查",
-                }[review.outcome]
+                }[outcome]
                 parts.append("<p>检查处置：" + disposition + "</p>")
-                parts.append("<p>检查理由：" + text(review.reason) + "</p>")
-            for reason in dict.fromkeys(
-                impact_reason_text(impact.reason) for impact in item.pending_impacts
-            ):
-                parts.append("<p>尚待核对的依据变化：" + text(reason) + "</p>")
+                parts.append("<p>检查理由：" + text(reason) + "</p>")
             if item.concern is not None:
                 concern = item.concern
                 label = {
@@ -218,7 +185,7 @@ def _progress_intro(research, title, created):
     sections = [
         f'<h1>{escape(title)}</h1><p class="report-meta">生成时间：{escape(created)}</p>',
         "<h2>研究问题</h2><p>" + text(research["question"]) + "</p>",
-        "<h3>研究笔记</h3>" + PROSE.render(research["notes"]) if research["notes"] else "",
+        "<h3>研究笔记</h3>" + render_prose(research["notes"]) if research["notes"] else "",
     ]
     if research["requirements"]:
         sections.append(

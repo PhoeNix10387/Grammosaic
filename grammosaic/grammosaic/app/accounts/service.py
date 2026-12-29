@@ -11,11 +11,11 @@ from sqlalchemy.exc import IntegrityError
 
 from grammosaic import __version__
 from grammosaic.app.accounts.passwords import hash_session_token, normalize_user_id, verify_password
-from grammosaic.app.accounts.records import SessionRecord, UserRecord
 from grammosaic.app.accounts.types import User
 from grammosaic.errors import InvalidCredentialsError, UsernameTakenError
 from grammosaic.platform.database import Database
 from grammosaic.platform.time import ensure_utc, utc_now
+from grammosaic.storage.accounts import SessionRecord, UserRecord
 
 
 def to_user(record: UserRecord) -> User:

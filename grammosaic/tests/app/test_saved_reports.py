@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from grammosaic.app.reports import generate_report, read_report
-from grammosaic.app.storage import MemoryRow
 from grammosaic.research.memory_contracts import MemoryEntry
+from grammosaic.storage.workspace import MemoryRow
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.actions import clients as clients
 

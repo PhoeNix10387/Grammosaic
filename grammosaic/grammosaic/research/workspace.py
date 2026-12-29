@@ -7,15 +7,6 @@ from pydantic import ValidationError
 from sqlalchemy import JSON, func, select, text
 from sqlalchemy.exc import OperationalError
 
-from grammosaic.app.research.contracts import ViewState
-from grammosaic.app.storage import (
-    ActivitySourceRow,
-    ProposalRecord,
-    ReceiptRecord,
-    ResearchRecord,
-    RevisionRecord,
-    TaskRow,
-)
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import (
     AssetChangedError,
@@ -25,13 +16,21 @@ from grammosaic.errors import (
     StaleVersionError,
     UnreadableResearchError,
 )
-from grammosaic.platform.time import utc_now
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research import choices
 from grammosaic.research.deletion import creation_identity, delete_research, deletion_records
 from grammosaic.research.objects import ChoiceOrigin
-from grammosaic.research.operation_basis import record_operation, resolve_basis
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
 from grammosaic.research.privacy import finish_deletion
+from grammosaic.research.workbench.views import ViewState
+from grammosaic.storage.workspace import (
+    ActivitySourceRow,
+    ProposalRecord,
+    ReceiptRecord,
+    ResearchRecord,
+    RevisionRecord,
+    TaskRow,
+)
 
 
 class ViewPositionChanged(ConflictError):
@@ -39,10 +38,6 @@ class ViewPositionChanged(ConflictError):
 
     code = "view_position_changed"
     user_message = "浏览位置已在其他窗口更新。"
-
-
-def now():
-    return utc_now().isoformat()
 
 
 def output(record, *, view=None):
@@ -68,7 +63,7 @@ def output(record, *, view=None):
 
 
 def validate_output(value):
-    from grammosaic.app.research.contracts.research import ResearchOut
+    from grammosaic.research.workbench.state import ResearchOut
 
     try:
         return ResearchOut.model_validate(value)
@@ -165,6 +160,15 @@ class ResearchService:
                 return item
         raise NotFoundError("Research requirement not found")
 
+    def assistant_direction(self, session, owner, identity):
+        """Refresh shared direction while keeping the task's scientific inputs frozen."""
+        fields = ("question", "goal_origin", "requirements", "delegations")
+        row = self._owned_columns(
+            session, owner, identity, ResearchRecord.version,
+            *(ResearchRecord.payload[name].label(name) for name in fields),
+        )
+        return dict(row._mapping)
+
     def assistant_state(self, owner, identity, *, normalized=False):
         """Read scientific research with a neutral view instead of browser navigation."""
         with self.database.session() as session:
@@ -198,7 +202,7 @@ class ResearchService:
                     s.execute(text("BEGIN"))
                 value = open_record(self.owned(s, owner, identity))
                 if include_processing:
-                    from grammosaic.app.research.processing_drafts import processing_drafts
+                    from grammosaic.research.workbench.processing_drafts import processing_drafts
 
                     value["processing_drafts"] = processing_drafts(s, identity)
                 return value
@@ -219,13 +223,16 @@ class ResearchService:
                 )
             ]
 
-    def proposal(self, owner, identity, proposal_id):
+    def proposal(self, owner, identity, proposal_id, *, verify_measurements=False):
         with self.database.session() as s:
             record = self.owned(s, owner, identity)
             p = s.get(ProposalRecord, proposal_id)
             if p is None or p.research_id != identity:
                 raise NotFoundError
-            return choices.proposal_view(p, record)
+            proposal = choices.proposal_view(p, record)
+            if verify_measurements and proposal["status"] == "pending":
+                self.validate_measurements(record, proposal["measurements"])
+            return proposal
 
     def proposals(self, owner, identity):
         with self.database.session() as session:
@@ -247,23 +254,15 @@ class ResearchService:
         operation = body["operation_id"]
         digest = request_digest(action, identity, proposal_id, body)
         measurement_readings = {}
-        if action == "save_trial_materials" or (
-            action == "resolve_proposal" and body["outcome"] == "adopt"
-        ):
+        if action == "resolve_proposal" and body["outcome"] == "adopt":
             from grammosaic.research.measurement_interpretations import prepare_readings
 
             with self.database.session() as session:
-                current = self.owned(session, owner, identity)
-                if action == "save_trial_materials":
-                    measurements = [
-                        item["measurement"]
-                        for item in (current.payload.get("trial") or {}).get("variables", [])
-                    ]
-                else:
-                    proposal = session.get(ProposalRecord, proposal_id)
-                    if proposal is None or proposal.research_id != identity:
-                        raise NotFoundError
-                    measurements = proposal.payload.get("measurements", [])
+                self.owned(session, owner, identity)
+                proposal = session.get(ProposalRecord, proposal_id)
+                if proposal is None or proposal.research_id != identity:
+                    raise NotFoundError
+                measurements = proposal.payload.get("measurements", [])
             measurement_readings = prepare_readings(self, owner, identity, measurements)
         with self.database.session() as s:
             # The write lock covers ownership, version comparison, mutations and the receipt.
@@ -297,11 +296,6 @@ class ResearchService:
                     measurement_readings=measurement_readings,
                 )
             )
-            if task is not None and result.get("status") == "pending":
-                task.payload = {
-                    **task.payload,
-                    "committed_proposals": [*task.payload.get("committed_proposals", []), result],
-                }
             if record is not None and action not in {"view", "delete"}:
                 from grammosaic.research.activities import record_operation_sources
 
@@ -369,7 +363,7 @@ class ResearchService:
                 owner_id=owner,
                 version=1,
                 view_version=1,
-                updated_at=now(),
+                updated_at=utc_now_iso(),
                 payload={
                     "web_search_enabled": body["web_search_enabled"],
                     "title": question[:200] if body.get("question") else body["title"],
@@ -384,7 +378,6 @@ class ResearchService:
                     "delegations": [],
                     "exploration": None,
                     "analyses": [],
-                    "trial": None,
                     "products": [],
                     "reductions": [],
                 },
@@ -432,7 +425,7 @@ class ResearchService:
                 changes["goal_origin"] = origin.model_dump(mode="json")
             r.payload = {**r.payload, **changes}
             r.version += 1
-            r.updated_at = now()
+            r.updated_at = utc_now_iso()
             self.revision(s, r, "edited" if action == "edit" else "goal_updated")
             return output(r)
         if action == "rename_material":
@@ -444,7 +437,7 @@ class ResearchService:
                 raise NotFoundError("材料不属于本研究")
             registry[proposal_id] = {**registry[proposal_id], "name": name}
             r.payload = {**r.payload, "materials": list(registry.values())}
-            r.updated_at = now()
+            r.updated_at = utc_now_iso()
             return output(r)
         if action == "exclude_object":
             from grammosaic.research.materials import excluded
@@ -472,7 +465,7 @@ class ResearchService:
                     if not excluded(entry, registry[identity])
                 ],
             }
-            r.updated_at = now()
+            r.updated_at = utc_now_iso()
             return output(r)
         if action == "restore_exclusion":
             r.payload = {
@@ -483,10 +476,10 @@ class ResearchService:
                     if [item["kind"], item["id"]] != proposal_id
                 ],
             }
-            r.updated_at = now()
+            r.updated_at = utc_now_iso()
             return output(r)
         if action == "view":
-            from grammosaic.app.research.continuity import preserve_view_continuity
+            from grammosaic.research.workbench.continuity import preserve_view_continuity
 
             body["view"] = preserve_view_continuity(
                 r.view, body["view"], continuity_explicit="continuity" in body["view"]
@@ -513,38 +506,11 @@ class ResearchService:
             r.view = body["view"]
             r.view_version += 1
             return output(r)
-        if action in {"save_trial_materials", "discard_trial"}:
-            basis = resolve_basis(s, r, body.get("operation_basis"))
-            inputs = [
-                dict(item)
-                for item in (r.payload.get("trial") or {}).get("variables", [])
-                if item["id"] in body.get("item_ids", [])
-            ]
-            result = self.apply_trial(r, action, body, readings=measurement_readings)
-            if action == "save_trial_materials":
-                selected = {
-                    item["source_material_id"]
-                    for item in result["trial"]["variables"]
-                    if item["id"] in body["item_ids"]
-                }
-                outputs = [item for item in r.payload["materials"] if item["id"] in selected]
-                record_operation(
-                    s,
-                    r,
-                    operation_id=body["operation_id"],
-                    operation="working_materials_saved",
-                    basis=basis,
-                    inputs=inputs,
-                    outputs=outputs,
-                    targets=[{"kind": "material", "id": item["id"]} for item in outputs],
-                    origin=origin,
-                )
-            return result
         if action == "propose_measurements":
             result = choices.create_proposal(
                 self, s, r, choices.ProposeMeasurements.model_validate(body), origin
             )
-            r.updated_at = now()
+            r.updated_at = utc_now_iso()
             return result
         if action == "resolve_proposal":
             p = s.get(ProposalRecord, proposal_id)
@@ -559,27 +525,20 @@ class ResearchService:
                 choices.ResolveProposal.model_validate(body),
                 readings=measurement_readings,
             )
-            r.updated_at = now()
+            r.updated_at = utc_now_iso()
             return output(r)
         if action == "save_requirement":
-            source_task = s.get(TaskRow, origin.task_id) if origin.task_id else None
-            references = [
-                ref["request"]
-                for ref in (source_task.payload.get("references", []) if source_task else [])
-                if ref["kind"] in {"code", "visualization", "exploration", "research_path"}
-            ]
             choices.save_requirement(
                 r,
                 choices.SaveRequirement.model_validate(body),
                 origin,
-                references=references,
                 session=s,
             )
-            r.updated_at = now()
+            r.updated_at = utc_now_iso()
             return output(r)
         if action == "remove_requirement":
             choices.withdraw_requirement(r, proposal_id, body["expected_version"], origin)
-            r.updated_at = now()
+            r.updated_at = utc_now_iso()
             return output(r)
         raise ValueError("Unknown command")
 
@@ -589,12 +548,9 @@ class ResearchService:
         payload = record.payload
         adopted = {item["measurement"]["id"] for item in payload["materials"]}
         adopted.update(item["measurement"]["id"] for item in payload.get("products", []))
-        trial = payload.get("trial")
-        if trial:
-            adopted.update(item["measurement"]["id"] for item in trial["variables"])
         missing = set(identities) - adopted
         if missing:
-            raise ConflictError("请先将所选变量保存到本研究，再进行探索、试验或分析。")
+            raise ConflictError("请先将所选变量保存到本研究，再进行探索、加工或分析。")
 
     def validate_measurements(self, record, variables):
         products = {
@@ -636,7 +592,7 @@ class ResearchService:
         registry = {v["id"]: v for v in record.payload["materials"]}
         if not set(material_ids) <= registry.keys():
             raise ConflictError("材料不属于本研究")
-        values = [registry[identity] for identity in material_ids]
+        values = [dict(registry[identity]) for identity in material_ids]
         for measurement in {(item["id"], item["sha256"]): item for item in variables}.values():
             definition = readings[measurement["id"]].measurement
             side = definition.object_kind
@@ -645,7 +601,7 @@ class ResearchService:
             )
             values.append(registry.get(value["id"], value))
         publish_materials(record, values, restore_excluded=restore_excluded, readings=readings)
-        record.updated_at = now()
+        record.updated_at = utc_now_iso()
         return [value["id"] for value in values]
 
     def read_literature(self, owner, research_id, request):
@@ -717,7 +673,7 @@ class ResearchService:
             self.check_task(session, research_id, task_context)
             works, value = retain(record.payload.get("literature", []), materials, request, basis)
             record.payload = {**record.payload, "literature": works}
-            record.updated_at = now()
+            record.updated_at = utc_now_iso()
             session.commit()
             if retained is not None:
                 retained.append(value)
@@ -734,7 +690,7 @@ class ResearchService:
                     v for v in record.payload.get("literature", []) if v["work_id"] != work_id
                 ],
             }
-            record.updated_at = now()
+            record.updated_at = utc_now_iso()
             session.commit()
             return output(record)
 
@@ -810,7 +766,7 @@ class ResearchService:
                 **record.payload,
                 "bag": [identity for identity in record.payload["bag"] if identity != material_id],
             }
-            record.updated_at = now()
+            record.updated_at = utc_now_iso()
             session.commit()
             return output(record)
 
@@ -848,19 +804,19 @@ class ResearchService:
             record = self.owned(session, owner, research_id)
             self.check_task(session, research_id, task_context)
             if query is not None:
-                from grammosaic.research.measurement_interpretations import exploration_inputs
+                from grammosaic.research.exploration_inputs import exploration_inputs
 
                 exploration_inputs(session, research_id, record.payload, query)
             record.payload = {
                 **record.payload,
                 "exploration": query.model_dump() if query else None,
             }
-            record.updated_at = now()
+            record.updated_at = utc_now_iso()
             session.commit()
             return output(record)
 
     def exploration_parameters(self, owner, research_id, query):
-        from grammosaic.research.measurement_interpretations import exploration_inputs
+        from grammosaic.research.exploration_inputs import exploration_inputs
         from grammosaic.research.objects import ResearchExplorationQuery
         from grammosaic.research.transforms import saved_products
 
@@ -868,11 +824,7 @@ class ResearchService:
             record = self.owned(session, owner, research_id)
             request = ResearchExplorationQuery.model_validate(query)
             inputs = exploration_inputs(session, research_id, record.payload, request)
-            products = saved_products(
-                session,
-                research_id,
-                list(dict.fromkeys(reading.measurement.id for _, reading in inputs)),
-            )
+            products = saved_products(session, research_id, inputs)
         return request, inputs, products
 
     def read_exploration(
@@ -1019,73 +971,12 @@ class ResearchService:
             owner, "resolve_proposal", command, research_id, proposal_id, task_context=task_context
         )
 
-    def save_trial_materials(self, owner, research_id, command, *, task_context=None):
-        return self.command(
-            owner, "save_trial_materials", command, research_id, task_context=task_context
-        )
-
-    def discard_trial(self, owner, research_id, command, *, task_context=None):
-        return self.command(owner, "discard_trial", command, research_id, task_context=task_context)
-
-    def apply_trial(self, record, action, body, *, readings=None):
-        from grammosaic.research.materials import material_for, publish_materials
-
-        current = record.payload.get("trial")
-        if current is None or current["version"] != body["expected_trial_version"]:
-            raise ConflictError("当前试验已改变或已丢弃，请重新读取。")
-        value = None
-        if action == "save_trial_materials":
-            selected = {item["id"]: item for item in current["variables"]}
-            if not set(body["item_ids"]) <= selected.keys():
-                raise ConflictError("保存项目不在当前试验区")
-            from copy import deepcopy
-
-            registry = {item["id"]: item for item in record.payload["materials"]}
-            values, origins = [], {}
-            for identity in body["item_ids"]:
-                item = deepcopy(selected[identity])
-                source_id = item.get("source_material_id")
-                source = registry.get(source_id or item["id"])
-                # Capture a live selection once at the save boundary; working copies
-                # already carry their exact adoption and never reread its latest value.
-                if not item.get("adoption") and source:
-                    item["adoption"] = source.get("adoption")
-                if (
-                    source
-                    and not body["save_as_new"]
-                    and item.get("adoption") != source.get("adoption")
-                ):
-                    raise ConflictError("材料已更新，请刷新后保存，或将当前尝试另存为材料。")
-                material = material_for(
-                    {
-                        key: item.get(key)
-                        for key in ("measurement", "name", "scope", "adoption", "included_codes")
-                    },
-                    identity=source["id"] if source and not body["save_as_new"] else None,
-                )
-                values.append(material)
-                if item.get("adoption"):
-                    origins[material["id"]] = item
-            if len({value["id"] for value in values}) != len(values):
-                raise ConflictError("不能同时用两个版本覆盖同一份材料。请分别另存。")
-            self.validate_measurements(record, [item["measurement"] for item in values])
-            publish_materials(record, values, readings=readings, origins=origins)
-            current = deepcopy(current)
-            for identity, material in zip(body["item_ids"], values, strict=True):
-                item = next(item for item in current["variables"] if item["id"] == identity)
-                item.update(source_material_id=material["id"], adoption=material["adoption"])
-            value = current
-        record.payload = {**record.payload, "trial": value}
-        record.updated_at = now()
-        return output(record)
-
-
     @staticmethod
     def choice_origin(session, task):
         """Attribute work to the executing task and the request it actually continued."""
         if task is None:
             return ChoiceOrigin(actor="user")
-        from grammosaic.app.research.user_messages import bound_user_message
+        from grammosaic.research.user_messages import bound_user_message
 
         message = bound_user_message(session, task)
         return ChoiceOrigin(

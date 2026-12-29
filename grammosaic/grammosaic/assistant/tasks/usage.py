@@ -49,6 +49,10 @@ class CodexInterval:
     tokens: dict[str, int]
     spans_gap: bool
 
+    @property
+    def weighted_tokens(self) -> int:
+        return self.tokens["cache_miss_tokens"] + OUTPUT_WEIGHT * self.tokens["output_tokens"]
+
 
 def codex_usage_delta(metrics, threads, *, kind="model_completed") -> CodexInterval | None:
     """Compare confirmed cumulative readings, never assign a gap to the next step."""
@@ -93,53 +97,17 @@ def codex_usage_delta(metrics, threads, *, kind="model_completed") -> CodexInter
     }, spans_gap=gap)
 
 
-def input_cache_split(metrics, usage):
-    """Read the reported cache counts for both study and task summaries."""
-    metrics, usage = metrics or {}, usage or {}
-    sent = usage.get("input_tokens", metrics.get("input_tokens"))
-    hit = (usage.get("input_tokens_details") or {}).get("cached_tokens")
-    provider_hit = usage.get("prompt_cache_hit_tokens", metrics.get("cache_hit_tokens"))
-    if hit is not None and provider_hit is not None and hit != provider_hit:
-        return None, None
-    if hit is None:
-        hit = provider_hit
-    miss = usage.get("prompt_cache_miss_tokens", metrics.get("cache_miss_tokens"))
-    if any(v is not None and (type(v) is not int or v < 0) for v in (sent, hit, miss)):
-        return None, None
-    if sent is not None:
-        if hit is not None:
-            if hit > sent or miss is not None and hit + miss != sent:
-                return None, None
-            miss = sent - hit
-        elif miss is not None:
-            if miss > sent:
-                return None, None
-            hit = sent - miss
-    return hit, miss
-
-
-def weighted_receipt(metrics, usage):
-    """None means the provider split is unavailable. Never infer tokens from text."""
-    _, miss = input_cache_split(metrics, usage)
-    output = (usage or {}).get("output_tokens", (metrics or {}).get("output_tokens"))
-    if miss is None or type(output) is not int or output < 0:
-        return None
-    return miss + OUTPUT_WEIGHT * output
-
-
 class ResearchUsage:
     """Read confirmed weighted totals and indicate gaps in per-call attribution."""
 
-    def __init__(self, database, *, provider="codex"):
+    def __init__(self, database):
         self.database = database
-        self.provider = provider
         self.cursors = {}
         self.lock = threading.Lock()
 
     def total(self, research_id, session=None):
-        key = research_id, self.provider
         cursor, total, unknown, threads, interrupted_calls, seen = self.cursors.get(
-            key, (0, 0, False, {}, frozenset(), frozenset())
+            research_id, (0, 0, False, {}, frozenset(), frozenset())
         )
         threads = threads.copy()
         interrupted_calls = set(interrupted_calls)
@@ -151,8 +119,7 @@ class ResearchUsage:
                 SELECT e.id, e.task_id, e.generation, {RECEIPT_KIND_SQL} AS receipt_kind,
                     json_extract(e.payload,'$.data.call_id') AS call_id,
                     json_extract(e.payload,'$.data.outcome') AS outcome,
-                    json_extract(e.payload,'$.data.metrics') AS metrics,
-                    json_extract(e.payload,'$.data.response.usage') AS usage
+                    json_extract(e.payload,'$.data.metrics') AS metrics
                 FROM workspace_task_events e JOIN workspace_tasks t ON t.id=e.task_id
                 WHERE t.research_id=:research AND e.id>:cursor
                 AND receipt_kind IN
@@ -162,39 +129,25 @@ class ResearchUsage:
             """),
                 {"research": research_id, "cursor": cursor},
             )
-            for event_id, task, generation, kind, call_id, outcome, raw, used in rows:
+            for event_id, task, generation, kind, call_id, outcome, raw in rows:
                 cursor = event_id
                 metrics = json.loads(raw) if raw else {}
-                usage = json.loads(used) if used else {}
                 call = task, generation, call_id
                 if kind == "external_call_unknown" and call_id:
-                    if self.provider == "codex" and is_codex_receipt(metrics) and call not in seen:
+                    if is_codex_receipt(metrics) and call not in seen:
                         interrupted_calls.add(call)
                     continue
                 interrupted_calls.discard(call)
                 if outcome == "not_sent" or metrics.get("codex_not_sent"):
                     continue
-                if self.provider == "codex":
-                    if not is_codex_receipt(metrics) or not first_receipt(seen, call, metrics):
-                        continue
-                    interval = codex_usage_delta(metrics, threads, kind=kind)
-                    weight = weighted_receipt(interval.tokens, None) if interval else None
-                elif is_codex_receipt(metrics) or (
-                    not usage
-                    and not metrics.get("response_id")
-                    and not any(
-                        metrics.get(key) is not None for key in ("input_tokens", "output_tokens")
-                    )
-                ):
-                    # Unknown network outcome, unsent request, or unmetered local replay.
+                if not is_codex_receipt(metrics) or not first_receipt(seen, call, metrics):
                     continue
-                else:
-                    weight = weighted_receipt(metrics, usage)
-                if weight is None:
+                interval = codex_usage_delta(metrics, threads, kind=kind)
+                if interval is None:
                     unknown = True
                 else:
-                    total += weight
+                    total += interval.weighted_tokens
         with self.lock:
-            if cursor >= self.cursors.get(key, (0,))[0]:
-                self.cursors[key] = cursor, total, unknown, threads, interrupted_calls, seen
+            if cursor >= self.cursors.get(research_id, (0,))[0]:
+                self.cursors[research_id] = cursor, total, unknown, threads, interrupted_calls, seen
         return total, unknown or bool(interrupted_calls)

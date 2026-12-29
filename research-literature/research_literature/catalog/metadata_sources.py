@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from http.client import HTTPException
 from pathlib import Path
 
+from research_literature.catalog.bibliography import doi, doi_url
+
 
 def timestamp():
     return datetime.now(UTC).isoformat()
@@ -48,16 +50,6 @@ def text(value):
             replace, raw, flags=re.I,
         )
     return " ".join(html.unescape(raw).split())
-
-
-def doi(value):
-    value = str(value or "").strip()
-    if re.fullmatch(r"10\.\d{4,9}/\S+", value, re.I):
-        return value.lower()
-    if value.lower().startswith(("https://doi.org/", "http://doi.org/")):
-        return urllib.parse.unquote(urllib.parse.urlsplit(value).path.lstrip("/")).lower()
-    match = re.search(r"10\.\d{4,9}/[^\s<>\"]+", value, re.I)
-    return match.group(0).rstrip(".,;").lower() if match else None
 
 
 def tokens(value):
@@ -134,7 +126,7 @@ def normalize_crossref(record):
         "provider_subjects": record.get("subject", record.get("subjects")) or [],
     }
     if fields["doi"]:
-        fields["bibliographic_url"] = "https://doi.org/" + fields["doi"]
+        fields["bibliographic_url"] = doi_url(fields["doi"])
     abstract = text(record.get("abstract"))
     if abstract:
         fields["source_abstract"] = {

@@ -6,10 +6,10 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.platform.codex_cli import ContinuousCodexClient
 from grammosaic.platform.model_requests import ModelResponseError
 from grammosaic.research.code_workspace import list_files, read_file, save_file
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.assistant.actions import action_lab, clients, start, task
 
 
@@ -325,7 +325,7 @@ def test_connection_loss_during_background_handoff_keeps_exact_run_and_one_deliv
     for _ in range(2):
         code_continuation._deliver(bench.runtime, bench.owner, bench.research["id"], context)
     with bench.service.database.session() as session:
-        from grammosaic.app.storage import TaskRow
+        from grammosaic.storage.workspace import TaskRow
 
         (delivery,) = session.scalars(
             select(TaskRow).where(

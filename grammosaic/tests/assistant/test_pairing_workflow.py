@@ -6,11 +6,11 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from grammosaic.app.storage import PairingScenarioRow
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.research.code_inputs import PairingScenarioInput, resolve_files
 from grammosaic.research.pairing_authority import dispositions
 from grammosaic.research.pairing_scenarios import PairingScenarioEvaluate
+from grammosaic.storage.workspace import PairingScenarioRow
 from tests.fixtures.assistant.native import current_frame, response, tool_receipts, user_text
 from tests.fixtures.assistant.tools import create, start
 from tests.fixtures.assistant.tools import tools as tools

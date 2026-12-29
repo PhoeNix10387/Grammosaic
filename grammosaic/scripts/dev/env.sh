@@ -20,8 +20,15 @@ if [[ -f "$grammosaic_secrets_file" ]]; then
   [[ $- == *a* ]] && grammosaic_allexport_was_set=true
   set -a
   source "$grammosaic_secrets_file"
+  # A caller using "source env.sh || exit 1" cannot rely on errexit here.
+  grammosaic_secrets_status=$?
   if [[ "$grammosaic_allexport_was_set" == false ]]; then set +a; fi
   unset grammosaic_allexport_was_set
+  if [[ "$grammosaic_secrets_status" != 0 ]]; then
+    unset grammosaic_secrets_status grammosaic_secrets_file
+    return 1 2>/dev/null || exit 1
+  fi
+  unset grammosaic_secrets_status
 fi
 
 conda_root="${GRAMMOSAIC_CONDA_ROOT:-$HOME/.local/miniforge3}"

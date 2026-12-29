@@ -8,12 +8,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from grammosaic.app.report_narrative import ReportDraft
 from grammosaic.assistant.tasks.autoresearch import frame, permitted
 from grammosaic.assistant.tools.handlers.evidence import EvidenceTools
 from grammosaic.assistant.tools.handlers.workspace import ReportGenerate, WorkspaceTools
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.research.claims import Claim
+from grammosaic.research.report_content import ReportDraft
 from tests.fixtures.assistant.actions import action_lab, clients  # noqa: F401
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

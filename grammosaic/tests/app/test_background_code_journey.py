@@ -13,9 +13,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from grammosaic.app.http import create_app
-from grammosaic.app.storage import ArtifactRow, CodeRunRow, EventRow, TaskRow
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.research.code import read_artifact, read_run
+from grammosaic.storage.workspace import ArtifactRow, CodeRunRow, EventRow, TaskRow
 from tests.fixtures.workspace import clients, create
 
 

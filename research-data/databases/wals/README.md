@@ -9,6 +9,8 @@
 
 ## 取用
 
+上述文件位于[数据根](../../README.md#安装与读取)的 `databases/wals/` 下。设置 `RESEARCH_DATA_ROOT` 后运行以下示例。
+
 ```python
 from research_data.access import open_database
 

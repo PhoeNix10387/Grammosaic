@@ -116,6 +116,7 @@ def test_question_during_final_call_precedes_delivery(action_lab, disposition, h
                 assert original["question"] in prompt and "resume_original_work" in prompt
                 if hosted:
                     assert "Explanation 1" not in prompt and "Explanation 2" not in prompt
+                    assert "evidence__sources" in {tool["name"] for tool in kwargs["tools"]}
                     assert prompt.count("reply_read") == prompt.count("question_read") == 2
                     assert "original_task_operation_receipts" in prompt
                     assert not any(
@@ -146,7 +147,14 @@ def test_question_during_final_call_precedes_delivery(action_lab, disposition, h
                 else:
                     self.thread_id = "shared-thread"
                     self.binding.save(self.thread_id)
-                return await super().respond(**kwargs)
+                reply, metrics = await super().respond(**kwargs)
+                if len(prompts) == 3:
+                    # The second side question first used native search on this thread.
+                    reply["web_calls"] = [{
+                        "id": "lookup", "action": "search", "query": "case marking",
+                        "sources": [{"url": "https://example.org/grammar", "title": "Grammar"}],
+                    }]
+                return reply, metrics
 
         lab.runtime.client_factory = HostedClient
     else:

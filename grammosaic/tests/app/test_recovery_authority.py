@@ -7,11 +7,11 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.app.accounts.service import AuthService
-from grammosaic.app.storage import PersonalKnowledgeRow
 from grammosaic.config import ResourceConfig
 from grammosaic.platform.database import Database
 from grammosaic.research import privacy
 from grammosaic.research.knowledge.personal import remove
+from grammosaic.storage.workspace import PersonalKnowledgeRow
 from scripts.ops.initialize_workspace import initialize
 from scripts.ops.restore_workspace import restore_runtime, snapshot_runtime
 

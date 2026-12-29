@@ -4,10 +4,10 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.assistant.tasks.context import backend_research
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.workbench.state import CreateResearch
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DisclosureIcon, Icon } from "../../shared/Icon";
+import { judgmentScope } from "../../shared/judgmentScope";
 import type { GraphChange } from "./graphChanges";
 import type { InquiryOverview } from "../../shared/api/workspace";
 import { byWork, editionCaption } from "../report/reportEdition";
@@ -318,6 +319,7 @@ function Finding({
   const use = position(fact, question?.id);
   const pending = use?.status === "pending";
   const name = findingLabel(fact, use);
+  const scopeLabel = judgmentScope(use);
   const detail = () => inspect(combined ? { combined: fact.id } : { question: question?.id, record: fact.id });
   return (
     <article
@@ -334,6 +336,7 @@ function Finding({
             </b>
           )}
           {use?.researcher_confirmed ? name : scope?.label ?? (pending && progress?.review ? "" : name)}
+          {scopeLabel && `　${scopeLabel}`}
           {multi && question && <span title={question.content.text}>{question.content.text}</span>}
           {count > 1 && (
             <button type="button" data-graph-action="all" onClick={() => inspect({ question: question?.id })}>

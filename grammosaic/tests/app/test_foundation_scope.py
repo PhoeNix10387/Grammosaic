@@ -7,10 +7,10 @@ from fastapi.testclient import TestClient
 
 from grammosaic.app.accounts.initialization import initialize_accounts
 from grammosaic.app.http import create_app
-from grammosaic.app.storage import TABLES, ResearchRecord
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.config import ResourceConfig
 from grammosaic.platform.database import Base
+from grammosaic.storage.workspace import TABLES, ResearchRecord
 
 
 @pytest.fixture(scope="module")

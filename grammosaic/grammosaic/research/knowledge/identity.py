@@ -2,13 +2,13 @@
 
 from pydantic import Field, StrictStr
 
-from grammosaic.app.storage import StudyKnowledgeRow
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.knowledge import tables
 from grammosaic.research.knowledge.adoption import key_index
 from grammosaic.research.knowledge.models import Text
 from grammosaic.research.knowledge.sources import fingerprint
+from grammosaic.storage.workspace import StudyKnowledgeRow
 
 
 class KeyPair(Model):

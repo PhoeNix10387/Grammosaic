@@ -7,11 +7,11 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.app.storage import MemoryRow
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.workflows.runner import Decision, Report, ResearchAgent, TaskRequirements
 from grammosaic.research.memory_contracts import MemoryEntry
+from grammosaic.research.workbench.state import CreateResearch
+from grammosaic.storage.workspace import MemoryRow
 from tests.fixtures.assistant.advice import driver
 from tests.fixtures.assistant.native import native_parameters, response
 from tests.fixtures.assistant.tools import tools
@@ -25,37 +25,6 @@ def finish(disposition, text):
     return response(
         {"step": {"kind": "finish", "disposition": disposition, "text": text, "report": None}}
     )
-
-
-def test_sparse_trial_receipts_never_become_current_materials():
-    agent = driver()
-    current = {
-        "id": "material",
-        "measurement": {"id": "grambank:Y", "sha256": "current"},
-        "name": "Current",
-        "scope": {"kind": "language"},
-    }
-    agent.ctx.research.update(
-        materials=[current],
-    )
-    agent.ctx.results["sparse"] = {
-        "tool": "workspace.trial.save",
-        "status": "ok",
-        "data": {"value": {"trial_id": "trial", "version": 2}},
-    }
-    agent.ctx.results["old"] = {
-        "tool": "workspace.trial.read",
-        "status": "ok",
-        "data": {
-            "value": {
-                "variables": [
-                    {**current, "measurement": {"id": "grambank:Y", "sha256": "retired"}}
-                ],
-                "definition": {"y_codes": {"retired-source": 0}},
-            }
-        },
-    }
-    assert agent.measurement_references()["grambank:Y"]["sha256"] == "current"
 
 
 def test_ongoing_stage_text_and_explicit_continue_keep_same_loop_working(tools):
@@ -216,9 +185,9 @@ def test_actual_pending_question_and_selected_disposition_control_waiting():
 def test_optional_unperformed_diagnostic_is_not_a_new_calculation_but_pending_work_is_partial(
     tools,
 ):
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.code import CodeRun
-    from grammosaic.research.workspace import now
+    from grammosaic.storage.workspace import CodeRunRow
 
     research = tools.service.command("alice", "create", CreateResearch(operation_id=uuid4().hex))
     store = TaskStore(tools.service, tools.config)
@@ -264,7 +233,7 @@ def test_optional_unperformed_diagnostic_is_not_a_new_calculation_but_pending_wo
         code="pass",
         background=True,
         status="queued",
-        created_at=now(),
+        created_at=utc_now_iso(),
     )
     with tools.service.database.session() as session:
         session.add(

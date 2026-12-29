@@ -1,6 +1,6 @@
 import { ReadingControls } from "./ReadingControls";
 import { ReaderChanges, ReaderPlaceProvider } from "../shared/readerPlace";
-import { cannotReopen, fileAt, savedDigest, type PageAddress, type Stop, type startReading } from "./readingTrail";
+import { cannotReopen, citedReport, fileAt, savedDigest, type PageAddress, type Stop, type startReading } from "./readingTrail";
 import { useReadingTrail } from "./useReadingTrail";
 import { followingKey, useBrowserDrafts } from "../shared/browserDrafts";
 import { readComposer } from "../features/assistant/composerDraft";
@@ -94,7 +94,7 @@ import {
 } from "../features/analysis/MaterialProcessingWorkspace";
 import { SavedTransformComparison } from "../features/analysis/SavedTransformComparison";
 import { editLabel, processingId, unfinished, type ProcessingPage } from "../shared/processingEdits";
-import { processingReference, resumeMaterialIds, productInputs } from "./processingPages";
+import { processingReference, productInputs } from "./processingPages";
 import { ArtifactRuns } from "../features/code/CsvSessionNotice";
 import { useCodeRuns } from "../features/code/useCodeRuns";
 import type { ProgressReport } from "../shared/api/report";
@@ -330,17 +330,12 @@ export function Workspace({
   const [requestedEdition, setRequestedEdition] = useState<{manual: boolean; id?: string}>(
     { manual: false, id: reopen?.report?.report_id ?? (startingReport?.kind==="report" ? startingReport.report : undefined) },
   );
-  const [reportReturn, setReportReturn] = useState<{
-    id: string;
-    title: string;
-  }>();
   const openReport = (id?: string, manual = true) => {
     if (manual) trail.begin();
     // The assistant can be opened inside the source reader. Only an explicit
     // navigation should dismiss it, without reopening its materials shelf.
     if (manual && card) setCard(undefined);
     else if (manual && context.center === "source") closeSourceReading(false);
-    setReportReturn(undefined);
     setInspection(undefined);
     setRequestedEdition({ id, manual });
     setReportTab("active");
@@ -628,7 +623,6 @@ export function Workspace({
     ids: string[],
     mode: "transform" | "scope" | "reduction" = "transform",
     seed?: MaterialProcessingDraft,
-    sourceTrial?: string,
     sourceExploration?: string,
   ) => {
     if (seed?.input_materials) {
@@ -653,10 +647,9 @@ export function Workspace({
     const matches = pages.filter(
       (page) =>
         JSON.stringify(page.material_ids) === JSON.stringify(ids) &&
-        (page.draft?.input_materials == null ||
+        ((!seed?.input_materials && page.draft?.input_materials == null) ||
           JSON.stringify(page.draft?.input_materials) ===
-            JSON.stringify(inputs)) &&
-        (page.source_trial_id ?? null) === (sourceTrial ?? null),
+            JSON.stringify(inputs)),
     );
     // Matching inputs may have several independent rules. Never choose a different
     // window's rule by array order when the user has several versions.
@@ -679,7 +672,6 @@ export function Workspace({
           material_ids: ids,
           mode,
           draft: { ...seed, input_materials: inputs },
-          source_trial_id: sourceTrial ?? null,
           source_exploration_id: sourceExploration ?? null,
         };
     viewEditor(page);
@@ -711,59 +703,6 @@ export function Workspace({
       returnFromProcessing(page?.source_exploration_id);
     else selectWorkPage(fallback);
   };
-  const resumeExistingDraft = () =>
-    run(async () => {
-      const trial = study.snapshot().trial;
-      if (!trial?.variables.length) return;
-      const ids =
-        trial.transform_draft?.input_variable_ids ??
-        (trial.focus.variable_ids.length
-          ? trial.focus.variable_ids
-          : trial.variables.map((m) => m.id));
-      const saved = await workspaceApi.saveTrialMaterials(study.server.id, {
-        operation_id: operationId(),
-        expected_trial_version: trial.version,
-        save_as_new: false,
-        item_ids: ids,
-      });
-      const recovered = resumeMaterialIds(
-        saved.trial?.variables ?? trial.variables,
-        ids,
-        saved.materials,
-      );
-      const materialIds = trial.transform_draft
-        ? recovered
-        : [...new Set(recovered)];
-      await study.refresh();
-      const transform = trial.transform_draft;
-      openProcessing(
-        materialIds,
-        transform?.method.kind === "reduction" ? "reduction" : "transform",
-        transform
-          ? {
-              transform: {
-                method: transform.method,
-                name: transform.name,
-                estimation_basis: transform.estimation_basis,
-              },
-            }
-          : {},
-        trial.id,
-      );
-    });
-  const saveRemainingDraftMaterials = () =>
-    run(async () => {
-      const trial = study.snapshot().trial;
-      if (!trial?.variables.length) return;
-      await workspaceApi.saveTrialMaterials(study.server.id, {
-        operation_id: operationId(),
-        expected_trial_version: trial.version,
-        save_as_new: false,
-        item_ids: trial.variables.map((item) => item.id),
-      });
-      await study.refresh();
-      setMaterialsOpen(true);
-    });
   const variableCards: CardRef[] = [
     ...data.manifest.cards,
     ...(study.server.products ?? []).map((product) => ({
@@ -1023,7 +962,7 @@ export function Workspace({
   const activeQuestion = activeTab === "overview" && (inspected?.question || graph.focus.explicit) && !inDirectory
     ? questions.find(question => question.id === (inspected?.question ?? graph.focus.questionId))
     : undefined;
-  const registered = study.server.materials.filter(material => !material.reference_only);
+  const registered = study.server.materials;
   const available = registered.filter(material => !materialExcluded(study.server, material));
   const readings = useMaterialReadings(study.server.id, registered, questions,
     desk.mode !== "closed" || !!editingInquiry || activeTab === "candidates" || !!card,
@@ -1045,12 +984,7 @@ export function Workspace({
   const progress = useGraphChanges(study.server.id, inquiry, turnKey, saved?.changes);
   const [visibleComparisons, setVisibleComparisons] = useState<ReadingUpdate[]>();
   const headerChanges = otherChanges(progress.changes, visibleComparisons);
-  const savedTrial = study.server.trial?.variables.length
-    ? study.server.trial
-    : undefined;
-  const pendingTrial=savedTrial && !processingPages.some(p =>
-    p.source_trial_id === savedTrial.id && processing.edited(p.id));
-  const draftCount = draftPages.length + Number(!!pendingTrial);
+  const draftCount = draftPages.length;
   const overviewContent =
     draftCount ||
     (catalog.value && analyses.length) ||
@@ -1574,7 +1508,6 @@ export function Workspace({
     setReferences(restored?.references ?? []);
     setAsking(undefined);
     setReadReply(undefined);
-    setReportReturn(undefined);
     setInspection(undefined);
     setReviewingOverview(false);
     setEditingInquiry(undefined);
@@ -1962,9 +1895,6 @@ export function Workspace({
       return;
     }
     setInspection(undefined);
-    if (destination.kind === "reading") {
-      setReportReturn({ id: report.id, title: report.title });
-    }
     openWorkspaceDestination(destination, "keep", report.id);
   };
   const citation = reportOpen && displayedReport && inspection?.reportId === displayedReport.id
@@ -2110,7 +2040,6 @@ export function Workspace({
     setReturnReader(
       target.via ? { kind: "graph", questionId: target.via } : undefined,
     );
-    setReportReturn(undefined);
     setUpload(undefined);
     setEvidence(undefined);
     setCommonSample(target.sample);
@@ -2195,7 +2124,6 @@ export function Workspace({
       });
     if (target.records) history.restore(target.records);
   }
-  const recentPages = useRef<string[]>([]);
   const graphNavigation =
     activeTab === "overview" && !!graphOverview(catalog.value);
   // In focus mode even the active tab is hidden, but its panel still needs a label.
@@ -2302,18 +2230,25 @@ export function Workspace({
     open:(sample,formation)=>setCommonSample({kind:"common_sample",id:sample.sample_ref,formation}),
     apply:(sample,here)=>applyTable(sample,{sample_ref:sample.sample_ref},here),
   };
-  const closeWorkPage = (id:string, fallback:string) => {
+  const closeWorkPage = (id: string) => {
+    const fallback = activeTab === id ? trail.afterClose(id, navigationItems) : activeTab;
     trail.close(id,stopAt(id));
     if (activeTab === id) pauseFollowing();
     if (id === "report") {
-      leaveReport();
       setReportTab("closed");
-      setInspection(undefined);
-      setReportReturn(undefined);
+      if (!reportOpen) return;
+      if (fallback === workTab) leaveReport();
+      else selectWorkPage(fallback);
       if (returnReader === "records") history.open();
       if (returnReader === "detail") history.openAt();
-      setReturnReader(undefined);
+      if (typeof returnReader === "string") setReturnReader(undefined);
       return;
+    }
+    // The report stays in front. Its bookmark must not restore a closed
+    // reader underneath it, including on a refresh before leaving the report.
+    if (reportOpen && id === workTab) {
+      setCoverageId(undefined);
+      study.updateContext({ center: "overview" });
     }
     if (processingPages.some((page) => page.id === id)) {
       closeProcessing(id, fallback);
@@ -2345,6 +2280,7 @@ export function Workspace({
     }
     if (activeTab === id) selectWorkPage(fallback);
   };
+  const returnEdition = citedReport(trail.back, here.page);
   const currentPage = navigationItems.find(page => page.id === activeTab);
   const tabNavigation = (
     <div
@@ -2520,6 +2456,7 @@ export function Workspace({
             study={study}
             open={choicesOpen}
             onClose={() => setChoicesOpen(false)}
+            onExplore={openExploration}
             cards={data.manifest.cards}
             onInspectVariable={(id) => setCard(findVariable(id))}
             onAdopted={(proposal) => {
@@ -2656,11 +2593,11 @@ export function Workspace({
             historyOpen={history.isOpen && !history.activityMode}
             onHistory={openRecords}
             returnReport={
-              evidence?.reportId ? undefined : reportReturn && {
-                title: reportReturn.title,
+              !returnEdition || evidence?.reportId ? undefined : {
+                title: displayedReport?.id === returnEdition ? displayedReport.title : "研究报告",
                 open: () => {
                   pauseFollowing();
-                  openReport(reportReturn.id);
+                  openReport(returnEdition);
                 },
               }
             }
@@ -2673,7 +2610,6 @@ export function Workspace({
             activeQuestion={activeQuestion?.id}
             onQuestion={id => openResearchGraph(id)}
             onResource={openResource}
-            recentPages={recentPages}
             onClosePage={closeWorkPage}
             running={working ? {label: discussionTitle(working) || "助手正在处理", open: () => openDiscussion(working.id)} : undefined}
             assistantOpen={assistantOpen || !!asking}
@@ -2702,10 +2638,8 @@ export function Workspace({
                   onDetach={detachAssistant}
                   onPlace={placeAssistant}
                   onReset={() => {
-                    if (detached) {
-                      assistantWindow.release(false);
-                      showLocalAssistant(true);
-                    }
+                    assistantWindow.release(false);
+                    if (detached) showLocalAssistant(true);
                     layout.reset();
                     setAssistantExpanded(false);
                   }}
@@ -2888,26 +2822,6 @@ export function Workspace({
                                         onClick={() => setDiscardPage(page)}>{processing.removing(page.id) ? "确认中" : "放弃"}</button>
                                     </div>
                                   ))}
-                                  {pendingTrial && (
-                                      <button
-                                        type="button"
-                                        className="directory-row"
-                                        onClick={resumeExistingDraft}
-                                      >
-                                        保存原输入并继续已有加工{" "}
-                                        <Icon name="arrow-right" size={17} />
-                                      </button>
-                                    )}
-                                  {savedTrial && (
-                                    <button
-                                      type="button"
-                                      className="directory-row"
-                                      onClick={saveRemainingDraftMaterials}
-                                    >
-                                      保存原草稿中的全部材料{" "}
-                                      <Icon name="folder" size={17} />
-                                    </button>
-                                  )}
                                 </section>
                               ),
                             }
@@ -3061,7 +2975,6 @@ export function Workspace({
                                   page.reference.query.input_materials,
                               }
                             : undefined,
-                          undefined,
                           page.id,
                         )
                       }
@@ -3075,7 +2988,6 @@ export function Workspace({
                                   page.reference.query.input_materials,
                               }
                             : undefined,
-                          undefined,
                           page.id,
                         )
                       }
@@ -3414,13 +3326,11 @@ export function Workspace({
               id="workspace-assistant"
               title="研究助手"
               icon="chat"
-              side="right"
               open={assistantOpen || asking === "full"}
               questionMode={asking === "full" ? "full" : undefined}
               onToggleQuestion={toggleQuestion}
               launcherId="workspace-assistant-toggle"
               onDetach={detachAssistant}
-              bottom
               draft={prompt}
               reveal={attachmentRequest ?? requestedTask}
               placement={layout.assistant}
@@ -3440,7 +3350,6 @@ export function Workspace({
                   />
                 </button>
               }
-              onDock={() => setAssistantExpanded(false)}
               onOpenChange={setAssistantOpen}
             >
               <AssistantHome reference={comparison.visibleReference === undefined ? currentReference : comparison.visibleReference} />
@@ -3547,12 +3456,7 @@ export function Workspace({
                             research: study.server.id,
                             id: context.card_material_id,
                             digest: context.card_adoption_digest,
-                            revision: JSON.stringify([
-                              viewedMaterial,
-                              study.server.measurement_readings?.[
-                                context.card_material_id
-                              ],
-                            ]),
+                            revision: JSON.stringify(viewedMaterial),
                           }
                         : undefined
                     }

@@ -169,12 +169,12 @@ def build_code_measurement(
     run_id,
     artifact_name,
     artifact_sha256,
-    products=None,
+    product_sources: dict[str, list[str]] | None = None,
     research_id=None,
 ) -> TransformProduct:
     """Materialize saved values without rerunning code or reading changed sources."""
     declaration = CodeMeasurement.model_validate(declaration)
-    products = products or {}
+    product_sources = product_sources or {}
     anchor = declaration.anchor
     if set(inputs) != {source.file for source in declaration.inputs}:
         raise InvalidInputError("Code measurement requires its declared frozen populations")
@@ -205,6 +205,8 @@ def build_code_measurement(
             measurement = variable.measurement
             if measurement is None:
                 raise InvalidInputError("Frozen code input lacks an exact measurement definition")
+            if measurement.derivation is not None and not product_sources.get(identifier):
+                raise InvalidInputError("Missing sources for saved derived input: " + identifier)
             selected = variable.adopted_interpretations or [variable.interpretation]
             selected = [value for value in selected if value is not None]
             if identifier in definitions and (
@@ -289,7 +291,7 @@ def build_code_measurement(
             else None
         ),
     }
-    if not variable_id.strip() or variable_id in definitions or variable_id in products:
+    if not variable_id.strip() or variable_id in definitions or variable_id in product_sources:
         raise InvalidInputError("Code output requires its own new measurement identity")
     definition = derived_definition(
         identifier=variable_id,
@@ -352,7 +354,7 @@ def build_code_measurement(
             dict.fromkeys(
                 s
                 for v in [anchor.variable_id, *ids]
-                for s in (products[v].source_variable_ids if v in products else [v])
+                for s in product_sources.get(v, [v])
             )
         ),
         input_variable_ids=ids,
@@ -439,8 +441,8 @@ def external_population(
 
     from openpyxl.utils.exceptions import InvalidFileException
 
+    from grammosaic.data.exploration.coverage import coverage
     from grammosaic.data.exploration.measurement_reading import observation_status
-    from grammosaic.data.exploration.transforms import coverage
     from grammosaic.data.exploration.types import (
         ExplorationClassificationTopology,
         ExplorationObservation,

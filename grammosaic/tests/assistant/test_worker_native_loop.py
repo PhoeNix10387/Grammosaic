@@ -6,10 +6,10 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import EventRow, MemoryRow, TaskRow
 from grammosaic.assistant.tasks.context import bounded_worker_context
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from grammosaic.research.choices import SaveRequirement
+from grammosaic.storage.workspace import EventRow, MemoryRow, TaskRow
 from tests.fixtures.assistant.native import current_frame
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
@@ -76,7 +76,7 @@ def test_worker_reads_original_evidence_receives_live_guidance_and_returns_candi
         )
         session.add(old)
         session.flush()
-        from grammosaic.app.research.user_messages import latest_research_user_event
+        from grammosaic.research.user_messages import latest_research_user_event
 
         ctx.worker_scope["user_input_cursor"] = latest_research_user_event(session, ctx.research_id)
         assert ctx.worker_scope["user_input_cursor"] == old.id

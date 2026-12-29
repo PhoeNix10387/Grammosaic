@@ -299,7 +299,7 @@ class UploadPreparation:
         # A queued or recovered job may start after the researcher changed the setting.
         from sqlalchemy import select
 
-        from grammosaic.app.storage import ResearchRecord
+        from grammosaic.storage.workspace import ResearchRecord
 
         marker = directory / "prepare"
         if (
@@ -332,7 +332,7 @@ class UploadPreparation:
     def _prepare(self, directory, kind):
         from sqlalchemy import select
 
-        from grammosaic.app.storage import ResearchRecord
+        from grammosaic.storage.workspace import ResearchRecord
 
         try:
             if load(directory, kind)["status"] != "pending":

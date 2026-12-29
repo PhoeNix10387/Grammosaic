@@ -5,12 +5,12 @@ from copy import deepcopy
 import pytest
 
 from grammosaic.app.research import action_contracts as c
-from grammosaic.app.research.user_messages import record_user_message
-from grammosaic.app.storage import ResearchRecord, TaskRow
 from grammosaic.errors import ConflictError, InvalidAuthorizationError, NotFoundError
 from grammosaic.research import autoresearch as auto
 from grammosaic.research import delegations as d
 from grammosaic.research.objects import Operation
+from grammosaic.research.user_messages import record_user_message
+from grammosaic.storage.workspace import ResearchRecord, TaskRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -650,7 +650,7 @@ def test_ordinary_conversation_reply_binds_only_one_unambiguous_blocking_questio
     )
 
 
-@pytest.mark.parametrize("kind", ["material", "analysis", "trial"])
+@pytest.mark.parametrize("kind", ["material", "analysis"])
 def test_question_affected_targets_are_owned_objects_not_implicit_execution_authority(
     ordinary, kind
 ):
@@ -750,9 +750,9 @@ def test_multiple_questions_in_an_independent_turn_survive_a_real_reply_and_rest
 
 
 def test_new_expert_evidence_reopens_related_work_without_rewriting_completed_delivery(ordinary):
-    from grammosaic.app.storage import ReportRow
     from grammosaic.assistant.tasks.store import StartTask
     from grammosaic.research.records import SaveResearchRecord, read_records, save
+    from grammosaic.storage.workspace import ReportRow
 
     actions, owner, research_id, _, _ = ordinary
     original = start(ordinary)[0]["delegations"][0]
@@ -887,7 +887,7 @@ def final_answer(text="根据目前证据，无法区分这两种解释。", **e
 
 
 def save_product(ordinary, task_id, run_id, *, replaces=None, figure=False):
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.storage.workspace import CodeRunRow
 
     actions, _, research_id, _, _ = ordinary
     product = {"name": "table.csv", "media_type": "text/csv", "size": 34}
@@ -909,7 +909,7 @@ def save_product(ordinary, task_id, run_id, *, replaces=None, figure=False):
 
 
 def test_reply_and_an_earlier_original_complete_once_in_one_transaction(ordinary, clients):
-    from grammosaic.app.storage import CodeRunRow, ReportRow
+    from grammosaic.storage.workspace import CodeRunRow, ReportRow
 
     actions, _, research_id, _, _ = ordinary
     client, other, _ = clients
@@ -958,8 +958,8 @@ def test_reply_and_an_earlier_original_complete_once_in_one_transaction(ordinary
     "ambiguous", "shelf", "calculation", "blocked", "stale", "question", "partial",
 ])
 def test_only_the_agreed_complete_work_settles_a_mandate(ordinary, reason):
-    from grammosaic.app.storage import CodeRunRow
     from grammosaic.research.delivery import read as outcome
+    from grammosaic.storage.workspace import CodeRunRow
 
     actions, owner, research_id, _, _ = ordinary
     products = {

@@ -618,10 +618,10 @@ def test_stopped_message_keeps_its_source_but_cannot_quote_itself_in_rewrite(act
 
 
 def test_standalone_quotation_reads_only_the_owned_visible_event(action_lab, monkeypatch):
-    from grammosaic.app.research.discussion_contracts import ActivityReference
     from grammosaic.app.research.discussions import freeze_reference
     from grammosaic.errors import NotFoundError
     from grammosaic.research import activities
+    from grammosaic.research.discussion_contracts import ActivityReference
 
     lab = action_lab
     rid = lab.research["id"]

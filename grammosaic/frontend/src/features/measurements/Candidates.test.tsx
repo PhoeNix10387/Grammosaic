@@ -169,20 +169,43 @@ it("keeps a saved unpinned source out of both add actions, even with a restored 
     openCard={vi.fn()} save={save}/>);
   const suggestions = within(screen.getByRole("region", { name: "候选列表" }));
   const saved = suggestions.getByRole("checkbox", { name: "选择 Alienability" });
-  expect(saved).toHaveProperty("checked", true);
+  expect(saved).toHaveProperty("checked", false);
   expect(saved).toHaveProperty("disabled", true);
   expect(suggestions.getByText("已保存，未固定").title).toContain("固定所选");
   expect(screen.queryByRole("button", { name: /加入研究（/ })).toBeNull();
   fireEvent.click(suggestions.getByRole("checkbox", { name: "选择 Class differentiation" }));
+  expect(suggestions.getAllByRole("checkbox", { checked: true })).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "加入研究（1）" }));
   await waitFor(() => expect(save).toHaveBeenCalledWith([social.measurement]));
   fireEvent.click(screen.getByRole("button", { name: "按名称或编号" }));
   expect(screen.getByRole("checkbox", { name: /Alienability/ })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("checkbox", { name: /Alienability/ })).toHaveProperty("checked", false);
   expect(within(screen.getByRole("region", { name: "按名称或编号查找" })).getByText("已保存，未固定")).toBeTruthy();
   expect(save).toHaveBeenCalledOnce();
 });
 
-it("allows saving the source alongside narrower scopes, alternate readings, older versions and discussion attachments", async () => {
+it.each(["按名称或编号", "按研究问题"])("keeps one submission in flight when switching from %s", async (start) => {
+  let finish!: () => void;
+  const save = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+  render(<Candidates study={makeStudy()} task={task} cards={[catalogueCard]} openCard={vi.fn()} save={save} />);
+  const switchTo = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const select = () => fireEvent.click(screen.getByRole("checkbox", { name: /Alienability/ }));
+  const other = start === "按名称或编号" ? "按研究问题" : "按名称或编号";
+  switchTo(other);
+  select();
+  switchTo(start);
+  select();
+  switchTo("加入研究（1）");
+  expect(screen.getByRole("button", { name: /取消选择/ })).toHaveProperty("disabled", true);
+  switchTo(other);
+  expect(screen.getByRole("button", { name: "加入研究（1）" })).toHaveProperty("disabled", true);
+  finish();
+  await waitFor(() => expect(screen.queryByRole("button", { name: /取消选择/ })).toBeNull());
+  expect(screen.getByRole("checkbox", { name: /Alienability/ })).toHaveProperty("checked", false);
+  expect(save).toHaveBeenCalledOnce();
+});
+
+it("allows saving the source alongside narrower scopes, alternate readings and older versions", async () => {
   const study = makeStudy();
   const original = material(language.measurement);
   const other = { ...original, id: "other", adoption: { id: "other", digest: "local" } };
@@ -190,7 +213,6 @@ it("allows saving the source alongside narrower scopes, alternate readings, olde
     { ...original, id: "excluded-scope", scope: { kind: "language", family_roots: ["F"] } },
     { ...original, id: "narrow", scope: { kind: "language", excluded_family_roots: ["G"] } },
     { ...original, id: "codes", included_codes: ["1"] },
-    { ...original, id: "attachment", reference_only: true },
     material({ ...language.measurement, sha256: "old" }),
     other,
   ];
@@ -230,7 +252,8 @@ it("respects exclusion of one original without hiding another available copy", (
   for (const order of [[original, other], [other, original]]) {
     study.server.materials = order;
     view.rerender(<Candidates study={study} task={task}/>);
-    expect(checkbox).toHaveProperty("checked", true);
+    expect(checkbox).toHaveProperty("checked", false);
+    expect(checkbox).toHaveProperty("disabled", true);
     expect(screen.getByText("已保存，未固定")).toBeTruthy();
   }
 });

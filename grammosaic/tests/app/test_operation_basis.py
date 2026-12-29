@@ -2,12 +2,12 @@
 
 import pytest
 
-from grammosaic.app.storage import EventRow, TaskRow
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.research.choices import SaveRequirement, save_requirement
 from grammosaic.research.objects import ChoiceOrigin
 from grammosaic.research.operation_basis import OperationBasis, record_operation, resolve_basis
 from grammosaic.research.records import read_records
+from grammosaic.storage.workspace import EventRow, TaskRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create
 
@@ -128,7 +128,10 @@ def test_assistant_requires_same_research_real_user_message(clients):
             status="running",
             version=1,
             generation=1,
-            payload={},
+            payload={"references": [{
+                "kind": "research_path",
+                "request": {"kind": "research_path", "node_id": "unrelated-recorder-attachment"},
+            }]},
         )
         session.add(recorder_task)
         session.flush()
@@ -150,7 +153,6 @@ def test_assistant_requires_same_research_real_user_message(clients):
             ),
             origin,
             session=session,
-            references=[{"kind": "research_path", "node_id": "unrelated-recorder-attachment"}],
         )
         saved = record.payload["requirements"][0]
         assert saved["origin"]["actor"] == "user"
@@ -214,6 +216,9 @@ def test_assistant_requires_same_research_real_user_message(clients):
             session=session,
         )
         assert record.payload["requirements"][-1]["origin"]["actor"] == "assistant"
+        assert record.payload["requirements"][-1]["references"][0]["node_id"] == (
+            "unrelated-recorder-attachment"
+        )
 
 
 def test_basis_accepts_synthesized_readable_findings(clients, monkeypatch):

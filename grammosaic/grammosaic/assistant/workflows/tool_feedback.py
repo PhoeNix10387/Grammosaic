@@ -4,6 +4,7 @@ import re
 
 from research_literature.reading.chunks import navigation_kind
 
+from grammosaic.assistant.tools.types import CODE_WRITES
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
 from grammosaic.assistant.workflows.literature_feedback import (
@@ -48,7 +49,9 @@ def fields(value, *keys):
 
 def review_feedback(result, *, result_lookup=None):
     """Scientific overview for the Reviewer. The saved receipt keeps its exact evidence."""
-    view = compact(result, candidate_read=True, result_lookup=result_lookup)
+    view = compact(
+        result, candidate_read=True, result_lookup=result_lookup, code_writes=frozenset(),
+    )
     return fields(view, "tool", "status", "result_ref", "object_ref", "data")
 
 
@@ -288,7 +291,7 @@ def _saved_passage_index(original):
     }
 
 
-def _evidence_parent(reference, raw_value, original):
+def _evidence_parent(reference, raw_value, original, code_writes):
     """Apply the original reader's view at named containers, keeping deep reads exact."""
     root, _, pointer = reference.partition("#")
     name = original["tool"]
@@ -405,7 +408,7 @@ def _evidence_parent(reference, raw_value, original):
     ):
         return None
 
-    projected = compact(original)
+    projected = compact(original, code_writes=code_writes)
     data = projected["data"]
     context = {key: item for key, item in projected.items() if key not in original}
     if pointer == "/data":
@@ -419,7 +422,7 @@ def _evidence_parent(reference, raw_value, original):
     return value, context
 
 
-def _evidence_feedback(result, *, candidate_read, result_lookup):
+def _evidence_feedback(result, *, candidate_read, result_lookup, code_writes):
     """Select a view by the issuing reader and original location, never by payload keys."""
     from grammosaic.research.evidence_readings import resolve_reading_source
 
@@ -453,6 +456,15 @@ def _evidence_feedback(result, *, candidate_read, result_lookup):
     def reading(selected, **details):
         return {**result, "data": {**data, "value": selected, **details}}
 
+    if tool == "literature.read" and pointer in {"", "/data", "/data/value", "/data/value/content"}:
+        content = parent["data"]["value"].get("content")
+        if isinstance(content, dict) and "locations" in content and "passages" in content:
+            view = compact(parent)["data"]
+            if pointer == "/data":
+                return reading(view)
+            page = view["value"]
+            return reading(page.get("content", page) if pointer == "/data/value/content" else page)
+
     if not pointer:
         if tool in {"literature.read", "literature.web", "research.files"} and document_directory(
             parent
@@ -469,7 +481,10 @@ def _evidence_feedback(result, *, candidate_read, result_lookup):
             )
         if tool in _WHOLE_READS or attachment_kind(parent) == "reduction":
             return reading(
-                compact(parent, candidate_read=candidate_read, result_lookup=result_lookup)
+                compact(
+                    parent, candidate_read=candidate_read, result_lookup=result_lookup,
+                    code_writes=code_writes,
+                )
             )
         return result
 
@@ -490,7 +505,7 @@ def _evidence_feedback(result, *, candidate_read, result_lookup):
         # Archived analysis observations carry fact addresses relative to the result.
         return reading([{**fact, "id": root + "#/data/value" + fact["pointer"]} for fact in value])
 
-    view = _evidence_parent(reference, value, parent)
+    view = _evidence_parent(reference, value, parent, code_writes)
     if view is None:
         return result
     selected, context = view
@@ -560,15 +575,23 @@ def _selected_table_feedback(result, table):
     return {**result, "data": {**result["data"], "value": table}}
 
 
-def compact(result, *, candidate_read=False, result_lookup=None):
+def compact(result, *, candidate_read=False, result_lookup=None, code_writes=CODE_WRITES):
     name, data = result["tool"], result["data"]
     if name in {"code.workspace", "code.edit"}:
+        if "code.execute" not in code_writes and (value := (data or {}).get("value")):
+            def without_execution(item):
+                return {key: value for key, value in item.items() if key != "execute"}
+
+            view = without_execution(value)
+            if view.get("working_runs"):
+                view["working_runs"] = [without_execution(item) for item in view["working_runs"]]
+            result = {**result, "data": {**data, "value": view}}
         return {key: value for key, value in result.items() if key != "input"}
     # Rejected reads carry public issues rather than the successful reader shape.
     if result.get("status") == "error" or data is None:
         return result
     if name == "workspace.read" and data.get("evidence") and result.get("result_ref"):
-        return trace_selection(result)
+        return trace_selection(result, code_writes=code_writes)
     if name == "workspace.read" and data.get("judgments") and result.get("result_ref"):
         return _judgment_feedback(result)
     if result.get("result_ref") and (
@@ -657,6 +680,12 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                     metadata["attach_ref"] = result["result_ref"] + "#/data/value/file"
             return {**result, "data": {"value": {**metadata, **directory,
                     "full_read_ref": result["result_ref"] + "#/data/value" + suffix}}}
+        if name == "literature.read":
+            page = data["value"]
+            content = page.get("content")
+            if isinstance(content, dict) and "locations" in content and "passages" in content:
+                shown = {k: v for k, v in content.items() if k != "locations"}
+                return {**result, "data": {**data, "value": {**page, "content": shown}}}
     if name in {"research.files", "code.artifact"}:
         if name == "research.files" and (data.get("value") or {}).get("format") == "pdf":
             page = data["value"]
@@ -818,18 +847,19 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     ):
         return result
     if name in {"code.execute", "code.read"}:
-        return code_run_feedback(result, name, data, value)
+        return code_run_feedback(result, name, data, value, code_writes=code_writes)
     if name == "exploration.compare":
         return sample_comparison_feedback(result, data, value)
     if name == "exploration.read":
         return exploration_feedback(result, data, value)
     if name == "evidence.result":
         return _evidence_feedback(
-            result, candidate_read=candidate_read, result_lookup=result_lookup
+            result, candidate_read=candidate_read, result_lookup=result_lookup,
+            code_writes=code_writes,
         )
     if "reading" in data:
         # Shared object reads and write receipts use the same domain directory.
-        # Keep the original artifact addressable, including editable trial content.
+        # Keep the original artifact addressable, including saved material versions.
         directory = fields(data, "analyses", "reports", "visualizations")
         reading = data["reading"]
         if "analyses" in directory and directory["analyses"] == reading.get("analyses"):
@@ -895,7 +925,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                     "kind": value["kind"],
                     **fields(value, "analysis", "deliver"),
                     **matrix_location(value["request"], query),
-                    "columns": {m["id"]: m["name"] for m in value.get("materials", [])},
+                    "columns": {m["id"]: m["name"] for m in query.get("input_materials") or ()},
                     "original_read": evidence_read(result["result_ref"] + "#/data/value"),
                 },
             }
@@ -936,7 +966,8 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 from .object_facts import artifact_access
 
                 access = artifact_access(
-                    value["request"]["run_id"], name_selected, value["request"].get("row_indices")
+                    value["request"]["run_id"], name_selected, value["request"].get("row_indices"),
+                    code_writes=code_writes,
                 )
         return {
             **result,

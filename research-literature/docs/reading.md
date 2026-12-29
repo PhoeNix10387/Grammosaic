@@ -1,8 +1,8 @@
 # 知识库读取与来源身份
 
-`library/current.json` 绑定整库版本清单的相对路径和摘要。清单固定目录快照、各篇阅读与向量资产和检索索引。应用按安装目录读取，工作目录和文件修改时间不参与版本选择。
+所选馆藏根目录中的 `current.json` 绑定整库版本清单的相对路径和摘要。清单固定目录快照、各篇阅读与向量资产和检索索引。应用按安装目录读取，工作目录和文件修改时间不参与版本选择。
 
-[LiteratureKnowledgeBase](../research_literature/search/knowledge_base.py) 打开时核对选中清单与目录，不打开检索索引或载入向量。目录、全文和搜索按实际使用分别读取所选组件，缺少生产目录或向量文件时仍能读取已安装的原文。`selected_release()` 核对组件清单，`verify_index()` 核对索引，`commands.verify_knowledge_base` 从原件到索引作完整核验。默认安装root是`library`，安装与资源参数见[项目入口](../README.md)。
+[LiteratureKnowledgeBase](../research_literature/search/knowledge_base.py) 打开时核对选中清单与目录，不打开检索索引或载入向量。目录、全文和搜索按实际使用分别读取所选组件，缺少生产目录或向量文件时仍能读取已安装的原文。`selected_release()` 核对组件清单，`verify_index()` 核对索引，`commands.verify_knowledge_base` 从原件到索引作完整核验。以下示例先按[安装与读取](../README.md#安装与读取)选择馆藏。
 
 目录和收藏入口 `material_metadata()` 按当前资产返回 `file_available`、`readable`、`keyword_searchable`、`semantic_searchable`，分别表示所选原文件、可读转录、含可检索文本的词汇索引及向量文件是否安装。即使缺少转录或索引，已安装的原件仍可打开。读取时还会核对相应内容。GPU 就绪状态和检索质量需单独验证。目录 `status` 保留作品的 active／suppressed／bibliographic_only 选择状态，`canonical_work_id` 保留已确认的版本归属。
 
@@ -11,10 +11,10 @@
 原PDF／HTML通过 `document_source()` 从选中文件读取，不要求已有分块或检索索引。关键词查询只打开SQLite索引，首次向量查询才载入向量矩阵。缺少某项资产返回明确的不可用反馈，其他能力仍可继续使用；损坏或身份不符不会被当作“无搜索结果”。
 
 ```python
-from pathlib import Path
+from research_literature.commands.paths import default_library
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
-with LiteratureKnowledgeBase(Path("library")) as library:
+with LiteratureKnowledgeBase(default_library()) as library:
     hits = library.lexical(
         "social network size", limit=5,
         categories=["social-environmental-context", "cross-domain-relationships"],
@@ -36,10 +36,10 @@ with LiteratureKnowledgeBase(Path("library")) as library:
 `chapter` 提供章号、标题、贡献者、原网址、书目和锚点。`unit_id` 指向当前选择，`chapter_unit_id` 是整章入口。`locations` 中每个位置均有独立的 `scope` 和 `variable_ids`。`measurement` 只适用于该测量，`group` 只适用于所列测量，`chapter` 表示章级说明。章级说明的变量列表可为空，绝不能据此推断本章所有变量采用同一规则。
 
 ```python
-from pathlib import Path
+from research_literature.commands.paths import default_library
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
-with LiteratureKnowledgeBase(Path("library")) as library:
+with LiteratureKnowledgeBase(default_library()) as library:
     link = library.measurement_source("wals", "81A")
     if link:
         doc = link["document_id"]
@@ -89,7 +89,8 @@ if link:
 
 ```python
 trace = {}
-hits = library.lexical("WALS第81章", limit=1, trace=trace)
+with LiteratureKnowledgeBase(default_library()) as library:
+    hits = library.lexical("WALS第81章", limit=1, trace=trace)
 print(trace["status"], trace["channels"])
 ```
 
@@ -124,14 +125,16 @@ print(trace["status"], trace["channels"])
 `search.qwen.QwenEncoder`提供`encode`、`documents`和`score`，权重只在显式创建实例时载入。查询和重排均可按次指定`instruction`，不修改实例默认指令。实例的 profile 决定加载的权重版本、查询模板与批处理参数。使用相同编码配置的消费者可共用已加载实例；单GPU约束、本地权重、完整文本及长度批处理保持原行为。
 
 ```python
+from research_literature.commands.paths import model_cache
 from research_literature.search.qwen import QwenEncoder
 from research_literature.search.profile import PROFILE
 
-# Called explicitly when installed GPU resources are needed.
-encoder = QwenEncoder(model_cache)
-reranker = QwenEncoder(model_cache, reranker=True)
-hits = library.hybrid(query, lambda: encoder.encode(query), limit=20)
-hits = library.rerank(query, hits, reranker.score, instruction=PROFILE["instruction"])
+query = "social network size"
+encoder = QwenEncoder(model_cache())
+reranker = QwenEncoder(model_cache(), reranker=True)
+with LiteratureKnowledgeBase(default_library()) as library:
+    hits = library.hybrid(query, lambda: encoder.encode(query), limit=20)
+    hits = library.rerank(query, hits, reranker.score, instruction=PROFILE["instruction"])
 ```
 
 是否重排、查询措辞、检索范围、候选数量及后续阅读由消费者选择。普通阅读和词汇检索不导入Torch或Transformers。
@@ -162,13 +165,15 @@ hits = library.rerank(query, hits, reranker.score, instruction=PROFILE["instruct
 
 ## 引文与助手视图
 
-[ChunkReader](../research_literature/reading/chunks.py) 按原源单元、start/end offset 与 text hash 验证 quote。合成连接与原叶片段分开，跨过未读对象的 prose 不能伪装连续引文。box 是 block 定位，不保证逐字高亮；定位与解析限制随来源保留。
+[原文读取器](../research_literature/reading/chunks.py)按原单元、文字校验值和字符区间核对引文。区间从零开始，含起点、不含终点。引文须覆盖原件中的文字，仅选中拼接时增加的换行无效。坐标框定位到文字块，不保证逐字高亮。
+
+检索命中用于寻找原件。返回段落前核对命中的文档、页号和章节路径，组装上下文时核对作品、文档和所属章节。遇到矛盾应检查索引和原件，不能用相邻单元的位置补足。PDF 页号按文件页顺序计数，出版页段和印刷页另外记录。原生 HTML 使用章节和段落位置。
 
 消费者可基于原文身份保存阅读记录，并用`contents`的`next_offset`继续分页。来源位置、转录准确性、检索相关性和科学支持分别表达。当前知识库不会因读取自动重解析或重建资产。应用紧凑视图、研究内证据回读及保存引用由[Grammosaic](../../grammosaic/docs/implementation/assistant-runtime.md#变量与文献发现)负责。
 
 ## 原生HTML书籍
 
-WALS以整部参考书复用本页所有目录／检索／阅读接口。`source_format`区分`html`与`pdf`，`source_path`仅供宿主访问；公开回执移除本地路径。`/sources/{document_id}/file`提供所选原文件，原PDF入口继续可用。HTML原文窗口带章节目录，沙箱限制脚本执行。
+WALS以整部参考书复用本页所有目录／检索／阅读接口。`source_format`区分`html`与`pdf`，`source_path`仅供宿主访问；公开回执移除本地路径。工作台通过 `/api/researches/{research_id}/sources/{document_id}/file` 提供选定原件，请求需带 `release` 参数。HTML原文窗口带章节目录，沙箱限制脚本执行。
 
 HTML单元和检索块的`chapter`保留作者、标题、章节引用、原网址和锚点。HTML 源单元的内部顺序用于定位。搜索、分片和上下文读取均以 `location_kind=chapter` 标明章节位置，提供章节原网址。物理页码适用于 PDF。检索每次仅附当前章节信息，不重复发送全书章节清单。原文件与解析位置均按内容身份核对。
 
@@ -191,4 +196,24 @@ HTML单元和检索块的`chapter`保留作者、标题、章节引用、原网�
 
 ### 观测所引书目
 
-[本地引文核对](../research_literature/reading/citations.py)读取指定版本的 CLDF 书目文件，按原引文键返回题名、作者、出版年和书目文件校验值。相同来源的不同页可指向同一著作。书目缺席、未查到该键和已取得书目信息各自标记，不推断已获得正文或已核读有关主张。读原文时仍须定位到具体版本和段落。
+[本地引文核对](../research_literature/reading/citations.py)读取指定版本的 CLDF 书目文件，按原引文键返回题名、作者、出版年和书目文件校验值。同一书目键可带不同的引文页码。取得题录时也可能只有作者和年份，缺题名时保留缺项。书目缺席、未查到该键和已取得书目信息各自标记，不推断已获得正文或已核读有关主张。读原文时仍须定位到具体版本和段落。
+
+若同时安装了 `research-data`、公开资料和文献包的 `documents` 依赖，可按原记录核对书目。以下示例使用 GB059 的一条观察。引文页码随 `source_citations` 保留，查题录只用去掉页码的 `source_works`。没有读取 `source` 字段时，不能把未取到的书目键解释为该行没有引文。
+
+```python
+from os import environ
+from research_data.access import open_database
+from research_data.observation_context import observation_context, snapshot_bibliography
+from research_literature.reading.citations import cited_works
+
+root = environ["RESEARCH_DATA_ROOT"]
+with open_database("grambank", root=root) as data:
+    version = data.metadata["source"]["snapshot_commit"]
+    row = next(data.table("observations", filters={"observation_id": "GB059-abad1241"}, raw=True))
+evidence = observation_context("grambank", row)
+bib = snapshot_bibliography(root, "grambank", version)
+print(evidence["source_citations"])
+print(cited_works(bib, evidence["source_works"]))
+```
+
+`snapshot_bibliography` 只定位版本相符、原始目录内存在的本地书目。`cited_works` 对每个键返回 `bibliography_unavailable`、`key_not_found` 或 `bibliographic_record`。这些状态均不代表馆藏收录了可阅读的正文。

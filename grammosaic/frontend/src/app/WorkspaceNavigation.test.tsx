@@ -16,7 +16,7 @@ const second: WorkPage = { id: "b", title: "仅精确配对", group: "analyses" 
 const report: WorkPage = { id: "report", title: "研究报告", group: "reports", tooltip: "配对影响" };
 function options(): ComponentProps<typeof WorkspaceNavigation> {
   return {
-    title: "双数的比较", username: "Test", active: "overview", pages: [], recentPages: { current: [] },
+    title: "双数的比较", username: "Test", active: "overview", pages: [],
     focused: false, historyOpen: false, following: false, assistantOpen: false, questions: [],
     onFocus: vi.fn(), onChoose: vi.fn(), onLogout: vi.fn(), onSelect: vi.fn(), onReport: vi.fn(),
     onHistory: vi.fn(), onQuestion: vi.fn(), onResource: vi.fn(), onClosePage: vi.fn(),
@@ -113,12 +113,12 @@ it("returns to a single permanent report entry after closing a different reader"
   view.rerender(desk("a", [analysis, report]));
   fireEvent.click(button("收起目录"));
   fireEvent.click(button("关闭工作页 " + analysis.title));
-  expect(props.onClosePage).toHaveBeenCalledWith("a", "report");
+  expect(props.onClosePage).toHaveBeenCalledWith("a");
   view.rerender(desk("report", [report]));
   expect(document.activeElement).toBe(button("打开研究报告"));
   expect(screen.getByRole("tabpanel", { name: "研究报告" })).toBeTruthy();
   fireEvent.click(button("关闭工作页 研究报告"));
-  expect(props.onClosePage).toHaveBeenLastCalledWith("report", "overview");
+  expect(props.onClosePage).toHaveBeenLastCalledWith("report");
 });
 
 it("collapses on small screens after selection, preserving desktop preferences and focus mode", () => {
@@ -141,7 +141,7 @@ it("collapses on small screens after selection, preserving desktop preferences a
   expect(screen.queryByRole("complementary")).toBeNull();
   expect(screen.queryByRole("button", { name: "查找与导入" })).toBeNull();
   expect(document.getElementById("workspace-tab-a")).toBeNull();
-  expect(button("退出沉浸")).toBeTruthy();
+  expect(button("退出专注")).toBeTruthy();
   view.rerender(<WorkspaceNavigation {...props}/>);
   expect(button("展开目录")).toBeTruthy();
   expect(screen.getByRole("tab", { selected: true }).id).toBe("workspace-tab-a");

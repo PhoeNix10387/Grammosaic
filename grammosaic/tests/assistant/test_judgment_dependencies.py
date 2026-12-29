@@ -6,13 +6,13 @@ import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
-from grammosaic.app.accounts import records as account_records  # noqa: F401
-from grammosaic.app.storage import (
-    CodeRunRow,
-)
 from grammosaic.data.measurements.models import Adoption, ContentReference
 from grammosaic.data.measurements.store import adoption_reference
 from grammosaic.research import judgment_dependencies as dependencies
+from grammosaic.storage import accounts as account_records  # noqa: F401
+from grammosaic.storage.workspace import (
+    CodeRunRow,
+)
 
 
 @pytest.fixture

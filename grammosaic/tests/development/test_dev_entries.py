@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -128,25 +129,40 @@ def test_environment_rejects_unrelated_python_and_failed_activation(tmp_path):
     assert "activation failed" in result.stderr
 
 
-def test_environment_reuses_maintained_python():
+@pytest.fixture
+def maintained_shell(tmp_path, monkeypatch):
+    # Exercise the real activation check without sourcing a developer's local
+    # installation or requiring Conda in a clean checkout installed with uv.
+    prefix = tmp_path / "conda/envs/grammosaic"
+    prefix.parent.mkdir(parents=True)
+    prefix.symlink_to(sys.prefix, target_is_directory=True)
+    monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}:{os.environ['PATH']}")
+    monkeypatch.setenv("GRAMMOSAIC_CONDA_ROOT", str(tmp_path / "conda"))
+    monkeypatch.setenv("GRAMMOSAIC_SECRETS_FILE", os.devnull)
+    (tmp_path / "env.sh").write_bytes((ROOT / "scripts/dev/env.sh").read_bytes())
+    return tmp_path
+
+
+def test_environment_reuses_maintained_python(maintained_shell):
     result = subprocess.run(
         [
             "bash",
             "-c",
-            "source scripts/dev/env.sh && conda() { return 99; }; source scripts/dev/env.sh",
+            "conda() { return 99; }; source ./env.sh && source ./env.sh",
         ],
-        cwd=ROOT,
+        cwd=maintained_shell,
         capture_output=True,
         text=True,
     )
     assert result.returncode == 0, result.stderr
 
 
-def test_development_respects_explicit_secrets_before_loading_machine_default(tmp_path):
-    (tmp_path / "env.sh").write_bytes((ROOT / "scripts/dev/env.sh").read_bytes())
-    (tmp_path / "env.local.sh").write_text("export GRAMMOSAIC_SECRETS_FILE=$PWD/machine.env\n")
-    (tmp_path / "machine.env").write_text("MACHINE_ONLY=yes\n")
-    selected = tmp_path / "isolated.env"
+def test_development_respects_explicit_secrets_before_loading_machine_default(maintained_shell):
+    (maintained_shell / "env.local.sh").write_text(
+        "export GRAMMOSAIC_SECRETS_FILE=$PWD/machine.env\n"
+    )
+    (maintained_shell / "machine.env").write_text("MACHINE_ONLY=yes\n")
+    selected = maintained_shell / "isolated.env"
     selected.write_text("LOCAL_ONLY=yes\n")
     command = (
         'source ./env.sh && source ./env.sh && '
@@ -154,8 +170,23 @@ def test_development_respects_explicit_secrets_before_loading_machine_default(tm
         '&& "$LOCAL_ONLY" == yes && -z "${MACHINE_ONLY:-}" ]]'
     )
     subprocess.run(
-        ["bash", "-c", command], cwd=tmp_path,
+        ["bash", "-c", command], cwd=maintained_shell,
         env={**os.environ, "GRAMMOSAIC_SECRETS_FILE": str(selected)}, check=True,
+    )
+
+
+@pytest.mark.parametrize("export_flag", ["-a", "+a"])
+def test_environment_source_failure_stops_launch_and_restores_export(maintained_shell, export_flag):
+    broken = maintained_shell / "broken.env"
+    broken.write_text('UNFINISHED="value\n')
+    command = (
+        'set "$1"; before=$-; '
+        'source ./env.sh && exit 90; '
+        '[[ $- == "$before" ]]'
+    )
+    subprocess.run(
+        ["bash", "-c", command, "shell", export_flag], cwd=maintained_shell,
+        env={**os.environ, "GRAMMOSAIC_SECRETS_FILE": str(broken)}, check=True,
     )
 
 
@@ -174,6 +205,50 @@ def test_research_module_never_requires_assistant_orchestration(tmp_path, monkey
     module.write_text("def lookup():\n    " + line + "\n")
     with pytest.raises(SystemExit, match="research records depend on assistant orchestration"):
         structure.check(tmp_path)
+
+
+@pytest.mark.parametrize(("module", "line", "error"), [
+    ("research/items", "from .. import app", "research records depend on the app"),
+    ("research/items", "from grammosaic.app import reports", "research records depend on the app"),
+    ("research/upload", "import fastapi", "HTTP transport"),
+    ("assistant/tasks/run", "from starlette.responses import Response", "HTTP transport"),
+    ("storage/tables", "import grammosaic.research.objects", "SQL records"),
+    ("data/http", "from .. import storage as db", "sample/source facts"),
+    ("platform/database", "from ..storage import workspace", "platform depends"),
+])
+def test_domain_boundaries_include_local_imports(tmp_path, monkeypatch, module, line, error):
+    from scripts.check import structure
+
+    monkeypatch.setattr(structure, "check_docs", lambda root: [])
+    target = tmp_path / "grammosaic" / f"{module}.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(f"def lookup():\n    {line}\n")
+    with pytest.raises(SystemExit, match=error):
+        structure.check(tmp_path)
+
+
+def test_reading_contracts_and_tables_load_without_starting_the_application():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+
+from grammosaic.research.objects import Measurement
+assert "grammosaic.storage.workspace" not in sys.modules
+from grammosaic.storage.workspace import TABLES
+from grammosaic.research.user_messages import UserMessage
+from grammosaic.research.workbench.state import ResearchOut
+from grammosaic.research.workspace import ResearchService
+
+assert TABLES and "references" in UserMessage.model_fields and "view" in ResearchOut.model_fields
+assert not {"grammosaic.app", "grammosaic.assistant", "fastapi", "markdown_it"} & sys.modules.keys()
+""",
+        ],
+        cwd=ROOT,
+        check=True,
+    )
 
 
 def test_development_api_starts_without_a_frontend_build_or_prewarm(tmp_path, monkeypatch):

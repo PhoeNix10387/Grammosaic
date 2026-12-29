@@ -5,8 +5,8 @@ from uuid import uuid4
 
 from sqlalchemy import event as sql_event
 
-from grammosaic.app.storage import EventRow, MemoryRow, ReportRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.session import initialize_turn, new_turn
+from grammosaic.storage.workspace import EventRow, MemoryRow, ReportRow, ResearchRecord, TaskRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -261,7 +261,7 @@ def test_time_pagination_activity_queries_and_study_ownership(clients):
 
 
 def test_graph_work_opens_each_saved_figure_from_its_own_activity(clients):
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.storage.workspace import CodeRunRow
 
     a, other, _ = clients
     study = create(a)
@@ -300,7 +300,7 @@ def test_graph_work_opens_each_saved_figure_from_its_own_activity(clients):
 
 
 def test_work_catalog_distinguishes_run_and_cited_table_even_with_no_analysis(clients):
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.storage.workspace import CodeRunRow
 
     client, _, _ = clients
     rid = create(client)["id"]
@@ -384,8 +384,8 @@ def test_direct_literature_answer_lists_only_its_delivered_locations_without_a_r
 
 
 def test_history_retains_distinct_delivered_readings_of_one_visualization(clients):
-    from grammosaic.app.storage import VisualizationRow
     from grammosaic.research.path import PathTarget
+    from grammosaic.storage.workspace import VisualizationRow
     from tests.fixtures.analysis_runs import executed
 
     a, _, _ = clients
@@ -430,8 +430,8 @@ def test_history_retains_distinct_delivered_readings_of_one_visualization(client
 
 
 def test_overview_and_focused_memory_share_original_finding_and_selected_evidence(clients):
-    from grammosaic.app.storage import CodeRunRow
     from grammosaic.assistant.tasks.memory import current_memory
+    from grammosaic.storage.workspace import CodeRunRow
 
     client, _, _ = clients
     study = create(client)

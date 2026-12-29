@@ -1,3 +1,4 @@
+import { languageCountUnit } from "./sampleReasons";
 import { useMemo, useState } from "react";
 import type { ExplorationResult } from "../../shared/api/workspace";
 import { matchesPattern } from "./explorationMap";
@@ -62,7 +63,7 @@ export function PatternComparison({
     : value.sample_variables;
   const labels = labelColumns(value, name);
   const unit =
-    value.candidate_unit === "original_language" ? "种语言" : "个社会";
+    value.candidate_unit === "original_language" ? languageCountUnit : "个社会";
   const dimensions = useMemo(
     () => patternDimensions(value, context.observations),
     [value, context.observations],

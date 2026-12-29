@@ -4,13 +4,13 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from grammosaic.app.research.contracts.views import ViewState
-from grammosaic.app.research.discussion_contracts import (
+from grammosaic.platform.contracts import Model
+from grammosaic.research.discussion_contracts import (
     ResearchObjectReference,
     ResearchObjectSnapshot,
 )
-from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import Operation, ResearchTarget
+from grammosaic.research.workbench.views import ViewState
 
 
 class ActionContext(Model):

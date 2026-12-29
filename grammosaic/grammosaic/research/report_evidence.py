@@ -3,10 +3,11 @@
 import json
 from collections import defaultdict
 
-from sqlalchemy import func, select, true
+from sqlalchemy import func, or_, select, true
 
-from grammosaic.app.storage import ReportRow, TaskRow
 from grammosaic.research.objects import RecordTarget
+from grammosaic.research.report_content import located_parts, part_field
+from grammosaic.storage.workspace import ArtifactRow, ReportRow, TaskRow
 
 
 def report_origin():
@@ -24,32 +25,45 @@ def visible_report():
     return ReportRow.payload["publication"].as_string() == "published"
 
 
-def _get(part, field, default=None):
-    return part.get(field, default) if isinstance(part, dict) else getattr(part, field, default)
+def report_body_read(session, task_id, report_id):
+    reading = ArtifactRow.payload["input"]["reading"].as_string()
+    return session.scalar(
+        select(ArtifactRow.ref)
+        .where(
+            ArtifactRow.task_id == task_id,
+            ArtifactRow.payload["tool"].as_string() == "workspace.report.read",
+            ArtifactRow.payload["status"].as_string() == "ok",
+            ArtifactRow.payload["input"]["report_id"].as_string() == report_id,
+            or_(reading.in_(["body", "details", "html"]), reading.is_(None)),
+        )
+        .limit(1)
+    )
 
 
 def _observation_key(target):
-    ref = _get(target, "source_record")
-    return _get(target, "id"), *(
-        _get(ref, key) for key in ("column_id", "object_key", "observation_id", "ordinal")
+    ref = part_field(target, "source_record")
+    return part_field(target, "id"), *(
+        part_field(ref, key) for key in ("column_id", "object_key", "observation_id", "ordinal")
     )
 
 
 def report_link_labels(materials):
     """Use the edition cited at publication, including each specific comparison."""
-    frozen_records = {_get(row, "id"): row for row in _get(materials, "records", ())}
+    frozen_records = {part_field(row, "id"): row for row in part_field(materials, "records", ())}
     run_titles, chart_titles = {}, {}
     source_titles = {}
-    for item in _get(materials, "evidence", ()):
-        value = _get(item, "value")
-        tool = _get(item, "tool")
+    for item in part_field(materials, "evidence", ()):
+        value = part_field(item, "value")
+        tool = part_field(item, "tool")
         source = value.get("source") if isinstance(value, dict) else None
         # A passage can cite a chart without embedding a second copy of its data.
         if tool == "code.artifact" and isinstance(value, dict) and value.get("view_title"):
             chart_titles[value.get("run_id"), value.get("name")] = value["view_title"]
-        for target in _get(item, "workbench_objects", ()):
-            key = _get(target, "id"), _get(target, "pointer")
-            if _get(target, "source_record") and (title := _get(value, "observation_title")):
+        for target in part_field(item, "workbench_objects", ()):
+            key = part_field(target, "id"), part_field(target, "pointer")
+            if part_field(target, "source_record") and (
+                title := part_field(value, "observation_title")
+            ):
                 source_titles[_observation_key(target)] = f"查看原始观察《{title}》"
             elif tool == "research.files" and source and source.get("filename"):
                 location = value.get("location") or {}
@@ -60,11 +74,11 @@ def report_link_labels(materials):
                 source_titles[key] = (
                     f"查看第 {number} 章原文" if number.isdecimal() else "查看章节原文"
                 )
-            elif _get(target, "kind") == "measurement" and source and source.get("title"):
+            elif part_field(target, "kind") == "measurement" and source and source.get("title"):
                 source_titles[key] = f"查看测量《{source['title']}》"
             elif tool == "research.history":
                 source_titles[key] = "查看研究记录"
-    for saved in _get(materials, "code_artifacts", ()):
+    for saved in part_field(materials, "code_artifacts", ()):
         run_id = saved.get("run_id")
         if not run_id:
             continue
@@ -96,12 +110,12 @@ def report_link_labels(materials):
         if target.kind == "record":
             if not target.pointer:
                 # The label must describe the edition cited here, even after a correction.
-                title = _get(frozen_records.get(target.id), "title", None)
+                title = part_field(frozen_records.get(target.id), "title", None)
                 return f"查看原判断《{title}》" if title else "查看原判断"
             index = target.pointer.removeprefix("/key_comparisons/")
-            comparisons = _get(frozen_records.get(target.id), "key_comparisons") or ()
+            comparisons = part_field(frozen_records.get(target.id), "key_comparisons") or ()
             if index.isdecimal() and int(index) < len(comparisons):
-                scope = _get(comparisons[int(index)], "scope", None)
+                scope = part_field(comparisons[int(index)], "scope", None)
                 if scope:
                     return f"查看比较依据（{scope}）"
             return "查看比较依据"
@@ -206,26 +220,6 @@ def link_materials(session, research_id, report_id, *, for_comparison=False):
         item["execution"] = {"title": item["title"]}
         item["view_manifest"] = {"title": item["chart"]}
     return {"evidence": evidence, "records": records, "code_artifacts": artifacts}
-
-
-def located_claims(document):
-    """Use the same paths in a typed draft and the frozen narrative, without rebuilding it."""
-    yield "answer", _get(document, "answer") or {}
-    for section in ("introduction", "process"):
-        for index, claim in enumerate(_get(document, section, ())):
-            yield f"{section}[{index}]", claim
-    for index, finding in enumerate(_get(document, "findings", ())):
-        yield f"findings[{index}].claim", _get(finding, "claim") or {}
-    for index, claim in enumerate(_get(document, "limitations", ())):
-        yield f"limitations[{index}]", claim
-
-
-def located_parts(document):
-    yield from located_claims(document)
-    for index, finding in enumerate(_get(document, "findings", ())):
-        for group in ("artifacts", "visualizations"):
-            for offset, figure in enumerate(_get(finding, group, ())):
-                yield f"findings[{index}].{group}[{offset}]", figure
 
 
 def part_targets(part, references):

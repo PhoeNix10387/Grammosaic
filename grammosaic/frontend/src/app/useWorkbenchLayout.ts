@@ -60,13 +60,15 @@ export function useWorkbenchLayout(
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
   }, []);
-  useEffect(() => {
+  const place = (placement: Placement) => {
+    setSaved((current) => ({ ...current, [scope]: placement }));
     try {
-      localStorage.setItem(preferenceKey, JSON.stringify(saved));
+      // Other workbenches can have changed a different page kind since mount.
+      localStorage.setItem(preferenceKey, JSON.stringify({ ...preferences(), [scope]: placement }));
     } catch {
       // In private browsing the current session can still change layout.
     }
-  }, [saved]);
+  };
   const show = (open: boolean) => {
     if (open) {
       setFocused(false);
@@ -84,8 +86,7 @@ export function useWorkbenchLayout(
     show,
     sideBySide,
     assistant,
-    place: (placement: Placement) =>
-      setSaved((current) => ({ ...current, [scope]: placement })),
+    place,
     assistantOpen:
       !detached &&
       !focused &&
@@ -96,7 +97,7 @@ export function useWorkbenchLayout(
     hiddenWindows,
     setHiddenWindows,
     reset() {
-      setSaved((current) => ({ ...current, [scope]: "right" }));
+      place("right");
       setFocused(false);
       setHiddenWindows(false);
     },

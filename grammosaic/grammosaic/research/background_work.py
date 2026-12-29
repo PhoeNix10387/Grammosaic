@@ -8,9 +8,9 @@ import json
 from sqlalchemy import JSON, case, func, select, text, tuple_
 
 from grammosaic import policy
-from grammosaic.app.storage import BACKGROUND_RUN, RUN_RESPONSIBILITY, CodeRunRow, TaskRow
 from grammosaic.research.code_scheduling import cancel_after_commit
 from grammosaic.research.task_admission import work_ended
+from grammosaic.storage.workspace import BACKGROUND_RUN, RUN_RESPONSIBILITY, CodeRunRow, TaskRow
 
 ACTIVE = {"queued", "running"}
 
@@ -518,7 +518,7 @@ def mark(row: CodeRunRow, delegation_id):
     return True
 def stop(session, service, record, delegation_id):
     """Stop the actual work in the caller's existing transaction; never restart it."""
-    from grammosaic.research.workspace import now
+    from grammosaic.platform.time import utc_now_iso
 
     for kind, row in list(_rows(session, record, delegation_id)):
         if _status(kind, row) not in ACTIVE:
@@ -531,13 +531,13 @@ def stop(session, service, record, delegation_id):
                 **row.payload,
                 "status": "stopped",
                 "error": "Research mandate stopped",
-                "finished_at": now(),
+                "finished_at": utc_now_iso(),
             }
 
 
 def stop_for_task(session, service, record, task_id, generation, *, keep=()):
     """Cancel only work authorized by this precise ordinary user turn."""
-    from grammosaic.research.workspace import now
+    from grammosaic.platform.time import utc_now_iso
 
     origins = origin_turns(session, record.id, task_id, generation)
     for row in session.scalars(select(TaskRow).where(TaskRow.research_id == record.id)):
@@ -556,7 +556,7 @@ def stop_for_task(session, service, record, task_id, generation, *, keep=()):
             **row.payload,
             "status": "stopped",
             "error": "Originating user turn stopped",
-            "finished_at": now(),
+            "finished_at": utc_now_iso(),
         }
 def _stop_worker(session, service, record, row):
     if _status("worker", row) not in ACTIVE | {"waiting_for_input"}:
@@ -670,18 +670,11 @@ def deliver(service, owner, research_id, *, task_id=None, recovery_id=None):
                 delegation=value,
                 continuation_reason="background_work",
             )
-            child = session.get(TaskRow, child_id)
-            child.payload = {
-                **child.payload,
-                "background_delivery": bool(
-                    source and source.payload.get("background_delivery", False)
-                ),
-            }
             for _, row in notices:
                 _record_delivery(row, child_id)
             session.commit()
             tasks.append(child_id)
     if recovery_id:
-        return
+        return tasks
     for identity in tasks:
         runtime.submit(owner, research_id, service.actions.tasks.get(owner, research_id, identity))

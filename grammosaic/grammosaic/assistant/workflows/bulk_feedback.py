@@ -6,9 +6,10 @@ BULK_READS = {
     "data.connections",
     "exploration.sample",
 }
-_INLINE_ROWS = 5
+INLINE_ROWS = 5
 _PREVIEW_ROWS = 3
 _TREE_COLLECTIONS = ("nodes", "edges", "leaves", "group_references", "independent_references")
+_OBSERVATION_COLLECTIONS = ("observations", "matches", "works")
 _IDENTITIES = {
     "matching": ("society_object_id", "language_object_id", "state", "qualification"),
     "candidates": (
@@ -22,6 +23,9 @@ _IDENTITIES = {
     ),
     "objects": ("object_id", "name", "source", "source_id", "glottocode", "collection_id"),
     "object_features": ("object_id", "measurement_id", "name", "usable"),
+    "works": ("source", "key", "status"),
+    "observations": ("object_key", "column_id", "observation_id", "raw_code", "status"),
+    "matches": ("object_key", "column_id", "observation_id", "raw_code", "status"),
     "classification": ("glottocode", "name", "level", "child_count", "descendant_count"),
     "tree": (
         "glottocode",
@@ -59,7 +63,11 @@ _IDENTITIES = {
         "unavailable",
         "condition",
         "group",
+        "base_units",
         "units",
+        "observed",
+        "observed_rows",
+        "variation",
         "arms",
         "support",
     ),
@@ -71,7 +79,9 @@ _IDENTITIES = {
 
 
 def _rows_view(rows, reference, kind, *, offset=0):
-    if len(rows) <= _INLINE_ROWS:
+    if len(rows) <= INLINE_ROWS:
+        if kind == "object_features":
+            return [_observation_view(item, f"{reference}/{i}") for i, item in enumerate(rows)]
         return rows
     if kind == "profiles":
         # These rows form the menu for the next read. Sampling that menu can hide
@@ -126,8 +136,18 @@ def _page(value, reference, field, kind):
     if not isinstance(rows, list):
         return value
     location = reference + "/" + field
-    view = _rows_view(rows, location, kind, offset=value.get("offset", 0))
+    # Works are deduplicated on this page. They do not share the observation offset.
+    offset = 0 if field == "works" else value.get("offset", 0)
+    view = _rows_view(rows, location, kind, offset=offset)
     return {**value, field: view, **({field + "_ref": location} if isinstance(view, list) else {})}
+
+
+def _observation_view(value, reference):
+    for field in _OBSERVATION_COLLECTIONS:
+        rows = value.get(field)
+        if isinstance(rows, list) and len(rows) > INLINE_ROWS:
+            value = _page(value, reference, field, field)
+    return value
 
 
 def _tree(tree, reference):
@@ -150,7 +170,7 @@ def _impact_view(value, reference, field="", offset=0):
             for key, item in value.items()
         }
     if isinstance(value, list) and field in _IMPACT_COLLECTIONS:
-        if len(value) > _INLINE_ROWS:
+        if len(value) > INLINE_ROWS:
             return _rows_view(value, reference, "exploration.pairing", offset=offset)
         return [_impact_view(row, f"{reference}/{i}") for i, row in enumerate(value)]
     return value
@@ -171,6 +191,13 @@ def _value_view(name, value, reference):
                 return _page(value, reference, field, name)
         return value
     if name == "exploration.sample":
+        if isinstance(value.get("observation_evidence"), dict):
+            return {
+                **value,
+                "observation_evidence": _observation_view(
+                    value["observation_evidence"], reference + "/observation_evidence"
+                ),
+            }
         if isinstance(value.get("formation_rows"), list):
             return _page(value, reference, "formation_rows", name)
         if not isinstance(value.get("members"), list):
@@ -189,6 +216,8 @@ def _value_view(name, value, reference):
     if name == "exploration.diagnose":
         return _page(value, reference, "rows", name) if "rows" in value else value
     if "items" in value:
+        if value["kind"] == "object_features":
+            value = _observation_view(value, reference)
         return _page(value, reference, "items", value["kind"])
     if value.get("kind") in {"classification", "phylogeny"} and isinstance(
         value.get("value"), dict
@@ -256,6 +285,17 @@ def bulk_parent(name, original, pointer, selected, reference):
         } and isinstance(selected, list):
             return _rows_view(selected, reference, name, offset=value.get("offset", 0))
     elif name == "exploration.sample":
+        if pointer == "/data/value/observation_evidence" and isinstance(selected, dict):
+            return _observation_view(selected, reference)
+        parent, _, field = pointer.rpartition("/")
+        if (
+            parent == "/data/value/observation_evidence"
+            and field in _OBSERVATION_COLLECTIONS
+            and isinstance(selected, list)
+        ):
+            return _observation_view(
+                value["observation_evidence"], reference.rsplit("/", 1)[0]
+            )[field]
         if pointer in {"/data/value/members", "/data/value/formation_rows"} and isinstance(
             selected, list
         ):
@@ -263,8 +303,16 @@ def bulk_parent(name, original, pointer, selected, reference):
     elif name == "exploration.diagnose":
         if pointer == "/data/value/rows" and isinstance(selected, list):
             return _rows_view(selected, reference, name, offset=value["offset"])
+    elif pointer == "/data/value/works" and isinstance(selected, list):
+        return _rows_view(selected, reference, "works")
     elif pointer == "/data/value/items" and isinstance(selected, list):
         return _rows_view(selected, reference, value["kind"], offset=value.get("offset", 0))
+    elif value.get("kind") == "object_features":
+        match pointer.split("/"):
+            case ["", "data", "value", "items", index] if index.isdecimal():
+                return _observation_view(selected, reference)
+            case ["", "data", "value", "items", index, "observations"] if index.isdecimal():
+                return _rows_view(selected, reference, "observations")
     elif value.get("kind") in {"classification", "phylogeny"}:
         if pointer == "/data/value/value" and isinstance(selected, dict):
             return _tree(selected, reference)

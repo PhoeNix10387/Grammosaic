@@ -7,7 +7,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import EventRow, ResearchRecord, TaskRow
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.session import SessionPrompt, recent_history
@@ -16,6 +15,7 @@ from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import NotFoundError
 from grammosaic.research.evidence_readings import read_saved_evidence as saved_evidence
 from grammosaic.research.task_history import HistoryRead, read_history
+from grammosaic.storage.workspace import EventRow, ResearchRecord, TaskRow
 from tests.fixtures.assistant.native import response as native_response
 from tests.fixtures.assistant.tools import create, start
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401

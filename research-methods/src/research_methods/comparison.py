@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from typing import Literal, TypedDict
 
-from .evaluation import _equal_units, _loo_point, _score_index, _summary, _support_differences
+from .evaluation import _equal_units, _loo_points, _score_index, _summary, _support_differences
 from .measurement_values import _cluster_key
 
 
@@ -37,30 +37,38 @@ def paired_elpd_difference(
     old_task,
     new_task,
     key="observation_key",
-    observation_unit="observation",
+    observation_unit=None,
 ):
     """New minus old ELPD and sqrt(n * sample variance of paired differences).
 
-    Supply matching predictive task identities (response scale, unit and holdout).
-    Each observation contributes one leave-one-out score with unit weight.
+    Pass matching PredictionTask(outcome, scale, observation_unit, "leave_one_out",
+    population) identities. Each row supplies observation_key (or the column named
+    by key), y and elpd_loo, with optional pareto_k. Use one unit-weight row per
+    observation. Read elpd_new_minus_old, paired_se and pointwise in the result.
     This standard error does not adjust for cross-observation dependence, INLA
     approximation or repeated model selection. Parameters have no paired posterior.
     """
 
     if not old_task or old_task != new_task:
         raise ValueError("Predictive tasks differ or are unspecified")
-    holdout = (
-        old_task.get("holdout")
-        if isinstance(old_task, Mapping)
-        else getattr(old_task, "holdout", None)
-    )
+    field = old_task.get if isinstance(old_task, Mapping) else lambda k: getattr(old_task, k, None)
+    unit = field("observation_unit")
+    if observation_unit is None:
+        observation_unit = "observation" if unit is None else unit
+    if not isinstance(observation_unit, str) or not observation_unit.strip():
+        raise ValueError("Name the observation unit")
+    if unit is not None and unit != observation_unit:
+        raise ValueError("Score unit differs from the declared predictive task")
+    holdout = field("holdout")
     if holdout is not None and holdout != "leave_one_out":
-        raise ValueError("Use compare_scores with actual folds for grouped predictions")
+        raise ValueError(
+            "One observation held out at a time requires holdout='leave_one_out'. "
+            "Use compare_scores with actual folds for grouped predictions."
+        )
 
     def records(points):
-        for item in points:
-            item = item.model_dump() if hasattr(item, "model_dump") else dict(item)
-            yield dict(**_loo_point(item, key), pareto_k=item.get("pareto_k"))
+        for item, point in _loo_points(points, key):
+            yield dict(**point, pareto_k=item.get("pareto_k"))
 
     old, new = _score_index(records(old_points)), _score_index(records(new_points))
     if not _equal_units(old) or not _equal_units(new):

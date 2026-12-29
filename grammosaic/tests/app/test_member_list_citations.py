@@ -1,11 +1,11 @@
 """Reapplying a selection must not retarget earlier citations to a chart."""
 
-from grammosaic.app.storage import TaskRow
 from grammosaic.research import member_lists
 from grammosaic.research.code_views import ViewSource, read_member_records, save_chart
 from grammosaic.research.inquiry import QuestionReading
 from grammosaic.research.objects import CodeReference, RecordTarget
 from grammosaic.research.report_evidence import cited_passages
+from grammosaic.storage.workspace import TaskRow
 from tests.fixtures.assistant.report_author import draft, writing_task
 from tests.fixtures.inquiry import comparison_analysis, ok, question_with_tables, save
 from tests.fixtures.saved_chart import add_csv, command

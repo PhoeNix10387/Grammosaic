@@ -1,14 +1,15 @@
 """Code files retain complete foundation observations and native raw tables."""
 
 import json
+from collections import Counter
 from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.data.sources.domain_files import read_source_table
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.code_inputs import MaterialsInput, ObservationsInput, resolve_files
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.foundation import foundation_app as foundation_app
 
 
@@ -147,9 +148,9 @@ def test_foundation_code_measurement_save_and_exploration(foundation_app):
     """A synthetic completed run exercises registration without starting a sandbox."""
     import hashlib
 
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research import code, code_measurements
-    from grammosaic.research.workspace import now
+    from grammosaic.storage.workspace import CodeRunRow
 
     client, service = foundation_app
     created = client.post("/api/researches", json={"operation_id": str(uuid4())})
@@ -199,7 +200,7 @@ def test_foundation_code_measurement_save_and_exploration(foundation_app):
         language="python",
         code="pass",
         status="succeeded",
-        created_at=now(),
+        created_at=utc_now_iso(),
         files=[request],
         resolved_files=files,
         artifacts=[artifact],
@@ -266,15 +267,72 @@ def test_raw_catalog_exposes_native_fields_and_locations_before_code(foundation_
     assert all(t["table"] in message for t in listing["tables"])
 
 
-def test_raw_field_filter_applies_before_projection_and_preserves_original_rows(foundation_app, tmp_path):
+def test_language_row_meaning_reaches_the_assistant_before_code_and_survives_projection(
+    foundation_app, tmp_path
+):
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+    from grammosaic.assistant.workflows.tool_feedback import compact
+    from grammosaic.research.code_inputs import SourceTableInput
+
+    client, service = foundation_app
+    rid = client.post("/api/researches", json={"operation_id": str(uuid4())}).json()["id"]
+    tools = ResearchTools(service, service.config)
+    ctx = tools.begin(client.get("/api/auth/me").json()["id"], rid)
+
+    def read(tool, arguments):
+        receipt = tools.call(ctx, tool, arguments)
+        assert receipt.status == "ok"
+        return compact(receipt.model_dump(mode="json"))["data"]
+
+    try:
+        query = {"ids": ["wals:81A", "grambank:GB103"], "for_table": True}
+        directory = {
+            src["source"]: table
+            for src in read("variables.read", query)["source_tables"]
+            for table in src["tables"] if table["table"] == "languages"
+        }
+        for source, field, columns in (
+            ("wals", "record_kind", ["language_id", "parent_id"]),
+            ("grambank", "population", ["language_id"]),
+        ):
+            target = {"source": source, "table": "languages"}
+            detail, = read("data.source_schema", target)["value"]["tables"]
+            meaning = directory[source][field]
+            assert detail[field] == meaning
+            request = SourceTableInput(name="names", kind="source_table", columns=columns, **target)
+            folder = tmp_path / source
+            item, = resolve_files(service, "unused", rid, [request], folder)
+            data = json.loads((folder / item.name).read_text())
+            assert item.provenance[field] == data[field]
+            assert all(list(r["values"]) == columns for r in data["rows"])
+            if source == "wals":
+                assert "parent_id" in meaning
+                counts = Counter(r["record_kind"] for r in data["rows"])
+                assert data[field] == {**meaning, "counts": counts}
+                assert any(
+                    r["record_kind"] == "language" and r["values"]["parent_id"]
+                    for r in data["rows"]
+                )
+            else:
+                assert data[field] == meaning and "language_level_id" in meaning
+    finally:
+        tools.close()
+
+
+def test_raw_field_filter_applies_before_projection_and_preserves_original_rows(
+    foundation_app, tmp_path
+):
     from grammosaic.research.code_inputs import SourceTableInput
 
     _, service = foundation_app
-    selection = SourceTableInput(name="source", kind="source_table", source="grambank", table="observations",
-        columns=["language_id", "comment", "source"], filters=[
+    selection = SourceTableInput(
+        name="source", kind="source_table", source="grambank", table="observations",
+        columns=["language_id", "comment", "source"],
+        filters=[
             {"column": "variable_id", "values": ["GB031", "GB028"]},
             {"column": "language_id", "values": ["udih1248"]},
-        ])
+        ],
+    )
     [mounted] = resolve_files(service, "unused", "unused", [selection], tmp_path / "files")
     data = json.loads((tmp_path / "files" / "source").read_text())
     rows = {r["source_id"]: r for r in data["rows"]}
@@ -285,7 +343,9 @@ def test_raw_field_filter_applies_before_projection_and_preserves_original_rows(
     assert mounted.provenance["filters"] == [f.model_dump() for f in selection.filters]
     assert mounted.format == "json" and mounted.rows == 2
     with pytest.raises(KeyError, match="Available:.*value_raw"):
-        read_source_table(service.exploration_assets(), "grambank", table="observations", columns=["value"])
+        read_source_table(
+            service.exploration_assets(), "grambank", table="observations", columns=["value"]
+        )
 
 
 def test_ambiguous_source_categories_remain_visible_but_do_not_establish_absence(foundation_app):
@@ -319,7 +379,9 @@ def test_joint_coverage_identifies_repeated_observations_as_objects(foundation_a
 def test_native_source_filter_accepts_an_explicit_absence():
     from grammosaic.research.code_inputs import SourceTableInput
 
-    fields = {"name": "languages", "kind": "source_table", "source": "grambank", "table": "languages"}
+    fields = {
+        "name": "languages", "kind": "source_table", "source": "grambank", "table": "languages"
+    }
     assert SourceTableInput(**fields, filters=None) == SourceTableInput(**fields)
 
 def lookup_tables(foundation_app, ids, codes):
@@ -424,7 +486,8 @@ def test_lookup_collection_reference_mounts_original_rows_for_each_source(founda
     handles.register(original)
     first = handles.encode(compact(original))["data"]["source_tables"]
     reread = tools.call(ctx, "evidence.result", {"result_ref": result.result_ref})
-    directory = handles.encode(compact(ctx.results[reread.result_ref]))["data"]["value"]["data"]["source_tables"]
+    reread_view = handles.encode(compact(ctx.results[reread.result_ref]))
+    directory = reread_view["data"]["value"]["data"]["source_tables"]
     for index, table in enumerate(first):
         lookup = table["object_lookup"]
         ref = handles.decode(lookup["objects_ref"])

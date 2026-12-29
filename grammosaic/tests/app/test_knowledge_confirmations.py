@@ -2,7 +2,7 @@
 
 import pytest
 
-from grammosaic.app.storage import TaskRow
+from grammosaic.storage.workspace import TaskRow
 from tests.fixtures.assistant.report_author import writing_task
 from tests.fixtures.knowledge import make_run, new_study, note, ok, read, study  # noqa: F401
 from tests.fixtures.workspace import op

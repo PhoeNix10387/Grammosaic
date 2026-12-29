@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DomainVisualization } from "./DomainVisualization";
+import * as projection from "./spatialOverview";
 import type { Visualization } from "../../shared/api/visualizations";
 import {
   readResearchElementsDrop,
@@ -134,12 +135,12 @@ it("links map and forest by original keys and drags the exact selection", () => 
   render(<DomainVisualization value={value} />);
   fireEvent.click(screen.getByText('map ["L1","S1"]'));
   expect(screen.getByText("tree node:L1")).toBeTruthy();
-  expect(dragged("1 种原语言 · 1 个原社会")?.references).toEqual([
+  expect(dragged("1 条语言记录 · 1 条社会记录")?.references).toEqual([
     {
       kind: "visualization",
       visualization_id: "v",
       reading: "linked",
-      selection_label: "1 种原语言 · 1 个原社会",
+      selection_label: "1 条语言记录 · 1 条社会记录",
       object_keys: ["L1", "S1"],
     },
   ]);
@@ -156,7 +157,7 @@ it("uses authoritative missing reasons and restores original reading and members
       objectKeys={["S1"]}
     />,
   );
-  expect(screen.getByText("1 个原社会")).toBeTruthy();
+  expect(screen.getByText("1 条社会记录")).toBeTruthy();
   fireEvent.click(screen.getByText("unknown pattern"));
   expect(dragged("所选缺失组合 · 1 条候选记录")?.references[0]).toMatchObject({
     reading: "missing",
@@ -178,12 +179,13 @@ it("uses authoritative missing reasons and restores original reading and members
 it("resolves overlap-list viewing to original objects before discussion", () => {
   render(<DomainVisualization value={value} />);
   fireEvent.click(screen.getByText('查看 ["L1","S1"]'));
-  expect(dragged("1 种原语言 · 1 个原社会")?.references[0]).toMatchObject({
+  expect(dragged("1 条语言记录 · 1 条社会记录")?.references[0]).toMatchObject({
     object_keys: ["L1", "S1"],
   });
   expect(screen.getByText("tree node:L1")).toBeTruthy();
 });
 it("selects common members and carries their coverage context from the paired sample bars", () => {
+  const project = vi.spyOn(projection, "spatialOverview");
   const composed = {
     ...value,
     data: {
@@ -226,8 +228,15 @@ it("selects common members and carries their coverage context from the paired sa
     },
   } as Visualization;
   render(<DomainVisualization value={composed} initialView="sample" />);
+  fireEvent.click(screen.getByRole("button", { name: "候选 1" }));
+  expect(dragged("候选 1 个语言侧对象（Family One）")?.references[0]).toMatchObject({
+    object_keys: ["L1", "S1"],
+    coverage: { status: "candidate" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "共同 1" }));
-  expect(dragged("Family One · 共同样本")?.references[0]).toMatchObject({
+  expect(project).not.toHaveBeenCalled();
+  project.mockRestore();
+  expect(dragged("共同样本 1 个语言侧对象（Family One）")?.references[0]).toMatchObject({
     object_keys: ["L1", "S1"],
     coverage: {
       dimension: "family",

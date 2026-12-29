@@ -7,7 +7,7 @@ from collections import OrderedDict
 import numpy as np
 import pytest
 
-from research_literature.catalog.curation import DDL
+from research_literature.commands.empty_library import create_catalog
 from research_literature.preparation.search_index import _schema
 from research_literature.reading.identity import sha256, text_hash
 from research_literature.search.index import LiteratureSearchIndex
@@ -79,15 +79,9 @@ def library(tmp_path):
     kb._search_files = True, True
     kb.catalog = sqlite3.connect(tmp_path / "catalog.sqlite")
     kb.catalog.row_factory = sqlite3.Row
-    kb.catalog.executescript(
-        "CREATE TABLE works(work_id TEXT PRIMARY KEY,payload TEXT);"
-        "CREATE TABLE work_selections(work_id TEXT,canonical_work_id TEXT,"
-        "selected_document_id TEXT,status TEXT);"
-        "CREATE TABLE documents(document_id TEXT PRIMARY KEY,work_id TEXT,sha256 TEXT,"
-        "source_path TEXT,title TEXT,authors TEXT,year INTEGER,doi TEXT,venue TEXT);"
-    )
-    for ddl in DDL[:5]:
-        kb.catalog.execute(ddl)
+    create_catalog(kb.catalog)
+    kb.catalog.execute("INSERT INTO version_selection_batches VALUES ('fixture','{}','{}')")
+    kb.catalog.execute("INSERT INTO curation_batches VALUES ('fixture','hash','today','{}')")
     kb.documents = {}
     for work_id, priority, categories, text, _similarity in records:
         document_id, chunk_id = f"document:{work_id}", f"chunk:{work_id}"
@@ -104,7 +98,7 @@ def library(tmp_path):
             ),
         )
         kb.catalog.execute(
-            "INSERT INTO work_selections VALUES (?,?,?,'active')",
+            "INSERT INTO work_selections VALUES (?,?,?,'active','fixture')",
             (
                 work_id,
                 work_id,
@@ -112,7 +106,9 @@ def library(tmp_path):
             ),
         )
         kb.catalog.execute(
-            "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO documents (document_id, work_id, sha256, source_path, title, authors, "
+            "year, doi, venue, canonical_document_id, status, document_type, metadata_json, "
+            "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,'indexed','pdf','{}','','')",
             (
                 document_id,
                 work_id,
@@ -123,6 +119,7 @@ def library(tmp_path):
                 2026,
                 None,
                 "Example Journal",
+                document_id,
             ),
         )
         if priority is not None:
@@ -156,6 +153,8 @@ def library(tmp_path):
                 "id": chunk_id,
                 "document_id": document_id,
                 "search_text": text,
+                "pages": [1],
+                "section_path": [],
                 "policy": "prose-only-v4",
                 "related": [],
                 "previous_id": None,
@@ -177,6 +176,7 @@ def library(tmp_path):
             )
         kb.documents[document_id] = {
             "document_id": document_id,
+            "work_id": work_id,
             "file_sha256": work_id * 64,
             "relative_path": str(shard.relative_to(tmp_path)),
             "sqlite_sha256": sha256(shard),

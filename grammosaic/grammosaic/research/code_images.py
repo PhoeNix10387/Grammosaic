@@ -14,9 +14,9 @@ from zipfile import BadZipFile, ZipFile, is_zipfile
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research import code_basis
+from grammosaic.storage.workspace import CodeRunRow
 
 _SIGNATURES = {
     ".png": b"\x89PNG\r\n\x1a\n",

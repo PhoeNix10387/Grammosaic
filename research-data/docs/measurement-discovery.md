@@ -39,11 +39,10 @@ WALS 的明确 `Map <ID>:` 标题及其子标题、独立 `**Values of Map <ID>.
 ## 出版关系导出
 
 ```bash
-python -m research_data.preprocessing.discovery --database wals --root "$PWD"
-python -m research_data.publication --root "$PWD" --output /path/to/new-relations.json
+python -m research_data.publication --root "$RESEARCH_DATA_ROOT" --output /path/to/new-relations.json
 ```
 
-从 `research-data` 目录执行。仅需读取测量时无需导出。导出时逐项比对准备库和原始 `parameters.csv` 中的测量编号、名称及章号，并记录快照版本、原件摘要、分节身份、标题路径和范围依据。章节没有对应测量也予保留。导出文件不含正文或逐条观测。生成的关系由[文献生产流程](../../research-literature/docs/production.md#原生html书籍与增量入库)消费，两个项目在运行时保持独立。
+将 `RESEARCH_DATA_ROOT` 指向含 WALS 原件、准备库和发现索引的[资料安装](../README.md#安装与读取)。仅需读取测量时无需导出。导出时逐项比对准备库和原始 `parameters.csv` 中的测量编号、名称及章号，并记录快照版本、原件摘要、分节身份、标题路径和范围依据。章节没有对应测量也予保留。导出文件不含正文或逐条观测。生成的关系由[文献生产流程](../../research-literature/docs/production.md#原生html书籍与增量入库)消费，两个项目在运行时保持独立。
 
 带序号或强调标记的地图标题也参与归属判断。例如 98A 和 99A 的说明中，明确属于另一张地图的小节不作为当前地图的定义。`measurement` 与 `group` 标明适用的测量，`chapter` 保留章级语境。导出中 `other` 表示明确不适用于本章所列测量的部分。原文仍完整保留，研究者可以从章节入口读取。
 
@@ -63,12 +62,12 @@ AUTOTYP 当前提供 Register／Area，Glottolog 与 EDGE 提供分类／数值�
 
 ## 生成与更新
 
-在 Grammosaic 目录 source `scripts/dev/env.sh` 后，显式生成补充库：
+完整安装已含三个索引。单独生成时，将 `data_target` 设为待建安装的根目录，其中已有各来源的 `prepared/data.sqlite`。在独立目录核对后再选择这份安装。
 
 ```bash
-python -m research_data.preprocessing.discovery --database dplace --root ../research-data
-python -m research_data.preprocessing.discovery --database grambank --root ../research-data
-python -m research_data.preprocessing.discovery --database wals --root ../research-data
+for source_name in dplace grambank wals; do
+  python -m research_data.preprocessing.discovery --database "$source_name" --root "${data_target:?}"
+done
 ```
 
 亦可传 `--path` 指定准备库，或 `--output` 在测试目录生成补充库。读取操作不隐式建库。补充资料绑定来源准备库摘要和来源版本，来源更新后显式重建；相同来源和生成配置复用原补充库。进程内缓存未改变文件的摘要，读取期间只检查文件状态，不为每次分节读取重算全库摘要。
@@ -80,7 +79,7 @@ python -m research_data.preprocessing.discovery --database wals --root ../resear
 ```python
 from research_data.discovery import DiscoveryReader
 
-with DiscoveryReader("grambank", root="../research-data") as reader:
+with DiscoveryReader("grambank") as reader:
     candidates = reader.measurements(query="possess")
     measurement = reader.measurement("GB059")  # 原字段及完整 codes
     sections = reader.sections(variable_id="GB059")  # 仅分节目录
@@ -103,11 +102,9 @@ Agent 沿原有三个工具读取：
 
 目录提供下一次合法读取调用。overview 的文档／分节统计不加载正文；preview 分页，full／export 保留完整选定资料，不截断类别或段落。工具说明为英文，来源文字保持原语言。CLI 与同一套函数共用行为，参数见[Agent接口](agent-interface.md)。
 
-## 验证与剩余范围
+## 验证
 
 逐项核对三库全部变量原字段和编码，验证每份正文的所有分节完整、连续且逐字还原，检查共享章节归属和补充库生成不改写源库。测试同时覆盖只读目录不取正文、完整导出、错误筛选反馈及来源变更后的显式重建。
-
-版本1验收时全套检查170项通过、9项可选来源检查跳过，14项发现检查全部通过。角色校准版本2全套检查171项通过、9项可选来源检查跳过，15项发现检查全部通过；修改文件的ruff静态检查通过。
 
 每个资料包提供原字段与来源分节。消费者可以只索引基础定义，按需打开完整来源；排序与模型版本由消费者决定。[Grammosaic 检索策略](../../grammosaic/docs/implementation/variable-retrieval.md)
 

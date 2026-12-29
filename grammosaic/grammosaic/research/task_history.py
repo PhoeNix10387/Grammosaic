@@ -3,10 +3,10 @@
 from pydantic import Field
 from sqlalchemy import and_, func, or_, select, true
 
-from grammosaic.app.storage import EventRow, TaskRow
 from grammosaic.errors import NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.web_citations import visible_message
+from grammosaic.storage.workspace import EventRow, TaskRow
 
 PENDING_SCREENING_GAP = "Candidate screening not completed; these are recalled source cards"
 

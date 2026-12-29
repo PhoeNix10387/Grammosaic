@@ -5,8 +5,13 @@ import json
 from sqlalchemy import create_engine, text
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from grammosaic.app.storage import PATH_ARTIFACT_FIELDS, PATH_ARTIFACT_INDEX, ArtifactRow, TaskRow
 from grammosaic.research.path import PATH_ARTIFACT_QUERY
+from grammosaic.storage.workspace import (
+    PATH_ARTIFACT_FIELDS,
+    PATH_ARTIFACT_INDEX,
+    ArtifactRow,
+    TaskRow,
+)
 
 
 def test_existing_artifacts_and_writes_keep_the_path_index_current():

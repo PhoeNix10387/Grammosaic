@@ -60,7 +60,7 @@ class Unit:
     location: dict
 
 
-SEARCHES = {"literature.keyword", "literature.hybrid"}
+SEARCHES = frozenset({"literature.keyword", "literature.hybrid"})
 
 
 def uploaded_visual_gap(value):
@@ -137,7 +137,11 @@ def source_units(artifact, *, within=""):
             for i, t in enumerate(v["passages"])
         ]
     page = v.get("content") if name == "literature.read" else v
-    if name in {"literature.contents", "literature.read"} and isinstance(page, dict) and isinstance(page.get("units"), list):
+    if (
+        name in {"literature.contents", "literature.read"}
+        and isinstance(page, dict)
+        and isinstance(page.get("units"), list)
+    ):
         path = "/data/value/content" if name == "literature.read" else "/data/value"
         return [
             Unit(
@@ -181,8 +185,10 @@ def source_units(artifact, *, within=""):
             }:
                 return None
             if isinstance(content.get("passages"), list):
+                places = content.get("locations") or []
+                selected = v.get("reading", {}).get("location", {})
                 return [
-                    Unit(f"/data/value/content/passages/{i}", t, {})
+                    Unit(f"/data/value/content/passages/{i}", t, places[i] if places else selected)
                     for i, t in enumerate(content["passages"])
                 ]
             for field in ("source_text", "text", "content"):
@@ -465,10 +471,16 @@ def span_location(artifact, path, span):
             selected_text(unit.text, span)
             rows = list(reading_lines(unit.text))
             starts = [a for a, _ in rows]
+            offset = 0
+            if artifact["tool"] == "literature.read" and "passage_index" in unit.location:
+                # A single reopened slice has reader-relative offsets, while
+                # its saved position refers to the original web passage.
+                offset = unit.location.get("character_start", 0)
+                line = unit.location.get("line_start", line)
             return {
                 **{k: v for k, v in unit.location.items() if k != "visual_gap"},
-                "character_start": span[0],
-                "character_end": span[1],
+                "character_start": offset + span[0],
+                "character_end": offset + span[1],
                 "line_start": line - 1 + bisect_right(starts, span[0]),
                 "line_end": line - 1 + bisect_right(starts, span[1] - 1),
             }

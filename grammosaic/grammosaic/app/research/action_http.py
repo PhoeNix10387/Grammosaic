@@ -5,8 +5,8 @@ from typing import Annotated, Literal
 from fastapi import Depends
 
 from grammosaic.app.research import action_contracts as c
-from grammosaic.app.storage import ReceiptRecord
 from grammosaic.errors import NotFoundError
+from grammosaic.storage.workspace import ReceiptRecord
 
 
 def install_routes(app, service, user):

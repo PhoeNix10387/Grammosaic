@@ -4,14 +4,14 @@ from copy import deepcopy
 
 import pytest
 
-from grammosaic.app.research.discussion_contracts import VisualizationReference
 from grammosaic.app.research.discussions import freeze_reference
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.data.exploration import explore_data
 from grammosaic.errors import ConflictError
+from grammosaic.research.discussion_contracts import VisualizationReference
 from grammosaic.research.materials import material_for
 from grammosaic.research.visualizations import CreateVisualization
 from grammosaic.research.visualizations import create as create_view
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.data.exploration import exploration as exploration  # noqa: F401
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
@@ -113,7 +113,6 @@ def test_create_list_read_and_frozen_original_selection(saved, clients):
         record = session.get(ResearchRecord, research["id"])
         changed = deepcopy(record.payload)
         changed["materials"][0]["name"] = "Later name"
-        changed["trial"] = None
         record.payload = changed
         session.commit()
     drawing = client.get(root + "/visualizations/" + value["id"]).json()
@@ -138,7 +137,7 @@ def test_create_list_read_and_frozen_original_selection(saved, clients):
     )
     assert client.get(detail_url, params={"object_key": "absent"}).status_code == 404
     current = client.get(root).json()
-    for field in ["trial", "analyses", "bag"]:
+    for field in ["analyses", "bag"]:
         assert current[field] == original_research[field]
     assert len(calls) == 1
     other = create(client)
@@ -376,6 +375,22 @@ def test_agent_create_read_and_attached_objects_share_original_data(saved, clien
         )
         assert navigation["target"]["reading"] == "phylogeny"
         assert navigation["target"]["object_keys"] == [other_key]
+        for mode, keys in (
+            ("map", [key, other_key]), ("map", [other_key, key]),
+            ("phylogeny", [key, other_key]),
+        ):
+            result = tools.call(ctx, "workspace.visualization.read", {
+                "visualization_id": view["id"], "reading": mode,
+                "object_keys": keys, "deliver": True,
+            })
+            assert result.status == "ok", result
+            persist(result)
+        paired = [item for item in products()
+                  if len(item["target"]["visualization_reading"]["object_keys"]) == 2]
+        assert len(paired) == 2
+        assert {item["label"].split("｜")[0] for item in paired} == {"地图", "谱系"}
+        assert all(item["target"]["visualization_reading"]["object_keys"] == [key, other_key]
+                   for item in paired)
         group = data.descriptive.grouped_coverage[0].rows[0]
         coverage = dict(
             dimension="family", group_key=group.key, variable_id=None, status="candidate"
@@ -439,7 +454,7 @@ def test_agent_create_read_and_attached_objects_share_original_data(saved, clien
         listed = compact(directory.model_dump(mode="json"))["data"]["visualizations"]
         assert listed[0]["id"] == view["id"]
         assert len(calls) == 1
-        from grammosaic.app.storage import TaskRow
+        from grammosaic.storage.workspace import TaskRow
 
         with service.database.session() as session:
             row = session.get(TaskRow, task["id"])
@@ -483,8 +498,8 @@ def test_initial_highlight_must_belong_to_saved_view(saved):
 def test_visualization_evidence_navigates_and_preserves_continuity(saved, tool):
     from uuid import uuid4
 
-    from grammosaic.app.storage import ArtifactRow, TaskRow
     from grammosaic.research.visualizations import summary
+    from grammosaic.storage.workspace import ArtifactRow, TaskRow
 
     client, service, research, materials, data, calls = saved
     root = f"/api/researches/{research['id']}"

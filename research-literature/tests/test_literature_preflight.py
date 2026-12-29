@@ -4,7 +4,6 @@ import sqlite3
 import pymupdf
 import pytest
 
-from research_literature.catalog.bibliography import initialize_bibliography
 from research_literature.commands.preflight import disposition, freeze, inspect_pdf
 from tests.fixtures.sources import fixture
 
@@ -49,7 +48,6 @@ def test_holds_follow_physical_suitability_not_search_or_priority():
 def test_freeze_keeps_catalogue_read_only_and_refuses_overwrite(tmp_path):
     root = tmp_path / "library"
     fixture(root)
-    initialize_bibliography(root)
     selected = tmp_path / "classification.json"
     selected.write_text(
         json.dumps(

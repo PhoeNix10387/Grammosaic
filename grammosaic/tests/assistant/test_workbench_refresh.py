@@ -2,7 +2,8 @@
 
 from sqlalchemy import event
 
-from grammosaic.app.storage import (
+from grammosaic.assistant.tasks.surrogate_threads import ResearchThreadBinding
+from grammosaic.storage.workspace import (
     EventRow,
     ReportRow,
     ResearchRecord,
@@ -10,7 +11,6 @@ from grammosaic.app.storage import (
     TaskThreadRow,
     WorkbenchRevisionRow,
 )
-from grammosaic.assistant.tasks.surrogate_threads import ResearchThreadBinding
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import create, op
 

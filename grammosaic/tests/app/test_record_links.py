@@ -5,10 +5,10 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeRecordLinks, CodeRunRow
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.cited_objects import cited_objects, original_reader
+from grammosaic.storage.workspace import CodeRecordLinks, CodeRunRow
 from tests.fixtures.inquiry import ok
 from tests.fixtures.record_links import choices, run, trace, upload
 from tests.fixtures.workspace import clients as clients

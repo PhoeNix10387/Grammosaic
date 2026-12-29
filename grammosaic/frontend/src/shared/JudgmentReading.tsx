@@ -1,4 +1,5 @@
-import { pendingImpactText, type MemoryEntry } from "./api/memory";
+import type { MemoryEntry } from "./api/memory";
+import { judgmentUseLabel } from "./judgmentScope";
 import { MarkdownReading } from "./MarkdownReading";
 
 const outcomes = {
@@ -23,26 +24,127 @@ export function JudgmentReviewContent({
   );
 }
 
-export function JudgmentReading({
-  checks,
-  impacts,
+type Review = Pick<
+  MemoryEntry,
+  | "id"
+  | "question_uses"
+  | "fact_checks"
+  | "pending_impacts"
+  | "judgment_checks"
+  | "judgment_review"
+  | "review_reasons"
+>;
+type OpenRecord = (id: string) => void;
+
+function Reasons({
+  items,
   onRecord,
 }: {
-  checks?: {
-    record_id: string;
-    judgment_review: NonNullable<MemoryEntry["judgment_review"]>;
-  }[];
-  impacts?: MemoryEntry["pending_impacts"];
-  onRecord?: (id: string) => void;
+  items: { reason: string; record?: string }[];
+  onRecord?: OpenRecord;
 }) {
-  if (!checks?.length && !impacts?.length) return null;
+  const grouped = new Map<string, Set<string>>();
+  for (const { reason, record } of items) {
+    const text = reason.trim();
+    if (!text) continue;
+    const records = grouped.get(text) ?? new Set<string>();
+    if (record) records.add(record);
+    grouped.set(text, records);
+  }
+  return [...grouped].map(([reason, records]) => (
+    <div key={reason}>
+      <MarkdownReading text={reason} />
+      {onRecord &&
+        [...records].map((id, index) => (
+          <button
+            key={id}
+            type="button"
+            className="text-button"
+            onClick={() => onRecord(id)}
+          >
+            阅读检查依据{records.size > 1 ? ` ${index + 1}` : ""}
+          </button>
+        ))}
+    </div>
+  ));
+}
+
+function causeReason(cause: NonNullable<MemoryEntry["fact_checks"]>[number]) {
+  return {
+    reason: cause.reason,
+    record: cause.source?.kind === "record" ? cause.source.id : undefined,
+  };
+}
+
+export function JudgmentReading({
+  entry,
+  onRecord,
+  showHistory = true,
+}: {
+  entry: Review;
+  onRecord?: OpenRecord;
+  showHistory?: boolean;
+}) {
+  const uses = entry.question_uses ?? [];
+  const checks = (entry.judgment_checks ?? []).filter(
+    (check) => !entry.judgment_review || check.record_id !== entry.id,
+  );
+  const completed = checks.filter(
+    (check) => check.judgment_review.outcome !== "pending",
+  );
+  const pending = uses.length
+    ? []
+    : [
+        ...(entry.review_reasons ?? []).map((reason) => ({ reason })),
+        ...(entry.fact_checks ?? []).map(causeReason),
+        ...(entry.pending_impacts ?? []).map((impact) => ({
+          reason: impact.reason,
+          record: impact.trigger_record_id,
+        })),
+        ...checks
+          .filter((check) => check.judgment_review.outcome === "pending")
+          .map((check) => ({
+            reason: check.judgment_review.reason,
+            record: check.record_id,
+          })),
+      ];
   return (
     <>
-      {!!impacts?.length && <p>{pendingImpactText}</p>}
-      {!!checks?.length && (
+      {!!uses.length && (
+        <section aria-label="各问题下的适用情况">
+          <h4>各问题下的适用情况</h4>
+          {uses.map((use) => (
+            <div key={use.question_id}>
+              <p>
+                <strong>{use.question}</strong>　
+                {judgmentUseLabel(use)}
+              </p>
+              {use.scope_limit &&
+                (use.status === "pending" ||
+                  use.scope_limit !== use.reason) && (
+                  <p>适用范围　{use.scope_limit}</p>
+                )}
+              {use.status === "pending" ? (
+                <Reasons
+                  items={(use.causes ?? []).map(causeReason)}
+                  onRecord={onRecord}
+                />
+              ) : (
+                <p>{use.reason}</p>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+      {!!pending.length && (
+        <section aria-label="待核实原因">
+          <Reasons items={pending} onRecord={onRecord} />
+        </section>
+      )}
+      {showHistory && !!completed.length && (
         <details>
           <summary>查看判断的核对理由</summary>
-          {checks.map(({ record_id, judgment_review }) => (
+          {completed.map(({ record_id, judgment_review }) => (
             <div key={record_id}>
               <JudgmentReviewContent review={judgment_review} />
               {onRecord && (

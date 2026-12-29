@@ -5,9 +5,9 @@ from copy import deepcopy
 
 import pytest
 
-from grammosaic.app.storage import EventRow, ModelRequestRow, ResearchRecord
 from grammosaic.assistant.tools.contracts import ToolResult
 from grammosaic.errors import NotFoundError
+from grammosaic.storage.workspace import EventRow, ModelRequestRow, ResearchRecord
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -223,7 +223,7 @@ def test_long_reply_keeps_periodic_confirmations_and_exposes_only_a_writing_flag
     assert runtime.store.write(*key, "progress", {}, status="running")
     start = datetime.now(UTC)
     current = start
-    monkeypatch.setattr("grammosaic.assistant.tasks.store.now", lambda: current.isoformat())
+    monkeypatch.setattr("grammosaic.assistant.tasks.store.utc_now_iso", lambda: current.isoformat())
 
     class Reply:
         on_progress = None
@@ -463,8 +463,8 @@ def test_workbench_hides_live_disabled_worker_roles_but_keeps_saved_reviews(clie
 
 
 def test_workbench_poll_lists_saved_scientific_files_during_the_turn(clients, monkeypatch):
-    from grammosaic.app.storage import CodeRunRow, ReportRow, TaskRow
     from grammosaic.research.code import CodeRun, _artifacts, _root
+    from grammosaic.storage.workspace import CodeRunRow, ReportRow, TaskRow
 
     client, other, _ = clients
     study, foreign = create(client), create(client)

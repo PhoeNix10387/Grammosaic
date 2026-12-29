@@ -914,38 +914,54 @@ it("does not describe a deliberate stop as an execution problem or retry", () =>
   expect(assistantPhase(task, [...events, event(2, "model_completed")]).label).not.toMatch(/问题|重试/);
 });
 
-it.each(["failed", "stopped", "cancelled"])(
+it.each([
+  ["failed", "助手正在检查代码执行问题", "执行未完成"],
+  ["timed_out", "这项计算已超时", "执行已超时"],
+  ["stopped", "这项计算已停止", "执行已停止"],
+])(
   "shows code execution %s separately from a successful tool response",
-  (status) => {
-    const view = render(
-      activity([
-        event(1, "tool_started", {
-          tool: "code.execute",
-          arguments: { title: "原调用标题" },
-        }),
-        event(2, "tool_completed", {
-          tool: "code.execute",
-          status: "ok",
-          execution: {
-            status,
-            title: "核查语言样本",
-            error: "Traceback internal-file.py secret",
-          },
-        }),
-      ]),
-    );
-    expect(screen.getByRole("status").textContent).toContain(
-      status === "stopped" ? "这项计算已停止" : "助手正在检查代码执行问题",
-    );
+  (status, phase, outcome) => {
+    const events = [
+      event(1, "tool_started", {
+        tool: "code.execute",
+        arguments: { title: "原调用标题" },
+      }),
+      event(2, "tool_completed", {
+        tool: "code.execute",
+        status: "ok",
+        execution: {
+          status,
+          title: "核查语言样本",
+          error: "Traceback internal-file.py secret",
+        },
+      }),
+    ];
+    const view = render(activity(events));
+    expect(screen.getByRole("status").textContent).toContain(phase);
     expect(screen.queryByLabelText("需留意的操作")).toBeNull();
+    expect(view.container.textContent).not.toMatch(/Traceback|secret|分析成功|已完成/);
+    view.rerender(<AssistantOperationHistory task={task} events={events} full />);
+    expect(screen.getByText(`${outcome}：运行分析（核查语言样本）`)).toBeTruthy();
     expect(view.container.textContent).not.toMatch(
-      /Traceback|secret|分析成功|已完成/,
+      /Traceback|secret|分析成功|已完成|已返回执行反馈/,
     );
   },
 );
 
-it("tracks recovery across a receipt, a model turn and an actual new execution", () => {
-  const steps = [event(1, "code_work", {status: "failed"}),
+it.each(["queued", "running"])("keeps a %s handoff distinct from a timeout or stop", (status) => {
+  const events = [
+    event(1, "code_work", { run_id: "run", status, background: true, title: "核查语言样本" }),
+  ];
+  expect(assistantPhase(task, events).label).toMatch(/后台.*核查语言样本/);
+  events.push(event(2, "tool_completed", { tool: "code.execute", status: "ok", execution: { status } }));
+  expect(assistantPhase(task, events).label).toContain("后台");
+  expect(assistantPhase(task, [...events, event(3, "model_started")]).label).not.toMatch(/问题|重试/);
+  events.push(event(4, "code_work", { run_id: "run", status: "timed_out", background: true }));
+  expect(assistantPhase(task, events).label).toContain("这项计算已超时");
+});
+
+it.each(["failed", "timed_out"])("tracks recovery from %s across a receipt, a model turn and an actual new execution", (status) => {
+  const steps = [event(1, "code_work", {status}),
     event(2, "tool_completed", {tool: "code.execute", status: "ok"}),
     event(3, "model_started", {})];
   const view = render(activity(steps));

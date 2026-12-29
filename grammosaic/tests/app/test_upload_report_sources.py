@@ -37,8 +37,8 @@ def test_two_pages_group_one_uploaded_source_with_both_locations():
     assert len(sources) == 1
     references, entries = sources[0]
     assert references == ["saved-3#/data/value/text", "saved-7#/data/value/text"]
-    assert "页码：3" in entries
-    assert "页码：7" in entries
+    assert "文件页：3" in entries
+    assert "文件页：7" in entries
     assert "用户提供的文献" in entries
     assert 'href="/api/researches/study-a/files/upload-a/original#page=3"' in source_entry(
         "/api/researches/study-a/files/upload-a/original#page=3"
@@ -88,7 +88,7 @@ def test_prepared_passage_materializes_metadata_and_exact_anchor():
     entries = literature_sources([item])[0][1]
     assert {"paper.pdf", "A. Researcher", "2024"}.issubset(entries)
     assert entries.count(value["source"]["url"]) == 1
-    assert entries.count("页码：7") == 1
+    assert entries.count("文件页：7") == 1
     value["view"] = "search"
     assert report_evidence("search", original, value).value is None
 

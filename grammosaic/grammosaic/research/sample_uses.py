@@ -7,7 +7,6 @@ from typing import Literal
 from pydantic import Field
 from sqlalchemy import func, select, true
 
-from grammosaic.app import storage
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.platform.contracts import Model
 from grammosaic.research import code_basis, inquiry
@@ -17,6 +16,7 @@ from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.memory_contracts import record_reading
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.records import read_record_relations
+from grammosaic.storage import workspace as storage
 
 
 class SampleQuestionUse(Model):

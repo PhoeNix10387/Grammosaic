@@ -14,7 +14,10 @@ import { ResearchElement } from "../../shared/ResearchElement";
 import "./ResearchChoices.css";
 import { CodeSelectionSource } from "../code/CodeRunsPanel";
 import { useRead } from "../../shared/useRead";
-import { PendingReferenceReading } from "../assistant/ReferenceReading";
+import {
+  type OpenExploration,
+  PendingReferenceReading,
+} from "../assistant/ReferenceReading";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 
 type Requirement = NonNullable<Study["server"]["requirements"]>[number];
@@ -29,9 +32,11 @@ type GuidanceReference = Extract<
 function GuidanceSource({
   researchId,
   reference,
+  onExplore,
 }: {
   researchId: string;
   reference: GuidanceReference;
+  onExplore?: OpenExploration;
 }) {
   const [open, setOpen] = useState(false);
   if (reference.kind === "code")
@@ -64,6 +69,8 @@ function GuidanceSource({
           <PendingReferenceReading
             research={researchId}
             reference={reference}
+            retained
+            onExplore={onExplore}
           />
         </Modal>
       )}
@@ -82,7 +89,7 @@ const originLabel = (origin: Requirement["origin"]) =>
     : origin.message_event_id != null
       ? "用户原话"
       : "用户操作";
-const targetKindLabel = { material: "材料", analysis: "分析", trial: "试验" };
+const targetKindLabel = { material: "材料", analysis: "分析" };
 const targetLabel = (target: Target, options: TargetOption[]) =>
   options.find((option) => targetKey(option) === targetKey(target))?.label ??
   `${targetKindLabel[target.kind]} · ${target.id}`;
@@ -144,6 +151,7 @@ function TargetPicker({
 
 function RequirementEditor({
   researchId,
+  onExplore,
   requirement,
   draft,
   setDraft,
@@ -153,6 +161,7 @@ function RequirementEditor({
   options,
 }: {
   researchId: string;
+  onExplore?: OpenExploration;
   requirement: Requirement;
   draft: RequirementDraft;
   setDraft: (draft: RequirementDraft) => void;
@@ -253,6 +262,7 @@ function RequirementEditor({
           key={index}
           researchId={researchId}
           reference={reference}
+          onExplore={onExplore}
         />
       ))}
       {!!requirement.history.length && (
@@ -266,6 +276,7 @@ function RequirementEditor({
                   key={index}
                   researchId={researchId}
                   reference={reference}
+                  onExplore={onExplore}
                 />
               ))}
               <br />
@@ -292,6 +303,7 @@ export function ResearchChoices({
   beforeAdopt,
   cards = [],
   onInspectVariable,
+  onExplore,
   onAdopted,
 }: {
   study: Study;
@@ -300,6 +312,7 @@ export function ResearchChoices({
   beforeAdopt: () => Promise<void>;
   cards?: CardRef[];
   onInspectVariable?: (id: string) => void;
+  onExplore?: OpenExploration;
   onAdopted?: (proposal: Proposal) => void;
 }) {
   const [requirementDrafts, setRequirementDrafts] = useState<
@@ -544,15 +557,6 @@ export function ResearchChoices({
       id: analysis.id,
       label: `分析　${analysis.title}`,
     })),
-    ...(study.server.trial
-      ? [
-          {
-            kind: "trial" as const,
-            id: study.server.trial.id,
-            label: "当前试验",
-          },
-        ]
-      : []),
   ];
   const renderRequirement = (requirement: Requirement) => (
     <RequirementEditor
@@ -574,6 +578,7 @@ export function ResearchChoices({
       }
       busy={disabled}
       options={targetOptions}
+      onExplore={onExplore && ((reference) => inspect(() => onExplore(reference)))}
       save={save}
       remove={remove}
     />

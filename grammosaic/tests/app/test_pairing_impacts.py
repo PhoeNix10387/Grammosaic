@@ -8,9 +8,9 @@ def test_code_mount_requires_exact_affected_member_and_verified_bytes(action_lab
     import json
     from hashlib import sha256
 
-    from grammosaic.app.storage import CodeRunRow
     from grammosaic.research.code import _root
     from grammosaic.research.pairing_impacts import trace_impacts
+    from grammosaic.storage.workspace import CodeRunRow
 
     o = action_lab
     service = o.service

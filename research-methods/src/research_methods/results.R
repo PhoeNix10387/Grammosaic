@@ -16,8 +16,8 @@ method_references <- function(..., catalogue = Sys.getenv("RESEARCH_REFERENCES")
 # Reference original artifacts from any R analysis. Keep array fields as lists.
 save_results <- function(path, title, items, unassigned = list()) {
   if (!requireNamespace("jsonlite", quietly = TRUE)) stop("Install jsonlite to write JSON.")
-  keys <- vapply(items, function(item) item$key, character(1))
-  if (!length(keys) || any(!nzchar(keys)) || anyDuplicated(keys))
+  keys <- trimws(vapply(items, function(item) item$key, character(1)))
+  if (!length(keys) || anyNA(keys) || any(!nzchar(keys)) || anyDuplicated(keys))
     stop("Use distinct nonempty result keys.")
   as_part <- function(source) {
     if (!is.null(source$rows)) source$rows <- as.list(unname(source$rows))
@@ -30,6 +30,7 @@ save_results <- function(path, title, items, unassigned = list()) {
   item <- function(x) {
     x$source <- as_part(x$source)
     if (length(x$fields)) x$fields <- as.list(x$fields)
+    if (length(x$labels)) x$labels <- as.list(x$labels)
     if (length(x$relations)) x$relations <- unname(lapply(x$relations, function(link) {
       link$source <- as_part(link$source)
       link

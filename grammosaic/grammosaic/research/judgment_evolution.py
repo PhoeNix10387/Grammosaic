@@ -7,9 +7,14 @@ from typing import Literal
 
 from sqlalchemy import select
 
-from grammosaic.app import storage as db
 from grammosaic.errors import NotFoundError
 from grammosaic.research import inquiry
+from grammosaic.research.judgment_impacts import (
+    needs_independent_review,
+    project_impacts,
+    question_impacts,
+    support_ids,
+)
 from grammosaic.research.judgment_state import (
     FactCorrection,
     JudgmentReading,
@@ -24,7 +29,9 @@ from grammosaic.research.judgment_state import (
     ReviewCause,
 )
 from grammosaic.research.knowledge.projections import Projection, projections
+from grammosaic.research.memory_contracts import JudgmentImpact
 from grammosaic.research.objects import RecordTarget
+from grammosaic.storage import workspace as db
 
 Mode = Literal["current", "history", "changes"]
 
@@ -192,6 +199,7 @@ class _Use:
     position: QuestionUse
     addressed: set[str] = field(default_factory=set)
     objections: list[ReviewCause] = field(default_factory=list)
+    pending_impacts: list[JudgmentImpact] = field(default_factory=list)
 
     def require(self, cause):
         if self.position.status == "history" or cause.id in self.addressed:
@@ -337,7 +345,7 @@ def _concept_changes(use, versions):
                 )
 
 
-def _local_checks(use, entry, adoption, versions, uses):
+def _local_checks(use, entry, adoption, versions, records):
     pos = use.position
     if entry.status == "superseded" or entry.action == "retire":
         pos.status = "history"
@@ -357,31 +365,37 @@ def _local_checks(use, entry, adoption, versions, uses):
                 else "采用条件已变，以下判断依据的是原范围。",
             )
         )
-    for impact in entry.pending_impacts:
-        if (pos.question_id, impact.dependency_record_id) in uses:
-            # Re-evaluate the parent in this question, including local reviews.
-            continue
+    for impact in use.pending_impacts:
         if impact.kind == "supporting_record":
             use.require(
                 ReviewCause(
                     id=impact.trigger_record_id,
                     kind="support",
-                    reason="一项直接依据已修订或尚待核对。",
+                    reason=impact.reason,
+                    source=RecordTarget(kind="record", id=impact.trigger_record_id)
+                    if impact.trigger_record_id in records else None,
                 )
             )
-    if entry.status == "needs_review" and not entry.pending_impacts:
-        use.require(ReviewCause(id=entry.id, kind="support", reason="原判断的依据或异议尚未核清。"))
-
-
-def _support_ids(entry):
-    return set(entry.related_record_ids) | {
-        item.id for item in entry.evidence_objects if item.kind == "record" and not item.pointer
-    }
+    # A local assessment addresses the exact check, even when another question
+    # uses the same finding or a later check reopens the same objection.
+    for check in entry.judgment_checks:
+        if check.judgment_review.outcome == "pending":
+            use.require(
+                ReviewCause(
+                    id=check.record_id,
+                    kind="support",
+                    reason=check.judgment_review.reason,
+                    source=RecordTarget(kind="record", id=check.record_id),
+                )
+            )
+    if needs_independent_review(entry):
+        reason = " ".join(dict.fromkeys(entry.review_reasons)) or "原判断的依据尚未核清。"
+        use.require(ReviewCause(id=entry.id, kind="support", reason=reason))
 
 
 def _support_chain(uses, records, qid, identity):
     """Follow intermediate records until a use with its own review in this question."""
-    stack = sorted(_support_ids(records[identity]))
+    stack = sorted(support_ids(records[identity]))
     seen = {identity}
     while stack:
         parent = stack.pop()
@@ -390,7 +404,7 @@ def _support_chain(uses, records, qid, identity):
         seen.add(parent)
         yield parent
         if (qid, parent) not in uses:
-            stack.extend(sorted(_support_ids(records[parent])))
+            stack.extend(sorted(support_ids(records[parent])))
 
 
 def _support_checks(uses, records, dependencies):
@@ -428,11 +442,21 @@ def _support_checks(uses, records, dependencies):
                     )
 
 
-def project(session, research, entries, events, *, reads=None):
+def project(session, research, entries, events, dispositions, *, reads=None):
     """One reading for history, memory, reports and the selected question. No file reads."""
+    from grammosaic.research.judgment_dependencies import FrozenReads, enrich_dependencies
+
+    reads = reads or FrozenReads(session, research)
+    records = {record.id: record for record in entries}
+    uses, adoptions = _applications(events, records)
+    live_uses = {
+        identity for (_, identity), use in uses.items()
+        if use.position.status != "history" and use.position.scope_basis != "frozen"
+    }
+    live_only = enrich_dependencies(session, research, entries, live_uses=live_uses, reads=reads)
+    additional = project_impacts(entries, dispositions, reads=reads, live_only=live_only)
     if not events:
         return
-    records = {record.id: record for record in entries}
     for event, areas in correction_scopes(session, research.id, events):
         for entry in entries:
             if entry.record_type != "finding":
@@ -440,7 +464,6 @@ def project(session, research, entries, events, *, reads=None):
             cause = correction_cause(event, areas, entry.evidence_objects, record_id=entry.id)
             if cause:
                 entry.fact_checks.append(cause)
-    uses, adoptions = _applications(events, records)
     if not uses:
         return
     versions = defaultdict(dict)
@@ -451,14 +474,26 @@ def project(session, research, entries, events, *, reads=None):
         .order_by(row.version)
     ):
         versions[item.subject_id][item.version] = inquiry._item(item)
+    # Reviewing the interpretation cannot restore access to a missing original.
+    # Keep the decision, but re-evaluate availability on each projection.
+    unreadable = {entry.id for entry in entries if needs_independent_review(entry)}
+    unreadable.update(
+        impact.trigger_record_id
+        for entry in entries for impact in entry.pending_impacts
+        if impact.kind == "supporting_record" and impact.trigger_record_id not in records
+    )
     for (qid, identity), use in uses.items():
-        _local_checks(use, records[identity], adoptions.get(qid), versions, uses)
+        use.addressed.difference_update(unreadable)
+        use.pending_impacts = question_impacts(records, uses, qid, identity)
+        if use.position.scope_basis != "frozen":
+            use.pending_impacts.extend(additional.get(identity, ()))
+        _local_checks(use, records[identity], adoptions.get(qid), versions, records)
         records[identity].question_uses.append(use.position)
     from grammosaic.research.pairing_dependencies import check_pairings
     from grammosaic.research.question_materials import check_materials
 
     dependencies = {key: list(_support_chain(uses, records, *key)) for key in uses}
-    check_materials(session, research.id, versions, uses, records, dependencies)
+    check_materials(reads, versions, uses, records, dependencies, live_only)
     check_pairings(session, research.id, events, uses, records, dependencies, reads=reads)
     if any(isinstance(event.decision,KnowledgeChoice) for event in events):
         from grammosaic.research.knowledge.adoption import check_uses

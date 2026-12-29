@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import type { components } from "../../shared/api/generated";
 import type { PathTarget } from "../../shared/api/workspace";
 import { Delegations } from "./Delegations";
-import { calculationProgress, calculationState } from "../code/runStatus";
+import { calculationProgress, calculationState, isCalculationActive, isCalculationFailure } from "../code/runStatus";
 import { StopCalculation } from "../code/StopCalculation";
 import type { CodeRunSummary } from "../../shared/api/code";
 import {
@@ -340,21 +340,15 @@ export function ResearchWorkStatus({
       .flatMap((item) => item.expected_ids ?? []),
   );
   const ownRuns = codeRuns.filter((run) => run.research_id === study.server.id);
-  const runningCode = ownRuns.filter(
-    (run) => run.status === "queued" || run.status === "running",
-  );
+  const runningCode = ownRuns.filter((run) => isCalculationActive(run.status));
   const promised = ownRuns.filter((run) => expected.has(run.id));
-  const settled = promised.filter(
-    (run) => run.status !== "queued" && run.status !== "running",
-  );
+  const settled = promised.filter((run) => !isCalculationActive(run.status));
   const waitingOnRuns =
     task?.status === "succeeded" &&
     task.result?.disposition === "wait_background" &&
     !foreground;
   const unsuccessful = settled.filter((run) => run.status !== "succeeded");
-  const failedCalculation = unsuccessful.some(
-    (run) => run.status === "failed" || run.status === "timed_out",
-  );
+  const failedCalculation = unsuccessful.some((run) => isCalculationFailure(run.status));
   const outcome =
     waitingOnRuns && unsuccessful.length
       ? failedCalculation

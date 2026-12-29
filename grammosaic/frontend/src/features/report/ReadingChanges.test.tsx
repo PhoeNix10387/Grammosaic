@@ -222,3 +222,28 @@ it("separates changed weights from membership and links the two original rows af
   expect(screen.queryByText("L0 / S0")).toBeNull();
   expect(save).not.toHaveBeenCalled();
 });
+
+it("distinguishes one original row leaving one denominator and entering another", async () => {
+  const row = {
+    file_id: "file", sha256: "digest", filename: "rows.csv", number: 7,
+    columns: ["语言"], cells: ["A"],
+  };
+  const members = [{ group: "SOV", entered: false, row }, { group: "SVO", entered: true, row }];
+  const other = { ...update, id: "second", question: "另一项比较？" };
+  check.mockResolvedValueOnce([update, other]).mockResolvedValueOnce([{
+    ...detailed, matched: [{ ...detailed.matched![0], members }],
+  }]).mockResolvedValueOnce([other]);
+  render(view());
+  fireEvent.click(await screen.findByRole("button", { name: "对照两次结果" }));
+  const summary = await screen.findByText("查看 2 项分母变动，涉及 1 条原始记录");
+  fireEvent.click(summary);
+  const rows = summary.closest("details")!.querySelectorAll("tbody tr");
+  expect(rows[0].textContent).toContain("第 7 行SOV本次未计入");
+  expect(rows[1].textContent).toContain("第 7 行SVO本次计入");
+  fireEvent.click(rows[0].querySelector("button")!);
+  expect(screen.getByRole("alert").textContent).toContain("找不到当时那份原表");
+  expect(screen.getByRole("option", { name: /另一项比较？/ })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("选择相关比较"), { target: { value: other.id } });
+  expect(await screen.findByText(/未能一一对应/)).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});

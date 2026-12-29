@@ -306,3 +306,60 @@ def test_code_consumes_full_frozen_upload_and_agent_reads_preview(clients):
     )
     assert response.status_code == 200, response.text
     assert not (config.runtime_root / "uploads" / rid).exists()
+
+
+def test_xlsx_stale_dimensions_preserve_source_rows_in_preview_script_and_measurement(
+    clients, tmp_path
+):
+    from grammosaic.data.exploration.code_measurements import external_population
+    from grammosaic.data.exploration.types import CodeMeasurementInput
+    from grammosaic.research.code_inputs import read_examples
+
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.append(["id", "score"])
+    sheet.append(["001", "0"])
+    sheet.append([None, None])  # Stored empty record, unlike the gap at row 4.
+    sheet["A5"] = "002"
+    sheet["A6"], sheet["B6"] = "003", "NA"
+    content = io.BytesIO()
+    book.save(content)
+    book.close()
+    path = tmp_path / "wordlist.xlsx"
+    with zipfile.ZipFile(content) as original, zipfile.ZipFile(path, "w") as rewritten:
+        for name in original.namelist():
+            data = original.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                assert b'A1:B6' in data
+                data = data.replace(b'A1:B6', b'A1:B2')
+            rewritten.writestr(name, data)
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    raw = path.read_bytes()
+    item = upload(client, rid, raw, path.name).json()
+    root = f"/api/researches/{rid}/files/{item['id']}"
+    assert client.get(root + "/download").content == raw
+    preview = client.get(root + "/content").json()
+    assert preview["rows"] == [["001", "0"], ["", ""], ["", ""], ["002", ""], ["003", "NA"]]
+    namespace = {}
+    examples = read_examples(str(path), "xlsx")
+    assert set(examples) == {"python"}
+    exec(examples["python"], namespace)
+    try:
+        assert list(namespace["book"].active.values)[5] == ("003", "NA")
+    finally:
+        namespace["book"].close()
+
+    frozen, _, _ = external_population(
+        CodeMeasurementInput(file=path.name, fields=[{"field": "score"}], object_key="id"),
+        raw,
+        sha256=item["sha256"],
+        kind="upload",
+        file_format="xlsx",
+        read_assets_id="assets",
+    )
+    rows = frozen.population.observations
+    assert [r.raw_record["worksheet_row"] for r in rows] == [2, 3, 5, 6]
+    assert [r.raw_record["record"]["id"] for r in rows] == ["001", None, "002", "003"]
+    assert [r.raw_value for r in rows] == ["0", None, None, "NA"]

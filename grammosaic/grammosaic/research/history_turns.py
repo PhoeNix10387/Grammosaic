@@ -8,7 +8,6 @@ from typing import Literal
 from pydantic import Field
 from sqlalchemy import func, select
 
-from grammosaic.app import storage as s
 from grammosaic.platform.contracts import Model
 from grammosaic.research import inquiry, judgment_evolution
 from grammosaic.research.activities import _overview
@@ -33,6 +32,7 @@ from grammosaic.research.memory_contracts import record_reading
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.path import PathTarget
 from grammosaic.research.records import project_evidence_objects, read_records
+from grammosaic.storage import workspace as s
 
 
 class TurnScope(Model):

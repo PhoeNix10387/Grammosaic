@@ -2,10 +2,10 @@
 
 from uuid import uuid4
 
-from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.assistant.tasks.session import initialize_turn, new_turn
 from grammosaic.research import activities
+from grammosaic.research.workbench.state import CreateResearch
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 

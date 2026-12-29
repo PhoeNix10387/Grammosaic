@@ -15,14 +15,10 @@ def test_task_resource_identity_uses_selected_retrieval_root(tmp_path, override)
     runtime = tmp_path / "runtime"
     root = tmp_path / "selected" if override else runtime / "data/foundation-search"
     config = ResourceConfig(
-        data_root=tmp_path / "legacy",
         runtime_root=runtime,
         literature_root=tmp_path / "literature",
         variable_search_root=root if override else None,
     )
-    legacy = config.data_root / "databases/search"
-    legacy.mkdir(parents=True)
-    (legacy / "current.json").write_text('{"manifest_sha256": "legacy"}')
     store = SimpleNamespace(config=config)
     assert "variables" not in TaskStore.resources(store)
 

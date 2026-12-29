@@ -196,9 +196,9 @@ def test_weights_on_real_repeated_languages_do_not_change_membership(foundation_
 def test_cited_cell_reopens_same_reading_from_saved_sample_and_attachment(foundation_app):
     import pytest
 
-    from grammosaic.app.research.discussion_contracts import CommonSampleReference
     from grammosaic.app.research.discussions import freeze_reference
     from grammosaic.research.cited_objects import cited_objects
+    from grammosaic.research.discussion_contracts import CommonSampleReference
 
     client, service = foundation_app
     columns = ["wals:45A", "dplace:EA066"]
@@ -305,9 +305,9 @@ def test_rate_readers_mount_the_same_members_with_three_distinct_denominators(
     import pytest
     from pydantic import ValidationError
 
-    from grammosaic.app.research.user_messages import UserMessage
     from grammosaic.assistant.workflows.tool_feedback import compact
     from grammosaic.research.cited_objects import cited_objects
+    from grammosaic.research.user_messages import UserMessage
 
     client, service = foundation_app
     study, root, owner, _ = setup_study(client, service, COLUMNS)

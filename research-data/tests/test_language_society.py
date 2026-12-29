@@ -1,5 +1,6 @@
 """Independent scientific examples for directional language–society pairing."""
 
+import math
 from contextlib import nullcontext
 from copy import deepcopy
 from decimal import Decimal
@@ -119,6 +120,18 @@ def test_identity_primary_code_and_source_immutability(prepared, synthetic):
         for identifier in ["missing", "unknown", "cent2060", "east2449", "ocea1241", "poly1242"]:
             assert not by_id["grambank:" + identifier]["eligible"]
     assert all(p.read_bytes() == data for p, data in snapshots.items())
+
+
+def test_profile_lookup_requires_a_unique_source_and_collection(synthetic, tmp_path):
+    root, *_ = synthetic
+    path = pairing.prepare(root, tmp_path / "pairs", seed=42)
+    with pairing.open_language_society(path=path) as db:
+        for profile in db.profiles():
+            assert db.profile_for(profile["language_source"], profile["collection_id"]) == profile
+        with pytest.raises(ValueError, match="No unique profile"):
+            db.profile_for(None, "c")
+        with pytest.raises(ValueError, match="Unknown society collections"):
+            db.profile_for("grambank", "absent")
 
 
 def test_directional_relationships_and_missing_coordinates(prepared):
@@ -266,7 +279,7 @@ def _select(candidates, seed=1):
 
 
 def test_dateline_and_identity_precede_distance():
-    distance = pairing._distance(
+    distance = pairing.pairing_distance_km(
         {"latitude": 0, "longitude": -179}, {"latitude": 0, "longitude": 179}
     )
     assert distance == pytest.approx(222.39, abs=0.01)
@@ -275,9 +288,23 @@ def test_dateline_and_identity_precede_distance():
     assert later["reason"] == "lower_qualification"
 
 
+def test_pairing_distance_respects_store_radius_and_geographic_limits():
+    start = {"latitude": Decimal("20.000"), "longitude": 50}
+    assert pairing.pairing_distance_km(start, start) == 0
+    assert pairing.pairing_distance_km(start, {"latitude": 0}) is None
+    assert pairing.pairing_distance_km(start, {"latitude": 0, "longitude": False}) is None
+    near_antipode = {"latitude": -20.000001, "longitude": -130.000001}
+    distance = pairing.pairing_distance_km(start, near_antipode)
+    assert math.pi * pairing.EARTH_RADIUS_KM - 0.001 < distance <= math.pi * pairing.EARTH_RADIUS_KM
+    quarter = pairing.pairing_distance_km(
+        {"latitude": 0, "longitude": 0}, {"latitude": 90, "longitude": 0}, earth_radius_km=6000
+    )
+    assert quarter == pytest.approx(3000 * math.pi)
+
+
 @pytest.mark.parametrize("lat", [None, True, float("inf"), float("nan"), -91, "?", 91])
 def test_incomplete_top_layer_does_not_fall_back(lat):
-    distance = pairing._distance(
+    distance = pairing.pairing_distance_km(
         {"latitude": lat, "longitude": 0}, {"latitude": 1, "longitude": 0}
     )
     assert distance is None

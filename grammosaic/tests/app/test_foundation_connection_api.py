@@ -5,9 +5,9 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.app.assets import DataAssets
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.data.sources.foundation import FoundationData
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.foundation import foundation_app as foundation_app  # noqa: F401
 
 
@@ -366,7 +366,6 @@ def test_missing_foundation_never_falls_back_to_legacy_assets(tmp_path):
         _env_file=None,
         research_data_root=tmp_path / "missing-foundation",
         runtime_root=tmp_path / "runtime",
-        data_root=tmp_path / "legacy-data",
     )
     assets = DataAssets(FoundationData(config.research_data_root))
     try:
@@ -377,6 +376,6 @@ def test_missing_foundation_never_falls_back_to_legacy_assets(tmp_path):
         assert status["state"] == "failed"
         assert status["available"] is False
         assert not config.runtime_root.exists()
-        assert not config.data_root.exists()
+        assert not config.research_data_root.exists()
     finally:
         assets.close()

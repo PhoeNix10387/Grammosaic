@@ -271,12 +271,10 @@ def test_background_delivery_cannot_write_or_run_without_authority(tools, name, 
         scoped.call(None, name, args)
 
 
-def test_trial_context_is_shared_but_background_uses_original_delegation():
-    trial = {"version": 3, "focus": {"variable_ids": ["current"]}}
-    original = {"text": "Explain original", "trial_focus": {"variable_ids": ["original"]}}
-    ctx = Invocation("owner", "study", {"trial": trial})
-    frame = worker_context(ctx, {}, "Describe selection", None, {}, [])
-    assert frame["research_state"]["trial"] == trial
+def test_background_uses_original_delegation_with_current_materials():
+    materials = [{"id": "current"}]
+    original = {"text": "Explain original", "targets": [{"kind": "material", "id": "original"}]}
+    ctx = Invocation("owner", "study", {"materials": materials})
     frame = worker_context(
         ctx,
         {"background_delivery": True, "delegated_request": original},
@@ -285,41 +283,28 @@ def test_trial_context_is_shared_but_background_uses_original_delegation():
         {},
         [],
     )
-    assert frame["research_state"]["trial"] == trial
+    assert frame["research_state"]["materials"] == materials
     assert frame["delegated_request"] == original
 
 
-def test_measurement_handles_use_current_shared_trial_not_historical_sparse_receipts():
+def test_measurement_handles_use_current_materials_over_historical_receipts():
     from grammosaic.assistant.workflows.runner import ResearchAgent
 
     original = {"id": "grambank:Y", "sha256": "original"}
-    other = {"id": "dplace:X", "sha256": "other"}
-    updated = {"id": "dplace:X", "sha256": "updated"}
+    updated = {"id": "grambank:Y", "sha256": "updated"}
+    material = {"id": "source", "measurement": original}
     agent = object.__new__(ResearchAgent)
     agent.ctx = Invocation(
-        "owner",
-        "study",
-        {"trial": {"variables": [{"measurement": original}, {"measurement": other}]}},
-        results={
-            "saved": {
-                "tool": "workspace.trial.save",
-                "status": "ok",
-                "data": {
-                    "value": {
-                        "bag": [],
-                        "materials": [],
-                        "plans": [],
-                        "trial": {
-                            "variables": [{"measurement": updated}],
-                        },
-                    }
-                },
-            }
-        },
+        "owner", "study", {"materials": [material]},
+        results={"saved": {
+            "tool": "workspace.reference",
+            "status": "ok",
+            "data": {"value": {"kind": "material", "value": material}},
+        }},
     )
-    assert agent.measurement_references() == {"grambank:Y": original, "dplace:X": other}
-    agent.ctx.research["trial"]["variables"][1]["measurement"] = updated
-    assert agent.measurement_references() == {"grambank:Y": original, "dplace:X": updated}
+    assert agent.measurement_references() == {"grambank:Y": original}
+    agent.ctx.research["materials"] = [{**material, "measurement": updated}]
+    assert agent.measurement_references() == {"grambank:Y": updated}
 
 
 def test_user_choices_carry_only_authority_for_the_exact_continuation():

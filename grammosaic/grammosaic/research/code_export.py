@@ -6,7 +6,6 @@ import json
 import re
 from collections import defaultdict, deque
 
-from grammosaic.app.storage import CodeRecordLinks
 from grammosaic.data.sources.foundation import snapshot_version
 from grammosaic.errors import ConflictError, GrammosaicError, InvalidInputError
 from grammosaic.research import code, code_basis, common_samples
@@ -15,6 +14,7 @@ from grammosaic.research.knowledge import assets, sources
 from grammosaic.research.knowledge.export import archive
 from grammosaic.research.knowledge.models import SourceChoice
 from grammosaic.research.knowledge.scope import public_address
+from grammosaic.storage.workspace import CodeRecordLinks
 
 FIELDS = (
     "relation",

@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { useWorkbenchLayout } from "../app/useWorkbenchLayout";
 import { WorkspacePanel } from "./WorkspacePanel";
 import { AssistantHome, ModalAssistantProvider } from "./ModalAssistant";
 import { Modal } from "./Modal";
@@ -44,13 +45,16 @@ function Panel({
   mounted,
   initiallyOpen = true,
   assistant = false,
+  draft,
 }: {
   mounted: () => void;
   initiallyOpen?: boolean;
   assistant?: boolean;
+  draft?: string;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
   const [modal, setModal] = useState(false);
+  const layout = useWorkbenchLayout("overview", !open, false, { current: null });
   const panel = (
     <>
       <button
@@ -65,7 +69,9 @@ function Panel({
         launcherId="assistant-launcher"
         title="研究助手"
         icon="chat"
-        side="right"
+        placement={layout.assistant}
+        onPlacementChange={layout.place}
+        draft={draft}
         open={open}
         onOpenChange={setOpen}
       >
@@ -164,6 +170,7 @@ it("switches between floating and docked placement without remounting the conten
 
 it("exposes underlying drop targets during a material drag and restores the window afterward", () => {
   render(<Panel mounted={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "悬浮研究助手" }));
   const panel = screen.getByRole("complementary", { name: "研究助手" });
   fireEvent.drag(screen.getByLabelText("讨论草稿"), {
     dataTransfer: { types: [RESEARCH_ELEMENT_MIME] },
@@ -183,10 +190,10 @@ it("lets a user dock the expanded assistant without remounting its draft", () =>
         id="expanded-discussion"
         title="研究助手"
         icon="chat"
-        side="right"
         open
         expanded={expanded}
-        onDock={() => setExpanded(false)}
+        placement={expanded ? "floating" : "right"}
+        onPlacementChange={next => setExpanded(next === "floating")}
         onOpenChange={() => {}}
       >
         <Draft mounted={mounted} />
@@ -206,13 +213,11 @@ it("lets a user dock the expanded assistant without remounting its draft", () =>
 it("persists dock side and divider width, without adding a collapsed handle", () => {
   const mounted = vi.fn();
   const view = render(<Panel mounted={mounted} />);
-  expect(screen.getByRole("complementary").classList.contains("floating")).toBe(
-    true,
-  );
+  expect(screen.getByRole("complementary").parentElement?.dataset.placement).toBe("right");
   fireEvent.click(screen.getByRole("button", { name: "左侧固定研究助手" }));
   const divider = screen.getByRole("separator", { name: "调整研究助手宽度" });
   fireEvent.keyDown(divider, { key: "ArrowRight" });
-  expect(divider.getAttribute("aria-valuenow")).toBe("400");
+  expect(divider.getAttribute("aria-valuenow")).toBe("364");
   collapse();
   expect(document.querySelector(".workspace-panel-launcher")).toBeNull();
   expect(screen.queryByRole("separator")).toBeNull();
@@ -224,12 +229,12 @@ it("persists dock side and divider width, without adding a collapsed handle", ()
       .parentElement?.getAttribute("data-placement"),
   ).toBe("left");
   expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe(
-    "400",
+    "364",
   );
   fireEvent.click(screen.getByRole("button", { name: "右侧固定研究助手" }));
   fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowRight" });
   expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe(
-    "380",
+    "344",
   );
 });
 
@@ -242,53 +247,39 @@ it("resizes a docked panel using its divider", () => {
   fireEvent.pointerDown(divider, { button: 0, clientX: 700, pointerId: 1 });
   fireEvent.pointerMove(divider, { clientX: 640, pointerId: 1 });
   fireEvent.pointerUp(divider, { pointerId: 1 });
-  expect(divider.getAttribute("aria-valuenow")).toBe("440");
+  expect(divider.getAttribute("aria-valuenow")).toBe("404");
   expect(
     screen
       .getByRole("complementary")
       .parentElement?.style.getPropertyValue("--aux-width"),
-  ).toBe("440px");
+  ).toBe("404px");
 });
 
-it("bounds two docked panels so a 1366px workspace retains central space", () => {
+it("keeps space for the canvas with the assistant on either side of a 1366px workspace", () => {
   window.innerWidth = 1366;
   try {
-    render(
-      <>
-        <WorkspacePanel
-          id="first"
-          title="材料架"
-          icon="chat"
-          side="left"
-          open
-          onOpenChange={() => {}}
-        >
-          材料
-        </WorkspacePanel>
-        <WorkspacePanel
-          id="second"
-          title="研究助手"
-          icon="chat"
-          side="right"
-          open
-          onOpenChange={() => {}}
-        >
-          讨论
-        </WorkspacePanel>
-      </>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "左侧固定材料架" }));
-    fireEvent.click(screen.getByRole("button", { name: "左侧固定研究助手" }));
-    for (const divider of screen.getAllByRole("separator")) {
-      for (let step = 0; step < 30; step++)
-        fireEvent.keyDown(divider, { key: "ArrowRight" });
-      expect(Number(divider.getAttribute("aria-valuenow"))).toBeLessThanOrEqual(
-        428,
-      );
+    render(<Panel mounted={vi.fn()} />);
+    for (const [side, key] of [["右", "ArrowLeft"], ["左", "ArrowRight"]]) {
+      fireEvent.click(screen.getByRole("button", { name: `${side}侧固定研究助手` }));
+      const divider = screen.getByRole("separator");
+      for (let step = 0; step < 6; step++) fireEvent.keyDown(divider, { key });
+      expect(divider.getAttribute("aria-valuenow")).toBe("428");
     }
   } finally {
     window.innerWidth = 1440;
   }
+});
+
+it("stores only changed dimensions, leaving placement to the workbench and other windows' sizes intact", () => {
+  const key = "grammosaic.panel-layout.discussion-panel";
+  render(<Panel mounted={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "底部固定研究助手" }));
+  expect(localStorage.getItem(key)).toBeNull();
+  localStorage.setItem(key, JSON.stringify({ width: 387, floatingWidth: 505 }));
+  fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowUp" });
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+    width: 387, floatingWidth: 505, bottomHeight: 244,
+  });
 });
 
 it("retains both dimensions of a resized floating window when reopened and restored", () => {
@@ -304,9 +295,10 @@ it("retains both dimensions of a resized floating window when reopened and resto
     },
   );
   const view = render(<Panel mounted={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "悬浮研究助手" }));
   const panel = screen.getByRole("complementary");
   const host = panel.parentElement!;
-  expect(host.dataset.floatingEdge).toBe("right");
+  expect(panel.style.right).toBe("24px");
   panel.style.width = "510px";
   panel.style.height = "420px";
   Object.defineProperty(panel, "offsetWidth", { value: 400 });
@@ -315,10 +307,10 @@ it("retains both dimensions of a resized floating window when reopened and resto
   act(() => resized());
   expect(host.style.getPropertyValue("--floating-width")).toBe("510px");
   collapse();
-  expect(host.dataset.floatingEdge).toBeUndefined();
+  expect(panel.hidden).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "打开研究助手" }));
   expect(panel.style.width).toBe("510px");
-  expect(host.dataset.floatingEdge).toBe("right");
+  expect(panel.style.right).toBe("24px");
   expect(panel.style.height).toBe("420px");
   view.unmount();
   render(<Panel mounted={vi.fn()} />);
@@ -328,12 +320,7 @@ it("retains both dimensions of a resized floating window when reopened and resto
 
 it("keeps a draft across bottom docking, folding and keyboard resizing", () => {
   const mounted = vi.fn();
-  const panel = (
-    <WorkspacePanel id="bottom-chat" title="研究助手" icon="chat" side="right"
-      open bottom draft="我的草稿" onOpenChange={vi.fn()}>
-      <Draft mounted={mounted} />
-    </WorkspacePanel>
-  );
+  const panel = <Panel mounted={mounted} draft="我的草稿" />;
   const view = render(panel);
   write("我的草稿");
   fireEvent.click(screen.getByRole("button", {name:"底部固定研究助手"}));

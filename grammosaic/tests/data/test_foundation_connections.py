@@ -5,6 +5,7 @@ import math
 from collections import Counter, defaultdict
 
 import pytest
+from research_data.tool_response import json_safe
 
 from grammosaic.data.sources.connections import FoundationConnections
 
@@ -18,8 +19,7 @@ def foundation(public_data_root):
 
 
 def test_all_profiles_and_fixed_decisions(foundation):
-    from research_data.linking.language_society import open_language_society
-    from research_data.tools import json_safe
+    from research_data.linking import open_language_society
 
     profiles = foundation.profiles()
     assert len(profiles) == 14
@@ -42,8 +42,7 @@ def test_all_profiles_and_fixed_decisions(foundation):
 
 
 def test_both_endpoint_geography_and_missing_objects(foundation):
-    from research_data.linking.geographic_areas import open_geographic_areas
-    from research_data.tools import json_safe
+    from research_data.linking import open_geographic_areas
 
     with open_geographic_areas(root=foundation.root) as reader:
         saved = {r["object_id"]: json_safe(r) for r in reader.objects()}

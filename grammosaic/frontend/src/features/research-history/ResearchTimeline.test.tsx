@@ -30,6 +30,27 @@ it("binds a saved reply to its own generation only and preserves original precis
   expect(openTarget).toHaveBeenCalledWith(target);
 });
 
+it("opens a discussion-only processing draft directly from the saved request", async () => {
+  const draft = {
+    variables: [{
+      id: "material-one", name: "发送时的材料",
+      measurement: { id: "grambank:GB059", sha256: "original" },
+      scope: { kind: "language", family_roots: ["fami1234"] },
+    }],
+    focus: { variable_ids: ["material-one"], sample_variables: null },
+    transform_draft: null,
+  };
+  vi.spyOn(workspaceApi, "historySource").mockResolvedValue({
+    kind: "message", data: { role: "user", text: "讨论这份草稿", references: [{
+      kind: "processing_draft", request: { kind: "processing_draft", draft }, read_query: null,
+    }] },
+  });
+  render(<OriginalContent inline research="r" version="v" source={{ kind: "message", id: "3" }} />);
+  fireEvent.click(await screen.findByText("查看当时引用的研究对象（1）"));
+  expect(await screen.findByText(/发送时的材料/)).toBeTruthy();
+  expect(screen.getByText("语系：fami1234")).toBeTruthy();
+});
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -323,6 +344,26 @@ it("only flags the affected question and reveals matching reasons without loadin
   await waitFor(() => expect(current().getByText("本轮依据").closest("details")?.open).toBe(true));
   expect(current().getByText("比较同一语系内的差异。")).toBeTruthy();
   expect(originals.mock.calls.map(c => c[2])).not.toContain("2");
+});
+
+it("keeps an unreadable original visible in the summary after retaining the judgment", async () => {
+  const { view, history } = fixture();
+  const retained = {
+    ...turn.notes![1], kind: "retain" as const,
+    scopes: [
+      { question_id: "a", status: "pending" as const, reason: "原件暂时无法读取。" },
+      { question_id: "b", status: "current" as const },
+    ],
+  };
+  const local = { ...turn, notes: [retained], later: [] };
+  expect(turnParts({ ...local, notes: [{ ...retained, question_id: "b" }] }).alert).toBe(false);
+  history.mockResolvedValue({ total: 1, turns: [local] });
+  render(<ResearchHistoryView {...view} />);
+  await screen.findByLabelText("本轮讨论");
+  const summary = current().getByText("本轮依据");
+  expect(summary.textContent).toContain("复核后保留、有判断待复核");
+  fireEvent.click(summary);
+  expect(current().getByText("原件暂时无法读取。")).toBeTruthy();
 });
 
 it("keeps a common wording once, and reveals the actual earlier wording in a search", async () => {

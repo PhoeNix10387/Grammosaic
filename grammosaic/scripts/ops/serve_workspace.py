@@ -17,10 +17,10 @@ from grammosaic.assistant.tools.handlers.public_proxy import parse_project_proxy
 from grammosaic.config import PROJECT_ROOT, ResourceConfig
 from grammosaic.platform.codex_cli import CodexClient, ContinuousCodexClient
 from grammosaic.platform.database import sqlite_file
-from scripts.ops.codex_surrogate import cli_runtime_info
+from scripts.ops.cli_runtime import cli_runtime_info
 
 
-def _surrogate_factory(*, development=False):
+def _cli_factory(*, development=False):
     mode = os.environ.get("GRAMMOSAIC_CODEX_MODE", "continuous")
     if mode == "continuous":
         return ContinuousCodexClient
@@ -32,7 +32,7 @@ def _surrogate_factory(*, development=False):
 
 
 def _workbench(config, *, development, release_id=None):
-    factory = _surrogate_factory(development=development)
+    factory = _cli_factory(development=development)
     info = cli_runtime_info(codex_home=config.codex_home, check_login=True)
     logging.getLogger("uvicorn.error").info(
         "Grammosaic assistant %s (%s, %s), CLI %s, service user %s",
@@ -45,8 +45,8 @@ def _workbench(config, *, development, release_id=None):
     )
 
 
-def deployment():
-    settings_path = Path(
+def deployment(settings_path: Path | None = None):
+    settings_path = settings_path or Path(
         os.environ.get("GRAMMOSAIC_DEPLOYMENT_FILE", PROJECT_ROOT / "deployment.json")
     )
     settings = json.loads(settings_path.read_text())

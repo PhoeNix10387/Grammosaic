@@ -7,6 +7,7 @@ from research_literature.catalog.bibliography import doi
 from research_literature.reading.chunks import navigation_kind
 
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
+from grammosaic.research.library_readings import library_page
 from grammosaic.research.passages import document_outline, reading_lines, source_units
 
 
@@ -435,11 +436,9 @@ def literature_catalogue_view(result, *, all_items=False):
         query.get(key) is not None for key in ("categories", "priority", "work_ids")
     )
     note = (
-        "Catalogue entries describe holdings, not source-text support. Filter with query, "
-        "categories or priority to discover complete bibliography matches; supply work_ids "
-        "for full selected metadata, including available abstracts and curation rationale. "
-        "Pass metadata_read or classification_read as result_ref to evidence.result "
-        "for exact detail. "
+        "Filter by query, categories or priority. Use work_ids for full metadata, abstracts "
+        "and curation notes where available. Cite metadata_read for identification only. "
+        "Inspect metadata_read or classification_read via evidence.result (result_ref). "
         "For original wording use a readable work's read, or scope a keyword search by work_ids. "
         "An overview locates headings only. A units receipt covers its saved range."
     )
@@ -617,23 +616,9 @@ def literature_reading(value, reference):
         from grammosaic.research.evidence_readings import web_reading_metadata
 
         reading = web_reading_metadata(value)
-    if "units" in value:
-        units = value["units"]
-        reading = {
-            "scope": (value.get("reading") or {}).get("scope", "selected_source_units"),
-            "location": {
-                **((value.get("reading") or {}).get("location") or {}),
-                "offset": value.get("offset", 0),
-                "count": len(units),
-                "pages": list(dict.fromkeys(u["page"] for u in units if u.get("page") is not None)),
-                "sections": [
-                    list(path)
-                    for path in dict.fromkeys(
-                        tuple(u["section_path"]) for u in units if u.get("section_path")
-                    )
-                ],
-            },
-        }
+    elif "units" in value and not value.get("reading"):
+        page = library_page(value)
+        source, reading = page["source"], page["reading"]
     return {
         "source": citation_preview({
             key: source[key]

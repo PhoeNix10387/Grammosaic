@@ -1,6 +1,5 @@
 """Independent scientific review over saved research nodes and ordinary child tasks."""
 
-import hashlib
 import json
 import re
 
@@ -8,13 +7,11 @@ from pydantic import ValidationError
 from sqlalchemy import func, or_, select, text
 
 from grammosaic import policy
-from grammosaic.app.report_publication import report_body_read
-from grammosaic.app.research.user_messages import bound_user_message
-from grammosaic.app.storage import (
-    ArtifactRow,
-    CodeRunRow,
-    ReportRow,
-    TaskRow,
+from grammosaic.assistant.tasks.record_basis import (
+    SCIENTIFIC_FIELDS,
+    fingerprint,
+    record_basis,
+    record_stamp,
 )
 from grammosaic.assistant.tasks.store import task_output
 from grammosaic.assistant.tasks.workers import _parent, projection
@@ -22,17 +19,19 @@ from grammosaic.assistant.tasks.workers import start as start_worker
 from grammosaic.assistant.tools.handlers.workers import WorkerStart
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import ConflictError
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.code_inputs import value_manifest
 from grammosaic.research.delegations import find as find_delegation
 from grammosaic.research.reading import current_requirements
+from grammosaic.research.report_evidence import report_body_read
 from grammosaic.research.task_admission import ACTIVE_TASK_STATES
-from grammosaic.research.workspace import now
-
-
-def fingerprint(value):
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
-    ).hexdigest()
+from grammosaic.research.user_messages import bound_user_message
+from grammosaic.storage.workspace import (
+    ArtifactRow,
+    CodeRunRow,
+    ReportRow,
+    TaskRow,
+)
 
 
 def guidance_reference(context, authoritative):
@@ -229,7 +228,8 @@ def _closure_citation(session, payload, evidence):
 
 def _report_science(session, payload):
     """Read the saved claims and scientific inputs of a structured report edition."""
-    from grammosaic.app.report_narrative import PROSE, ReportDraft
+    from grammosaic.platform.prose import render_prose
+    from grammosaic.research.report_content import ReportDraft
 
     materials = payload.get("materials") or {}
     try:
@@ -244,7 +244,7 @@ def _report_science(session, payload):
 
     def prose(value):
         # Keep visible wording and links while ignoring wrapping and simple typography.
-        html = PROSE.render(value)
+        html = render_prose(value)
         parts = re.split(r"(<(?:pre|code)\b[^>]*>.*?</(?:pre|code)>)", html, flags=re.S)
         for index in range(0, len(parts), 2):
             part = re.sub(r"</?(?:em|strong)>", "", parts[index])
@@ -515,79 +515,8 @@ def require_independent_report_review(session, research, saved, reader_id):
     )
 
 
-_SCIENTIFIC_FIELDS = (
-    "id",
-    "status",
-    "action",
-    "judgment_kind",
-    "research_question",
-    "summary",
-    "content",
-    "text",
-    "basis",
-    "evidence_scope",
-    "qualification",
-    "limitations",
-    "targets",
-    "evidence_refs",
-    "evidence_objects",
-    "material_dependencies",
-    "quantity_readings",
-    "key_comparisons",
-    "judgment_review",
-    "judgment_checks",
-    "pending_impacts",
-    "related_record_ids",
-    "challenges_record_ids",
-    "concern",
-    "closure_review",
-    "review_reasons",
-    "reconsider_when",
-)
-
-
-def record_basis(records, record):
-    """Current explicit support and objections; unrelated notes do not change coverage."""
-    from grammosaic.assistant.tasks.memory import select_entries
-    from grammosaic.research.memory_contracts import MemoryEntry
-
-    entries = [MemoryEntry.model_validate(value) for value in records]
-    related = select_entries(
-        entries,
-        record_ids=[record["id"]],
-        include_global=False,
-        scoped=True,
-        include_related_concerns=False,
-    )
-    return [
-        {key: value.get(key) for key in _SCIENTIFIC_FIELDS
-         if key != "evidence_scope" or value.get(key) is not None}
-        for value in sorted(
-            (item.model_dump(mode="json") for item in related), key=lambda v: v["id"]
-        )
-    ]
-
-
-def record_stamp(research, records, record):
-    related = record_basis(records, record)
-    targets = {
-        (target["kind"], target["id"])
-        for item in related
-        for target in [*item["targets"], *(item.get("evidence_objects") or [])]
-    }
-    guidance = [
-        item
-        for item in current_requirements(research.get("requirements", []))
-        if not item.get("targets")
-        or any((target["kind"], target["id"]) in targets for target in item["targets"])
-    ]
-    return fingerprint([{"goal": research.get("question"), "expert_guidance": guidance}, related])
-
-
 def require_closure_covered(session, research, record, records):
     """Check coverage and actual treatment in the report's commit transaction."""
-    if not policy.MULTI_AGENT_ENABLED:
-        return []
     key = "closure:" + record.id
     values = [item.model_dump(mode="json") for item in records]
     stamp = record_stamp(research.payload, values, record.model_dump(mode="json"))
@@ -746,7 +675,7 @@ def snapshot(runtime, ctx, research=None, *, consultation=False, report_id=None,
                     )
                     nodes[closure_key], facts[closure_key] = stamp, closure_fact
                     reasoning[closure_key] = {
-                        field: closure.get(field) for field in _SCIENTIFIC_FIELDS
+                        field: closure.get(field) for field in SCIENTIFIC_FIELDS
                     }
             review = {
                 "subject": "report",
@@ -834,7 +763,7 @@ def snapshot(runtime, ctx, research=None, *, consultation=False, report_id=None,
         # an adopted scientific choice or an analytical inference. Explicit
         # consultation can still inspect it without guessing intent from prose.
         key, stamp, fact = _record_review_node(research, records, record)
-        value = {key: record.get(key) for key in _SCIENTIFIC_FIELDS}
+        value = {key: record.get(key) for key in SCIENTIFIC_FIELDS}
         nodes[key] = stamp
         # Supporting knowledge is inspectable without disclosing the author's
         # interpretation or unrelated records during the independent reading.
@@ -991,7 +920,7 @@ def author_context(runtime, ctx, review):
                     state["status"] = (
                         "unchanged" if state["current_stamp"] == original else "changed"
                     )
-                    reasoning[key] = record_reading(value, _SCIENTIFIC_FIELDS)
+                    reasoning[key] = record_reading(value, SCIENTIFIC_FIELDS)
         elif key.startswith("scope:code:"):
             identity = review["facts"]["nodes"][key]["run_id"]
             if identity in existing_code:
@@ -1017,7 +946,7 @@ def author_context(runtime, ctx, review):
         value = item.model_dump(mode="json")
         fields = ("id", "status", "action", "supersedes", "superseded_by")
         if item.status != "superseded":
-            fields = (*fields, *_SCIENTIFIC_FIELDS)
+            fields = (*fields, *SCIENTIFIC_FIELDS)
         related.append(
             {
                 **record_reading(value, fields),
@@ -1412,36 +1341,6 @@ def request_report(runtime, ctx, report_id):
     return matched
 
 
-def recover_report(runtime, ctx):
-    """Resume the latest draft belonging to the original, still-bound report request."""
-    with runtime.store.database.session() as session:
-        task = runtime.store.owned(session, ctx.owner, ctx.research_id, ctx.task_id)
-        resume = task.payload.get("report_review_resume")
-        delegation_id = task.payload.get("delegation_id")
-        request = bound_user_message(session, task)
-        if request is not None:
-            scope = ReportRow.payload["request_id"].as_integer() == request.event_id
-        elif delegation_id:
-            scope = ReportRow.payload["authored_for_delegation_id"].as_string() == delegation_id
-        else:
-            return resume
-        saved = session.scalar(
-            select(ReportRow)
-            .where(
-                ReportRow.research_id == ctx.research_id,
-                ReportRow.payload["proposal"]["state"].as_string().is_(None),
-                scope,
-            )
-            .order_by(ReportRow.payload["created_at"].as_string().desc(), ReportRow.id.desc())
-            .limit(1)
-        )
-        if saved is None:
-            return resume
-        if saved.payload.get("publication") != "draft":
-            return None
-        return {"report_id": saved.id, "publish": True}
-
-
 def report_review_ids(output, report_id):
     return [
         item["id"]
@@ -1464,8 +1363,6 @@ def wait_for_report(report_id, worker_ids):
 
 
 def require_handled(runtime, ctx):
-    if not policy.MULTI_AGENT_ENABLED:
-        return []
     pending = refresh(runtime, ctx)
     if any(
         item["status"] != "succeeded"
@@ -1567,6 +1464,15 @@ def resolve(runtime, ctx, args):
                     "record_id": identity,
                     "status": record.status if record else "unavailable",
                     "review_reasons": record.review_reasons if record else [],
+                    "pending_checks": [
+                        {
+                            "record_id": check.record_id,
+                            "trigger_record_ids": check.judgment_review.trigger_record_ids,
+                            "reason": check.judgment_review.reason,
+                        }
+                        for check in (record.judgment_checks if record else ())
+                        if check.judgment_review.outcome == "pending"
+                    ],
                     "replacement_id": latest.id if latest and latest.id != identity else None,
                     "replacement_status": latest.status
                     if latest and latest.id != identity
@@ -1586,7 +1492,10 @@ def resolve(runtime, ctx, args):
             ]
             raise ConflictError(
                 "Use current effective records documenting the actual treatment. "
-                + json.dumps({"invalid_records": invalid, "effective_record_ids": effective})
+                + json.dumps(
+                    {"invalid_records": invalid, "effective_record_ids": effective},
+                    ensure_ascii=False,
+                )
                 + " Resolve the listed dependency/judgment issues; keep the effective IDs "
                 "and submit the actual current revised findings/closure, not an unlinked "
                 "treatment note alone."
@@ -1647,7 +1556,7 @@ def resolve(runtime, ctx, args):
             **row.payload,
             "review_resolution": value,
             "review_resolution_nodes": resolution_nodes,
-            "updated_at": now(),
+            "updated_at": utc_now_iso(),
         }
         runtime.store.event(session, row, "review_resolved", value)
         session.commit()

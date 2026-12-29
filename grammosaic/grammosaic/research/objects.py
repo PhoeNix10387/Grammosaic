@@ -61,11 +61,6 @@ class MaterialContent(Model):
 
 class Material(MaterialContent):
     id: str = Field(min_length=1)
-    reference_only: bool = Field(
-        default_factory=bool,
-        exclude_if=lambda value: not value,
-        description="Retained with a discussion. Explicitly save it before using it for delivery.",
-    )
 
 
 class ChoiceOrigin(Model):
@@ -77,7 +72,7 @@ class ChoiceOrigin(Model):
 class ResearchTarget(Model):
     """An existing research object to which guidance or delegated work applies."""
 
-    kind: Literal["material", "analysis", "trial"]
+    kind: Literal["material", "analysis"]
     id: str = Field(min_length=1)
 
 
@@ -86,7 +81,6 @@ RecordKind = Literal[
         "visualization",
         "analysis",
         "material",
-        "trial",
         "task",
         "report",
         "reduction",
@@ -351,12 +345,14 @@ class ResearchExplorationQuery(Model):
     )
     society_collection_id: str | None = Field(default=None, min_length=1)
     matching_language_source: Literal["grambank", "wals"] | None = None
-    sample_variables: list[str] | None = Field(default=None, min_length=1)
+    sample_variables: list[str] | None = Field(
+        default=None, min_length=1, description="Saved material IDs defining the common sample."
+    )
     offset: int = Field(default=0, ge=0, strict=True)
     limit: int = Field(default=100, ge=1, le=1000, strict=True)
 
     @model_validator(mode="after")
-    def bind_supplied_copies(self):
+    def unique_working_copies(self):
         if not self.input_materials:
             return self
         material_ids = {m.id for m in self.input_materials}
@@ -364,23 +360,6 @@ class ResearchExplorationQuery(Model):
             raise ValueError(
                 "同一材料 ID 只能提供一个工作副本。请选定一版，或另存为不同的材料 ID 后并列比较。"
             )
-        # The caller explicitly supplied these readings. A source ID can identify
-        # one of those copies only when exactly one reading of that source exists.
-        by_measurement = {}
-        for material in self.input_materials:
-            by_measurement.setdefault(material.measurement.id, set()).add(material.id)
-
-        def selected_id(identifier):
-            if identifier in material_ids or identifier not in by_measurement:
-                return identifier
-            matches = by_measurement[identifier]
-            if len(matches) != 1:
-                raise ValueError(f"Choose the intended material ID for {identifier}: {sorted(matches)}")
-            return next(iter(matches))
-
-        self.variables = [selected_id(i) for i in self.variables]
-        if self.sample_variables is not None:
-            self.sample_variables = [selected_id(i) for i in self.sample_variables]
         return self
 
 
@@ -533,63 +512,54 @@ class SaveExploration(Model):
     query: ResearchExplorationQuery | None
 
 
-class TrialChoice(MaterialContent):
-    id: str = Field(min_length=1)
-    source_material_id: str | None = None
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-
-
-class TrialFocus(Model):
+class ProcessingDraftFocus(Model):
     model_config = ConfigDict(json_schema_serialization_defaults_required=True)
     variable_ids: list[str] = Field(default_factory=list)
     sample_variables: list[str] | None = None
 
 
-class TrialContent(Model):
+class ProcessingDraftContent(Model):
     model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-    variables: list[TrialChoice] = Field(default_factory=list)
-    focus: TrialFocus = Field(default_factory=TrialFocus)
+    variables: list[Material] = Field(default_factory=list)
+    focus: ProcessingDraftFocus = Field(default_factory=ProcessingDraftFocus)
     transform_draft: TransformDraft | None = None
 
     @model_validator(mode="after")
     def focus_members(self):
         ids = [item.id for item in self.variables]
         if len(ids) != len(set(ids)):
-            raise ValueError("试验区变量不能重复")
+            raise ValueError("加工草稿变量不能重复")
         for selected in (self.focus.variable_ids, self.focus.sample_variables):
             if selected is not None and (
                 len(selected) != len(set(selected)) or not set(selected) <= set(ids)
             ):
-                raise ValueError("focus 必须引用试验区中的不重复变量")
+                raise ValueError("focus 必须引用加工草稿中的不重复变量")
         if self.focus.sample_variables is not None and not set(self.focus.variable_ids) <= set(
             self.focus.sample_variables
         ):
             raise ValueError("共同样本变量须包含所查看变量")
         if self.transform_draft and not set(self.transform_draft.input_variable_ids) <= set(ids):
-            raise ValueError("加工草稿须引用试验区中的变量")
+            raise ValueError("加工规则须引用草稿中的变量")
         return self
 
-
-class ResearchTrial(TrialContent):
-    id: str
-    version: int = Field(ge=1)
-
-
-class DiscardResearchTrial(Operation):
-    expected_trial_version: int = Field(ge=1)
-
-
-class SaveTrialMaterials(DiscardResearchTrial):
-    operation_basis: OperationBasis | None = None
-    item_ids: list[str] = Field(min_length=1)
-    save_as_new: bool = False
-
-    @field_validator("item_ids")
-    @classmethod
-    def unique_items(cls, values):
-        if len(values) != len(set(values)):
-            raise ValueError("保存项目不能重复")
-        return values
+    def read_query(self) -> ResearchExplorationQuery | None:
+        """Pin every selected column or leave the draft for discussion only."""
+        variables = self.focus.variable_ids
+        if not variables:
+            return None
+        sample = self.focus.sample_variables
+        keys = dict.fromkeys([*variables, *(sample or [])])
+        inputs = {
+            item.id: item for item in self.variables
+            if item.adoption and item.adoption.id == item.id
+        }
+        if any(key not in inputs for key in keys):
+            return None
+        return ResearchExplorationQuery(
+            variables=variables,
+            sample_variables=sample,
+            input_materials=[inputs[key] for key in keys],
+        )
 
 
 class TransformMaterials(Operation, TransformDraft):

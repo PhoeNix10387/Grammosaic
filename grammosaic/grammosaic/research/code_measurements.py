@@ -7,9 +7,8 @@ from threading import Lock
 from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, ValidationError
-from sqlalchemy import text
+from sqlalchemy import select, text
 
-from grammosaic.app.storage import TransformRow
 from grammosaic.data.exploration.code_measurements import (
     CodeMeasurement,
     FrozenCodePopulation,
@@ -22,15 +21,19 @@ from grammosaic.data.exploration.types import (
     ExplorationObservation,
     ObservationPopulation,
 )
+from grammosaic.data.measurements.semantics import code_key
 from grammosaic.data.sources.record_files import record_table
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research import code
+from grammosaic.research.material_versions import store_for
 from grammosaic.research.materials import matching_material, material_for, publish_materials
-from grammosaic.research.measurement_interpretations import product_reading, store_for
+from grammosaic.research.measurement_interpretations import product_reading
 from grammosaic.research.operation_basis import record_operation
-from grammosaic.research.transforms import output_scope, product_storage, saved_products
-from grammosaic.research.workspace import now, output
+from grammosaic.research.transforms import output_scope, product_storage
+from grammosaic.research.workspace import output
+from grammosaic.storage.workspace import TransformRow
 
 
 class PreviewTables:
@@ -278,17 +281,32 @@ def _prepare(service, owner, research_id, run, name):
     identity = hashlib.sha256(f"{run.id}:{name}:{artifact.sha256}".encode()).hexdigest()
     variable_id = "derived:" + identity
     upstream = {
-        column.variable_id
+        column.variable_id: column.measurement
         for declared in normalized.inputs
         for column in inputs[declared.file].population.variables
         if column.variable_id in declared.variable_ids
         and column.measurement
         and column.measurement.derivation
     }
-    products = {}
+    product_sources = {}
     if upstream:
+        # The mounted populations already hold the observations. Only direct
+        # parents supply their ordered source IDs, including the object anchor.
         with service.database.session() as session:
-            products = saved_products(session, research_id, upstream)
+            rows = session.execute(
+                select(
+                    TransformRow.variable_id,
+                    TransformRow.payload["definition"],
+                    TransformRow.payload["source_variable_ids"],
+                ).where(
+                    TransformRow.research_id == research_id,
+                    TransformRow.variable_id.in_(upstream),
+                )
+            )
+            for identity, definition, sources in rows:
+                if code_key(definition) != code_key(upstream[identity].model_dump(mode="json")):
+                    raise ConflictError("加工产物与代码运行时采用的测量定义不符。")
+                product_sources[identity] = sources
     product = build_code_measurement(
         normalized,
         inputs,
@@ -296,7 +314,7 @@ def _prepare(service, owner, research_id, run, name):
         run_id=run.id,
         artifact_name=name,
         artifact_sha256=artifact.sha256,
-        products=products,
+        product_sources=product_sources,
         research_id=research_id,
     )
     return declaration, product, list(materials.values())
@@ -435,7 +453,7 @@ def save_with_material(
                     {"kind": "material", "id": material["id"]},
                 ],
             )
-        record.updated_at = now()
+        record.updated_at = utc_now_iso()
         result = output(record)
         if selection is not None:
             result["shelf_delivery_selection"] = selection

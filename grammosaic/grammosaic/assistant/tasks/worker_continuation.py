@@ -4,10 +4,10 @@ import json
 
 from sqlalchemy import select, text
 
-from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks.workers import completion_consumed
 from grammosaic.research.background_work import background_parent, describe, origin_turns
 from grammosaic.research.task_admission import work_ended
+from grammosaic.storage.workspace import TaskRow
 
 
 def after_turn(runtime, owner, research_id, task_id, generation):

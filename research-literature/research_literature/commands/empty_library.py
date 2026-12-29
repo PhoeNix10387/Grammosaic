@@ -4,12 +4,17 @@ import argparse
 import json
 import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from research_literature.commands.paths import default_library
 from research_literature.reading.identity import sha256
 from research_literature.releases import SCHEMA, describe_installation
 from research_literature.search.knowledge_base import catalog_content_sha256
+
+
+def create_catalog(connection):
+    connection.executescript(Path(__file__).with_name("catalog_schema.sql").read_text())
 
 
 def initialize(destination):
@@ -23,9 +28,8 @@ def initialize(destination):
         folder = staging / "releases/empty"
         folder.mkdir(parents=True)
         catalog = folder / "catalog.sqlite"
-        with sqlite3.connect(catalog) as connection:
-            connection.executescript(Path(__file__).with_name("catalog_schema.sql").read_text())
-            connection.execute("INSERT INTO metadata VALUES ('schema_version','7')")
+        with closing(sqlite3.connect(catalog)) as connection:
+            create_catalog(connection)
         descriptor = folder / "manifest.json"
         descriptor.write_text(
             json.dumps(

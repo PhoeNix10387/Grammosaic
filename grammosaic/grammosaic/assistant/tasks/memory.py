@@ -7,7 +7,6 @@ from typing import Literal
 from pydantic import Field
 from sqlalchemy import select, text
 
-from grammosaic.app.storage import TaskRow
 from grammosaic.errors import NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.memory_contracts import (
@@ -18,6 +17,7 @@ from grammosaic.research.memory_contracts import (
 )
 from grammosaic.research.objects import ChartMemberFocus, RecordTarget
 from grammosaic.research.records import read_record_relations, revision
+from grammosaic.storage.workspace import TaskRow
 
 
 class MemoryRead(Model):
@@ -50,6 +50,7 @@ def select_entries(
     include_global=True,
     scoped=False,
     include_related_concerns=True,
+    question_id=None,
 ):
     """Select explicit object/turn relationships; never guess relevance from prose."""
     if not scoped and not targets and not task_ids and not record_ids:
@@ -65,12 +66,28 @@ def select_entries(
         )
     }
     by_id = {entry.id: entry for entry in entries}
+
+    def triggers(entry):
+        if question_id and entry.question_uses:
+            return (
+                cause.id for use in entry.question_uses if use.question_id == question_id
+                for cause in use.causes
+            )
+        if question_id and entry.id not in anchors:
+            # A supporting record reached only via another finding has no
+            # independent use here. That finding already names its open causes.
+            return ()
+        return (impact.trigger_record_id for impact in entry.pending_impacts)
+
     # Dissent is discoverable from the finding it questions. Shared supporting
     # ancestors (especially global guidance) must not pull unrelated studies in.
     reverse = {}
     for entry in entries:
         challenged = [*entry.challenges_record_ids]
-        challenged.extend(impact.trigger_record_id for impact in entry.pending_impacts)
+        # An explicit change lookup can list all affected records. Following a
+        # question to its evidence must not expand out to every sibling claim.
+        if not question_id:
+            challenged.extend(triggers(entry))
         if entry.judgment_review is not None:
             challenged.append(entry.judgment_review.reviewed_record_id)
             if entry.judgment_review.resulting_record_id:
@@ -97,7 +114,7 @@ def select_entries(
             entry.superseded_by,
             *entry.related_record_ids,
             *entry.challenges_record_ids,
-            *(impact.trigger_record_id for impact in entry.pending_impacts),
+            *triggers(entry),
             *(
                 [
                     entry.judgment_review.reviewed_record_id,
@@ -145,6 +162,23 @@ def read_memory(session, research, query):
             ]
         }
     )
+
+
+def _question_impacts(value, pending):
+    for impact in value.get("pending_impacts", ()):
+        cause = pending.get(impact["trigger_record_id"])
+        if not cause:
+            continue
+        if not impact.get("check_record_id"):
+            yield impact
+            continue
+        # The global projection has one example path. A different branch may
+        # be the one still open here. Only cite the locally identified support.
+        local = dict(kind=impact["kind"], trigger_record_id=cause["id"], reason=cause["reason"])
+        source = cause.get("source")
+        if source and source["kind"] == "record" and source["id"] != cause["id"]:
+            local["check_record_id"] = source["id"]
+        yield local
 
 
 def directory(entries, *, include_superseded_content=False, question_id=None, selected_records=()):
@@ -197,7 +231,16 @@ def directory(entries, *, include_superseded_content=False, question_id=None, se
             uses = [u for u in value["question_uses"] if u["question_id"] == question_id]
             if uses:
                 # The same finding can be pending, current or replaced independently.
-                value = {**value, "question_uses": uses, "scope_basis": uses[0]["scope_basis"]}
+                pending = {cause["id"]: cause for cause in uses[0].get("causes", ())}
+                value = {
+                    **value, "question_uses": uses, "scope_basis": uses[0]["scope_basis"],
+                    "pending_impacts": list(_question_impacts(value, pending)),
+                    "judgment_checks": [
+                        check for check in value.get("judgment_checks", ())
+                        if check["judgment_review"]["outcome"] != "pending"
+                        or check["record_id"] in pending
+                    ],
+                }
             elif value["id"] in selected_records:
                 # An explicit reference can ask about another question without applying
                 # that finding to this one. Retain the original decision and its limits.
@@ -398,13 +441,17 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
             query = request.get("query", {})
             for material in [*query.get("variables", []), *(query.get("sample_variables") or [])]:
                 targets.append(RecordTarget(kind="material", id=material))
-            for material in reference.get("materials", []):
+            materials = (
+                reference.get("materials") if kind == "visualization"
+                else (reference.get("read_query") or {}).get("input_materials")
+            )
+            for material in materials or ():
                 targets.append(RecordTarget(kind="material", id=material["id"]))
-        if kind == "trial":
-            value = reference.get("value") or request.get("draft") or {}
-            for variable in value.get("variables", []):
-                if variable.get("source_material_id"):
-                    targets.append(RecordTarget(kind="material", id=variable["source_material_id"]))
+        if kind == "processing_draft":
+            for variable in request["draft"]["variables"]:
+                adoption = variable.get("adoption")
+                if adoption and adoption["id"] == variable["id"]:
+                    targets.append(RecordTarget(kind="material", id=variable["id"]))
         if identity:
             targets.append(
                 RecordTarget(
@@ -557,6 +604,7 @@ def current_memory(
             session, research, decisions=decisions, reads=reads, include_citations=True
         )
         inquiry = discussion_frame(session, research, task_id, entries, decisions=decisions)
+        question_id = inquiry.get("focus") if scope is not None else None
         selected_records = frozenset(scope.record_ids) if scope is not None else ()
         if scope is not None:
             scope.include_question(inquiry)
@@ -573,7 +621,8 @@ def current_memory(
                 if not entry.id.startswith("requirement:") and (
                     entry.record_type == "expert_guidance"
                     or (entry.origin and entry.origin.actor == "user")
-                    or entry.status == "needs_review"
+                    or (record_reading(entry, question_id=question_id) == "pending"
+                        if question_id else entry.status == "needs_review")
                     or (entry.concern and entry.concern.status == "open")
                     # Original observations share a sample ID. Only an exact address
                     # in select_entries below can bring a sibling row into this reading.
@@ -594,6 +643,7 @@ def current_memory(
             record_ids=record_ids,
             task_ids=task_ids if targets or record_ids or delegation_id or activity_ids else (),
             scoped=bool(activity_ids),
+            question_id=question_id,
         )
         from grammosaic.research.report_editions import primary_reading
 
@@ -618,7 +668,7 @@ def current_memory(
             "updated_at": research.updated_at,
             "entries": directory(
                 relevant,
-                question_id=inquiry.get("focus") if scope else None,
+                question_id=question_id,
                 selected_records=selected_records,
             ),
             "study_record_count": len(entries),

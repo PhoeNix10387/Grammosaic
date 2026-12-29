@@ -2,11 +2,11 @@
 
 import sqlite3
 
-from grammosaic.app.research.user_messages import record_user_message
-from grammosaic.app.storage import ResearchRecord, TaskRow
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.research import privacy
 from grammosaic.research.turn_changes import restore_changes
+from grammosaic.research.user_messages import record_user_message
+from grammosaic.storage.workspace import ResearchRecord, TaskRow
 from scripts.ops.restore_workspace import restore_runtime, snapshot_runtime
 from tests.fixtures.knowledge import entry, note, ok, receipt, save, study, upload  # noqa: F401
 from tests.fixtures.workspace import create, op
@@ -72,7 +72,7 @@ def test_authorized_independent_copy_and_optimistic_revisions(study):  # noqa: F
     assert read(third)["statement"] == "这次保留疑点"
 
 
-def test_personal_projection_deletion_and_restore(study, tmp_path):  # noqa: F811
+def test_personal_projection_deletion_and_restore(study, recovery_root):  # noqa: F811
     f = study
     a, b = f.a, f.b
     item = note(f)
@@ -111,8 +111,8 @@ def test_personal_projection_deletion_and_restore(study, tmp_path):  # noqa: F81
         assert ("scope-note" in str(result)) == (s != loc)
         assert (link.get("excerpt") == "kin") == (s == excerpt)
     assert not (f.config.runtime_root / "uploads" / f.id).exists()
-    backup = tmp_path.with_name(tmp_path.name + "-snapshot")
-    recovered = tmp_path.with_name(tmp_path.name + "-restored")
+    backup = recovery_root / "snapshot"
+    recovered = recovery_root / "restored"
     snapshot_runtime(f.config.runtime_root, backup, foundation="knowledge")
     command = op(id=excerpt["id"])
     ok(a.post(second + "/withdraw", json=command))

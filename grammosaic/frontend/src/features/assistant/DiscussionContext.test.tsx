@@ -66,17 +66,20 @@ it("does not append a redundant variable title after the answer", () => {
   expect(snapshot.value.sha256).toBe("original-sha");
 });
 
-it("renders the saved material snapshot and binds its frozen adoption to continued discussion", async () => {
-  const { ModalAssistantContext } = await import("../../shared/ModalAssistant");
-  const reference = { kind: "material", material_id: "saved-material" };
-  const setReference = vi.fn();
-  const dock = {
+function discussionDock() {
+  return {
     attach: () => () => {},
     reveal: () => {},
     collapsedOnOpen: () => false,
     preserveReading: () => () => {},
-    setReference,
+    setReference: vi.fn(),
   };
+}
+
+it("renders the saved material snapshot and binds its frozen adoption to continued discussion", async () => {
+  const { ModalAssistantContext } = await import("../../shared/ModalAssistant");
+  const reference = { kind: "material", material_id: "saved-material" };
+  const dock = discussionDock();
   const snapshot = {
     kind: "material",
     request: reference,
@@ -108,7 +111,7 @@ it("renders the saved material snapshot and binds its frozen adoption to continu
       limit: 100,
     },
   };
-  expect(setReference).toHaveBeenCalledWith(
+  expect(dock.setReference).toHaveBeenCalledWith(
     expect.any(HTMLElement),
     frozenReference,
   );
@@ -117,7 +120,9 @@ it("renders the saved material snapshot and binds its frozen adoption to continu
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("opens the exact saved exploration query and selection in the workspace", () => {
+it("reuses the saved inputs and selection for both follow-up and opening the workspace", async () => {
+  const { ModalAssistantContext } = await import("../../shared/ModalAssistant");
+  const dock = discussionDock();
   const reference = {
     kind: "exploration",
     query: {
@@ -139,18 +144,55 @@ it("opens the exact saved exploration query and selection in the workspace", () 
   const snapshot = {
     kind: "exploration",
     request: reference,
-    read_query: { variables: ["later-material"], offset: 0, limit: 100 },
+    read_query: {
+      ...reference.query,
+      input_materials: ["scoped-material", "sample-material"].map(id => ({
+        id, name: id, measurement: { id: "measurement", sha256: "source" },
+        adoption: { id, digest: "a".repeat(64) },
+        scope: { kind: "language", family_roots: ["north"] },
+      })),
+    },
     value: { variables: ["measurement"], offset: 12, limit: 20 },
   };
   const onExplore = vi.fn();
-  render(<DiscussionContext task={task(snapshot)} onExplore={onExplore} />);
+  render(
+    <ModalAssistantContext.Provider value={dock}>
+      <DiscussionContext task={task(snapshot)} onExplore={onExplore} />
+    </ModalAssistantContext.Provider>,
+  );
   fireEvent.click(
-    screen.getByRole("button", { name: "Austronesian · 1 种语言" }),
+    screen.getByRole("button", { name: "地图，Austronesian · 1 种语言" }),
   );
   fireEvent.click(screen.getByRole("button", { name: "在工作区查看" }));
-  expect(onExplore).toHaveBeenCalledExactlyOnceWith(reference);
+  const saved = { ...reference, query: snapshot.read_query };
+  expect(dock.setReference).toHaveBeenCalledWith(expect.any(HTMLElement), saved);
+  expect(onExplore).toHaveBeenCalledExactlyOnceWith(saved);
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+it("offers one entry for a whole exploration and opens the submitted version", () => {
+  const material = {
+    id: "GB059", name: "发送时的范围",
+    measurement: { id: "grambank:GB059", sha256: "source" },
+    adoption: { id: "GB059", digest: "a".repeat(64) },
+    scope: { kind: "language" },
+  };
+  const query = { variables: [material.id], offset: 0, limit: 100 };
+  const request = { kind: "exploration", query };
+  const snapshot = {
+    kind: "exploration", request, value: query,
+    read_query: { ...query, input_materials: [material] },
+  };
+  const onExplore = vi.fn();
+  render(<DiscussionContext task={task(snapshot)} onExplore={onExplore}
+    variableNames={{ GB059: "已修改的范围" }} />);
+  fireEvent.click(screen.getByRole("button", { name: "探索变量与范围" }));
+  expect(screen.getByRole("button", { name: "发送时的范围" })).toBeTruthy();
+  expect(screen.queryByText("已修改的范围")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "在工作区查看" }));
+  expect(onExplore).toHaveBeenCalledExactlyOnceWith({ ...request, query: snapshot.read_query });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 it("returns from the frozen code discussion to the same original artifact", async () => {
   const snapshot = {
     kind: "code",
@@ -347,6 +389,42 @@ it("loads a task snapshot only when its summary reference is opened, retaining t
       "/api/researches/owned/tasks/original-task",
     );
     expect(discussionPosition(saved)).toMatchObject({kind:"code",run_id:"saved",row_indices:[7]});
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("opens the chosen view from a compact discussion when a repeated caption was hidden", async () => {
+  const query = { variables: ["p"], offset: 0, limit: 100 };
+  const selection = {
+    kind: "exploration", query, selection_label: "同一语系",
+    object_keys: ["a", "b"], reading: {view: "missing"},
+  };
+  const map = { ...selection, reading: { view: "map" } };
+  const requests = [
+    selection, { ...selection, selection_label: "重复", object_keys: ["b", "a"] },
+    map, { ...map, selection_mode: "compare" },
+  ];
+  const saved = {
+    ...task({}),
+    references: requests.map(request => ({kind: "exploration", request, read_query: query, value: query})),
+  };
+  const { input: _input, ...summary } = saved;
+  const fetch = vi.fn(async () => new Response(JSON.stringify(saved)));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const onExplore = vi.fn();
+    render(<DiscussionContext task={{
+      ...summary, references: requests.map(request => ({kind: "exploration", request, label: ""})),
+    } as unknown as import("./taskState").Task} onExplore={onExplore} />);
+    expect(screen.queryByText(/重复/)).toBeNull();
+    expect(screen.getByRole("button", { name: "缺失，同一语系" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "地图，与其余比较，同一语系" })).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "地图，同一语系" }));
+    fireEvent.click(await screen.findByRole("button", { name: "在工作区查看" }));
+    expect(onExplore).toHaveBeenCalledExactlyOnceWith(map);
+    expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
     vi.unstubAllGlobals();
   }

@@ -240,7 +240,7 @@
 | 8　研究图 | 调整[研究图布局](../../../frontend/src/features/research-history/inquiryLayout.ts)、[依据预览](../../../frontend/src/features/research-history/InquiryMiniature.tsx)和[局部展开](../../../frontend/src/features/research-history/InquiryMap.tsx)。先按问题确定判断用途，再取与该用法对应的事实和图表。 | 复查 83 种语言的分布和三分支共享结果。全图能读出研究思路，局部能查限制和原件。长标题、多分支、分歧与尚无结论的分支不会被漏掉或补上虚构回答。 |
 | 9　研究记录 | 用[提问与接续关系](../../../grammosaic/research/history_turns.py)组织[时间目录](../../../frontend/src/features/research-history/turnReading.ts)与[轮次正文](../../../frontend/src/features/research-history/TurnArticle.tsx)。目录指向实际问题或变化，原话保持可查。 | 阶层研究不必翻过十次运行才能看到交付。语序研究可从核定后的 9/12 回查 8/11 的初算。只读追问不生成新判断，中断后尚未交付的部分不会被折叠。 |
 | 10　报告与原件核查 | 整理[正文引用](../../../grammosaic/app/report_narrative.py)、[报告内原件](../../../frontend/src/features/report/reportOriginals.ts)、[证据阅读](../../../frontend/src/features/evidence/EvidenceReader.tsx)及[返回位置](../../../frontend/src/app/workspaceNavigation.ts)。同一论点的依据按需展开，各原件仍可单独定位。 | 从正文回到 Gimira 的三行、核定原话和对应图，跨页后返回原引注。相同文件名、重排行、同表多图、不同来源的样本数与缺失原件分别处理。独立窗口和离线报告仍可读。 |
-| 11　判断复核与报告版本 | 由[判断回查](../../../grammosaic/app/report_judgments.py)统一提供每版报告的受影响位置及具体原因。[研究图](../../../grammosaic/research/inquiry.py)和[报告阅读](../../../frontend/src/features/report/SavedReportPreview.tsx)共用该结果。 | 完成专题 14 的两问异议、保留与缺失关联对照。两端依次为 0、5、0 处，结论只停一次。另查两项异议指向同一段、只解除一项、切回旧版及迟到回执，原文与证据不串版。 |
+| 11　判断复核与报告版本 | 由[判断回查](../../../grammosaic/research/report_judgments.py)统一提供每版报告的受影响位置及具体原因。[研究图](../../../grammosaic/research/inquiry.py)和[报告阅读](../../../frontend/src/features/report/SavedReportPreview.tsx)共用该结果。 | 完成专题 14 的两问异议、保留与缺失关联对照。两端依次为 0、5、0 处，结论只停一次。另查两项异议指向同一段、只解除一项、切回旧版及迟到回执，原文与证据不串版。 |
 
 ### 第十二批　联合验收与收尾
 
@@ -372,10 +372,10 @@
 
 | 批次 | 实现范围与主要入口 | 一项可独立验收的结果 |
 |---|---|---|
-| 7　从兴趣或材料开始 | 在[研究入口](../../../frontend/src/app/ResearchPicker.tsx)接通[创建研究](../../../frontend/src/app/main.tsx)与[文件上传](../../../frontend/src/features/files/FileUpload.tsx)。沿用[创建后暂不讨论](../../../grammosaic/app/research/contracts/research.py)的能力和第五批的文件选择方式。根据已有内容显示首个动作，在可选图元或原行附近首次提示用法。 | 分别从兴趣、文件、问题和文件一起开始。选后移除的文件不上传，只看材料不调模型。多文件部分失败时保留成功项，重试不重复建研究、登记文件或提问。 |
+| 7　从兴趣或材料开始 | 在[研究入口](../../../frontend/src/app/ResearchPicker.tsx)接通[创建研究](../../../frontend/src/app/main.tsx)与[文件上传](../../../frontend/src/features/files/FileUpload.tsx)。沿用[创建后暂不讨论](../../../grammosaic/research/workbench/state.py)的能力和第五批的文件选择方式。根据已有内容显示首个动作，在可选图元或原行附近首次提示用法。 | 分别从兴趣、文件、问题和文件一起开始。选后移除的文件不上传，只看材料不调模型。多文件部分失败时保留成功项，重试不重复建研究、登记文件或提问。 |
 | 8　本机草稿与恢复边界 | 将首问、[工作台](../../../frontend/src/app/Workspace.tsx)和[助手](../../../frontend/src/features/assistant/Assistant.tsx)的未发内容按账户与用途分开。本机草稿只记已登记原件的引用，不复制文件内容。处理关闭保存、清除、退出、失效引用与存储不可用。 | 关闭网页搜索，切换研究后刷新，文字、指向和选择仍一致。失去文件访问权时保留文字并提示重选。两个标签页不互相覆盖，其他账户和设备看不到本机草稿。送达不明的旧消息按第三批核对，不从草稿重发。 |
-| 9　找回研究与原阅读位置 | 从[研究列表](../../../grammosaic/research/workspace.py)按权限查找问题、文件名和报告标题，无需载入研究全文。补足[阅读位置](../../../grammosaic/app/research/contracts/continuity.py)中的版本、段落和选区。显式定位优先，普通重开恢复上次主动阅读。 | 用文件名和报告题名找到研究。缩放或换窗口后回到原段。指定旧引用时直接打开它。另一窗口刷新不改记录，原件失效时说明情况，可返回仍有权查看的上一级。 |
-| 10　相关变化与两版对照 | 从[研究问题](../../../grammosaic/research/inquiry.py)、[判断复核](../../../grammosaic/app/report_judgments.py)和[报告阅读](../../../frontend/src/features/report/SavedReportPreview.tsx)读取与上次位置相关的更新。仅对能确认同一比较的结果并列数值，保留各自口径。 | 分别在新比较完成和新版报告交付后重开。能说清分母从 40 变为 37 的原因，按需查回三条记录。一个判断影响三处文字不报成三项错误。已读变化不反复弹出，无关分支不打扰，不靠项目更新时间推断已读。 |
+| 9　找回研究与原阅读位置 | 从[研究列表](../../../grammosaic/research/workspace.py)按权限查找问题、文件名和报告标题，无需载入研究全文。补足[阅读位置](../../../grammosaic/research/workbench/continuity.py)中的版本、段落和选区。显式定位优先，普通重开恢复上次主动阅读。 | 用文件名和报告题名找到研究。缩放或换窗口后回到原段。指定旧引用时直接打开它。另一窗口刷新不改记录，原件失效时说明情况，可返回仍有权查看的上一级。 |
+| 10　相关变化与两版对照 | 从[研究问题](../../../grammosaic/research/inquiry.py)、[判断复核](../../../grammosaic/research/report_judgments.py)和[报告阅读](../../../frontend/src/features/report/SavedReportPreview.tsx)读取与上次位置相关的更新。仅对能确认同一比较的结果并列数值，保留各自口径。 | 分别在新比较完成和新版报告交付后重开。能说清分母从 40 变为 37 的原因，按需查回三条记录。一个判断影响三处文字不报成三项错误。已读变化不反复弹出，无关分支不打扰，不靠项目更新时间推断已读。 |
 
 ### 第十一、十二批　离线交付与联合验收
 

@@ -1,5 +1,6 @@
 """Weighted empirical distributions on explicitly supplied observations."""
 
+from bisect import bisect_right
 from collections import defaultdict
 from math import fsum, isclose, isfinite, sqrt
 
@@ -63,17 +64,16 @@ def weighted_distribution(
         if values:
             low, high = values[0][0], values[-1][0]
             count = min(10, max(1, int(sqrt(len(values))))) if low < high else 1
-            width = (high - low) / count if low < high else 0
-            bins = [
-                dict(lower=low + i * width, upper=low + (i + 1) * width, weight=0.0)
-                for i in range(count)
-            ]
-            by_bin = [[] for _ in bins]
+            width = (high - low) / count
+            # Use the reported boundaries for assignment, including rounded ties.
+            cuts = [low + i * width for i in range(1, count)]
+            by_bin = [[] for _ in range(count)]
             for value, w in values:
-                index = min(count - 1, int((value - low) / width)) if width else 0
-                by_bin[index].append(w)
-            for entry, masses in zip(bins, by_bin, strict=True):
-                entry["weight"] = fsum(masses)
+                by_bin[bisect_right(cuts, value)].append(w)
+            bins = [
+                dict(lower=a, upper=b, weight=fsum(masses))
+                for a, b, masses in zip([low, *cuts], [*cuts, high], by_bin, strict=True)
+            ]
             result["histogram"] = bins
         result["numeric"] = dict(
             minimum=values[0][0] if values else None,
@@ -97,24 +97,24 @@ def weighted_distribution(
         ranked = len(ranks) == len(declared_order) and all(
             code in ranks for code, mass in counts.items() if mass > 0
         )
-        display_order = declared_order or list(map(_identifier, display_order))
-        order = list(
-            dict.fromkeys([code for code in display_order if code in counts] + sorted(counts))
-        )
-        cumulative = 0
+        cumulative = {}
+        if kind == "ordinal" and weight and ranked:
+            mass = 0.0
+            for code in declared_order:
+                mass += counts.get(code, 0)
+                cumulative[code] = mass / weight
+        order = dict.fromkeys([*map(_identifier, display_order), *declared_order, *sorted(counts)])
         categories = []
         for code in order:
-            cumulative += counts[code]
+            if code not in counts:
+                continue
             categories.append(
                 dict(
                     code=code[1],
                     label=labels.get(code, str(code[1])),
                     weight=counts[code],
                     proportion=counts[code] / weight if weight else None,
-                    cumulative_proportion=cumulative / weight
-                    # Source row order is a display order, not scientific ordinal evidence.
-                    if kind == "ordinal" and weight and ranked and code in ranks
-                    else None,
+                    cumulative_proportion=cumulative.get(code),
                 )
             )
         result["categories"] = categories

@@ -4,10 +4,10 @@ from copy import deepcopy
 
 import pytest
 
-from grammosaic.app.storage import ResearchRecord, TaskRow
 from grammosaic.errors import ConflictError
 from grammosaic.research import autoresearch as auto
 from grammosaic.research import delegations as d
+from grammosaic.storage.workspace import ResearchRecord, TaskRow
 from tests.fixtures.data.code_foundation import code_foundation as code_foundation
 from tests.fixtures.parallel_materials import adopt
 from tests.fixtures.research_journey import journey as journey

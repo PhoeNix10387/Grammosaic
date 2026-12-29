@@ -15,15 +15,20 @@ def test_method_sources_travel_with_only_the_loaded_skill_part():
 
     registry = SkillRegistry()
     question = {"current_request": {"source": "actual_user_message", "text": "Compare samples."}}
-    skill = registry.load("materials", "sample-validation")
+    skill = registry.load("materials", "sample-sensitivity")
     urls = {item["url"] for item in skill["method_references"]}
     assert "https://doi.org/10.1515/lingty-2016-0006" in urls
-    assert "https://doi.org/10.1111/ecog.02881" in urls
+    prediction = registry.load("materials", "prediction-checks")
+    prediction_urls = {item["url"] for item in prediction["method_references"]}
+    assert "https://doi.org/10.1111/ecog.02881" in prediction_urls - urls
+    assert "https://doi.org/10.1515/lingty-2016-0006" not in prediction_urls
+    assert "run_worker" not in prediction["content"]
+    assert "run_worker" in registry.load("materials", "assessment-code")["content"]
     assert "https://doi.org/10.1002/9780470316696" not in urls
     assert all(r["citation"] and r["supports"] for r in skill["method_references"])
     prompt = SessionPrompt(question, [], registry)
     opening = prompt.messages("Guidance", [], [])
-    assert not any(url in str(opening) for url in urls)
+    assert not any(url in str(opening) for url in urls | prediction_urls)
     projection = current_frame(SessionPrompt(question, [], registry).messages("Guidance", [skill], []))
     assert projection["active_skills"][0]["method_references"] == skill["method_references"]
 

@@ -8,7 +8,7 @@ from grammosaic.errors import ConflictError
 from grammosaic.research.workspace import ResearchService
 from tests.fixtures.measurements import definition, install_definitions
 from tests.fixtures.workspace import clients as clients  # noqa: F401
-from tests.fixtures.workspace import create, seed_trial
+from tests.fixtures.workspace import create
 
 
 def test_unadopted_candidates_cannot_enter_exploration(clients, monkeypatch):
@@ -21,10 +21,9 @@ def test_unadopted_candidates_cannot_enter_exploration(clients, monkeypatch):
     root = f"/api/researches/{research['id']}"
     variable = {"id": "grambank:synthetic", "sha256": "synthetic"}
     from grammosaic.research.materials import material_for
-    from tests.fixtures.workspace import trial_item
 
     material = material_for(
-        {key: value for key, value in trial_item(variable).items() if key != "id"}
+        {"measurement": variable, "name": "Candidate", "scope": {"kind": "language"}}
     )
     requests = [
         ("/exploration/read", {"variables": [material["id"]]}, 400),
@@ -46,12 +45,10 @@ def test_unadopted_candidates_cannot_enter_exploration(clients, monkeypatch):
         json={"variables": [material["id"]], "sample_variables": [material["id"], "missing"]},
     )
     assert response.status_code == 400, response.text
-    trial = seed_trial(client, root, variables=[trial_item(variable)])
-    # Removing a shelf entry does not invalidate the already saved trial.
     removed = client.delete(root + "/bag/" + material["id"])
     assert removed.status_code == 200
     assert removed.json()["exclusions"] == []
-    assert client.get(root + "/trial").json() == trial
+    assert removed.json()["materials"] == [material]
 
 
 def test_saved_research_and_owned_products_remain_available_after_shelf_removal():
@@ -60,11 +57,8 @@ def test_saved_research_and_owned_products_remain_available_after_shelf_removal(
             "bag": ["shelf-material"],
             "materials": [{"id": "shelf-material", "measurement": {"id": "shelf"}}],
             "products": [{"measurement": {"id": "derived"}}],
-            "trial": {"variables": [{"measurement": {"id": "trial"}}]},
         }
     )
-    ResearchService.require_adopted_variables(
-        None, record, {"shelf", "derived", "trial"}
-    )
+    ResearchService.require_adopted_variables(None, record, {"shelf", "derived"})
     with pytest.raises(ConflictError, match="保存到本研究"):
         ResearchService.require_adopted_variables(None, record, {"candidate"})

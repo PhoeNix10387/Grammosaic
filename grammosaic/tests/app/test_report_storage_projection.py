@@ -8,9 +8,9 @@ from sqlalchemy import event
 
 from grammosaic.app.report_narrative import report_evidence
 from grammosaic.app.reports import list_reports, read_report, read_report_preview
-from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.app.storage import ReportRow
 from grammosaic.research.evidence_readings import resolve
+from grammosaic.research.workbench.state import CreateResearch
+from grammosaic.storage.workspace import ReportRow
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
@@ -51,14 +51,13 @@ def test_evidence_keeps_original_identity_without_nested_reports_or_predictions(
 
 
 def test_literature_keep_only_report_consumed_values():
-    literature = report_evidence(
-        "result:source",
-        {"tool": "literature.read"},
-        {"value": {"title": "Original source", "page": 17, "text": "body", "draws": [1, 2]}},
-    )
-    assert literature.value["value"]["title"] == "Original source"
-    assert literature.value["value"]["page"] == 17
-    assert "text" not in literature.value["value"]
+    receipt = {
+        "tool": "literature.read", "status": "ok",
+        "data": {"value": {"source": {"title": "Original source"},
+                           "content": {"text": "body", "page": 17, "draws": [1, 2]}}},
+    }
+    literature = report_evidence("result:source", receipt, receipt)
+    assert literature.value == {"source": {"title": "Original source"}, "location": {"page": 17}}
 
 
 def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
@@ -192,42 +191,34 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
 def test_nested_literature_passage_retains_only_its_source_and_selected_page():
     from grammosaic.app.report_narrative import literature_sources
 
-    artifact = dict(
-        tool="literature.search",
-        status="ok",
-        data=dict(
-            value=dict(
-                items=[
-                    dict(
-                        source=dict(
-                            work_id="first",
-                            title="First paper",
-                            authors=["Actual author"],
-                            year=2020,
-                            source_path="/private/first.pdf",
-                        ),
-                        passages=[
-                            dict(page_label="17", text="Selected long body"),
-                            dict(page_label="18", text="Adjacent body"),
-                        ],
-                    ),
-                    dict(
-                        source=dict(work_id="second", title="Sibling paper"),
-                        passages=[dict(page_label="99", text="Unrelated body")],
-                    ),
-                ]
-            )
-        ),
-    )
-    reference = "receipt#/data/value/items/0/passages/0/text"
+    artifact = {
+        "tool": "literature.keyword", "status": "ok",
+        "data": {"items": [
+            {
+                "source": {
+                    "work_id": "first", "title": "First paper", "authors": ["Actual author"],
+                    "year": 2020, "source_path": "/private/first.pdf",
+                },
+                "context": {
+                    "hit": {"page": 17, "text": "Selected long body"},
+                    "adjacent_blocks": [{"page": 18, "text": "Adjacent body"}],
+                },
+            },
+            {
+                "source": {"work_id": "second", "title": "Sibling paper"},
+                "context": {"hit": {"page": 99, "text": "Unrelated body"}},
+            },
+        ]},
+    }
+    reference = "receipt#/data/items/0/context/hit/text"
     before = deepcopy(artifact)
     evidence = report_evidence(reference, artifact, resolve({"receipt": artifact}, reference))
     assert evidence.value == dict(
         source=dict(work_id="first", title="First paper", authors=["Actual author"], year=2020),
-        location=dict(page_label="17"),
+        location=dict(page=17),
     )
     assert literature_sources([evidence]) == [
-        ([reference], ["First paper", "Actual author", "2020", "页码：17"])
+        ([reference], ["First paper", "Actual author", "2020", "文件页：17"])
     ]
     assert artifact == before
 
@@ -236,25 +227,21 @@ def test_literature_groups_same_work_passages_and_keeps_search_works_separate():
     from grammosaic.app.report_narrative import literature_sources
 
     source = dict(work_id="first", title="First paper", authors=["Researcher"], year=2020)
-    whole = dict(
-        tool="literature.search",
-        status="ok",
-        data=dict(
-            value=dict(
-                items=[
-                    dict(source=source, text="Huge body"),
-                    dict(source=dict(work_id="second", title="Second paper"), text="Other body"),
-                ]
-            )
-        ),
-    )
+    whole = {
+        "tool": "literature.hybrid", "status": "ok",
+        "data": {"items": [
+            {"source": source, "context": {"hit": {"text": "Huge body"}}},
+            {"source": {"work_id": "second", "title": "Second paper"},
+             "context": {"hit": {"text": "Other body"}}},
+        ]},
+    }
     read = dict(
         tool="literature.read",
         status="ok",
         data=dict(
             value=dict(
                 source=source,
-                content=dict(page_label="23", text="Another huge body"),
+                content=dict(page=23, text="Another huge body"),
             )
         ),
     )
@@ -264,7 +251,7 @@ def test_literature_groups_same_work_passages_and_keeps_search_works_separate():
     assert bibliography == [
         (
             ["search", "read#/data/value/content/text"],
-            ["First paper", "Researcher", "2020", "页码：23"],
+            ["First paper", "Researcher", "2020", "文件页：23"],
         ),
         (["search"], ["Second paper"]),
     ]
@@ -459,7 +446,7 @@ def test_selected_neighbor_uses_its_own_page_instead_of_the_hit_page_range():
     ref = "R#/data/value/content/adjacent_blocks/0/text"
     selected = report_evidence(ref, artifact, "Exception")
     assert selected.value["location"] == {"page": 5}
-    assert literature_sources([selected]) == [([ref], ["Book", "页码：5"])]
+    assert literature_sources([selected]) == [([ref], ["Book", "文件页：5"])]
 
 
 def test_source_directory_can_credit_the_dataset_without_claiming_a_passage_was_read():

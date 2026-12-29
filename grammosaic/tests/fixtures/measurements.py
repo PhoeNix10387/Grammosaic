@@ -33,6 +33,22 @@ def definition(identity="source:x", *, name="Source measure", kind="language"):
     )
 
 
+def adopt_materials(client, root, monkeypatch, measurements):
+    """Adopt synthetic public measurements through the same shelf operation as the UI."""
+    definitions = {
+        item["id"]: definition(
+            item["id"], name=item["id"],
+            kind="society" if item["id"].startswith("dplace:") else "language",
+        )
+        for item in measurements
+    }
+    install_definitions(client.app.state.research, monkeypatch, definitions)
+    response = client.post(root + "/bag", json={"variables": measurements})
+    response.raise_for_status()
+    by_id = {item["measurement"]["id"]: item for item in response.json()["materials"]}
+    return [by_id[item["id"]] for item in measurements]
+
+
 def install_definitions(service, monkeypatch, definitions):
     monkeypatch.setattr(service.evidence, "measurements", lambda values: None)
     monkeypatch.setattr(service.evidence, "check", lambda: None)
@@ -45,10 +61,8 @@ def adopt_frozen_materials(session, record, materials, definitions, interpretati
     """Install explicit synthetic adopted definitions for application lifecycle tests."""
     from grammosaic.data.measurements.models import Interpretation, MeasurementDefinition
     from grammosaic.data.measurements.store import content_reference
-    from grammosaic.research.measurement_interpretations import (
-        SourceMeasurementReading,
-        adopt_materials,
-    )
+    from grammosaic.research.material_versions import SourceMeasurementReading
+    from grammosaic.research.materials import adopt_materials
 
     readings = {}
     for material in materials:
@@ -61,7 +75,9 @@ def adopt_frozen_materials(session, record, materials, definitions, interpretati
             interpretations=values,
             interpretation_refs=[content_reference(v) for v in values],
         )
-    adopt_materials(record, materials, readings=readings)
+    from grammosaic.research.material_versions import store_for
+
+    adopt_materials(store_for(session), record, materials, readings=readings)
 
 
 def bind_frozen_preparation(session, record, row, materials, definitions, interpretations):

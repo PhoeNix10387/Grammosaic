@@ -4,10 +4,10 @@ from typing import Literal
 
 from pydantic import Field
 
-from grammosaic.app.research.contracts import Model
 from grammosaic.assistant.variables.discovery import definition
 from grammosaic.assistant.variables.search import candidate_identity
 from grammosaic.assistant.workflows.contracts import Candidate, CandidateGroup, QueryBranch
+from grammosaic.platform.contracts import Model
 
 
 class CandidateDescription(Model):

@@ -5,12 +5,12 @@ from uuid import uuid4
 
 from grammosaic.app.research.action_contracts import ActionContext, PublishQuestion
 from grammosaic.app.research.actions import ResearchActionService
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.assistant.tasks.followup import continuation_memory_frame
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand
 from grammosaic.research.choices import SaveRequirement
 from grammosaic.research.records import SaveResearchRecord, save
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.assistant.native import current_frame, response, tool_receipts
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401

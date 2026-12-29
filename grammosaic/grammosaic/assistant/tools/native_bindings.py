@@ -4,14 +4,15 @@ import json
 from dataclasses import replace
 from uuid import NAMESPACE_URL, uuid5
 
-from grammosaic.assistant.tools.capability_routes import OBJECT_READERS
+from grammosaic.assistant.tools.capability_routes import OBJECT_READERS, TABLE_BASIS
 from grammosaic.assistant.tools.selection_bindings import (
     allow_selection,
     resolve_basis,
     resolve_selection,
 )
-from grammosaic.assistant.tools.types import CODE_WORKSPACE_READ_ACTIONS
+from grammosaic.assistant.tools.types import CODE_WORKSPACE_READ_ACTIONS, CODE_WRITES
 from grammosaic.assistant.workflows.advice import native_choice_schema
+from grammosaic.assistant.workflows.tabular_feedback import complete_upload_page
 
 RECEIPT_READERS = frozenset().union(
     *OBJECT_READERS.values(),
@@ -113,7 +114,12 @@ def computation_inputs(reading):
             kinds.update(computation_inputs({"member_input": denominator.get("member_input")}))
     for entry in _record_inputs(reading):
         kinds.update(computation_inputs({"selected_file": entry.get("selected_file")}))
-    if reading.get("workspace_import") and "artifact" in kinds:
+    # A linked run can supply existing scripts even when copying one is forbidden.
+    if (
+        "artifact" in kinds
+        and isinstance(run := reading.get("run_read"), dict) and run.get("tool") == "code.read"
+        and isinstance(read := reading.get("read"), dict) and read.get("tool") == "code.artifact"
+    ):
         kinds.add("script")
     if any(
         isinstance(item, dict) and (item.get("mount_again") or {}).get("kind") == "run_input"
@@ -123,7 +129,7 @@ def computation_inputs(reading):
     return kinds
 
 
-def receipt_inputs(receipt):
+def receipt_inputs(receipt, *, defer_upload=False):
     if receipt.get("tool") == "workspace.read" and receipt.get("status") == "ok":
         trace = (receipt.get("data") or {}).get("evidence") or {}
         if (trace.get("target") or trace.get("position") or {}).get("kind") == "code":
@@ -136,7 +142,13 @@ def receipt_inputs(receipt):
         "web.import_data",
     } or receipt.get("status") != "ok":
         return set()
-    kinds = computation_inputs((receipt.get("data") or {}).get("value"))
+    value = (receipt.get("data") or {}).get("value")
+    if (
+        defer_upload and receipt["tool"] == "research.files"
+        and isinstance(value, dict) and complete_upload_page(value)
+    ):
+        return set()
+    kinds = computation_inputs(value)
     if receipt.get("tool") == "code.read" and receipt.get("table_mounts"):
         kinds.add("artifact")
     return kinds
@@ -235,15 +247,18 @@ def _receipt_views(receipt):
         yield from _views(judgments.get("answers"))
 
 
-def direct_readers(permitted, *projections):
+def direct_readers(permitted, *projections, selected=None):
     """Resolve actions only in host navigation slots, never by searching document content."""
     allowed = set(permitted) & RECEIPT_READERS
     names = set()
+    workspace_reads = []
 
     def action(item):
         tool = item.get("tool")
         if isinstance(tool, str) and isinstance(item.get("arguments"), dict):
             names.add(tool)
+            if tool == "workspace.read":
+                workspace_reads.append(item["arguments"])
 
     pending = [view for projection in projections for view in _views(projection)]
     while pending:
@@ -307,6 +322,14 @@ def direct_readers(permitted, *projections):
                     names.add("code.read")
                 if any(i.get("artifacts") or i.get("artifact_name") for i in _views(items)):
                     names.add("code.artifact")
+    if selected is not None and workspace_reads and "workspace.read" in allowed and all(
+        request.get("part") == "evidence"
+        and isinstance(target := request.get("target"), dict)
+        and target.get("kind") == "code"
+        and not {"member_focus", "sample_reading", "source_record"}.intersection(target)
+        for request in workspace_reads
+    ):
+        selected.append(TABLE_BASIS)
     return sorted(names & allowed)
 
 
@@ -316,6 +339,12 @@ class NativeBindings:
     @property
     def workspace_read_only(self):
         return self.requirements.background_delivery or self.ctx.worker_scope is not None
+
+    @property
+    def code_writes(self):
+        """Only suggested writes. The workspace reader remains independently available."""
+        writes = CODE_WRITES.intersection(self.permitted_routes())
+        return writes - {"code.workspace", "code.edit"} if self.workspace_read_only else writes
 
     def model_tool(self, name):
         """Use the same role projection for the unopened index and the opened contract."""
@@ -430,11 +459,6 @@ class NativeBindings:
         known = {
             m["measurement"]["id"]: m["measurement"] for m in self.material_references().values()
         }
-        if self.ctx.research.get("trial"):
-            known.update(
-                (item["measurement"]["id"], item["measurement"])
-                for item in self.ctx.research["trial"]["variables"]
-            )
         known.update(
             (item["measurement"]["id"], item["measurement"])
             for item in self.ctx.research.get("products", [])

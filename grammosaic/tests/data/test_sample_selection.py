@@ -56,6 +56,38 @@ def test_cross_source_ambiguity_is_visible_and_sources_are_not_repaired(explorat
     assert any(c["language_key"].startswith("unmapped:") for c in sample["candidates"])
 
 
+def test_outside_assignment_is_traceable_but_not_a_language_in_the_denominator(exploration):
+    from grammosaic.data.exploration.formation import build_sample_formation
+    from grammosaic.data.exploration.missing_diagnosis import diagnose_missing_pattern
+    from grammosaic.data.exploration.reader import read_observations
+
+    variables = ["grambank:Y1", "dplace:X1"]
+    query = dict(variables=variables, glottocodes=["lang0001"])
+    pop = read_observations(*exploration, query)
+    sample = select_population_sample(exploration[0], pop, pop.observations, variables)
+    summary, ledger = build_sample_formation(pop, sample)
+    stage = next(s for s in summary["stages"] if s["stage"] == "candidate_pairs")
+    assert (stage["language_count"], stage["society_count"]) == (2, 3)
+    assignment = next(
+        row for row in ledger["candidate_pairs"]
+        if {"column_id": None, "reason": "fixed_language_outside_scope"} in row["exclusions"]
+    )
+    assert assignment["language_key"]
+    assert assignment["language_key"] not in {row.object_key for row in pop.observations}
+    assert not assignment["actual_correspondence"]
+    assert not assignment["materials"]["grambank:Y1"]["object_keys"]
+
+    result = explore_data(*exploration, query, full_population=True)
+    family = next(d for d in result.descriptive.grouped_coverage if d.dimension == "family")
+    assert sum(r.candidate_count for r in family.rows) == stage["language_count"]
+    site = next(
+        s for s in result.descriptive.sample_sites if s.society_key == assignment["society_key"]
+    )
+    counts = diagnose_missing_pattern(result, site.reasons, sites=[site])["counts"]
+    assert counts["language"]["candidates"] == stage["language_count"]
+    assert (counts["language"]["selected"], counts["society"]["selected"]) == (0, 1)
+
+
 def test_fixed_pairs_language_weights_and_existing_description_agree(exploration, monkeypatch):
     result, cards = population(exploration, ["grambank:Y1", "dplace:X1"])
     language = next(o.object_key for o in result.observations if o.object_id == "l1")

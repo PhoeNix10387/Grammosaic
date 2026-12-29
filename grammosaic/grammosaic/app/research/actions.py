@@ -8,19 +8,8 @@ from uuid import uuid4
 from sqlalchemy import func, select, text
 
 from grammosaic.app.research import action_contracts as c
-from grammosaic.app.research.user_messages import (
-    UserMessage,
-    read_user_message,
-)
-from grammosaic.app.storage import (
-    EventRow,
-    ProposalRecord,
-    ReceiptRecord,
-    ResearchActionRow,
-    ResearchRecord,
-    TaskRow,
-)
 from grammosaic.errors import ConflictError, NotFoundError, StaleVersionError
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.choices import (
     ResolveProposal,
     proposal_applicable,
@@ -28,7 +17,18 @@ from grammosaic.research.choices import (
     validate_references,
 )
 from grammosaic.research.task_admission import ACTIVE_TASK_STATES
-from grammosaic.research.workspace import now
+from grammosaic.research.user_messages import (
+    UserMessage,
+    read_user_message,
+)
+from grammosaic.storage.workspace import (
+    EventRow,
+    ProposalRecord,
+    ReceiptRecord,
+    ResearchActionRow,
+    ResearchRecord,
+    TaskRow,
+)
 
 
 class ResearchActionService:
@@ -249,7 +249,7 @@ class ResearchActionService:
             text=text,
             selected=None,
             references=message.references,
-            created_at=now(),
+            created_at=utc_now_iso(),
             continuation_task_id=task.id,
         )
         row.consumed_by = choice.id
@@ -341,9 +341,6 @@ class ResearchActionService:
             available = {
                 "material": {item["id"] for item in research.payload["materials"]},
                 "analysis": {item["id"] for item in research.payload["analyses"]},
-                "trial": {research.payload["trial"]["id"]}
-                if research.payload.get("trial")
-                else set(),
             }
             if any(target.id not in available[target.kind] for target in command.targets):
                 raise ConflictError("问题所影响的对象不属于当前研究。")
@@ -360,7 +357,7 @@ class ResearchActionService:
                 id=str(uuid4()),
                 research_id=research_id,
                 origin=origin,
-                created_at=now(),
+                created_at=utc_now_iso(),
                 **command.model_dump(exclude={"operation_id", "context"}),
             )
             return self._record(session, "question", result)
@@ -377,14 +374,14 @@ class ResearchActionService:
         return row
 
     def _finish_source(self, session, source):
-        from grammosaic.app.research.user_messages import preserve_user_request
+        from grammosaic.research.user_messages import preserve_user_request
 
         preserve_user_request(session, source)
         if source.status in ACTIVE_TASK_STATES:
             source.status = "stopped"
             source.generation += 1
             source.version += 1
-            source.payload = {**source.payload, "updated_at": now()}
+            source.payload = {**source.payload, "updated_at": utc_now_iso()}
             self.tasks.event(session, source, "stopped", {"reason": "research_action"})
             session.flush()
 
@@ -631,7 +628,7 @@ class ResearchActionService:
                     if frozen_references is not None
                     else task.payload.get("references", [])
                 ),
-                created_at=now(),
+                created_at=utc_now_iso(),
                 continuation_task_id=continuation,
                 **command.model_dump(exclude={"operation_id", "references"}),
             )

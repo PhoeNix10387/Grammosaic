@@ -20,6 +20,7 @@ dependencies = [
   "jsonschema>=4.23,<5",
   "PyMuPDF>=1.24,<2",
   "fonttools>=4.68,<5",
+  "matplotlib>=3.11,<4",
   "openpyxl>=3.1,<4",
   "numpy>=2.3,<3",
   "scipy>=1.18.1,<2",
@@ -39,12 +40,43 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
   "research-literature[test]",
+  # openpyxl creates the embedded illustration for the upload permission tests.
+  "pillow>=12,<14",
   "pytest>=9.1,<10",
   "ruff>=0.16,<0.17",
 ]
 
+# Build from authored inputs even in a working copy without Git metadata.
+[tool.hatch.build]
+skip-excluded-dirs = true
+include = [
+  "/grammosaic/**/*.py",
+  "/grammosaic/research/*.R",
+  "/grammosaic/research/visual_style.json",
+  "/grammosaic/assistant/skills/packages/registry.json",
+  "/grammosaic/assistant/skills/packages/*/*.md",
+  "/grammosaic/assistant/skills/packages/*/method_references.json",
+  "/scripts/**/*.py", "/scripts/**/*.R", "/scripts/**/*.md", "/scripts/**/*.html",
+  "/scripts/dev/*.sh", "/scripts/ops/Caddyfile",
+  "/tests/**/*.py", "/tests/fixtures/**/*.json", "/tests/data/area_experiments/*.json",
+  "/frontend/src/**/*.ts", "/frontend/src/**/*.tsx", "/frontend/src/**/*.css",
+  "/frontend/src/assets/*.svg", "/frontend/src/assets/*.webp", "/frontend/src/**/__fixtures__/*.json",
+  "/frontend/scripts/*.mjs", "/frontend/index.html", "/frontend/vite.config.ts",
+  "/frontend/package.json", "/frontend/package-lock.json", "/frontend/tsconfig.json",
+  "/frontend/openapi.json", "/frontend/public/world-reference.topo.json",
+  "/frontend/public/map-source.txt", "/frontend/public/noto-serif-sc-LICENSE.txt",
+  "/docs/**/*.md", "/docs/**/*.bib", "/docs/**/*.html",
+  "/README.md", "/.env.example", "/.gitignore", "/.ignore", "/uv.lock",
+]
+exclude = ["/scripts/dev/env.local.sh"]
+
+[tool.hatch.build.targets.sdist.force-include]
+"data/README.md" = "data/README.md"
+"data/models/README.md" = "data/models/README.md"
+"runtime/README.md" = "runtime/README.md"
+
 [tool.hatch.build.targets.wheel]
-packages = ["grammosaic"]
+exclude = ["/**", "!/grammosaic/", "!/grammosaic/**"]
 
 [tool.uv.sources]
 research-data = { path = "../research-data", editable = true }
@@ -52,6 +84,7 @@ research-literature = { path = "../research-literature", editable = true }
 research-methods = { path = "../research-methods", editable = true }
 
 [tool.pytest.ini_options]
+tmp_path_retention_policy = "failed"
 addopts = "-q"
 pythonpath = ["."]
 testpaths = ["tests"]

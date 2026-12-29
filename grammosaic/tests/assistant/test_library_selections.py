@@ -14,7 +14,11 @@ from grammosaic.assistant.tasks.object_readings import literature_selection
 from grammosaic.assistant.tasks.writing_sources import located_writing_source, source_entries
 from grammosaic.assistant.tools.contracts import PassageLookup
 from grammosaic.assistant.workflows.evidence_directory import evidence_reading
-from grammosaic.assistant.workflows.literature_feedback import literature_search_view
+from grammosaic.assistant.workflows.literature_feedback import (
+    literature_catalogue_view,
+    literature_reading,
+    literature_search_view,
+)
 from grammosaic.assistant.workflows.search_feedback import SearchOverlap
 from grammosaic.research import evidence_readings as references
 from grammosaic.research.library_readings import library_reading
@@ -36,6 +40,103 @@ def source(**fields):
 
 def receipt(tool, **data):
     return {"tool": tool, "status": "ok", "data": data, "result_ref": "L"}
+
+
+def test_catalogue_metadata_identifies_one_work_without_authorizing_a_passage():
+    from grammosaic.app.report_narrative import report_source_issues
+    from grammosaic.research.report_content import ReportDraft
+
+    first = {
+        "work_id": "W", "metadata": {
+            "title": "First article", "pages": "43–88", "doi": "10.1234/book",
+            "bibliographic_url": "https://doi.org/10.1234/book",
+            "source_abstract": "Unexamined abstract",
+        },
+        "classification": {"priority": "P1"},
+    }
+    other = {**first, "work_id": "B", "metadata": {"title": "Other article"}}
+    entry = receipt("literature.catalogue", items=[first, other])
+    entry["input"] = {"query": "First article"}
+    ref = literature_catalogue_view(entry)["items"][0]["metadata_read"]
+    assert ref == "L#/data/items/0/metadata"
+    evidence = report_evidence(ref, entry, references.resolve({"L": entry}, ref))
+    assert evidence.reading_scope == "catalogue" and not report_source_reading(evidence)
+    assert evidence.value["source"]["work_id"] == "W"
+    assert "Unexamined" not in str(evidence.value) and "Other article" not in str(evidence.value)
+    assert literature_sources([evidence])[0][1] == [
+        "First article", "出版页码：43–88", "10.1234/book",
+    ]
+    for use in ("lead", "bibliography", "empirical", "passage", "author_view"):
+        draft = ReportDraft(title="Identification", answer={
+            "text": "Source attribution.", "basis": "source", "source_use": use,
+            "evidence_refs": [ref], "source_refs": [ref], "qualification": "",
+        })
+        issues = report_source_issues(draft, [evidence])
+        assert bool(issues) == (use not in {"lead", "bibliography"})
+    for pointer in (
+        "", "/data/items", "/data/items/0/classification", "/data/items/0/metadata/missing"
+    ):
+        assert not references.selected_source_observation(entry, pointer)
+        assert not literature_sources([report_evidence("L#" + pointer, entry, None)])
+
+
+def test_file_pages_survive_reopening_without_extending_a_selected_passage():
+    units = [
+        {"id": f"unit:{i}", "text": "Quoted book, p. 40", "page": number, "section_path": ["I"]}
+        for i, number in enumerate((2, 2, 5))
+    ]
+    page = {"source": source(pages="43–88"), "offset": 11, "units": units}
+    direct = receipt("literature.contents", value=page)
+    opened = receipt("literature.read", value={"source": page["source"], "content": page})
+    for entry, path in [(direct, "/data/value"), (opened, "/data/value/content")]:
+        selected = library_reading(entry, path)
+        position = literature_reading(selected, "L")["reading"]["location"]
+        assert position == {"pages": [2, 5], "sections": [["I"]], "offset": 11, "count": 3}
+        whole = report_evidence("L#" + path, entry, page)
+        assert whole.value["location"]["pages"] == [2, 5]
+        assert "文件页：2、5" in literature_sources([whole])[0][1]
+        text = report_evidence("L#" + path + "/units/1/text", entry, units[1]["text"])
+        assert text.value["location"] == {"id": "unit:1", "page": 2}
+        assert literature_sources([text])[0][1] == ["Book", "出版页码：43–88", "文件页：2"]
+        text.value["work"] = {
+            "work_id": "paper", "title": "Paper", "pages": "43–88", "locator": {"page_label": "44"},
+        }
+        assert literature_sources([text])[0][1] == [
+            "Paper", "出版页码：43–88", "印刷页：44", "文件页：2",
+        ]
+
+
+def test_chapter_credit_matches_the_selected_unit_even_when_only_its_title_is_cited():
+    from grammosaic.assistant.tools.handlers.literature import _received
+
+    units = [
+        {
+            "id": f"unit:{n}", "chapter": {"id": str(n), "title": f"Chapter {n}",
+                                          "citation": f"Author {n}"},
+            "section_path": [f"Chapter {n}", "Methods"], "page": n, "text": "A passage.",
+        }
+        for n in (1, 2)
+    ]
+    book = source(location_kind="chapter", authors=["Editor"])
+    for selected in (units, units[1:]):
+        page = {"source": book, "units": selected}
+        result = receipt("literature.contents", **_received("literature.contents", page))
+        saved = result["data"]["value"]
+        projected = literature_reading(saved, "L")
+        whole = report_evidence("L", result, result)
+        if len(selected) == 1:
+            assert projected["source"]["chapter"]["citation"] == "Author 2"
+            assert whole.value["location"]["section"] == "Methods"
+            assert "pages" not in whole.value["location"]
+        else:
+            assert "chapter" not in projected["source"]
+            assert not report_source_reading(whole)
+        for suffix in ("chapter", "chapter/title", "text"):
+            ref = f"L#/data/value/units/{len(selected)-1}/{suffix}"
+            value = report_evidence(ref, result, references.resolve({"L": result}, ref))
+            assert report_source_reading(value) == (suffix == "text")
+            assert literature_sources([value]) == [([ref], ["Author 2"])]
+    assert "chapter" not in book
 
 
 def search(navigation=None):
@@ -129,7 +230,8 @@ def test_explicit_neighbor_controls_history_reopen_character_ranges_and_report(
     assert located_source(receipt("literature.read", value=opened))["identity"] == unit
     report = located_writing_source("R", results.get)["citation"]
     assert report["source_ref"] == ref and report["location"]["id"] == unit
-    assert "页码：29" in report["bibliography"] and "页码：28" not in report["bibliography"]
+    expected = "文件页：29、30" if path.startswith("adjacent_blocks/") else "文件页：29"
+    assert [s for s in report["bibliography"] if s.startswith("文件页：")] == [expected]
     for row in (source_entries(results)[ref], evidence_reading(read, results), opened):
         assert row["reading"]["location"]["id"] == unit
         assert row["reading"]["scope"] != "citation_only"

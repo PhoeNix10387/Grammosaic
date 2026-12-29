@@ -1,9 +1,40 @@
 """Grouped coverage projected only from original context and inspected sample sites."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
-from grammosaic.data.exploration.sampling import UNRESOLVED_REASONS
-from grammosaic.data.exploration.types import CoverageDimension
+from grammosaic.data.exploration.sampling import UNRESOLVED_REASONS, has_source_record
+from grammosaic.data.exploration.types import CoverageDimension, ExplorationCoverage
+
+
+def coverage(rows):
+    """Count source rows and their distinct objects before category selection."""
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row.object_key].append(row)
+    counts = Counter()
+    for originals in groups.values():
+        row = originals[0]
+        records = sum(has_source_record(r) for r in originals)
+        usable = any(r.status == "usable" for r in originals)
+        counts.update(
+            dict(
+                units=1,
+                observed_units=records > 0,
+                unobserved_units=records == 0,
+                units_with_usable_value=usable,
+                units_without_usable_value=not usable,
+                single_usable_units=len(originals) == 1 and usable,
+                multiple_observation_units=records > 1,
+                observation_records=records,
+                missing_glottocode_units=row.glottocode is None,
+                missing_classification_units=row.family_root is None,
+                missing_location_units=row.latitude is None or row.longitude is None,
+            )
+        )
+    return ExplorationCoverage(
+        **{k: counts[k] for k in ExplorationCoverage.model_fields if k != "status_counts"},
+        status_counts=dict(Counter(r.status for r in rows)),
+    )
 
 
 def grouped_coverage(

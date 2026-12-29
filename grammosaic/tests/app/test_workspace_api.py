@@ -6,8 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from grammosaic.app.http import create_app
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.config import ResourceConfig
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.workspace import (  # noqa: F401
     ORIGIN,
     create,
@@ -287,7 +287,7 @@ def test_exploration_pages_keep_distinct_materials_and_active_page_in_reader(cli
 def test_view_uses_explicit_center_without_historical_switches():
     from pydantic import ValidationError
 
-    from grammosaic.app.research.contracts.views import ViewState
+    from grammosaic.research.workbench.views import ViewState
 
     view = ViewState(reader={"document_id": "document", "release": "current"})
     assert view.center == "overview"

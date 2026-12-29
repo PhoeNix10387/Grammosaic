@@ -18,8 +18,9 @@ PARTS = {
         "sample-formation",
         "pairing",
         "missingness",
-        "sample-validation",
-        "validation",
+        "sample-sensitivity",
+        "prediction-checks",
+        "assessment-code",
         "auxiliary-prediction",
         "imputation",
         "uploads",
@@ -54,6 +55,9 @@ def test_registry_exposes_verified_parts_with_readable_summaries():
             loaded = skills.load(identity, part)
             assert loaded["sha256"] == item["sha256"]
             assert loaded["content"].strip()
+            for name, section in re.findall(r"`([a-z]+)/([a-z-]+)`", loaded["content"]):
+                if name in PARTS:
+                    assert section in skills.parts(name), (identity, part, name, section)
             assert "tools" not in loaded
         with pytest.raises(KeyError):
             skills.load(identity, "unregistered-part")
@@ -127,7 +131,9 @@ def test_measurement_format_examples_parse_with_the_current_declaration_contract
 @pytest.mark.parametrize(
     "package, part, methods",
     [
-        ("materials", "sample-validation", ("bootstrap", "cluster-variance")),
+        ("materials", "sample-sensitivity", ("bootstrap", "cluster-variance")),
+        ("materials", "prediction-checks", ("blocked-validation", "prediction-leakage")),
+        ("materials", "assessment-code", ("ranked-probability", "nested-selection")),
         ("analysis", "regression", ("phylogenetic-bm", "spde")),
         (
             "analysis",

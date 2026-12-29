@@ -110,7 +110,7 @@ it("opens formation for a single selected sample column and preserves the larger
 });
 it("distinguishes paired weights and original distributions and renders grouped summaries", () => {
   render(<ExplorationDescription value={summary} name={(id) => id} />);
-  expect(screen.getByRole("group", {name:"本次配对"}).textContent).toContain("1 种语言，2 个社会");
+  expect(screen.getByRole("group", {name:"本次配对"}).textContent).toContain("1 个语言侧对象，2 个社会");
   expect(screen.queryByText(/总权重/)).toBeNull();
   expect(screen.queryByRole("button", { name: "放大描述性分析" })).toBeNull();
   expect(screen.queryByRole("button", { name: "缺失组合" })).toBeNull();
@@ -219,7 +219,7 @@ it("shows joint cell proportions without fabricating absent combinations", () =>
   expect(screen.getByText(/当前选区不改变本表的统计范围/)).toBeTruthy();
   expect(matrix.textContent).toContain("75%");
   expect(matrix.textContent).toContain("25%");
-  expect(screen.getByText(/每种语言共计 1/)).toBeTruthy();
+  expect(screen.getByText(/每个语言侧对象的权重合计为 1/)).toBeTruthy();
   expect(matrix.querySelector("td small")?.textContent).toBe("0.75 / 1");
   fireEvent.change(screen.getByLabelText("比例分母"), {target: {value: "row"}});
   expect(matrix.querySelector("td small")?.textContent).toBe("0.75 / 0.75");
@@ -555,7 +555,7 @@ it("keeps the main graph while switching composition and retains original-record
   ).toBeTruthy();
   expect(
     screen.getByRole("list", { name: "共同样本语系权重" }).textContent,
-  ).toContain("1 种语言");
+  ).toContain("1 个语言侧对象");
   const composition = screen.getByRole("list", { name: "共同样本语系权重" });
   expect(composition.querySelector(".description-bar-row")?.textContent).toContain("Second");
   fireEvent.change(screen.getByLabelText("样本构成维度"), {

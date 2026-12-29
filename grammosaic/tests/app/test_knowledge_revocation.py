@@ -7,14 +7,6 @@ from threading import Barrier
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import (
-    EventRow,
-    KnowledgeUseRow,
-    ModelRequestRow,
-    ModelResponseRow,
-    TaskRow,
-    TaskThreadRow,
-)
 from grammosaic.assistant.tasks.replacement import replace_message
 from grammosaic.assistant.tasks.store import ReplaceUserMessage, TaskCommand
 from grammosaic.assistant.tasks.surrogate_threads import (
@@ -26,6 +18,14 @@ from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.research import privacy
 from grammosaic.research.knowledge import access, store
 from grammosaic.research.private_files import cli_home, writing
+from grammosaic.storage.workspace import (
+    EventRow,
+    KnowledgeUseRow,
+    ModelRequestRow,
+    ModelResponseRow,
+    TaskRow,
+    TaskThreadRow,
+)
 from tests.fixtures.assistant.report_author import writing_task
 from tests.fixtures.knowledge import new_study, note, ok, save, study
 from tests.fixtures.workspace import op

@@ -14,7 +14,7 @@ OBJECT_READERS = {
     "variable": {"variables.read"},
     "exploration": {"exploration.read"},
     "common_sample": {"exploration.sample"},
-    "trial": {"exploration.read"},
+    "processing_draft": {"exploration.read"},
     "code": {"code.read", "code.list", "code.workspace"},
     "research_path": {"workspace.path.read"},
     "activity": {"workspace.activity.read", "workspace.activity.source"},
@@ -46,6 +46,9 @@ def capability(name, terms, tools, objects="", *, projection=None):
 
 # Contextual offers use the same registered operations as explicit discovery.
 # Selecting a group or naming the function can always open the full address types.
+TABLE_BASIS = capability(
+    "table basis", "", "workspace.read", projection=("workspace.read", "table")
+)
 SOURCE_NOTE = capability(
     "source note", "", "knowledge.save", projection=("knowledge.save", "source")
 )
@@ -209,7 +212,7 @@ DOMAINS = (
                 "sample exploration",
                 "original observations sample distribution missing joint coverage",
                 "exploration.read",
-                "material variable exploration trial",
+                "material variable exploration processing_draft",
             ),
             capability(
                 "member lists",
@@ -241,13 +244,15 @@ DOMAINS = (
             ),
             capability(
                 "sensitivity of a fixed estimate",
-                "alternative population sample pairing weights attribution uncertainty",
+                "alternative population sample pairing weights attribution uncertainty "
+                "paired language bootstrap",
                 "exploration.sensitivity",
                 "common_sample",
             ),
             capability(
                 "multiple imputation",
-                "missing targets auxiliaries donors impute estimate sensitivity calibration missingness",
+                "missing targets auxiliary coverage auxiliaries donors impute estimate "
+                "sensitivity calibration missingness",
                 "exploration.imputation",
                 "common_sample",
             ),
@@ -261,7 +266,7 @@ DOMAINS = (
                 "compare samples",
                 "comparison changes membership populations weights selections",
                 "exploration.compare",
-                "exploration trial",
+                "exploration processing_draft",
             ),
         ),
     ),
@@ -404,7 +409,8 @@ DOMAINS = (
     ),
     Domain(
         "collaboration",
-        "Read study history, organize activities and save findings.",
+        "Read history and organize activities. Questions define scope. Save finding records "
+        "a hypothesis, observation or interpretation independently.",
         (
             capability(
                 "research questions",
@@ -429,7 +435,8 @@ DOMAINS = (
             ),
             capability(
                 "save finding",
-                "write record judgment comparison evidence scientific conclusion",
+                "write record judgment hypothesis observation interpretation comparison "
+                "evidence scientific conclusion",
                 "research.record.save",
                 projection=("research.record.save", "finding"),
             ),
@@ -542,7 +549,9 @@ def route_requests(names, permitted, objects=(), unavailable=(), *, selected=Non
     exact = []
     discover = []
     for name in names:
-        if name in permitted or ("." in name and ":" not in name):
+        # Preserve both exact spellings for the agent's registry and scope check.
+        # Word matching would turn exploration__sample into "sample exploration".
+        if name in permitted or (":" not in name and ("." in name or "__" in name)):
             exact.append(name)
             continue
         instruction, separator, query = name.partition(":")

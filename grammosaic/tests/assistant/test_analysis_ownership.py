@@ -5,10 +5,10 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.assistant.tasks.context import research_content, worker_context
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.research.workbench.state import CreateResearch
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
@@ -104,13 +104,12 @@ def test_code_receipts_and_original_reads_keep_exact_ownership(work):
     assert original.data["value"]["analysis"]["id"] != unrelated.data["value"]["analysis"]["id"]
 
 
-def test_independent_and_attached_views_preserve_user_trial_and_original_reference(
+def test_independent_and_attached_views_preserve_materials_and_original_reference(
     work, monkeypatch
 ):
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.data.exploration.types import ExplorationResult
     from grammosaic.research.materials import material_for
-    from grammosaic.research.objects import ResearchTrial
+    from grammosaic.storage.workspace import ResearchRecord
 
     tools, ctx = work
     material = material_for(
@@ -120,15 +119,9 @@ def test_independent_and_attached_views_preserve_user_trial_and_original_referen
             "scope": {"kind": "language"},
         }
     )
-    trial = ResearchTrial(
-        id="trial",
-        version=2,
-        variables=[{**material, "id": "user-draft"}],
-        focus={"variable_ids": ["user-draft"], "sample_variables": ["user-draft"]},
-    ).model_dump(mode="json")
     with tools.service.database.session() as session:
         record = session.get(ResearchRecord, ctx.research_id)
-        record.payload = {**record.payload, "materials": [material], "trial": trial}
+        record.payload = {**record.payload, "materials": [material]}
         session.commit()
     before = deepcopy(tools.service.get(ctx.owner, ctx.research_id))
     data = ExplorationResult(
@@ -205,7 +198,7 @@ def test_independent_and_attached_views_preserve_user_trial_and_original_referen
     assert original.data["value"]["analysis"] is None
     assert original.data["value"]["request"]["visualization_id"] == independent.data["value"]["id"]
     after = tools.service.get(ctx.owner, ctx.research_id)
-    assert after["trial"] == before["trial"]
+    assert after["materials"] == before["materials"]
     assert after["exploration"] == before["exploration"]
     assert after["view"] == before["view"]
 
@@ -253,7 +246,7 @@ def test_analysis_naming_updates_exact_saved_item_and_preserves_original_work(wo
 
 
 def test_analysis_naming_requires_exact_target_and_respects_task_stop(work):
-    from grammosaic.app.storage import TaskRow
+    from grammosaic.storage.workspace import TaskRow
 
     tools, ctx = work
     first = save_method(tools, ctx, "Original")

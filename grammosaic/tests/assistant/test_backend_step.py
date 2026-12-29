@@ -6,12 +6,12 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.advice import native_choice_schema
 from grammosaic.assistant.workflows.runner import Decision, ResearchAgent, TaskRequirements
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.evidence_readings import resolve
+from grammosaic.research.workbench.state import CreateResearch
 from tests.fixtures.assistant.native import native_parameters
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

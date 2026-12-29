@@ -7,12 +7,12 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import TaskCommand
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.platform.codex_cli import ContinuousCodexClient
 from grammosaic.platform.codex_session import CodexSession
+from grammosaic.storage.workspace import TaskRow
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.actions import start, task, tools
 from tests.fixtures.workspace import clients as clients

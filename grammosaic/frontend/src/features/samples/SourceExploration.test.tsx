@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { useState, type ComponentProps } from "react";
 import { SourceExploration, readExplorationMap } from "./SourceExploration";
+import * as projection from "./spatialOverview";
 import { ReaderPlaceProvider } from "../../shared/readerPlace";
 import type { Study } from "../../shared/study";
 import { workspaceApi } from "../../shared/api/workspace";
@@ -286,7 +287,7 @@ it("offers only the returned society collections and keeps the chosen collection
   ).toBe(true);
 });
 
-it("reads saved material IDs without sending material scope and accepts returned measurement IDs", async () => {
+it("reads the exact registered versions and accepts returned measurement IDs", async () => {
   setup();
   const value = study();
   render(<Reader study={value} cards={[]} openMaterials={vi.fn()} />);
@@ -300,6 +301,7 @@ it("reads saved material IDs without sending material scope and accepts returned
   const call = reader.mock.calls.find(([identity, , , options]) => identity && options?.enabled !== false);
   expect(JSON.parse(call![0])[1]).toEqual({
     variables: ["material:y", "material:x"],
+    input_materials: value.server.materials,
     sample_variables: null,
     offset: 0,
     limit: 100,
@@ -573,7 +575,7 @@ it("defaults multi-variable map and tree to server-labelled common members", () 
   expect(onReferenceChange).toHaveBeenLastCalledWith(
     expect.objectContaining({
       object_keys: ["language:ok", "society:ok"],
-      selection_label: "1 种原语言 · 1 个原社会",
+      selection_label: "1 条语言记录 · 1 条社会记录",
     }),
   );
   act(() => onSelection([points[0].key], "replace", "Inner Asia"));
@@ -699,6 +701,7 @@ it("restores externally supplied selections and publishes distribution selection
   fireEvent.click(screen.getByRole("button", { name: "全部有效" }));
   expect(onReferenceChange).toHaveBeenLastCalledWith({
     ...missingReference,
+    query: { ...missingReference.query, input_materials: props.study.server.materials },
     object_keys: ["language:a", "society:b"],
     coverage: null,
     missing_pattern: {},
@@ -785,6 +788,7 @@ it("pairs domain measurement axes using exact material IDs while retaining the g
 });
 
 it("opens missing selections as joint coverage without changing material scope", () => {
+  const project = vi.spyOn(projection, "spatialOverview");
   reader.mockReturnValue({value: { ...result, topology: { ...result.topology, languages: [{language_id: "language:a", object_key: "language:a"}] } }, pending: false});
   const onReferenceChange = vi.fn();
   const initial = {
@@ -801,7 +805,10 @@ it("opens missing selections as joint coverage without changing material scope",
       onReferenceChange={onReferenceChange}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "查看空间分布" }));
+  expect(screen.queryByRole("button", { name: "查看空间分布" })).toBeNull();
+  expect(project).not.toHaveBeenCalled();
+  project.mockRestore();
+  fireEvent.click(screen.getByRole("button", { name: "地图与谱系" }));
   expect(onReferenceChange).toHaveBeenLastCalledWith({
     ...initial,
     reading: { view: "map", variable_id: null },
@@ -810,7 +817,11 @@ it("opens missing selections as joint coverage without changing material scope",
   expect(workspaceApi.scopeMaterials).not.toHaveBeenCalled();
 });
 
-it("refreshes current exploration when the same material changes scope or adoption", () => {
+it.each([
+  { scope: { kind: "language" as const, family_roots: ["changed"] } },
+  { included_codes: ["1"] },
+  { adoption: { id: language.id, digest: "b".repeat(64) } },
+])("refreshes current exploration when the same material changes %o", (change) => {
   reader.mockReturnValue({});
   const current = study();
   const view = render(
@@ -820,7 +831,7 @@ it("refreshes current exploration when the same material changes scope or adopti
   reader.mockClear();
   current.server.materials = current.server.materials.map((item) =>
     item.id === language.id
-      ? { ...item, scope: { kind: "language", family_roots: ["changed"] } }
+      ? { ...item, ...change }
       : item,
   );
   view.rerender(<Reader study={current} cards={[]} openMaterials={vi.fn()} />);
@@ -969,10 +980,16 @@ it("keeps explicit material names and read keys after current copies change or d
   const view = render(<SourceExploration {...props} />);
   const initialKeys = reader.mock.calls.map(([key]) => key);
   reader.mockClear();
+  current.server.materials = current.server.materials.map(item => ({
+    ...item,
+    name: "New name",
+    adoption: { id: item.id, digest: "c".repeat(64) },
+    included_codes: ["1"],
+  }));
+  view.rerender(<SourceExploration {...props} />);
+  expect(reader.mock.calls.map(([key]) => key)).toEqual(initialKeys);
+  reader.mockClear();
   current.server.materials = [];
-  current.server.measurement_readings = {
-    [language.id]: { changed: true },
-  } as never;
   view.rerender(<SourceExploration {...props} />);
   expect(reader.mock.calls.map(([key]) => key)).toEqual(initialKeys);
   expect(screen.getByRole("heading", { level: 1 }).textContent).toContain(
@@ -1043,7 +1060,7 @@ it("discusses a selected missing pattern with its exact material and keeps joint
   expect(attachment.mock.calls[0][0].detail.references).toEqual([
     expect.objectContaining({
       kind: "exploration",
-      query,
+      query: { ...query, input_materials: [language] },
       reading: { view: "map", variable_id: null },
       missing_pattern: reasons,
       object_keys: ["language:one"],
@@ -1061,10 +1078,23 @@ it("compares the selected object's rows across variables without changing the sa
     })),
     { ...row, variable_id: "dplace:X", observation_id: null, raw_value: null, status: "no_observation" },
   ];
-  reader.mockReturnValue({ value: { ...result, observations, total: observations.length }, pending: false });
+  const group = { dimension:"family", group_key:"family-a", status:"candidate" } as const;
+  const descriptive = { ...result.descriptive, sample_sites:[{
+    object_keys:["language:one"], language_key:"language:one", society_key:null,
+    common_usable:false, reasons:{"dplace:X":"no_observation"},
+  }], grouped_coverage: [{
+    dimension: group.dimension, unit:"language", rows:[{
+      label:"Family A", key:group.group_key, candidate_count:1, common_count:0, candidate_site_indices:[0],
+      cells:[{
+        variable_id:null, usable_count:0, unavailable_count:1, unresolved_count:0,
+        usable_site_indices:[], unavailable_site_indices:[0], unresolved_site_indices:[],
+      }],
+    }],
+  }] };
+  reader.mockReturnValue({ value: { ...result, descriptive, observations, total: observations.length }, pending: false });
   const changed = vi.fn();
   render(<Reader study={study()} cards={[]} openMaterials={vi.fn()} onReferenceChange={changed}
-    initialReference={{ ...materialReference, object_keys: ["language:one"], reading: {view: "missing"} }} />);
+    initialReference={{ ...materialReference, coverage:group, object_keys: ["language:one"], reading: {view: "missing"} }} />);
   fireEvent.click(screen.getByRole("button", { name: "核对所选原行" }));
   expect(changed.mock.lastCall?.[0]).toMatchObject({
     query: materialReference.query, object_keys: ["language:one"], reading: { view: "table" },
@@ -1073,7 +1103,9 @@ it("compares the selected object's rows across variables without changing the sa
   expect(table.getAllByRole("row")).toHaveLength(3);
   expect(table.getByText("0")).toBeTruthy();
   expect(table.getByText("无原观察")).toBeTruthy();
+  expect(table.getByText(/已选 1 个语言侧对象.*无原观察/)).toBeTruthy();
   fireEvent.click(table.getByRole("checkbox", { name: /仅所选对象/ }));
+  expect(table.queryByText(/已选 1 个语言侧对象.*无原观察/)).toBeNull();
   fireEvent.click(table.getByRole("button", { name: "下一页" }));
   expect(table.getByText("101–102")).toBeTruthy();
   fireEvent.change(table.getByRole("searchbox"), {target: {value: "FIRS1000"}});
@@ -1152,7 +1184,8 @@ it("keeps the original denominator until explicitly comparing and audits one sid
     } : data}));
   render(<Reader study={study()} cards={[]} openMaterials={vi.fn()} onReferenceChange={changed}
     initialReference={{...materialReference, query, object_keys: keys}} />);
-  expect(screen.getByRole("button", {name: "仅高亮"}).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("button", {name: "统计全体"}).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getAllByText("统计全体")).toHaveLength(1);
   expect(screen.getByText("2 / 3")).toBeTruthy();
   expect(screen.getByText("高亮 1")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", {name: "与其余比较"}));
@@ -1169,12 +1202,74 @@ it("keeps the original denominator until explicitly comparing and audits one sid
   });
 });
 
+it("reopens the selected denominator with the versions used to read both pages after a category edit", async () => {
+  const { useObjectRead } = await vi.importActual<typeof import("../../shared/useObjectRead")>(
+    "../../shared/useObjectRead",
+  );
+  reader.mockImplementation(useObjectRead);
+  const source = { ...language, adoption: { id: language.id, digest: "a".repeat(64) } };
+  const current = study();
+  current.server.materials = [source] as typeof current.server.materials;
+  const query = {
+    variables: [source.id], member_list_ref: "list:one", offset: 0, limit: 1,
+  };
+  const observations = ["1", "2"].map(value => ({
+    variable_id: source.measurement.id, column_id: source.id, object_key: "language:" + value,
+    object_id: value, unit: "original_language_record", unit_usable: true, status: "usable", value,
+  }));
+  const data = {
+    ...result, query: { ...result.query, variables: [source.measurement.id], column_ids: [source.id] },
+    observations, total: 2,
+    descriptive: {
+      ...result.descriptive, sample_ref: "sample:before", basis: "language_equal",
+      candidate_unit: "original_language", candidate_units: 2, common_units: 2,
+      sample_variables: [source.measurement.id], sample_column_ids: [source.id],
+      variables: [{
+        column_id: source.id, variable_id: source.measurement.id, kind: "nominal",
+        valid_units: 2, excluded_units: 0, categories: ["1", "2"].map(code => ({
+          code, label: code, weight: 1, proportion: 0.5,
+        })),
+      }],
+    },
+  };
+  vi.mocked(workspaceApi.explore).mockResolvedValueOnce({
+    ...data, has_more: true, observations: observations.slice(0, 1),
+  } as never);
+  vi.mocked(workspaceApi.exploreMap).mockResolvedValue(data as never);
+  const changed = vi.fn();
+  const props = { study: current, cards: [], openMaterials: vi.fn(), onReferenceChange: changed };
+  const view = render(<Reader {...props} initialReference={{ kind: "exploration", query }} />);
+  fireEvent.click(await screen.findByTitle("选择完整有效分母"));
+  await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+  const selected = changed.mock.calls[0][0];
+  expect(selected).toMatchObject({
+    object_keys: ["language:1", "language:2"], common_sample_ref: "sample:before",
+    query: { ...query, input_materials: [source] },
+  });
+  expect(vi.mocked(workspaceApi.explore).mock.calls[0][1].input_materials).toEqual([source]);
+  view.unmount();
+  current.server.materials = [{
+    ...source, included_codes: ["1"], adoption: { id: source.id, digest: "b".repeat(64) },
+  }] as typeof current.server.materials;
+  render(<Reader {...props} initialReference={JSON.parse(JSON.stringify(selected))} />);
+  await screen.findByRole("toolbar", { name: "所选对象与查看" });
+  expect(vi.mocked(workspaceApi.exploreMap).mock.lastCall?.[1]).toMatchObject({
+    variables: query.variables, member_list_ref: query.member_list_ref, input_materials: [source],
+  });
+  const attachment = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attachment, { once: true });
+  fireEvent.click(screen.getByRole("button", { name: "就此提问" }));
+  expect(attachment.mock.calls[0][0].detail.references[0]).toMatchObject(selected);
+  expect(current.server.materials[0].included_codes).toEqual(["1"]);
+});
+
 it("fetches hidden sample columns only on inspection and keeps each society with its own side", async () => {
   const {useObjectRead} = await vi.importActual<typeof import("../../shared/useObjectRead")>(
     "../../shared/useObjectRead",
   );
   reader.mockImplementation(useObjectRead);
   const query = {...materialReference.query, variables: [language.id],
+    input_materials: study().server.materials.map(item => ({ ...item, included_codes: ["original"] })),
     sample_variables: [language.id, society.id], member_list_ref: "list:frozen"};
   const sample_ref = "sample:paired";
   const summary = {
@@ -1206,6 +1301,9 @@ it("fetches hidden sample columns only on inspection and keeps each society with
       selection_mode: "compare", common_sample_ref: sample_ref}} />);
   const [left, right] = await screen.findAllByRole("button", {name: "核对原对象"});
   expect(workspaceApi.exploreMap).toHaveBeenCalledOnce();
+  expect(vi.mocked(workspaceApi.exploreMap).mock.lastCall?.[1]).toMatchObject({
+    ...query, limit: 1000,
+  });
   fireEvent.click(left);
   expect((await screen.findByRole("alert")).textContent).toContain("样本版本");
   expect(screen.queryByText("Society one")).toBeNull();

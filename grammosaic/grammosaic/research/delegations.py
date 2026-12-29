@@ -9,11 +9,6 @@ from uuid import uuid4
 from pydantic import AfterValidator, ConfigDict, Field
 from sqlalchemy import text
 
-from grammosaic.app.storage import (
-    EventRow,
-    ResearchRecord,
-    TaskRow,
-)
 from grammosaic.errors import (
     ConflictError,
     InvalidAuthorizationError,
@@ -29,6 +24,11 @@ from grammosaic.research.objects import (
     ResearchTarget,
 )
 from grammosaic.research.shelf_delivery import ShelfDeliveryItem, ShelfRequest, new_item
+from grammosaic.storage.workspace import (
+    EventRow,
+    ResearchRecord,
+    TaskRow,
+)
 
 RequestedOutputs = Annotated[
     list[Literal["table", "figure", "report"]],
@@ -125,7 +125,7 @@ def put(record, value):
 
 def task_request(session, task):
     """Read a real input boundary; host-authored questions are not user quotations."""
-    from grammosaic.app.research.user_messages import bound_user_message
+    from grammosaic.research.user_messages import bound_user_message
 
     try:
         if message := bound_user_message(session, task):
@@ -139,10 +139,10 @@ def task_request(session, task):
 
 def start_research(service, owner, research_id, command, *, task_context=None):
     """Start ordinary research through the maintained task queue, with explicit research scope."""
-    from grammosaic.app.storage import ReceiptRecord
     from grammosaic.research.choices import validate_targets
     from grammosaic.research.operation_receipts import read_receipt, request_digest
     from grammosaic.research.workspace import output
+    from grammosaic.storage.workspace import ReceiptRecord
 
     payload = command.model_dump(mode="json")
     for optional in ("shelf_materials", "requested_outputs"):
@@ -269,7 +269,7 @@ def queue_delivery(service, session, record, value, *, resources):
 
 def revised_request(session, value, row, result):
     """Bind a change to this actual message, keeping the original request intact."""
-    from grammosaic.app.research.user_messages import read_user_message
+    from grammosaic.research.user_messages import read_user_message
 
     if not result.get("delivery_change"):
         return value, False
@@ -402,9 +402,9 @@ def update_from_task(session, service, row, status):
 
 
 def control(service, owner, research_id, identity, command, *, resume=False):
-    from grammosaic.app.storage import ReceiptRecord
     from grammosaic.research.operation_receipts import read_receipt, request_digest
     from grammosaic.research.workspace import output
+    from grammosaic.storage.workspace import ReceiptRecord
 
     digest = request_digest(
         "resume_delegation" if resume else "stop_delegation",
@@ -459,7 +459,7 @@ def control(service, owner, research_id, identity, command, *, resume=False):
                 task = session.get(TaskRow, value["task_id"])
                 cancel_task = task.id if task else None
                 if cancel_task and task.status in {"queued", "running", "waiting_for_input"}:
-                    from grammosaic.app.research.user_messages import preserve_user_request
+                    from grammosaic.research.user_messages import preserve_user_request
 
                     preserve_user_request(session, task)
                     task.status, task.generation, task.version = (

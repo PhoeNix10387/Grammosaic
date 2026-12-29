@@ -34,7 +34,7 @@
 | 许多记录可能重复反映少数共同历史或区域背景 | 在树、位置和观测资料支持时，主动考虑谱系与空间随机过程。在相同成员、编码、贡献权重、预测对照和平均范围上，检查依赖假设对估计大小和不确定性的不同影响 | 区间变宽与关联本身缩小要分开报告。谱系与空间难以区分时保留这一限制，空间相似不能证明接触。模型不能补出整片未观测的语言多样性 |
 | 不同群体内部出现不同方向，或仅个别语系提供对照 | 查看组内分子、分母及原始判据，检查关键语言退出后哪些对照仍成立。资料足够时再比较组间差异 | 样本很小的极端比例不能单独确立异质性。调整后变号、趋零或区间覆盖零均不足以证明原关联虚假 |
 
-[现有样本设计](../system-design/sample-and-analysis.md)已经区分冻结成员、实际贡献和估计对象。[样本形成技能](../../grammosaic/assistant/skills/packages/materials/sample-formation.md)与[比较技能](../../grammosaic/assistant/skills/packages/materials/sample-validation.md)可配合 `exploration.diagnose`、`exploration.sensitivity` 追溯直接对照、重复贡献和权重变化。工作区可调用[重复抽样算子](../../../research-methods/docs/sensitivity.md#stratified-random-draws)，按[建模技能](../../grammosaic/assistant/skills/packages/analysis/regression.md)使用[依赖结构计算](../../../research-methods/docs/dependence.md)。抽样和建模可以互相检验，也可能回答不同问题。两者得出不同结果时，先检查比较的对象和参照是否一致。
+[现有样本设计](../system-design/sample-and-analysis.md)已经区分冻结成员、实际贡献和估计对象。[样本形成技能](../../grammosaic/assistant/skills/packages/materials/sample-formation.md)与[比较技能](../../grammosaic/assistant/skills/packages/materials/sample-sensitivity.md)可配合 `exploration.diagnose`、`exploration.sensitivity` 追溯直接对照、重复贡献和权重变化。工作区可调用[重复抽样算子](../../../research-methods/docs/sensitivity.md#stratified-random-draws)，按[建模技能](../../grammosaic/assistant/skills/packages/analysis/regression.md)使用[依赖结构计算](../../../research-methods/docs/dependence.md)。抽样和建模可以互相检验，也可能回答不同问题。两者得出不同结果时，先检查比较的对象和参照是否一致。
 
 ### 如何检验助手的自主性
 

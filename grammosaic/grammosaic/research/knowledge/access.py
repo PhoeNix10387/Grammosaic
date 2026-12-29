@@ -8,7 +8,8 @@ import logging
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert
 
-from grammosaic.app.storage import (
+from grammosaic.errors import NotFoundError, StaleVersionError
+from grammosaic.storage.workspace import (
     EventRow,
     KnowledgeUseRow,
     KnowledgeWithdrawal,
@@ -18,7 +19,6 @@ from grammosaic.app.storage import (
     TaskRow,
     TaskThreadRow,
 )
-from grammosaic.errors import NotFoundError, StaleVersionError
 
 log = logging.getLogger(__name__)
 

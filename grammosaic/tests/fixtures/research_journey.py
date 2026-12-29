@@ -10,7 +10,10 @@ from tests.fixtures.workspace import create, study_clients
 @pytest.fixture
 def journey(code_foundation, monkeypatch, tmp_path):
     assets, variables = code_foundation
-    for a, b, config in study_clients(tmp_path, research_data_root=assets.root):
+    # An invented source release cannot use the developer's installed variable index.
+    for a, b, config in study_clients(
+        tmp_path, research_data_root=assets.root, variable_search_root=None
+    ):
         submitted = []
         app = a.app
         monkeypatch.setattr(

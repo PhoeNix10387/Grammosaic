@@ -3,13 +3,21 @@
 from collections import Counter, defaultdict
 from itertools import combinations
 
-from grammosaic.data.exploration.formation import language_level_counts, language_object_level
+from grammosaic.data.exploration.formation import (
+    language_level_counts,
+    language_object_level,
+    scoped_language_key,
+)
 from grammosaic.data.exploration.measurement_reading import display_codes
 from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.common_samples import formation_rows, materialize
 from grammosaic.research.sample_filters import AuditQuery
-from grammosaic.research.sample_support import direct_support, evidence_concentration
+from grammosaic.research.sample_support import (
+    direct_support,
+    evidence_concentration,
+    outcome_variation,
+)
 
 GROUP_SOURCES = {
     "family_root": "Glottolog classification root of the language endpoint",
@@ -85,13 +93,14 @@ def _attributes(row, columns, endpoints):
                 source = record["source"]
                 sources.add(source["source"] + "@" + str(source.get("version") or "?"))
     # For mixed language sources the pairing anchor determines the spatial location.
-    anchor = languages.get(row["language_key"])
+    language = scoped_language_key(row)
+    anchor = languages.get(language)
     points = [anchor] if anchor else list(languages.values())
     groups = {
         "family_root": _one(e["family_root"] for e in points),
         "language_area": _one(e["society_area"] for e in points),
         "society_area": _one(e["society_area"] for e in societies.values()),
-        "language_key": row["language_key"],
+        "language_key": language,
         "source": " + ".join(sorted(sources)) or None,
     }
     for field in ("family", "macroarea", "genus"):
@@ -108,7 +117,7 @@ def _attributes(row, columns, endpoints):
                 coords[name] = [lon, lat]
     paths = [e["classification_path"] for e in points if e.get("classification_path")]
     attrs = {
-        "language_object_level": language_object_level(anchor or row),
+        "language_object_level": language_object_level(anchor or row) if language else None,
         "classification_path": paths[0] if paths and all(p == paths[0] for p in paths) else [],
         "family": groups["family_root"],
         "family_name": _one(e.get("family_name") for e in points),
@@ -121,13 +130,15 @@ def _attributes(row, columns, endpoints):
 
 
 def _candidate(raw, columns, endpoints, audit):
+    groups, attributes = _attributes(raw, columns, endpoints)
+    language = groups["language_key"]
     if len(columns) == 1:
         connection = "single"
     elif raw["actual_correspondence"]:
         connection = "connected"
     elif raw["society_key"] is None and any(c["unit"] == SOCIETY for c in columns.values()):
         connection = "language_without_society"
-    elif raw["language_key"] is None and any(c["unit"] == LANGUAGE for c in columns.values()):
+    elif language is None and any(c["unit"] == LANGUAGE for c in columns.values()):
         connection = "society_without_language"
     else:
         connection = "unresolved_correspondence"
@@ -139,10 +150,9 @@ def _candidate(raw, columns, endpoints, audit):
             absent.add(col)
             if item["reason"] in MISSING:
                 missing.add(col)
-    groups, attributes = _attributes(raw, columns, endpoints)
     return {
         "id": raw["id"],
-        "language_key": raw["language_key"],
+        "language_key": language,
         "society_key": raw["society_key"],
         "label": raw["label"],
         "connection": connection,
@@ -265,34 +275,26 @@ def _totals(rows):
     }
 
 
-def _variation(values):
-    outcomes = Counter(row["outcome"] for row in values if row["outcome"] is not None)
-    n = sum(outcomes.values())
-    return {
-        "observed": n,
-        "different_values": len(outcomes),
-        "variation": "unknown"
-        if n == 0
-        else "single_observation"
-        if n == 1
-        else "constant_observed"
-        if len(outcomes) == 1
-        else "observed_difference",
-    }
-
-
-def _groups(rows, base, audit):
+def _groups(rows, base, audit, *, include_empty):
     result = []
     if not audit.by and not audit.contrast:
-        return result
+        return result, 0
+
+    def group_key(row):
+        return tuple(row["groups"][dim] for dim in audit.by)
+
     grouped = defaultdict(list)
     for row in rows:
-        grouped[tuple(row["groups"][dim] for dim in audit.by)].append(row)
-    denominators = Counter(tuple(row["groups"][dim] for dim in audit.by) for row in base)
-    for key, values in grouped.items():
+        grouped[group_key(row)].append(row)
+    denominators = Counter(map(group_key, base))
+    # A selected event can have zero occurrences in a represented stratum.
+    # Inspecting one group (or its complement) still restricts the group list.
+    show_base = include_empty and audit.by and audit.group is None
+    for key in denominators if show_base else grouped:
+        values = grouped[key]
         item = {"group": list(key), "base_units": denominators[key], **_totals(values)}
         if audit.outcome:
-            item.update(_variation(values))
+            item.update(outcome_variation(values, audit))
         if audit.contrast:
             counts = Counter(r["arm"] for r in values)
             left, right = (counts[k] for k in audit.contrast.codes)
@@ -302,7 +304,9 @@ def _groups(rows, base, audit):
             item.update(
                 observations=support,
                 arms=[left, right],
-                support="unknown_group"
+                support="empty_selection"
+                if not values
+                else "unknown_group"
                 if None in key
                 else "one_side"
                 if not min(left, right)
@@ -323,13 +327,21 @@ def _groups(rows, base, audit):
                 ),
             )
         result.append(item)
-    return sorted(result, key=lambda item: (-item["units"], str(item["group"])))
+    result.sort(key=lambda item: (-item["units"], str(item["group"])))
+    return result, len(denominators)
+
+
+def _patterns(rows):
+    counts = Counter((r["connection"], tuple(r["unavailable"])) for r in rows)
+    return [
+        {"pattern": {"connection": link, "unavailable": list(cols)}, "units": count}
+        for (link, cols), count in counts.most_common()
+    ]
 
 
 def _summary(rows, base, audit, groups):
-    patterns, missing, overlap, causes, conditions = (Counter() for _ in range(5))
+    missing, overlap, causes, conditions = (Counter() for _ in range(4))
     for row in rows:
-        patterns[row["connection"], tuple(row["unavailable"])] += 1
         missing.update(row["missing"])
         overlap.update(combinations(row["missing"], 2))
         causes.update({c["reason"] for c in row["causes"]})
@@ -339,10 +351,7 @@ def _summary(rows, base, audit, groups):
         "base": _totals(base),
         "selected": _totals(rows),
         "connections": dict(Counter(r["connection"] for r in rows)),
-        "patterns": [
-            {"pattern": {"connection": link, "unavailable": list(cols)}, "units": count}
-            for (link, cols), count in patterns.most_common()
-        ],
+        "patterns": _patterns(rows),
         "reasons": dict(causes),
         "missing_by_column": dict(missing),
         "missing_overlaps": [
@@ -352,7 +361,7 @@ def _summary(rows, base, audit, groups):
         "group_count": len(groups),
     }
     if audit.outcome:
-        result["outcome"] = _variation(rows)
+        result["outcome"] = outcome_variation(rows, audit)
     if audit.condition:
         result["conditions"] = dict(conditions)
     if audit.contrast:
@@ -412,6 +421,8 @@ def _check_columns(audit, columns, endpoints):
             audit.condition.supporting_codes + audit.condition.contrary_codes
         )
     if audit.contrast:
+        if not all(code.strip() for code in audit.contrast.codes):
+            raise InvalidInputError("Use nonempty group codes for a contrast.")
         codes[audit.contrast.column_id].update(audit.contrast.codes)
     if audit.outcome is not None:
         requested.add(audit.outcome)
@@ -562,7 +573,7 @@ def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, at
     ids = set(audit.members) if audit.members is not None else None
     sites = set(audit.site_indices) if audit.site_indices is not None else None
     rows = [row for row in base if _in_selection(row, audit, ids, sites)]
-    groups = _groups(rows, base, audit)
+    groups, base_group_count = _groups(rows, base, audit, include_empty=query.view == "groups")
     position = audit.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
     result = {
         "sample_ref": query.sample_ref,
@@ -577,8 +588,10 @@ def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, at
             for k, c in sample["columns"].items()
         },
         "view": query.view,
-        **_summary(rows, base, audit, groups),
+        **_summary(rows, base, audit, [group for group in groups if group["units"]]),
     }
+    if audit.by:
+        result["base_group_count"] = base_group_count
     if sample.get("matching"):
         # A later question decision does not change the table in this frozen sample.
         result["matching"] = sample["matching"]
@@ -595,7 +608,7 @@ def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, at
         raise InvalidInputError("Specify the contrast to examine overlap in cited works.")
     if atlas:
         result["atlas"] = _atlas(base, rows)
-        result["base_patterns"] = _summary(base, base, audit, [])["patterns"]
+        result["base_patterns"] = _patterns(base)
     if mount:
         return {
             **result,

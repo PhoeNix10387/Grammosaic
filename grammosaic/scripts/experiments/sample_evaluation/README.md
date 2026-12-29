@@ -1,6 +1,6 @@
 # 样本、依赖与缺失推断的独立复算
 
-这里是隔离实验，不注册为助手工具，也不写研究数据库。下列四项实验均可从固定的公开资料直接复算。运行前应[选定资料安装](../../../../research-data/docs/geographic-areas.md#独立重建地理关联)，确保 `RESEARCH_DATA_ROOT` 指向所用的公开数据根目录。
+这里是隔离实验，不注册为助手工具，也不写研究数据库。下列四项实验均可从固定的公开资料直接复算。运行前应[选定资料安装](../../../../research-data/docs/geographic-areas.md#独立重建地理关联)，命令优先读取 `RESEARCH_DATA_ROOT`，未设置时使用工作台的 `GRAMMOSAIC_RESEARCH_DATA_ROOT`。两者均应使用公开资料的绝对路径。
 
 | 问题 | 复算与证据 |
 | --- | --- |
@@ -11,17 +11,19 @@
 
 ## 社会侧估计、预测与主动补证的模拟
 
-先读[评价约定](registry.md)。运行目录应在开发产物目录内，包含原始行号、模拟真值和完整轨迹。以下命令从应用根目录运行，依赖已准备的公开资料，使用 Linux 环境。
+先读[评价约定](registry.md)。运行目录应在开发产物目录内，包含原始行号、模拟真值和完整轨迹。以下命令从四项目仓库根目录运行，依赖已准备的公开资料，使用 Linux 环境。
 
 ```bash
 set -e
-source scripts/dev/env.sh
+export GRAMMOSAIC_SECRETS_FILE=/dev/null
+source grammosaic/scripts/dev/env.sh
+cd grammosaic
 umask 077
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-out="$(mktemp -d "$PWD/runtime/development/society-evaluation-XXXXXXXX")"
+out="$(bash scripts/dev/new_experiment.sh society-evaluation)"
 src=scripts/experiments/sample_evaluation
 module=scripts.experiments.sample_evaluation
-data="${RESEARCH_DATA_ROOT:-$PWD/../research-data}"
+data="${RESEARCH_DATA_ROOT:-${GRAMMOSAIC_RESEARCH_DATA_ROOT:?请先指定公开资料根目录}}"
 python "$src/snapshot.py" "$data" "$out"
 Rscript --vanilla "$src/check_snapshot.R" "$data" "$out"
 python -m "$module.simulation" "$out" pilot
@@ -68,11 +70,13 @@ python -m scripts.experiments.sample_evaluation.dependence "$data" "$out" "$new_
 下面的命令可独立运行。从仓库根目录加载开发环境，指定含 CLDF 原件、语言与社会对应表及地区库的资料根目录。使用新输出目录。若需要核对已有配对名录，可在命令末尾加 `--reference "$out/frame.csv"`。
 
 ```bash
+set -e
+export GRAMMOSAIC_SECRETS_FILE=/dev/null
 source grammosaic/scripts/dev/env.sh
 umask 077
-data="${RESEARCH_DATA_ROOT:-$PWD/research-data}"
+data="${RESEARCH_DATA_ROOT:-${GRAMMOSAIC_RESEARCH_DATA_ROOT:?请先指定公开资料根目录}}"
 cd grammosaic
-rep="$(mktemp -d "$PWD/runtime/development/social-prediction-XXXXXXXX")"
+rep="$(bash scripts/dev/new_experiment.sh social-prediction)"
 python -m scripts.experiments.sample_evaluation.social_prediction "$data" "$rep"
 ```
 

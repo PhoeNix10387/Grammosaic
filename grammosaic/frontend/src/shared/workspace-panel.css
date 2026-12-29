@@ -57,6 +57,7 @@
 }
 .workspace-auxiliary.docked { height: 100%; width: 100%; }
 .workspace-auxiliary.floating {
+  z-index: 22;
   --window-width: clamp(280px, var(--floating-width), 100vw - 80px);
   --window-height: clamp(min(300px, 100dvh - 74px), var(--floating-height), 100dvh - 74px);
   position: fixed;

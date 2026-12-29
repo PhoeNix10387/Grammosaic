@@ -1,5 +1,7 @@
 """Expose comparison findings immediately and allow addressed reads of the saved audit."""
 
+from .bulk_feedback import INLINE_ROWS
+
 READERS = {"exploration.sensitivity", "exploration.masked_prediction", "exploration.imputation"}
 
 
@@ -85,7 +87,7 @@ def overview(value, base):
                 "view": "observations",
                 "sample_ref": value["sample_ref"].partition("/")[0],
                 "note_terms": [],
-                "limit": 8,
+                "limit": INLINE_ROWS,
             },
         }
         if ids := summary.pop("definition_ids", None):

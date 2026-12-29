@@ -1,6 +1,6 @@
 # Grambank：原始结构、预处理产物与读取接口
 
-状态：三步均已实现，Python、Agent 工具与 CLI 共用同一准备库。Grammosaic 已接入当前准备库。
+Python、Agent 工具与 CLI 共用同一准备库。可直接运行[数据库指南](../databases/grambank/README.md)中的示例。
 
 ## 1. 资料边界
 
@@ -38,9 +38,9 @@ CLDF 已经过来源维护者的编码整理与发布筛选。这里复用其发
 
 `Language_ID` 指向 `languages.ID`，当前快照的 ID 与 Glottocode 可核对使用，但读件身份仍采用来源 ID。语言记录的 `level` 实际包含 2,393 条 language、70 条 dialect、4 条 family。
 
-`Language_level_ID` 是对象所属的语言层标识，多个被编码对象可以共享它。读件保留两者，不把方言观察折叠成语言层观察。4 条 family 记录也保留原层级，不沿用旧应用中的默认排除。
+`Language_level_ID` 是对象所属的语言层标识，多个被编码对象可以共享它。读件保留两者，不把方言观察折叠成语言层观察。4 条 family 记录计入来源总体，但不参加[语言与社会配对](language-society.md)。
 
-来源自己的 `Macroarea`、`Family_level_ID`、`Family_name`、`lineage` 与坐标原样提供。新增 AUTOTYP Area、与当前 Glottolog 的对应及 EDGE 计算信息在后续关联工作中处理，不覆盖此处来源属性。
+来源自己的 `Macroarea`、`Family_level_ID`、`Family_name`、`lineage` 与坐标原样提供。AUTOTYP Area、Glottolog 对应及 EDGE 参照由关联库提供，不覆盖此处来源属性。
 
 ### 编码与缺失
 
@@ -68,20 +68,22 @@ CLDF 明确声明 `?` 是 Value 的 null 标记。其原观察行、注释等仍
 
 逐文本比较时，131 份 CLDF 定义与本地同名 Wiki 完全相同，其余 64 份并非逐字相同。本轮只确认两种表示存在差别，不判断哪一份较新或科学上更准确。选择 CLDF 作为默认读取，是为了与本次发布观察保持同一数据入口；Wiki 保留独立来源标识，不自动覆盖定义。
 
-## 3. 建议的产物
+## 3. 预处理产物
+
+以下路径相对于[公开资料根目录](../README.md#安装与读取)。
 
 ```text
 databases/grambank/
-├── README.md
 ├── original/
 └── prepared/
     ├── data.sqlite
+    ├── discovery.sqlite
     └── manifest.json
 ```
 
-采用与 D-PLACE 一致的产物形式和只读方式，结构仍按 Grambank 自身语义组织。准备库包含：
+[预处理程序](../research_data/preprocessing/grambank.py)读取六张 CLDF 表与两份可选分组表，核对结构引用及编码所属变量，生成 `grambank-prepared-v2`。[发现索引](measurement-discovery.md)单独定位正文分节。
 
-| 表 | 建议内容 |
+| 表 | 内容 |
 |---|---|
 | languages | 全部来源观察对象与原属性 |
 | variables | parameters 的完整定义与原附属字段 |
@@ -95,11 +97,11 @@ databases/grambank/
 
 `source_missing` 作为派生字段表示来源声明的 null。它与 code_id、原值分开保存；不增加研究层的“可纳入／不可纳入”标签。Grambank 不需要连续数值解析列。
 
-只生成一份准备库，不预存所有变量组合的宽表。完整原附件保持可寻址，manifest 记录来源位置与快照。实施时可继续只读使用原资料所在目录，资产最终归拢单独处理。
+只生成一份准备库，不预存所有变量组合的宽表。完整原附件保持可寻址，manifest 记录来源位置与快照。
 
-## 4. Python 读取设计
+## 4. Python 读取
 
-通过 `open_database("grambank", root=...)` 取得只读 reader。复用现有接口中确实共通的职责，不为 Grambank 增加虚构社会集参数。
+通过 `open_database("grambank", root=...)` 取得[只读连接](../research_data/access.py)。
 
 | 接口 | 用途 |
 |---|---|
@@ -109,11 +111,11 @@ databases/grambank/
 | observations(variable_ids=None, language_ids=None, columns=None) | 完整匹配长表，包含来源缺失行 |
 | coverage(variable_ids=None, language_ids=None) | 全库使用预生成统计，指定对象子集时按该子集计算 |
 | wide(variable_ids, language_ids=None, representation="code") | 一行一个来源对象，列定义随表返回 |
-| table(name, columns=None, filters=None, raw=False) | 所有来源表与补充字段的直接读取 |
+| table(name, columns=None, filters=None, *, raw=False) | 所有来源表与补充字段的直接读取 |
 
 宽表默认保留所选对象全集，以 code_id 表示类别。可显式选 `raw` 保留包括 `?` 在内的原值，或选 `label` 读取原代码说明；列元数据明确实际表示。默认 code 与 label 模式下来源缺失为 null，未记录也为 null，区别可从覆盖统计及长表读回。raw 模式中无行仍是 null，来源未知为 `?`。
 
-默认 code_id 能防止将 `1/2/3` 误读成数值测量。需要 0/1 矩阵时，调用者可取 raw 并按明确编码规则转换。本项目不自动决定事件方向、生成二值派生列或删除 complete-case 之外的对象。
+例如 GB024 的 `code_id` 为 `GB024-3` 时，长表的 `code_value` 是字符串 `3`，`code_label` 是 `both.`。非缺失值若没有对应编码，宽表的 code 和 label 表示为空，`issues` 保留原因，仍可从 raw 取回原值。需要 0/1 矩阵时，调用者可取 raw 并按明确编码规则转换。本项目不自动决定事件方向、生成二值派生列或删除 complete-case 之外的对象。
 
 若后续来源出现重复组合，长表全部保留，宽表返回冲突组合和长表入口，不任取第一条。只核对引用完整性、读取正确性及是否能够形成请求的表，不叠加科学准入条件。
 
@@ -121,15 +123,7 @@ Python 可直接取得完整迭代记录或只读 SQLite 连接，支持自定�
 
 ## 5. Agent 与 CLI 接合
 
-沿用 `data_catalog`、`data_describe`、`data_read`，扩展 database=grambank。
-
-- catalog 增加 languages 目录，提供变量、对象、表及附件概览。
-- describe 提供变量、language、表结构和来源读取。
-- read 支持 long、wide、coverage、table，增加明确的 language_ids 选择。
-- 保持默认概览、显式分页、完整读取和 CSV／JSONL 导出。定义和来源字段按需读取。
-- 根目录、准备库路径由宿主配置，研究导出写入消费者目录，不回写数据基础。
-
-工具按数据库解释参数；D-PLACE 的社会集选择仍有其原含义，Grambank 不接受该筛选并静默忽略。CLI 与 Python 使用同一读取实现。具体字段名在实施时同现有 schema 一并调整，不引入新的通用实体框架。
+选择 `database="grambank"` 后，`data_catalog` 列出变量、对象和附件，`data_describe` 展开完整定义、编码及覆盖。`data_read` 以 `language_ids` 选择范围，命令行用 `--languages`。传入 D-PLACE 的社会集条件会报错。宽表的 `auto` 使用 code，`raw_fields` 列出实际返回的原值列。分页、导出及重复单元格的回查见[工具说明](agent-interface.md)。
 
 ## 6. 真实例子与核对方式
 
@@ -139,43 +133,4 @@ GB059 在该快照上有 2,387 条观察：0 为 1,070 条、1 为 961 条、? �
 
 同理，GB052 的 2,428 条观察含 2,073 个 0、155 个 1 和 200 个 ?，另有 39 个未记录对象。读取层完整表达这些事实，研究再决定关注哪类观察和如何处理未知。
 
-## 7. 建议实施顺序
-
-1. **原资料与定义读取。** 建库并接通语言、变量、编码、观察及补充表。逐字段对照六张 CLDF 表；核查 ID、关联及列表字段。保留 family 和 dialect 原记录。
-2. **覆盖与分析表。** 接通来源缺失、编码联接、范围查询与宽表。用 GB059、GB052 和多类别 GB024 的真实资料核对，补充重复组合等少量合成边界例。
-3. **Agent、CLI 与独立取用。** 接入现有三类工具，验证概览后按需读取、完整导出、开放代码重读以及 D-PLACE 读取不受影响。
-
-每步更新使用说明。以上三步是独立来源实现的历史分批范围，不含跨库匹配、重新拟合或服务发布。三步及后续 Grammosaic 应用接合均已完成。
-
-
-## 8. 第一步实际实现
-
-`preprocessing/grambank.py` 导入六张 CLDF 原表和两份可选分组表，生成 `grambank-prepared-v1`。原单元格、原行序、补充列与 schema 完整保存。来源资料不被修改，附件以相对路径引用。预处理检查结构引用与编码所属变量，分组额外特征名原样保留。
-
-`access.py` 中 GrambankReader 与 DplaceReader 共用只读表访问和字段解码，数据库自身查询保持分开。已提供 variables、describe、languages、observations、table、schema 和只读 SQL 连接。变量目录精简返回，完整定义通过 describe 或 table 读取。
-
-实际普通读取将来源 `?` 解码为 None，raw=True 可读回原值；坐标按 Decimal 解码，编码保留字符串，列表按来源声明解析。source_missing 派生列、覆盖统计、编码标签联接和宽表现已由第二步接通。Agent 和 CLI 已由第三步接通 Grambank，详见接口说明。
-
-真实资料核对覆盖全部六张 CLDF 表与两份分组表的逐字段原值和行序，同时核对额外特征名与目录搜索。自包含检查覆盖未知值、有效 0、多类别、方言和语言层对应、精确文字及列表、只读与错误引用。当前使用见[数据库指南](../databases/grambank/README.md)。
-
-
-## 9. 第二步实际实现
-
-准备库更新为 `grambank-prepared-v2`，原字段保持不变。`source_missing` 按来源 null 声明生成；`variable_coverage` 保存全部 195 个变量的总体统计。范围统计复用同一 SQL 计数方法，覆盖中区分观察行和来源对象，允许空范围和完全未记录的变量。
-
-长表增加原编码文字与说明，GB024 的 `code_value=3` 与 `code_label=both.` 分别提供。wide 支持 code、label、raw 和逐变量表示，保留所选总体。默认不增添坐标等宽表属性，消费者可按 language_id 联接 languages。原缺失与未记录的差别可从原值、长表和 coverage 读回。
-
-重复观察保留于长表，形成宽表时明确返回冲突及回读参数。无编码的非缺失观察保留原值；code／label 模式用 issues 说明无法表示的原因，不将其伪装成来源缺失。完整定义、代码本、列表示和来源随宽表返回。
-
-用原 CSV 独立核对 GB059、GB052、GB024 的全范围及方言子集，检查三种表示和覆盖。原表逐字段核对继续通过，合成数据补验重复观察、无编码非缺失值、空范围和来源 null 声明继承。这些 Python 分析数据能力现已由第三步接入 Agent 工具和 CLI。
-
-
-## 10. 第三步实际实现
-
-沿用 data_catalog、data_describe、data_read，新增 database=grambank、languages 目录、language 定义和 language_ids 范围。默认 dataset 目录提供 Grambank 本身的规模概览，未构造社会集层级。来源和后续读取参数均保留数据库身份。
-
-目录提供简短变量／对象信息，完整定义、代码本和覆盖可按需读取。附件目录给出本地文件／目录实际位置。长表默认提供身份、原值、缺失和编码字段，其他补充字段可通过 columns 或 table 读取。wide 的 auto 显式采用 code，逐变量表示也支持 auto。raw_fields 标明所选原值列，原缺失标记与无观察的 null 分开解释。
-
-概览、分页、完整读取和 JSONL／CSV 导出均复用既有机制。重复单元格的错误回执保留 Grambank 和语言范围，指向可直接读取的长表。CLI 增加 --languages，其他命令共用同一工具边界。具体用法见[接口说明](agent-interface.md)。
-
-实际验证包含 D-PLACE 回归、Grambank 的目录到完整导出、分页与重复冲突接续、原值及标签、来源缺失与未记录的保留。另在临时目录普通安装新包，从项目外执行 console entry，完成定义、覆盖和导出重读。GB059／GB052／GB024 宽表保留 2,467 条对象，其中三项共同非缺失 1,751 条；GB059 原值 CSV 的 356 个 ? 与 80 个无观察单元格保持可区分。没有安装覆盖应用依赖、调用真实模型或启动服务。
+GB059、GB052 和 GB024 三项共同非缺失的对象有 1,751 个。[原表测试](../tests/test_grambank.py)逐字段对照来源及行序。[覆盖与宽表测试](../tests/test_grambank_step2.py)核对全范围和方言子集，另构造重复观察、非缺失但无码、空范围和继承空值声明等情形。[工具测试](../tests/test_grambank_tools.py)检查分页、冲突后的长表回查和导出重读。

@@ -234,11 +234,6 @@ def materialize(kb, record):
         did, uid = record["document_id"], record["unit_id"]
         reading = kb.reading_context(did, uid)
         unit = reading["content"]["hit"]
-        if (
-            unit.get("chapter", {}).get("id") != record["chapter_id"]
-            and record["chapter_id"] is not None
-        ):
-            raise ValueError("Heading belongs to another chapter")
         navigation = _metadata_navigation(record)
         if navigation:
             unit["navigation"] = navigation
@@ -265,6 +260,14 @@ def materialize(kb, record):
             }
         elif unit.get("publication"):
             item["hit"]["publication"] = unit["publication"]
+    source = item["source"]
+    if source["work_id"] != record["work_id"] or source["document_id"] != record["document_id"]:
+        raise ValueError("Search result belongs to another work or document")
+    if (
+        record["chapter_id"] is not None
+        and (source.get("chapter") or {}).get("id") != record["chapter_id"]
+    ):
+        raise ValueError("Search result belongs to another chapter")
     return {
         **item,
         "ranking": record["ranking"],

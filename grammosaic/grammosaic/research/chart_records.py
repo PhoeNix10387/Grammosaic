@@ -64,8 +64,8 @@ def _inputs(service, owner, study, run, source, staged):
     """Use staged indices only for this run, otherwise read committed links once."""
     from sqlalchemy import select
 
-    from grammosaic.app.storage import CodeRecordLinks
     from grammosaic.research.code import read_run
+    from grammosaic.storage.workspace import CodeRecordLinks
 
     if source.run_id != run.id:
         run = read_run(service, owner, study, source.run_id)

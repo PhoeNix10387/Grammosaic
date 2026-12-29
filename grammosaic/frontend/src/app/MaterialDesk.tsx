@@ -312,15 +312,6 @@ export function MaterialDesk({
             <Icon name="expand" size={14} />
           </button>
         )}
-        {full && (
-          <button
-            className="desk-all"
-            aria-label="关闭全部材料"
-            onClick={desk.restore}
-          >
-            <Icon name="close" size={16} />
-          </button>
-        )}
       </header>
       {readings.error && (expanded || full) && (
         <p role="alert">

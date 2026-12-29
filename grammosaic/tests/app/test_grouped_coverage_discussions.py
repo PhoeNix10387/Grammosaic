@@ -3,15 +3,16 @@
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.app.research.discussion_contracts import (
-    ExplorationReference,
-    ExplorationSelection,
-    VisualizationReference,
-)
 from grammosaic.app.research.discussions import coverage_members, freeze_reference
 from grammosaic.data.exploration import explore_data
 from grammosaic.data.exploration.types import CoverageDimension
 from grammosaic.errors import ConflictError
+from grammosaic.research.discussion_contracts import (
+    ExplorationReference,
+    ExplorationSelection,
+    VisualizationReference,
+)
+from tests.fixtures.data.exploration import adopted_columns
 from tests.fixtures.data.exploration import exploration as exploration  # noqa: F401
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 
@@ -152,31 +153,13 @@ def test_exploration_reference_accepts_same_selection():
     assert request.coverage.group_key == "A"
 
 
-def test_exploration_freeze_uses_exact_cell_and_empty_members(data, clients, monkeypatch):
-    from grammosaic.app.storage import ResearchRecord
-    from tests.fixtures.workspace import create
-
-    client, _, _ = clients
-    research = create(client)
-    service = client.app.state.research
+def test_exploration_freeze_uses_exact_cell_and_empty_members(
+    data, clients, exploration, monkeypatch
+):
+    service, owner, study, columns = adopted_columns(
+        clients, exploration, ["grambank:Y1", "dplace:X1"]
+    )
     value, first, _ = data
-    with service.database.session() as session:
-        from grammosaic.research.materials import material_for
-
-        record = session.get(ResearchRecord, research["id"])
-        owner = record.owner_id
-        materials = [
-            material_for(
-                dict(
-                    measurement=dict(id=identity, sha256="fixture"),
-                    name=identity,
-                    scope=dict(kind="society" if identity.startswith("dplace:") else "language"),
-                )
-            )
-            for identity in ["grambank:Y1", "dplace:X1"]
-        ]
-        record.payload = {**record.payload, "materials": materials}
-        session.commit()
     calls = []
 
     def read(*args, **kwargs):
@@ -186,10 +169,10 @@ def test_exploration_freeze_uses_exact_cell_and_empty_members(data, clients, mon
     monkeypatch.setattr(service, "read_exploration", read)
     for status in ["usable", "unavailable"]:
         request = ExplorationReference(
-            query=dict(variables=[m["id"] for m in materials]),
+            query=dict(variables=columns),
             coverage=ref(status=status).coverage,
         )
-        frozen = freeze_reference(service, owner, research["id"], request)
+        frozen = freeze_reference(service, owner, study, request)
         assert frozen["members"]["coverage"]["selection"]["status"] == status
         expected = (
             [value.descriptive.sample_sites[first].model_dump(mode="json")]
@@ -235,8 +218,8 @@ def test_visualization_observation_is_reading_only(data, monkeypatch):
 
 
 def test_saved_observation_returns_to_same_material_and_rejects_foreign_selection(data, clients):
-    from grammosaic.app.storage import ResearchRecord, VisualizationRow
     from grammosaic.research.visualizations import Visualization
+    from grammosaic.storage.workspace import ResearchRecord, VisualizationRow
     from tests.fixtures.workspace import create
 
     client, _, _ = clients

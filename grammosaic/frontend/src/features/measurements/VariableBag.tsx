@@ -187,7 +187,7 @@ function MaterialsBrowser({
   const { id: studyId, materials, exclusions, bag } = study.server;
   const pinned = new Set(bag);
   const registered = materials.filter(
-    (item) => !item.reference_only && !materialExcluded(study.server, item),
+    (item) => !materialExcluded(study.server, item),
   );
   const hasMaterials = registered.length > 0;
   const counts = {

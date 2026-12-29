@@ -1,12 +1,13 @@
 """Open-code inputs, artifacts and execution outcomes."""
 
+import json
 import re
 import sys
 from pathlib import Path
 
 import research_methods
 
-from grammosaic.assistant.tools.types import INLINE_CODE_CHARACTERS
+from grammosaic.assistant.tools.types import CODE_WRITES, INLINE_CODE_CHARACTERS
 from grammosaic.research.chart_records import table_fields
 from grammosaic.research.cited_objects import original_reader
 from grammosaic.research.code_basis import bound_inputs
@@ -14,6 +15,7 @@ from grammosaic.research.code_inputs import (
     artifact_mount,
     frozen_mount,
     matching_input_read,
+    source_table_summary,
     upload_location,
     upload_mount,
 )
@@ -53,7 +55,7 @@ def _diagnostic_preview(text):
     return text
 
 
-def workspace_failure(value, snapshot):
+def workspace_failure(value, snapshot, code_writes):
     stderr = value.get("stderr") or ""
     last_line = stderr.rstrip().rpartition("\n")[-1].strip()
     sites = {}
@@ -84,6 +86,17 @@ def workspace_failure(value, snapshot):
                         entry_lines[start_line - 1 : start_line + 6], start_line
                     )
                 ]
+    failure = {
+        "message": value.get("error") or last_line[:1000]
+        or f"Execution ended with status {value['status']} (exit code {value.get('exit_code')}).",
+        "entry": snapshot["entry"],
+        "locations": list(sites.values())[-8:],
+    }
+    if not {"code.edit", "code.execute"} <= code_writes:
+        return {**failure, "instruction": (
+            "Inspect stderr, the pinned source and any saved artifacts. "
+            "Identify the failed run and explain the obstacle."
+        )}
     retry = {
         key: value[key]
         for key in ("title", "language", "analysis_id", "science_choices", "background")
@@ -100,17 +113,14 @@ def workspace_failure(value, snapshot):
             "files": [{"name": name, "revision": rev} for name, rev in snapshot["files"].items()],
         }
         retry_note = (
-        " In the retry snapshot, replace each edited file's revision "
-        "with its edit receipt."
-    )
+            " In the retry snapshot, replace each edited file's revision "
+            "with its edit receipt."
+        )
     else:
         retry["workspace_entry"] = snapshot["entry"]
         retry_note = ""
     return {
-        "message": value.get("error") or last_line[:1000]
-        or f"Execution ended with status {value['status']} (exit code {value.get('exit_code')}).",
-        "entry": snapshot["entry"],
-        "locations": list(sites.values())[-8:],
+        **failure,
         **({"retry": {
             "tool": "code.execute",
             "arguments": {**retry, "inherit_inputs_from_run_id": value["id"]},
@@ -152,6 +162,27 @@ def run_file_preview(preview):
     if isinstance(structure := preview.get("structure"), dict):
         summary["structure"] = shape(structure)
     return summary
+
+
+def _share_source_shapes(files):
+    """Share only identical nested metadata shapes in this execution's projected files."""
+    seen = {}
+    for item in files:
+        preview = item.get("preview") or {}
+        if (
+            item.get("kind") != "source_table" or not item.get("preview_read")
+            or not isinstance(preview, dict) or preview.get("status") != "available"
+        ):
+            continue
+        structure = preview.get("structure")
+        if not isinstance(structure, dict) or not structure.get("objects") or not item.get("name"):
+            continue
+        key = json.dumps({"objects": structure["objects"]}, ensure_ascii=False, sort_keys=True)
+        first = seen.setdefault(key, item["name"])
+        pointer = {"objects_same_as_input": first}
+        if first != item["name"] and len(json.dumps(pointer, ensure_ascii=False)) < len(key):
+            shape = {k: v for k, v in structure.items() if k != "objects"}
+            item["preview"] = {**preview, "structure": {**shape, **pointer}}
 
 
 def code_target_reads(targets):
@@ -250,7 +281,7 @@ def log_reader(run_id, field):
     }
 
 
-def code_run_feedback(result, name, data, value):
+def code_run_feedback(result, name, data, value, *, code_writes=CODE_WRITES):
     # Execution is a receipt, not another copy of the files supplied to code.
     # Preserve errors immediately; stdout can contain entire printed datasets.
     view = dict(value)
@@ -281,7 +312,7 @@ def code_run_feedback(result, name, data, value):
                 "Inspect saved files before repeating work. Mount explicitly in code.execute "
                 "and validate completeness, dimensions, settings and diagnostics. "
                 "These files are not research results."
-            ),
+            ) if "code.execute" in code_writes else "Unverified files from a failed run.",
             "files": [
                 {
                     "bytes": item["size"],
@@ -301,7 +332,10 @@ def code_run_feedback(result, name, data, value):
         }
     if outcomes := view.get("case_results"):
         remaining = [item["key"] for item in outcomes if item["status"] != "succeeded"]
-        if remaining and value.get("environment", {}).get("runtime_sha256"):
+        if (
+            "code.execute" in code_writes and remaining
+            and value.get("environment", {}).get("runtime_sha256")
+        ):
             view["repeat_incomplete_cases"] = {
                 "tool": "code.execute",
                 "arguments": {
@@ -368,9 +402,9 @@ def code_run_feedback(result, name, data, value):
                 for file in files
             ]
             if value.get("status") in {"failed", "timed_out"}:
-                view["failure"] = workspace_failure(value, snapshot)
+                view["failure"] = workspace_failure(value, snapshot, code_writes)
         if not snapshot or name == "code.read":
-            view["workspace_import"] = workspace_import(run_id)
+            view.update(workspace_import(run_id, code_writes))
     # A solver can emit a long diagnostic stream even after a successful retry.
     # Keep the initial diagnostic and the final state visible across all entry paths.
     stderr = value.get("stderr") or ""
@@ -439,13 +473,7 @@ def code_run_feedback(result, name, data, value):
                     if k not in _FILE_DETAILS and (k != "preview" or v is not None)
                 },
                 **(
-                    {
-                        "source_table": {
-                            key: item["provenance"][key]
-                            for key in ("source", "table", "tables", "columns", "record_kind")
-                            if key in item["provenance"]
-                        }
-                    }
+                    {"source_table": source_table_summary(item["provenance"])}
                     if item.get("kind") == "source_table"
                     else {}
                 ),
@@ -483,6 +511,8 @@ def code_run_feedback(result, name, data, value):
             for i, item in enumerate(value["resolved_files"])
         ]
     if name == "code.execute" and value.get("status") == "succeeded":
+        if result.get("status") == "ok":
+            _share_source_shapes(view.get("resolved_files", ()))
         # The receipt is used to interpret a calculation. The run reader retains
         # dispatch metadata and the full manifest even after a branch resumes.
         for key in (
@@ -692,7 +722,7 @@ def _member_controls(member_focus, marks):
     return reading
 
 
-def trace_selection(receipt):
+def trace_selection(receipt, *, code_writes=CODE_WRITES):
     """Keep large row lists in the original trace. Readers and scripts share its positions."""
     trace = receipt["data"]["evidence"]
     target = trace["target"]
@@ -713,7 +743,10 @@ def trace_selection(receipt):
         original["selected_marks"] = _member_controls(focus, target["selection_ids"])
     elif target.get("row_indices"):
         original.update(
-            artifact_access(target["id"], target["artifact_name"], target["row_indices"])
+            artifact_access(
+                target["id"], target["artifact_name"], target["row_indices"],
+                code_writes=code_writes,
+            )
         )
         if (table := original.get("table")) and not compact_table(table["rows"]):
             original["table"] = selection_directory(table, base + "/original/table")

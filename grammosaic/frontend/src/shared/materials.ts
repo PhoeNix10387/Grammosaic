@@ -116,7 +116,7 @@ export function sourceMaterialState(
   if (measurementExcluded(research, measurement.id)) return "excluded";
   let state: "saved" | "excluded" | undefined;
   for (const item of research.materials) {
-    if (item.reference_only || item.measurement.id !== measurement.id ||
+    if (item.measurement.id !== measurement.id ||
         item.measurement.sha256 !== measurement.sha256 || item.included_codes != null ||
         restrictedScope(item.scope)) continue;
     if (item.adoption && !readings?.get(item.adoption.digest)?.source_declaration) continue;

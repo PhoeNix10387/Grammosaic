@@ -10,6 +10,8 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { ExplorationResult } from "../../shared/api/workspace";
 import { GroupCoverageView } from "./GroupCoverageView";
+import { coverageSelectionLabel, type GroupCoverageSelection } from "./coverageSelection";
+import { MissingPatternView } from "./MissingPatternView";
 afterEach(cleanup);
 type Summary = NonNullable<ExplorationResult["descriptive"]>;
 const cell = (id: string | null) => ({
@@ -65,6 +67,81 @@ const summary = {
     },
   ],
 } as unknown as Summary;
+it.each([
+  ["candidate", "候选 3"],
+  ["not_common", "未进入 2"],
+] as const)("reopens %s in the comparison with its group selected", (status, button) => {
+  render(
+    <MissingPatternView
+      value={{ ...summary, missing_patterns: [], variables: [] }}
+      name={(id) => id}
+      unitLabel={(unit) => unit}
+      recordUnit={() => "原记录"}
+      selectedCoverage={{ dimension: "family", group_key: "f8", status }}
+    />,
+  );
+  const row = screen.getByRole("row", { name: /语系8/ });
+  expect(within(row).getByRole("button", { name: button, pressed: true })).toBeTruthy();
+});
+
+it("distinguishes the selected subset and exact material column in selection labels", () => {
+  const cell = { dimension: "family", group_key: "f8" } as const;
+  expect(coverageSelectionLabel(summary, { ...cell, status: "not_common" }, String))
+    .toBe("2 个语言侧对象未进入共同样本（语系8）");
+  expect(coverageSelectionLabel(summary, {
+    ...cell, status: "unavailable", column_id: "v4", variable_id: "X",
+  }, String)).toBe("未可用 1 个语言侧对象（语系8，v4）");
+});
+
+it("keeps the source variable and the selected reading distinct across status changes", () => {
+  const group = summary.grouped_coverage![0];
+  const columns = ["first", "second"];
+  const value = {
+    ...summary, sample_variables: ["X", "X"], sample_column_ids: columns,
+    grouped_coverage: [{ ...group, rows: [{
+      ...group.rows[0],
+      cells:[...columns.map(column_id => ({ ...cell("X"), column_id })),cell(null)],
+    }] }],
+  } as Summary;
+  const changed = vi.fn();
+  render(<GroupCoverageView value={value} name={String} onSelection={changed} />);
+  fireEvent.click(screen.getByRole("button",{name:/语系0 .* second/}));
+  fireEvent.click(screen.getByRole("button",{name:"未可用 1"}));
+  expect(changed).toHaveBeenLastCalledWith(["language:l1", "society:s2"], {
+    dimension:"family", group_key:"f0", column_id:"second", variable_id:"X", status:"unavailable",
+  });
+});
+
+it("labels a group by the counted units even when there are several supporting links", () => {
+  const family = summary.grouped_coverage![0];
+  const row = family.rows[0];
+  const shared = {
+    ...summary, grouped_coverage: [{ ...family, rows: [{
+      ...row, candidate_count: 2, cells: row.cells.map(item => ({
+        ...item, unavailable_count: 0, unavailable_site_indices: [],
+        unresolved_count: 1, unresolved_site_indices: [1, 2],
+      })),
+    }] }],
+  };
+  const group = { dimension: "family", group_key: row.key } as const;
+  expect(coverageSelectionLabel(shared, { ...group, status: "candidate" }, String))
+    .toBe("候选 2 个语言侧对象（语系0）");
+  expect(coverageSelectionLabel(shared, { ...group, status: "not_common" }, String))
+    .toBe("1 个语言侧对象未进入共同样本（语系0）");
+  expect(coverageSelectionLabel(summary, { dimension: "area", group_key: null, status: "usable" }, String))
+    .toBe("共同样本 0 个社会（未知 Area）");
+});
+
+it("expands details immediately below the selected row and never under a different filtered group", () => {
+  render(<GroupCoverageView value={summary} name={String} onSelection={vi.fn()} />);
+  const cell = screen.getByRole("button", {name: "语系0 · v1：可用 1 / 3"});
+  fireEvent.click(cell);
+  const detail = screen.getByRole("button", {name: "未可用 1"});
+  expect(cell.closest("tr")!.nextElementSibling?.contains(detail)).toBe(true);
+  fireEvent.change(screen.getByRole("textbox", {name: "查找覆盖组别"}), {target: {value: "语系2"}});
+  expect(screen.queryByRole("button", {name: "未可用 1"})).toBeNull();
+});
+
 it("selects only the supporting connections and preserves bucket meaning", () => {
   const onSelection = vi.fn();
   render(
@@ -110,7 +187,7 @@ it("pages readable groups and variables, searches and retains zero-denominator u
   fireEvent.change(screen.getByRole("combobox", { name: "覆盖分组" }), {
     target: { value: "area" },
   });
-  expect(screen.getByText(/按社会计数/)).toBeTruthy();
+  expect(screen.getByText(/各组以候选社会数为分母/)).toBeTruthy();
   expect(screen.getByText("未知 Area")).toBeTruthy();
   expect(screen.getAllByText(/—/).length).toBeGreaterThan(0);
 });
@@ -124,7 +201,7 @@ it("selects not-common buckets rather than subtracting shared language keys", ()
       onSelection={onSelection}
     />,
   );
-  fireEvent.click(screen.getAllByRole("button", { name: "未共同 2" })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "未进入 2" })[0]);
   expect(onSelection).toHaveBeenLastCalledWith(
     ["language:l1", "society:s2", "language:l3", "society:s3"],
     {
@@ -257,18 +334,18 @@ it("restores the exact coverage coordinate and permits empty buckets", () => {
 it("keeps local search and sort while controlled selection echoes and restores bucket details", () => {
   function Controlled() {
     const [selection, setSelection] = useState<
-      import("./GroupCoverageView").GroupCoverageSelection | null
+      GroupCoverageSelection | null
     >(null);
     return (
       <GroupCoverageView
         value={summary}
         name={(id) => id}
-        selectedCoverage={selection}
+        selectedCoverage={selection && { column_id: null, ...selection }}
         onSelection={(_, next) => setSelection(next)}
       />
     );
   }
-  render(<Controlled />);
+  const view = render(<Controlled />);
   fireEvent.change(screen.getByRole("textbox", { name: "查找覆盖组别" }), {
     target: { value: "语系8" },
   });
@@ -280,6 +357,8 @@ it("keeps local search and sort while controlled selection echoes and restores b
     screen.getByRole("button", { name: "语系8 · v1：可用 1 / 3" }),
   );
   fireEvent.click(screen.getByRole("button", { name: "未可用 1" }));
+  // A saved reference can fill null defaults and reorder the same fields.
+  view.rerender(<Controlled />);
   expect(
     (screen.getByRole("textbox", { name: "查找覆盖组别" }) as HTMLInputElement)
       .value,
@@ -386,7 +465,7 @@ it("keeps category exclusions distinct and includes them in not-common selection
       onSelection={onSelection}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "未共同 3" }));
+  fireEvent.click(screen.getByRole("button", { name: "未进入 3" }));
   expect(onSelection).toHaveBeenLastCalledWith(
     [
       "language:l1",

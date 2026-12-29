@@ -4,8 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import inspect, select
 
-from grammosaic.app.research.contracts import EditResearch
-from grammosaic.app.storage import (
+from grammosaic.platform.database import Base, Database
+from grammosaic.research.workbench.state import EditResearch
+from grammosaic.storage.workspace import (
     TABLES,
     ActivitySourceRow,
     PrivacyDomain,
@@ -13,7 +14,6 @@ from grammosaic.app.storage import (
     ReceiptRecord,
     WorkbenchRevisionRow,
 )
-from grammosaic.platform.database import Base, Database
 from scripts.ops.initialize_workspace import initialize_schema
 from tests.fixtures.assistant.report_author import writing_task
 from tests.fixtures.data.code_foundation import code_foundation as code_foundation

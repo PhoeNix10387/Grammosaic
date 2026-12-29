@@ -16,7 +16,7 @@ import { codeApi, type ObjectSelection } from "../../shared/api/code";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import type { InterpretationTarget } from "../assistant/taskState";
 import { formatNumberText } from "../../shared/formatNumberText";
-import { pendingImpactText } from "../../shared/api/memory";
+import { JudgmentReading } from "../../shared/JudgmentReading";
 import { ResearchConcernContent } from "../../shared/ResearchRecordContent";
 import { DisclosureIcon, Icon } from "../../shared/Icon";
 import { memoryApi, type ResearchFinding } from "../../shared/api/memory";
@@ -422,7 +422,8 @@ export function ResearchResults({
     // next to the limitations, with the full account available in place.
     const synthesis = (!explanation || (item.key_comparisons?.length ?? 0) > 1) && separateSummary;
     const originalSummary = !synthesis && separateSummary;
-    const originalQuestion = item.research_question && item.research_question !== question && (
+    const originalQuestion = item.research_question && item.research_question !== question &&
+      !item.question_uses?.some(use => use.question === item.research_question) && (
       <section className="finding-question" aria-label="所回答的研究问题">
         <MarkdownReading text={item.research_question} />
       </section>
@@ -439,7 +440,7 @@ export function ResearchResults({
     return (
       <article key={item.id} className="research-finding" data-figure-reading={direct || undefined}>
         {!direct && originalQuestion}
-        {item.status === "needs_review" && <span className="research-finding-pending">待核实</span>}
+        {!item.question_uses?.length && item.status === "needs_review" && <span className="research-finding-pending">待核实</span>}
         {direct && markIds(item).length > 0 ? (
           <div className="finding-locator" onClick={event => {
             if (!(event.target as Element).closest("a, button") && !window.getSelection()?.toString())
@@ -459,14 +460,7 @@ export function ResearchResults({
             {comparisons}
           </details>
         ) : comparisons)}
-        {!!item.pending_impacts?.length && <p>{pendingImpactText}</p>}
-        {item.status === "needs_review" &&
-          !!item.pending_impacts?.length &&
-          item.judgment_checks
-            ?.slice(-1)
-            .map(({ record_id, judgment_review }) => (
-              <MarkdownReading key={record_id} text={judgment_review.reason} />
-            ))}
+        <JudgmentReading entry={item} showHistory={false} />
         {qualification && qualification !== takeaway.trim() && (
           <div className="research-finding-limit">
             <MarkdownReading

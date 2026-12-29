@@ -4,7 +4,6 @@ from uuid import uuid4
 
 from sqlalchemy import func, select, text
 
-from grammosaic.app import storage as db
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research import inquiry, judgment_evolution
 from grammosaic.research.evidence_trace import read_original
@@ -22,6 +21,7 @@ from grammosaic.research.judgment_state import (
     QuestionChange,
 )
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
+from grammosaic.storage import workspace as db
 
 
 def _consequences(ctx, source):
@@ -170,15 +170,15 @@ def _check_question(session, research, event, *, clarified_here=None):
 
 def pairing_preview(service, owner, study, choice):
     """Project the same question-specific uses that a subsequent explicit decision would change."""
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.objects import ChoiceOrigin
     from grammosaic.research.records import read_records
-    from grammosaic.research.workspace import now
 
     with service.database.session() as session:
         research = service.owned(session, owner, study)
         candidate = QuestionChange(
             id="preview:" + uuid4().hex, decision=choice, reason="配对试算",
-            created_at=now(), origin=ChoiceOrigin(actor="user"),
+            created_at=utc_now_iso(), origin=ChoiceOrigin(actor="user"),
         )
         _check_question(session, research, candidate)
         events = judgment_evolution.changes(session, study)
@@ -215,7 +215,7 @@ def append_decision(
     instruction=None,
 ):
     """Apply the same local scope and authority checks in tool, user and reply writes."""
-    from grammosaic.research.workspace import now
+    from grammosaic.platform.time import utc_now_iso
 
     research_id = research.id
     if origin.actor == "user":
@@ -232,7 +232,7 @@ def append_decision(
         id="decision:" + uuid4().hex,
         decision=change,
         reason=reason,
-        created_at=now(),
+        created_at=utc_now_iso(),
         origin=origin,
         instruction=instruction,
         affected=list(affected),

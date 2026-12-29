@@ -8,7 +8,6 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.research.contracts.research import EditResearch
 from grammosaic.assistant.tasks.context import _upload_directory
 from grammosaic.assistant.tasks.replacement import replace_message
 from grammosaic.assistant.tasks.store import ReplaceUserMessage
@@ -16,6 +15,7 @@ from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.tools.handlers import public_text
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research import files
+from grammosaic.research.workbench.state import EditResearch
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.actions import start, tools
 from tests.fixtures.workspace import clients as clients

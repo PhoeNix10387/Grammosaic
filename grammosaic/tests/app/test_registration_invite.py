@@ -5,9 +5,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from grammosaic.app.accounts.initialization import initialize_accounts
-from grammosaic.app.accounts.records import SessionRecord, UserRecord
 from grammosaic.app.http import create_app
 from grammosaic.config import ResourceConfig
+from grammosaic.storage.accounts import SessionRecord, UserRecord
 
 INVITATION = "synthetic-registration-invitation"
 CREDENTIALS = {"username": "invited-reader", "password": "isolated-test-password"}

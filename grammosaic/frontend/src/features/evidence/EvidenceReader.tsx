@@ -58,7 +58,6 @@ const names: Partial<Record<Location["kind"], string>> = {
   visualization: "分布图",
   reduction: "降维计算",
   material: "研究材料",
-  trial: "试验",
   passage: "来源读件",
   message: "研究原话",
   observation: "原始读件",

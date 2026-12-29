@@ -3,8 +3,8 @@
 import pytest
 
 from grammosaic.app import reports
-from grammosaic.app.report_contracts import ReportRequirement
-from grammosaic.app.storage import ReportRow
+from grammosaic.research.report_contracts import ReportRequirement
+from grammosaic.storage.workspace import ReportRow
 from tests.fixtures.assistant.report_author import draft, writing_task
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
@@ -264,9 +264,9 @@ def test_reports_require_the_exact_source_and_preserve_the_reviewed_edition(clie
 def test_report_preserves_real_expert_guidance_and_exact_record_reference(clients):
     from pydantic import ValidationError
 
-    from grammosaic.app.research.user_messages import read_user_message
-    from grammosaic.app.storage import TaskRow
     from grammosaic.research.records import read
+    from grammosaic.research.user_messages import read_user_message
+    from grammosaic.storage.workspace import TaskRow
 
     client, _, config = clients
     research = create(client)

@@ -7,12 +7,11 @@ from uuid import uuid4
 import pytest
 from pydantic import BaseModel, Field
 
-
-from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.assistant.tasks.workers import read, start, stop
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import ConflictError
+from grammosaic.storage.workspace import TaskRow
 from tests.fixtures.workspace import clients, create
 
 pytestmark = pytest.mark.usefixtures("archived_multi_agent")
@@ -67,7 +66,7 @@ def test_worker_request_is_frozen_and_retry_does_not_enqueue_twice(worker_case):
     child = runtime.store.get(ctx.owner, ctx.research_id, child["id"])
     assert child["worker"]["parent_task_id"] == ctx.task_id
     assert child["worker"]["parent_generation"] == ctx.task_generation
-    from grammosaic.app.research.user_messages import latest_research_user_event
+    from grammosaic.research.user_messages import latest_research_user_event
 
     with runtime.store.database.session() as session:
         assert child["worker"]["user_input_cursor"] == latest_research_user_event(
@@ -130,7 +129,7 @@ def test_workers_are_bounded_and_cannot_recursively_dispatch(worker_case):
 def test_worker_runtime_uses_fresh_context_and_same_configured_reasoning(worker_case, monkeypatch):
     import asyncio
 
-    from grammosaic.assistant.tasks.runtime import AssistantRuntime
+    from grammosaic.assistant.tasks.runtime import AssistantRuntime, ResearchAgent
 
     runtime, ctx, _ = worker_case
     child = start(runtime, ctx, Request(operation_id=uuid4().hex))
@@ -146,22 +145,12 @@ def test_worker_runtime_uses_fresh_context_and_same_configured_reasoning(worker_
         "requests": [],
     }
 
-    class Driver:
-        def __init__(self, tools, invocation, requirements, skills):
-            observed["requirements"] = requirements
-            self.handles = SimpleNamespace(encode=lambda value: value)
+    async def capture(self, client, frame, *, history, thinking):
+        observed.update(frame=frame, history=history, thinking=thinking, client=client)
+        observed["agent"] = self
+        return {"text": structured["summary"], "worker_output": structured}
 
-        def activate(self, skill, part):
-            observed["skill"] = (skill, part)
-
-        def open_tools(self, names):
-            observed["direct_readers"] = list(names)
-
-        async def run(self, client, frame, *, history, thinking):
-            observed.update(frame=frame, history=history, thinking=thinking, client=client)
-            return {"text": structured["summary"], "worker_output": structured}
-
-    monkeypatch.setattr("grammosaic.assistant.tasks.runtime.ResearchAgent", Driver)
+    monkeypatch.setattr(ResearchAgent, "run", capture)
     toolset = SimpleNamespace(tools={"variables.read": SimpleNamespace(effect="read")})
     client = object()
     output = asyncio.run(
@@ -174,10 +163,11 @@ def test_worker_runtime_uses_fresh_context_and_same_configured_reasoning(worker_
     assert "session_context" not in observed["frame"]
     assert observed["thinking"] == "high"
     assert observed["client"] is client
-    assert observed["skill"] == ("research", "worker")
-    assert observed["requirements"].allowed_tools == []
-    assert observed["direct_readers"] == []
-    assert observed["requirements"].discoverable_tools == ["variables.read"]
+    agent = observed["agent"]
+    assert agent.loaded_parts == {("research", "worker")}
+    assert agent.requirements.allowed_tools == []
+    assert agent.requirements.discoverable_tools == ["variables.read"]
+    assert not agent.code_writes
 
 
 def test_failed_worker_keeps_committed_partial_output(worker_case):

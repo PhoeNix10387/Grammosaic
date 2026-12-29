@@ -556,7 +556,7 @@ def selected_exploration_reading(snapshot, members_ref=None):
             key: value
             for key, value in (snapshot.get("request") or {}).items()
             if key in (
-                "visualization_id", "selection_label", "observation_material_id",
+                "visualization_id", "reading", "selection_label", "observation_material_id",
                 "selection_mode", "common_sample_ref", "matrix_base",
             )
             and value is not None

@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.code_inputs import MaterialsInput, ObservationsInput, resolve_files
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.data.exploration import exploration
 from tests.fixtures.judgment_impacts import (
     change_interpretation,
@@ -167,7 +167,7 @@ def test_source_exports_ignore_shelf_and_readings_but_materials_freeze_adoption(
     assert after_files[1].provenance["materials"][0]["adoption"] != lab.material["adoption"]
 
     # Removing the shelf entirely cannot change a public source request either.
-    from grammosaic.app.storage import ResearchRecord
+    from grammosaic.storage.workspace import ResearchRecord
 
     with lab.service.database.session() as session:
         record = session.get(ResearchRecord, lab.research_id)
@@ -227,11 +227,11 @@ def test_public_observations_read_synthetic_source_without_research_access(explo
 def test_conflicting_adoptions_cannot_change_public_source_exports(
     clients, exploration, monkeypatch, tmp_path
 ):
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.data.exploration.reader import read_observations
     from grammosaic.data.measurements.models import CategoryInterpretation
     from grammosaic.data.measurements.semantics import default_interpretation
     from grammosaic.research.objects import Material
+    from grammosaic.storage.workspace import ResearchRecord
     from tests.fixtures.measurements import adopt_frozen_materials
     from tests.fixtures.workspace import create
 

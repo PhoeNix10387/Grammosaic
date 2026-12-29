@@ -22,6 +22,15 @@ def compact_table(rows):
     )
 
 
+def complete_upload_page(value):
+    """The displayed rows cover the table or an explicit lookup within it."""
+    rows = value.get("rows")
+    return isinstance(rows, list) and ("lookup" in value or (
+        not value.get("offset") and not value.get("next_offset")
+        and value.get("total_rows") == len(rows)
+    ))
+
+
 def uploaded_page(receipt, reference):
     """Expand a small page. For a large one, locate individual records on the same page."""
     from grammosaic.research.table_locations import upload_row_indices
@@ -263,20 +272,37 @@ def tabular_overview(receipt):
     if receipt["tool"] == "research.files" and isinstance(value.get("rows"), list):
         rows = value["rows"]
         page_refs = {"page_rows_ref": base + "/rows"}
-        if (value.get("file") or {}).get("sha256"):
+        file = value.get("file") or {}
+        if file.get("sha256"):
             page_refs["attach_ref"] = base + "/file"
+        source = value.get("source") or {}
+        if (
+            receipt.get("status") == "ok" and value.get("format") in {"csv", "tsv"}
+            and source.get("source_type") == "user_uploaded_file"
+            and file.get("id") and source.get("upload_id") == file["id"]
+            and file.get("sha256") and source.get("sha256") == file["sha256"]
+        ):
+            # Keep original row links and coordinates, including noncontiguous matches.
+            repeated = {"upload_id", "sha256"}
+            for key, field in (
+                ("title", "filename"), ("purpose", "purpose"), ("archive", "archive")
+            ):
+                if field in file and source.get(key) == file[field]:
+                    repeated.add(key)
+            if source.get("url") and source.get("download_url") == source["url"] + "#download":
+                repeated.update(("url", "download_url"))
+            value = {
+                **value, "source": {k: v for k, v in source.items() if k not in repeated},
+                "source_ref": base + "/source",
+            }
         # An initial multi-file preview often just discovers column names. A
         # narrow read at a chosen position is already a request for the values.
-        whole = (
-            not value.get("offset") and not value.get("next_offset")
-            and value.get("total_rows") == len(rows)
-        )
         limit = (receipt.get("input") or {}).get("limit")
         positioned = (
             bool(value.get("offset")) and isinstance(limit, int) and 0 < limit < COMPLETE_TABLE_ROWS
         )
         if (
-            (len(rows) <= 1 or whole or positioned or "lookup" in value)
+            (len(rows) <= 1 or positioned or complete_upload_page(value))
             and compact_table(rows)
         ):
             return {**value, **page_refs}

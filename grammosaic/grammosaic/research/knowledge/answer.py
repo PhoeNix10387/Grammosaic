@@ -4,12 +4,12 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import aliased
 
-from grammosaic.app.storage import StudyKnowledgeRow
 from grammosaic.errors import GrammosaicError, InvalidInputError
 from grammosaic.research.claims import reply_findings
 from grammosaic.research.knowledge import store
 from grammosaic.research.knowledge.models import ReadingDraft, SourceChoice
 from grammosaic.research.objects import RecordTarget
+from grammosaic.storage.workspace import StudyKnowledgeRow
 
 
 def _choices(claim, locations):

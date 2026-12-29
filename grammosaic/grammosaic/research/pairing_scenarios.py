@@ -11,13 +11,13 @@ from pydantic import Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 
-from grammosaic.app.storage import PairingScenarioPage, PairingScenarioRow
 from grammosaic.data.exploration.formation import language_level_counts
 from grammosaic.data.exploration.sampling import UNRESOLVED_REASONS
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.common_samples import formation_rows, materialize
+from grammosaic.storage.workspace import PairingScenarioPage, PairingScenarioRow
 
 _PAGE_SIZE = 128
 _LANGUAGE = "original_language_record"

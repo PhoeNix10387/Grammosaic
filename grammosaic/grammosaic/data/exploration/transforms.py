@@ -6,7 +6,6 @@ from math import isfinite
 from research_methods.transforms import composite_value, formula, numerical_value
 
 from grammosaic.data.exploration.types import (
-    ExplorationCoverage,
     ExplorationQuery,
     TransformCommand,
     TransformProduct,
@@ -79,36 +78,6 @@ def _definition_description(kind, method, variables, fixed, domain):
     if kind in {"formula", "composite"}:
         conditions += " Each object requires exactly one usable observation for every input."
     return f"For objects of the direct input measurement(s), {inputs}. {rule}{scale}{conditions}"
-
-
-def coverage(rows):
-    groups = defaultdict(list)
-    for row in rows:
-        groups[row.object_key].append(row)
-    counts = Counter()
-    for originals in groups.values():
-        row = originals[0]
-        observed = row.observation_id is not None
-        usable = any(r.status == "usable" for r in originals)
-        counts.update(
-            dict(
-                units=1,
-                observed_units=observed,
-                unobserved_units=not observed,
-                units_with_usable_value=usable,
-                units_without_usable_value=not usable,
-                single_usable_units=len(originals) == 1 and usable,
-                multiple_observation_units=len(originals) > 1,
-                observation_records=len(originals) if observed else 0,
-                missing_glottocode_units=row.glottocode is None,
-                missing_classification_units=row.family_root is None,
-                missing_location_units=row.latitude is None or row.longitude is None,
-            )
-        )
-    return ExplorationCoverage(
-        **{k: counts[k] for k in ExplorationCoverage.model_fields if k != "status_counts"},
-        status_counts=dict(Counter(r.status for r in rows)),
-    )
 
 
 def _all_rows(

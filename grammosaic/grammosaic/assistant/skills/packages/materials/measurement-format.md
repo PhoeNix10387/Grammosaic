@@ -1,10 +1,8 @@
-# Saveable measurements from open code
+# Saving a measurement from code
 
-A registered measurement assigns one value or an explicit missing value to each included language or society. For records, repeated observations and many-to-many links, keep a reusable table in `outputs/` with the source record IDs or positions. No measurement declaration is needed to analyze or reuse it.
+A registered measurement gives each included language or society one value or an explicit missing value. Keep repeated records, many-to-many links, coefficients or regional statistics in a reusable table in `outputs/` with their original keys or positions. Tables and charts require no measurement registration.
 
-Use frozen materials, observations, uploads and saved artifacts as inputs. Preserve the matching basis across sources. Use existing libraries or implement an appropriate method. For the current shared PCA/MCA/FAMD implementation, import `fit_reduction_values(columns, numeric, algorithm=...)` and `project_reduction_values(values, parameters)` from `research_methods.reduction`. The independent `research_methods.descriptive` and `research_methods.transforms` modules also expose weighted descriptions and fixed arithmetic transforms. For those reduction functions, align the columns in the same object order and supply numeric flags in column order. Save fitted parameters, axes, and estimation object keys for reuse in projection.
-
-Write `outputs/<name>.measurement.json`. Use logical file names or exact mounted paths issued in the run manifest, and actual variable IDs and object keys. Do not guess paths. For example:
+Write `outputs/<name>.measurement.json` in the run producing the values. Use its actual file names or mounted paths, variable IDs and object keys. This example converts units.
 
 ```json
 {
@@ -12,7 +10,7 @@ Write `outputs/<name>.measurement.json`. Use logical file names or exact mounted
   "anchor": {"file": "materials.json", "variable_id": "source-variable-1"},
   "coverage": "full",
   "name": "Unit conversion of the original measurement",
-  "description": "Divide original values by 1000; preserve missing input as missing.",
+  "description": "Divide original values by 1000 and preserve missing input as missing.",
   "declared_type": "continuous",
   "unit": "thousands of original units",
   "categories": [],
@@ -26,33 +24,32 @@ Write `outputs/<name>.measurement.json`. Use logical file names or exact mounted
 }
 ```
 
-Actual constraints:
+## Inputs and meaning
 
-- Open code can analyze parallel material columns from the same measurement. This registration format identifies inputs by file and `variable_ids`, so each declared measurement must have one adopted column in that file. For registration from a chosen reading, export that material to its own named input file. Keep its original object keys and actual adoption; do not silently choose a column by measurement ID.
+- For frozen `materials` and `observations` name the actual `variable_ids`. Registration requires one adopted column per named measurement in each file, consistent definitions and readings across files, and one source snapshot. Code can analyze parallel readings. For registration from a chosen reading, export it in a separate named file.
+- For an `upload`, `artifact` or study `knowledge` table declare `fields` by original header. A temporary personal table cannot support permanent registration. An authorized study copy and a calculation from that copy are needed (`materials/reuse`).
+- Declare the actual dependencies. The `anchor` (existing measurement) or `object_source` (external field) identifies recipients. A language summary can use a language anchor and society inputs. Explain the correspondence and distinguish records used from objects receiving a value.
+- Describe the observed unit, direct inputs, rule, direction, units, categories and missingness conditions. For `continuous` supply finite numbers, excluding booleans, and empty `categories`. For `nominal` or `ordinal` supply exact string codes and unique entries like `{"code":"a","label":"Category A"}`. Give the intended ordinal `category_order` explicitly. Represent a binary measure by two substantive categories. A model chooses the event separately.
+- With `coverage="full"` emit one row per scoped anchor object. With `"subset"` omitted keys lie outside coverage. For an included key with no value emit `null` and a nonempty reason distinguishing missing inputs from domain failures. Never silently substitute zero, means or last observations.
+- Report fitted `estimation_members` and `fixed_parameters` with `estimation_status="estimated"` when known. Use `"not_applicable"` for a fixed rule. Omitted status remains `"not_declared"` and omitted members or parameters remain null. Declare `application_members` separately, including attempted objects with missing outputs. Membership lists contain distinct keys in the frozen inputs. The host checks keys. Only the author can attest which records entered estimation.
 
-- Declare substantive value meaning in description and category labels, including direction, direct inputs, rule, units, and missingness conditions. An axis name alone is not a construct definition. Optional processing metadata records the code author's declaration, not independently verified execution: use estimation_status="estimated" with actual estimation_members and fixed_parameters when parameters were fitted, "not_applicable" for a fixed rule, or omit it to retain "not_declared". Undeclared estimation_members, application_members and fixed_parameters remain null. Declare application_members separately from the estimation sample and actual values, including attempted objects with missing outputs. Never populate estimation_members from output coverage alone.
+For shared reduction methods import `fit_reduction_values(columns, numeric, algorithm=...)` and `project_reduction_values(values, parameters)` from `research_methods.reduction`. Align objects across columns and supply numeric flags in column order. Retain axes, parameters and estimation keys for projection. `research_methods.descriptive` and `research_methods.transforms` support weighted descriptions and fixed arithmetic rules. Other justified implementations can use the same declaration.
 
-- Name actual dependencies. The `anchor` or `object_source` identifies the objects receiving the output. It says nothing about which records entered the calculation. A language-level summary may use a language anchor and society inputs. Explain the matching basis.
-- With `coverage: "full"`, emit one row for every scoped anchor object. With `coverage: "subset"`, emit only the original anchor keys covered by the result. Omitted keys are outside the saved measurement's coverage. Use an explicit null with a reason for a key that is in scope but has no value.
-- `continuous` requires finite numerical values and empty `categories`; booleans, NaN, and infinities are invalid. Nonmissing `nominal`/`ordinal` values are explicit string codes, declared in nonempty `categories` with unique entries such as `{"code":"a","label":"Category A"}`. Ordinal measurements declare category_order explicitly using the category codes. Binary measurements also declare two substantive categories; a specific model selects its event separately.
-- Use `null` with a nonempty reason for missing values. Do not silently substitute 0, means, or last observations. Distinguish missing inputs from domain failures by their actual reasons.
-- Use a native table or chart for quantities such as model coefficients or regional statistics. Materials require actual language or society identities so that ordinary exploration, processing and analysis can use them. Unmapped external records remain usable in open code and figures. Expanding a measurement's reading scope does not extrapolate or recompute its values.
+## Trace external records and contributions
 
-For an external field include its measured meaning in `definition` when known. Declare special missing tokens as `missing_markers` using their actual input types. Do not list the same code in both missing markers and categories. Partial knowledge may be a meaningful category for a coarser distinction. If the measurement records data quality itself, a reliability category can be an observation.
+A companion input can be `{"file":"links.csv","record_key":"ID","fields":[{"field":"class_id"}]}`. `record_key` and `object_key` are optional for such inputs. Omit `declared_type` for uninterpreted cells. Distinguish an absent JSON field, null, an empty string and zero. Where documented, supply `definition` and typed `missing_markers` distinct from categories. Partial knowledge may support a coarser distinction. A reliability category can itself be a measurement.
 
-## Record inputs
+Map `scope_columns` to actual headers for `community`, `variety`, `place`, `observation_period`, `publication_year`, `citation`, `work_id` or `note` as available. A publication year alone cannot date an observation.
 
-For uploads and saved tables, use original headers. A companion table can be as simple as `{"file":"links.csv","record_key":"ID","fields":[{"field":"class_id"}]}`. Omit `declared_type` for a raw cell or link with no value interpretation. A table can have repeated or missing IDs. `record_key` and `object_key` are optional here. In sparse JSON, distinguish an absent field from an explicit null, an empty string and a recorded zero.
+Each output value can name its `sources`, for example `{"file":"links.csv","variable_id":"class_id","record_keys":["001","007"]}`. Use one entry per file and variable, with the original header for external fields. Select contributions in one of these ways.
 
-To trace one output value, its optional `sources` list names the file and `variable_id` (original header for external fields). Select exactly what was used in each source, for example `{"file":"links.csv","variable_id":"class_id","record_keys":["001","007"]}`.
+- `record_keys` for unambiguous strings or integers in the declared `record_key` column. With absent or repeated IDs, use zero-based `row_indices` after the mounted table's header. Reordered selections use their own positions.
+- `object_keys` for every row of each source key before resolving aliases, or `observation_ids` for exact observations.
+- `"scope":"table"` for an entire table or `"scope":"unused"` for an explicitly unused input. Omission leaves contribution unspecified. Verified record existence alone cannot show use.
 
-- `record_keys` selects unambiguous IDs in the declared `record_key` column. Preserve exact strings or integers. For absent or repeated IDs use `row_indices`, zero-based in the mounted table after the header. On a reordered CSV selection these are positions in the selection.
-- `object_keys` selects every row for each listed source key, before any aliases are combined. `observation_ids` identifies exact observations.
-- Use `"scope":"table"` for a whole table or `"scope":"unused"` for an input explicitly unused for that value. An omitted contribution remains unspecified. The host verifies that records exist. Their use is the author's declaration.
+## External output objects
 
-## Output objects
-
-Use `object_source` for an uploaded or saved table supplying the output objects, or `anchor` for an existing measurement. Example using canonical language keys already present in a table:
+This example uses canonical language keys from a table.
 
 ```json
 {
@@ -73,20 +70,12 @@ Use `object_source` for an uploaded or saved table supplying the output objects,
 }
 ```
 
-For a language or society axis, `object_key` names the subject column. It may repeat. Use `object_mapping` for local keys. Several keys may map to the same verified object. With a partial mapping use `coverage:"subset"` and emit only the covered objects. Without a mapping the host looks up the keys directly. An explicit external table containing exact keys from a single frozen anchor population can inherit that population's identity. Similar names or a shared Glottocode alone do not resolve correspondence.
+For a language or society axis set `object_key` to the subject column. Repeated subjects are allowed. Map local keys to verified objects with `object_mapping`. With a partial mapping use `coverage="subset"`. Without a mapping the host looks up the keys directly. An external table with exact keys from one frozen anchor population can inherit its identity. Similar names or a shared Glottocode alone cannot establish correspondence.
 
-Output keys and estimation/application members can use original keys or verified target keys. Original keys take precedence. Emit one output per included object **after** resolving aliases. If records disagree, keep the underlying rows and decide what summary the question supports. A conflict prevents saving that column only.
+Original keys take precedence over verified target keys for outputs and declared members. Emit one output per included object after resolving aliases. If records disagree, preserve them and justify any summary. A conflict blocks only that column.
 
-To save a known output, use `code.save_measurement(run_id,artifact_name)` and keep the returned `material.id`. This reuses an existing adoption of the same artifact. When you need the available definitions, counts or errors, `code.measurements(run_id)` previews each declaration and supplies `save_arguments` for valid ones.
+## Save and reuse
 
-For further detail on the saved definition, coverage or input bindings, use `workspace.transform.read` in overview mode. Use `exploration.read` for summaries and selected observations, and code files for full values. For a cross-source derivation, use the original run and its saved join artifact for exact contributing rows. Changed meaning, parameters, or inputs require a new actual artifact.
+For a known declaration in a successful run use `code.save_measurement(run_id, artifact_name)`. It reuses an existing adoption of the same artifact. `code.measurements(run_id)` supplies previews, errors and valid `save_arguments` when needed. Keep the returned `material.id` for exploration. `workspace.transform.read` opens the saved definition, coverage and bindings. Use the original run and join table for contributing rows. Expanding scope cannot create new values. Changed inputs, meaning or parameters need a new artifact.
 
-## Reusable delivery
-
-For a requested code-generated measurement, pass its current delivery item ID
-and version as shelf_item to code.save_measurement. The host saves and reads back
-the exact registered adoption in the same operation. For an already saved
-measurement, use its exact material ID and measurement identity with
-workspace.delegation.materials. Check the scientific definition and scope against
-the request. Unpinning a saved material leaves its adoption available. A CSV,
-candidate or discussion snapshot alone cannot fulfill the request.
+For an active delegation with a requested shelf item include its current ID and version as `shelf_item` when saving. This selects and reads back the registered adoption. For an already saved measurement use `workspace.delegation.materials` with its exact material ID and measurement identity. Unpinning leaves an adoption available. Check its definition and scope against the request. A CSV, candidate or discussion snapshot alone cannot fulfill that delivery.

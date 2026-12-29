@@ -634,3 +634,25 @@ it.each(["exploration", "visualization"] as const)(
     );
   },
 );
+
+it("attaches the same group in two views once each without rewriting the sent selection", () => {
+  send.mockClear();
+  const missing: ResearchObjectReference = {
+    kind: "exploration",
+    query: { variables: ["a", "b"], offset: 0, limit: 100 },
+    selection_label: "南岛语系未进入共同样本",
+    reading: { view: "missing" },
+    object_keys: ["second", "first"], site_indices: [4, 1],
+  };
+  const map: ResearchObjectReference = { ...missing, reading: { view: "map" } };
+  const original = structuredClone([missing, map]);
+  const repeated = {
+    ...map, selection_label: "同一组的另一个名字", object_keys: ["first", "second"], site_indices: [1, 4],
+  };
+  const { rerender } = render(<View initialReferences={[missing]} />);
+  rerender(<View attachmentRequest={{ researchId: "r", references: [map, repeated] }} />);
+  expect(screen.getByRole("button", { name: "缺失，南岛语系未进入共同样本" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "地图，南岛语系未进入共同样本" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  expect(send).toHaveBeenCalledWith("保留我的问题", expect.objectContaining({ references: original }));
+});

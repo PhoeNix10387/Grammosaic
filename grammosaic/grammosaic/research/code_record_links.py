@@ -12,12 +12,12 @@ from functools import cache
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeMarkLinks, CodeRecordLinks, CodeRunRow
 from grammosaic.data.sources.record_files import delimited_rows
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.research.code_basis import UnresolvedRowLink, sibling_csv
 from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.objects import RecordTarget
+from grammosaic.storage.workspace import CodeMarkLinks, CodeRecordLinks, CodeRunRow
 
 
 def _verified_bytes(directory, item):

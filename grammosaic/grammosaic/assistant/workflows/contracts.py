@@ -5,13 +5,14 @@ from typing import Literal
 from pydantic import Field, field_validator
 from research_data.source_catalog import MEASUREMENT_SOURCES
 
-from grammosaic.app.research.contracts import Measurement, Model
-from grammosaic.app.research.discussion_contracts import ResearchObjectReference
 from grammosaic.data.measurements.models import (
     ContentReference,
     Interpretation,
     MeasurementDefinition,
 )
+from grammosaic.platform.contracts import Model
+from grammosaic.research.discussion_contracts import ResearchObjectReference
+from grammosaic.research.objects import Measurement
 
 
 class LookupObject(Model):

@@ -4,7 +4,7 @@ Any statistical environment can describe the objects it saved. A `.science.json`
 
 ## Save a set
 
-Suppose `outputs/estimates.csv` contains columns `mean`, `lo`, `hi` and `n`. The first data record estimates an unweighted mean for a specified set of languages. Other runs can consume this record or the exact membership without reconstructing a filter.
+Suppose `outputs/estimates.csv` contains columns `mean`, `lo`, `hi` and `n`, and `outputs/eligible.csv` identifies the contributing languages. The first data record estimates an unweighted mean for a specified set of languages. Other runs can consume this record or the exact membership without reconstructing a filter.
 
 ```python
 from research_methods.results import save_results
@@ -25,7 +25,7 @@ save_results(
 )
 ```
 
-In R, the workbench supplies the location of the [standalone writer](../src/research_methods/results.R), which uses `jsonlite`. Outside the workbench, source that file directly. The R helper preserves arrays such as a one-element row selection. It checks result keys but leaves detailed item validation to the reader. The Python writer validates the result structure before writing. Neither writer verifies the files addressed by an item.
+In R, the workbench supplies the location of the [standalone writer](../src/research_methods/results.R), which uses `jsonlite`. Outside the workbench, [set both file paths](../README.md#installation) before starting R. The R helper preserves arrays such as a one-element row selection. It checks result keys but leaves detailed item validation to the reader. The Python writer validates the result structure before writing. Neither writer verifies the files addressed by an item.
 
 ```r
 source(Sys.getenv("RESEARCH_RESULTS_R"))
@@ -46,7 +46,7 @@ Both examples attach the entry for the bootstrap procedure to the item's `refere
 
 For a [worked spatial example](dependence.md#method-references), `method_references("typology-settings")` returns records for the versioned author script, the paper and its erratum. Asking for either `typology-spatial` or `typology-erratum` also appends the missing companion. Cite both when discussing the analysis. In Python, `reference_by_url` resolves only the specified source and preserves older unversioned links.
 
-Both helpers use the same [catalogue](../src/research_methods/method_references.json). They retain the first occurrence of each requested key and reject unknown keys. R reads the path from `RESEARCH_REFERENCES` in the workbench. Elsewhere supply `catalogue="path/to/method_references.json"`. Pass the returned list directly, even for one key. For an uncatalogued source supply a record with `citation`, `url` and `supports`, identifying the exact step supported. Give a data source its own citation and link the underlying observations through `relations`.
+Both helpers use the same [catalogue](../src/research_methods/method_references.json). They retain the first occurrence of each requested key and reject unknown keys. R reads the path from `RESEARCH_REFERENCES` in the workbench. Elsewhere supply `catalogue="path/to/method_references.json"`. Pass the returned list directly, even for one key. For an uncatalogued source supply a record with `citation`, `url` and `supports`, identifying the exact step supported. Give a data source its own citation and link the underlying observations through `relations`. Preserve source edition, record IDs and the coding used to determine eligibility. When a judgment relies on a reading of the cited work, record the edition and passage separately. A database citation alone identifies the source named by the database.
 
 ## Address and interpretation
 
@@ -61,6 +61,8 @@ When the source already contains a ratio, map `numerator` and `denominator` to o
 - A diagnostic identifies the affected aspect (`point`, `interval`, `membership`, `prediction`, `calculation`, or `unknown`), a `message`, optional `severity` and optional source. Place messages without a verified assignment in the run's `unassigned` array.
 
 The workbench resolves each item independently. Missing records or unsupported locations are reported alongside readable items. A partially readable set remains inspectable, including the original description. Reusing a selection preserves its source order in the submitted list and records the selection alongside the frozen input.
+
+Copy column names and JSON keys exactly into `fields`, including any leading or trailing spaces. In R, both `fields` and `labels` accept named vectors or named lists, for example `fields=c(point=" mean")` and `labels=c(point="Mean count")`. Result keys must be distinct after trimming whitespace.
 
 ## Check simulation accuracy for a reported contrast
 

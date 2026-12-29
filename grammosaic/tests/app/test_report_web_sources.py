@@ -6,15 +6,13 @@ import pytest
 from bs4 import BeautifulSoup
 
 from grammosaic.app.report_narrative import (
-    ReportClaim,
-    ReportDraft,
-    ReportEvidence,
     literature_sources,
     render_narrative,
     report_evidence,
     report_source_reading,
 )
 from grammosaic.research.claims import Claim
+from grammosaic.research.report_content import ReportClaim, ReportDraft, ReportEvidence
 from tests.fixtures.assistant.source_receipts import web_receipt
 
 
@@ -169,10 +167,10 @@ def test_page_range_keeps_its_meaning_in_report_bibliography():
     from types import SimpleNamespace
     evidence = SimpleNamespace(tool="literature.read", reference="source", value={
         "source": {"title": "Example", "authors": "Author", "year": 2025},
-        "page_start": 3, "page_end": 7,
+        "location": {"page_start": 3, "page_end": 7},
     })
     entries = literature_sources([evidence])[0][1]
-    assert "页码：3–7" in entries
+    assert "文件页：3–7" in entries
     assert "3" not in entries and "7" not in entries
 
 @pytest.mark.parametrize("tool", ["literature.web", "literature.read"])
@@ -274,6 +272,25 @@ def test_reopening_a_page_does_not_promote_a_selected_heading_to_body_text():
         assert (entry or {}).get("reading_kind") == ("web_source" if i else None)
 
 
+def test_reopened_web_abstract_and_body_retain_their_own_scope_in_the_report():
+    from grammosaic.research.evidence_readings import public_document_reading
+
+    page = {"tool": "web.fetch", "status": "ok", "data": {"value": {
+        "title": "Article", "url": "https://example.org/article",
+        "passages": ["Summary text.", "Body text."],
+        "locations": [{"part": "abstract", "section_path": ["Abstract"]},
+                      {"section_path": ["Results"]}],
+    }}}
+    read = {"tool": "literature.read", "status": "ok",
+            "data": {"value": public_document_reading(page, "")}}
+    for i, scope in enumerate(("abstract_only", "page_read")):
+        direct = report_evidence(f"P#/data/value/passages/{i}", page, None)
+        reopened = report_evidence(f"R#/data/value/content/passages/{i}", read, None)
+        assert direct.reading_scope == reopened.reading_scope == scope
+        assert direct.value["location"] == reopened.value["location"]
+        assert "locations" not in reopened.model_dump_json()
+
+
 @pytest.mark.parametrize("pages", [(4, 25), (4, 4)])
 def test_one_confirmed_work_has_separate_links_for_each_original_passage(pages):
     url = "https://example.org/grammar"
@@ -298,7 +315,7 @@ def test_one_confirmed_work_has_separate_links_for_each_original_passage(pages):
     assert html.count('href="https://example.org/grammar"') == 1
     assert 'target="_blank" rel="noopener noreferrer"' in html
     for n, page in enumerate(pages, 1):
-        where = f"第 {page} 页" + (f"（引文 {n}）" if pages[0] == pages[1] else "")
+        where = f"文件第 {page} 页" + (f"（引文 {n}）" if pages[0] == pages[1] else "")
         label = f"Smith（2025）　{where}"
         assert f'aria-label="{label}">{label}</a>' in html
         assert f"<strong>{where}</strong>" in html
@@ -306,6 +323,34 @@ def test_one_confirmed_work_has_separate_links_for_each_original_passage(pages):
         assert f'id="report-source-1-reading-{n}"' in html
         assert f'href="#report-citation-{n}"' in html
     assert html.count('data-workbench-object=') == 2
+    notes = BeautifulSoup(html, "html.parser").select(".source-position small")
+    assert [note.get_text(strip=True) for note in notes] == ["网页读件", "网页读件"]
+
+
+def test_confirmed_printed_page_keeps_file_position_and_publication_range_separate():
+    artifact = {
+        "tool": "literature.contents", "status": "ok", "result_ref": "result:paper",
+        "data": {"value": {
+            "source": {"title": "Paper", "work_id": "paper"},
+            "units": [{"id": "unit:1", "page": 2, "text": "Quoted book (2002, p. 40)."}],
+        }},
+    }
+    ref = "result:paper#/data/value/units/0/text"
+    item = report_evidence(ref, artifact, "Quoted book (2002, p. 40).")
+    item.value["work"] = {
+        "work_id": "paper", "title": "Paper", "pages": "43–88", "locator": {"page_label": "44"},
+    }
+    answer = Claim(text="An example.", basis="source", qualification="", evidence_refs=[ref])
+    materials = SimpleNamespace(
+        narrative=ReportDraft(title="A", answer=answer), evidence=[item],
+        research=SimpleNamespace(question="Q"), code_artifacts=[],
+    )
+    doc = BeautifulSoup(render_narrative(materials, "today"), "html.parser")
+    record = doc.select_one("#report-source-1")
+    assert "出版页码：43–88" in record.get_text()
+    assert record.select_one(".source-position strong").get_text() == "印刷页 44"
+    assert "文件页：2" in record.get_text() and "40" not in record.get_text()
+    assert record.get_text().count("44") == 1
 
 
 def test_same_author_and_year_with_identical_section_labels_certify_distinct_works():
@@ -328,7 +373,7 @@ def test_inline_chapter_byline_does_not_credit_volume_editors():
     source = {"chapter": chapter, "authors": ["First Editor", "Second Editor"], "year": 2020}
     item = SimpleNamespace(value={"source": source, "location": {"section": "2.1. Usage"}})
     assert _author_year(item) == "Chapter Author（2020）"
-    assert _reading_label(item, 4) == "第 2.1 节"
+    assert _reading_label(item, 4) == ("第 2.1 节", set())
     chapter.update(year=2019, authors=[{"family": "Author"}])
     assert _author_year(item) == "Author（2019）"
     chapter.pop("authors")
@@ -345,7 +390,7 @@ def test_pdf_producer_filename_is_not_a_work_title_when_citing_the_original():
         "location": {"page": 5},
     }
     item = SimpleNamespace(reference="R", tool="web.fetch", value=value)
-    assert literature_sources([item]) == [(["R"], [url, "页码：5"])]
+    assert literature_sources([item]) == [(["R"], [url, "文件页：5"])]
     assert value["source"]["title"] == title
     value["work"] = {"work_id": "W", "title": "A field study"}
-    assert literature_sources([item]) == [(["R"], ["A field study", url, "页码：5"])]
+    assert literature_sources([item]) == [(["R"], ["A field study", url, "文件页：5"])]

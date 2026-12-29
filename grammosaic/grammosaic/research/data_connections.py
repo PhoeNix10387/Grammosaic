@@ -4,10 +4,13 @@ from collections import Counter
 from typing import Literal
 
 from pydantic import Field, model_validator
+from research_data.observation_context import work_keys
 from research_data.source_catalog import OBJECT_SOURCES, ObjectSource
 
 from grammosaic.errors import AssetUnavailableError, InvalidInputError
 from grammosaic.platform.contracts import Model
+
+from .source_review import cited_bibliography
 
 
 class ConnectionQuery(Model):
@@ -333,7 +336,7 @@ def read_connections(service, query, *, owner=None, research_id=None):
     except (ValueError, KeyError) as error:
         raise InvalidInputError(str(error)) from error
     stop = query.offset + query.limit
-    return {
+    result = {
         "kind": query.kind,
         "summary": summary,
         "items": rows[query.offset : stop],
@@ -342,6 +345,14 @@ def read_connections(service, query, *, owner=None, research_id=None):
         "limit": query.limit,
         "next_offset": stop if stop < len(rows) else None,
     }
+    if query.kind == "object_features" and query.measurement_ids is not None:
+        citations = (
+            (row["source_location"]["source"], row.get("source_works"))
+            for item in result["items"]
+            for row in item["observations"]
+        )
+        result["works"] = cited_bibliography(foundation.root, citations)
+    return result
 
 
 def _classification_node(row):
@@ -388,7 +399,9 @@ def _object_features(foundation, obj, *, measurement_ids=None):
             readings = [default_interpretation(measurement)]
             interpret = compile_interpretation(measurement, readings)
             observations = []
-            for observation in source.observations(measurement, object_source_id=obj["source_id"]):
+            for observation, raw in source.observation_records(
+                measurement, object_source_id=obj["source_id"]
+            ):
                 if observation.conditions["object_id"] != obj["object_id"]:
                     continue
                 meaning = interpret(observation)
@@ -404,9 +417,10 @@ def _object_features(foundation, obj, *, measurement_ids=None):
                     "value": value,
                 }
                 if measurement_ids is not None:
-                    location = observation.location.model_copy(update={"path": []})
-                    entry["raw_record"] = source.read_location(location)
-                    entry["raw_code"] = entry["raw_record"]["code_id"]
+                    entry["raw_record"] = raw
+                    entry["raw_code"] = raw["code_id"]
+                    if (keys := work_keys(database, raw)) is not None:
+                        entry["source_works"] = keys
                 observations.append(entry)
             if observations or measurement_ids is not None:
                 usable = len(observations) == 1 and observations[0]["value"] is not None

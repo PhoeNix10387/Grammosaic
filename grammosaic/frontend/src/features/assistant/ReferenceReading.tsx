@@ -1,3 +1,4 @@
+import { materialScopeText } from "../../shared/materials";
 import { formatNumber } from "../../shared/formatNumber";
 import { memberFocusLabel, sameUpload, uploadReference } from "../code/chartMemberTables";
 import { DomainVisualizationReading } from "../samples/LazyDomainVisualization";
@@ -21,6 +22,8 @@ import {
   type ResearchObjectReference,
 } from "../../shared/api/workspace";
 import { availabilityLabel } from "../samples/sampleReasons";
+import { coverageBucketLabel } from "../samples/coverageSelection";
+import { explorationViews } from "../samples/readingLabels";
 import { literatureAuthors, webReadingLabel } from "../../shared/literature";
 import { LiteratureLocations } from "../../shared/LiteratureLocations";
 import "./reference-reading.css";
@@ -52,8 +55,9 @@ function UploadRows({ research, source }: { research: string; source: UploadRefe
 
 export function PendingReferenceReading({
   reference,
+  retained = false,
   ...props
-}: Props & { reference: ResearchObjectReference }) {
+}: Props & { reference: ResearchObjectReference; retained?: boolean }) {
   const [snapshot, setSnapshot] = useState<ReferenceSnapshot>();
   const [error, setError] = useState("");
   const identity = JSON.stringify(reference);
@@ -86,7 +90,7 @@ export function PendingReferenceReading({
     );
   if (error) return <p role="alert">无法读取原对象：{error}</p>;
   return snapshot ? (
-    <ReferenceReading {...props} snapshot={snapshot} retained={false} />
+    <ReferenceReading {...props} snapshot={snapshot} retained={retained} />
   ) : (
     <p role="status">正在读取原对象…</p>
   );
@@ -203,34 +207,11 @@ function SavedReportReading({
   );
 }
 
-function Scope({ value }: { value: object }) {
-  const scope = value as Record<string, unknown>;
-  const labels: Record<string, string> = {
-    family_roots: "语系",
-    excluded_family_roots: "排除语系",
-    glottocodes: "指定语言",
-    society_areas: "社会 Area",
-    excluded_society_areas: "排除社会 Area",
-    language_areas: "语言 Area",
-    sample_variables: "共同可用变量",
-  };
-  const entries = Object.entries(labels).filter(
-    ([key]) =>
-      Array.isArray(scope[key]) &&
-      (!key.startsWith("excluded_") || (scope[key] as unknown[]).length > 0),
-  );
+function Scope({ material }: { material: components["schemas"]["Material"] }) {
   return (
     <div className="reference-scope">
       <strong>范围</strong>
-      {entries.length ? (
-        entries.map(([key, label]) => (
-          <p key={key}>
-            {label}：{(scope[key] as string[]).join("、") || "空范围"}
-          </p>
-        ))
-      ) : (
-        <p>未限定额外范围</p>
-      )}
+      <p>{material.scope.kind === "language" ? "语系" : "社会地区"}：{materialScopeText(material)}</p>
     </div>
   );
 }
@@ -268,18 +249,20 @@ function ScientificValue({ value }: { value: unknown }) {
 
 function Members({
   rows,
-  total,
+  objectCount,
   names = {},
 }: {
   rows: object[];
-  total: number;
+  objectCount: number;
   names?: Record<string, string>;
 }) {
   const [page, setPage] = useState(0);
+  const absent = rows.filter(row => "status" in row && row.status === "no_observation").length;
   return (
     <section aria-label="原成员">
       <p>
-        保存的原成员 {rows.length} 条 · 匹配 {total} 条
+        所选原对象 {formatNumber(objectCount)} 个，原观察表 {formatNumber(rows.length)} 行
+        {absent > 0 && `，其中 ${formatNumber(absent)} 行无原观察`}。
       </p>
       {rows.slice(page * 20, page * 20 + 20).map((value, index) => {
         const row = value as Record<string, unknown>;
@@ -296,7 +279,7 @@ function Members({
           row.glottocode ??
           `原记录 ${page * 20 + index + 1}`;
         return (
-          <details key={index}>
+          <details key={page * 20 + index}>
             <summary className="reference-member-summary">
               <span>
                 {String(name)}
@@ -454,50 +437,18 @@ export function explorationReferenceForSnapshot(
   snapshot: ReferenceSnapshot,
   retained = true,
 ): Parameters<OpenExploration>[0] | undefined {
-  const explorationMaterials =
-    snapshot.kind === "exploration" ? (snapshot.materials ?? []) : [];
-  const retainedColumn = (id: string) =>
-    snapshot.kind === "exploration"
-      ? (snapshot.column_bindings?.[id] ?? id)
-      : id;
-  return snapshot.kind === "exploration"
-    ? retained &&
-      (explorationMaterials.length > 0 ||
-        Object.keys(snapshot.column_bindings ?? {}).length > 0)
-      ? {
-          ...snapshot.request,
-          query: snapshot.read_query ?? snapshot.request.query,
-          ...(snapshot.request.reading?.column_id
-            ? {
-                reading: {
-                  ...snapshot.request.reading,
-                  column_id: retainedColumn(snapshot.request.reading.column_id),
-                },
-              }
-            : {}),
-          ...(snapshot.request.coverage?.column_id
-            ? {
-                coverage: {
-                  ...snapshot.request.coverage,
-                  column_id: retainedColumn(
-                    snapshot.request.coverage.column_id,
-                  ),
-                },
-              }
-            : {}),
-        }
-      : snapshot.request
-    : snapshot.kind === "material"
-      ? {
-          kind: "exploration" as const,
-          query: {
-            variables: [snapshot.request.material_id],
-            input_materials: [snapshot.value],
-            offset: 0,
-            limit: 100,
-          },
-        }
-      : undefined;
+  if (snapshot.kind === "exploration")
+    return retained ? { ...snapshot.request, query: snapshot.read_query } : snapshot.request;
+  if (snapshot.kind === "material")
+    return {
+      kind: "exploration",
+      query: {
+        variables: [snapshot.value.id],
+        input_materials: [snapshot.value],
+        offset: 0,
+        limit: 100,
+      },
+    };
 }
 
 export function ReferenceReading({
@@ -512,11 +463,16 @@ export function ReferenceReading({
   retained = true,
 }: Props & { snapshot: ReferenceSnapshot; retained?: boolean }) {
   const explorationMaterials =
-    snapshot.kind === "exploration" ? (snapshot.materials ?? []) : [];
+    snapshot.kind === "exploration" ? (snapshot.read_query.input_materials ?? []) : [];
   const explorationReference = explorationReferenceForSnapshot(
     snapshot,
     retained,
   );
+  const processing = snapshot.kind === "processing_draft" ? snapshot : null;
+  const draft = processing?.request.draft;
+  const draftQuery = processing?.read_query;
+  const draftMaterialName = (id: string) =>
+    draftQuery?.input_materials?.find((item) => item.id === id)?.name ?? id;
   const pathNodes =
     snapshot.kind === "research_path"
       ? [
@@ -543,27 +499,13 @@ export function ReferenceReading({
     ...Object.fromEntries(
       explorationMaterials.map((item) => [item.id, item.name]),
     ),
-    ...(snapshot.kind === "exploration"
-      ? Object.fromEntries(
-          Object.entries(snapshot.column_bindings ?? {}).flatMap(
-            ([original, retained]) => {
-              const material = explorationMaterials.find(
-                (item) => item.id === retained,
-              );
-              return material ? [[original, material.name]] : [];
-            },
-          ),
-        )
-      : {}),
   };
   const definitionId = (id: string) =>
-    explorationMaterials.find(
-      (item) =>
-        item.id ===
-        (snapshot.kind === "exploration"
-          ? (snapshot.column_bindings?.[id] ?? id)
-          : id),
-    )?.measurement.id ?? id;
+    explorationMaterials.find((item) => item.id === id)?.measurement.id ?? id;
+  const coverage = snapshot.kind === "exploration" && snapshot.members?.coverage;
+  const bucket = coverage && coverageBucketLabel(
+    { ...coverage, group: coverage.group_label }, coverage.selection, id => variableNames[id] ?? id,
+  );
   const variable = (id: string | null) =>
     id ? (
       <button type="button" onClick={() => openCard?.(definitionId(id))}>
@@ -696,54 +638,54 @@ export function ReferenceReading({
           ))}
         </details>
       )}
-      {snapshot.kind === "trial" && (
-        <section aria-label="发送时的试验">
-          <h3>试验材料与加工草稿</h3>
-          <p>发送时的草稿 · {snapshot.value.variables.length} 份材料</p>
+      {draft && (
+        <section aria-label="发送时的加工草稿">
+          <h3>加工草稿与输入材料</h3>
+          <p>发送时的草稿 · {draft.variables.length} 份材料</p>
           <ul>
-            {snapshot.value.variables.map((item) => (
+            {draft.variables.map((item) => (
               <li key={item.id}>
                 {item.name} · {variable(item.measurement.id)}
-                {snapshot.value.focus.variable_ids.includes(item.id) &&
+                {draft.focus.variable_ids.includes(item.id) &&
                   " · 发送时所选"}
-                <Scope value={item.scope} />
+                <Scope material={item} />
               </li>
             ))}
           </ul>
-          {snapshot.value.transform_draft && (
+          {draft.transform_draft && (
             <p>
-              加工草稿：{snapshot.value.transform_draft.name} ·{" "}
-              {operationLabel[snapshot.value.transform_draft.method.kind]} ·{" "}
-              {snapshot.value.transform_draft.estimation_basis ===
+              加工草稿：{draft.transform_draft.name} ·{" "}
+              {operationLabel[draft.transform_draft.method.kind]} ·{" "}
+              {draft.transform_draft.estimation_basis ===
               "common_sample"
                 ? "共同样本"
                 : "变量自身可用样本"}
             </p>
           )}
-          {snapshot.read_query && (
+          {retained && onExplore && draftQuery && (
+            <button
+              type="button"
+              onClick={() =>
+                onExplore({
+                  kind: "exploration",
+                  query: draftQuery,
+                })
+              }
+            >
+              查看发送时的数据（不执行加工）
+            </button>
+          )}
+          {draftQuery && (
             <details>
               <summary>描述条件</summary>
               <p>
                 描述材料：
-                {snapshot.read_query.variables
-                  .map(
-                    (id) =>
-                      snapshot.value.variables.find((item) => item.id === id)
-                        ?.name ?? id,
-                  )
-                  .join("、")}
+                {draftQuery.variables.map(draftMaterialName).join("、")}
               </p>
               <p>
                 共同样本：
-                {(
-                  snapshot.read_query.sample_variables ??
-                  snapshot.read_query.variables
-                )
-                  .map(
-                    (id) =>
-                      snapshot.value.variables.find((item) => item.id === id)
-                        ?.name ?? id,
-                  )
+                {(draftQuery.sample_variables ?? draftQuery.variables)
+                  .map(draftMaterialName)
                   .join("、")}
               </p>
             </details>
@@ -830,7 +772,7 @@ export function ReferenceReading({
       {snapshot.kind === "material" && (
         <>
           <h3>{snapshot.value.name}</h3>
-          <Scope value={snapshot.value.scope} />
+          <Scope material={snapshot.value} />
           <button
             type="button"
             onClick={() => openCard?.(snapshot.value.measurement.id)}
@@ -841,24 +783,14 @@ export function ReferenceReading({
       )}
       {snapshot.kind === "exploration" && (
         <>
-          <h3>{snapshot.request.selection_label || "探索变量与范围"}</h3>
-          {snapshot.request.reading && (
+          <h3>{bucket || snapshot.request.selection_label || "探索变量与范围"}</h3>
+          {(snapshot.request.reading || snapshot.members) && (
             <p>
-              阅读内容：
-              {
-                {
-                  distribution: "分布",
-                  missing: "缺失",
-                  map: "地图",
-                  table: "原观察表",
-                  phylogeny: "谱系",
-                }[snapshot.request.reading.view]
-              }
-              {(snapshot.request.reading.column_id ??
+              {snapshot.request.reading && explorationViews[snapshot.request.reading.view]}
+              {snapshot.request.reading && (snapshot.request.reading.column_id ??
                 snapshot.request.reading.variable_id) && (
                 <>
-                  {" "}
-                  ·{" "}
+                  {"／"}
                   {variable(
                     snapshot.request.reading.column_id ??
                       snapshot.request.reading.variable_id ??
@@ -866,67 +798,29 @@ export function ReferenceReading({
                   )}
                 </>
               )}
+              {snapshot.members && <>
+                {snapshot.request.reading && "　"}
+                {snapshot.request.selection_mode === "selected" ? "只统计选中的对象。"
+                  : snapshot.request.selection_mode === "compare" ? "选中的对象与其余对象分别统计。"
+                  : "所选对象只作高亮，统计范围不变。"}
+                各变量的覆盖数按原查询范围计算。
+              </>}
             </p>
           )}
-          {explorationMaterials.length ? (
-            <div aria-label="讨论时的材料与范围">
-              {explorationMaterials.map((material) => (
-                <section key={material.id} aria-label={material.name}>
-                  <h4>{variable(material.id)}</h4>
-                  <Scope value={material.scope} />
-                </section>
-              ))}
-            </div>
-          ) : (
-            <>
-              <p>
-                {snapshot.value.variables.map((id) => (
-                  <span key={id}>{variable(id)} </span>
-                ))}
-              </p>
-              <Scope value={snapshot.value} />
-            </>
-          )}
+          <div aria-label="讨论时的材料与范围">
+            {explorationMaterials.map((material) => (
+              <section key={material.id} aria-label={material.name}>
+                <h4>{variable(material.id)}</h4>
+                <Scope material={material} />
+              </section>
+            ))}
+          </div>
           {snapshot.members && (
-            <>
-              {snapshot.members.coverage && (
-                <p>
-                  {snapshot.members.coverage.group_label} ·{" "}
-                  {(snapshot.members.coverage.selection.column_id ??
-                  snapshot.members.coverage.selection.variable_id)
-                    ? variable(
-                        snapshot.members.coverage.selection.column_id ??
-                          snapshot.members.coverage.selection.variable_id ??
-                          null,
-                      )
-                    : "共同样本"}{" "}
-                  ·{" "}
-                  {
-                    {
-                      candidate: "候选",
-                      usable: "可用",
-                      unavailable: "未可用",
-                      unresolved: "未确定",
-                      not_common: "未共同可用",
-                      excluded_by_selection: "未纳入",
-                    }[snapshot.members.coverage.selection.status]
-                  }{" "}
-                  {snapshot.members.coverage.count}{" "}
-                  {snapshot.members.coverage.unit === "language"
-                    ? "种语言"
-                    : "个社会"}
-                </p>
-              )}
-              <p>
-                所选原对象 {snapshot.members.object_keys.length}{" "}
-                个；下列观察仅属于这些对象。变量覆盖统计对应完整查询。
-              </p>
-              <Members
-                rows={snapshot.members.observations}
-                names={variableNames}
-                total={snapshot.members.observations.length}
-              />
-            </>
+            <Members
+              rows={snapshot.members.observations}
+              names={variableNames}
+              objectCount={snapshot.members.object_keys.length}
+            />
           )}
         </>
       )}

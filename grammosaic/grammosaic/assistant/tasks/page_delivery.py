@@ -78,7 +78,7 @@ class PageDelivery:
         with self.service.database.session() as session:
             from sqlalchemy import select
 
-            from grammosaic.app.storage import ResearchRecord, TaskRow
+            from grammosaic.storage.workspace import ResearchRecord, TaskRow
 
             return bool(session.scalar(
                 select(TaskRow.id).join(ResearchRecord).where(

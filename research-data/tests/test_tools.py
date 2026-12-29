@@ -195,6 +195,23 @@ def test_projection_filters_source_precision_and_raw(tool_database):
     assert "decimal" in json.dumps(society["encoding"]).lower()
 
 
+def test_wide_summary_tracks_projected_raw_values(tool_database):
+    _, path = tool_database
+    args = {
+        "form": "wide",
+        "variable_ids": ["V1", "Bird"],
+        "society_ids": ["s1"],
+        "mode": "full",
+    }
+    raw = read(path, **args, representation="raw", columns=["Bird", "V1"])
+    assert raw["rows"] == [{"Bird": "0001.2300", "V1": None}]
+    assert raw["summary"]["raw_fields"] == ["Bird", "V1"]
+    assert raw["summary"]["raw_cells"] is True
+    projected = read(path, **args, representation={"Bird": "raw"}, columns=["V1"])
+    assert projected["summary"]["raw_fields"] == []
+    assert projected["summary"]["raw_cells"] is False
+
+
 def test_python_parity_wide_coverage_and_duplicate_recovery(tool_database):
     _, path = tool_database
     with access.open_database("dplace", path=path) as database:
@@ -216,6 +233,13 @@ def test_python_parity_wide_coverage_and_duplicate_recovery(tool_database):
     assert again["arguments"]["collection_ids"] == ["ea"]
     recovered = invoke(path, again["tool"], **{**again["arguments"], "mode": "full"})
     assert {row["observation_id"] for row in recovered["rows"]} == {"o3", "o4"}
+    raw = read(path, form="table", table="observations", filters={"variable_id": "Song"})
+    assert raw["row_count"] == 2
+    info = invoke(path, "data_describe", kind="table", identifier="observations")["data"]
+    assert raw["summary"]["population"] == info["population"]
+    assert "(society_id, variable_id)" in info["population"]
+    societies = read(path, form="table", table="societies")
+    assert "glottocode" in societies["summary"]["population"]
 
 
 @pytest.mark.parametrize(

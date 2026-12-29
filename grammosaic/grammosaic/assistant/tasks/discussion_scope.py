@@ -2,9 +2,9 @@
 
 from dataclasses import dataclass
 
-from grammosaic.app.research.discussion_contracts import evidence_references
 from grammosaic.assistant.tasks.memory import discussion_targets
 from grammosaic.research.cited_objects import original_reader
+from grammosaic.research.discussion_contracts import evidence_references
 from grammosaic.research.inquiry import AnalysisReading, QuestionReading
 from grammosaic.research.objects import RecordTarget
 
@@ -175,9 +175,7 @@ def basis_readers(inquiry, focus, version, *, answer_targets=(), materials=()):
     if "material_uses" in inquiry:
         # Compare only the linked materials. Several versions can share an ID,
         # and even the candidate can differ from the one currently being edited.
-        current = {
-            m["id"]: m for m in materials if m.get("adoption") and not m.get("reference_only")
-        }
+        current = {m["id"]: m for m in materials if m.get("adoption")}
         versions = {}
         view["material_uses"] = []
         for use in inquiry["material_uses"]:
@@ -372,6 +370,24 @@ def _prior_product_readers(refs, targets, snapshot, event_id):
     # materials get separate readers, pinned to the edition at send time.
     for ref, request in zip(refs, requests, strict=True):
         source = request.get("source") or {}
+        if ref["kind"] in {"processing_draft", "exploration"}:
+            if "request" in ref:
+                query = ref.get("read_query")
+            elif ref["kind"] == "processing_draft":
+                from grammosaic.research.objects import ProcessingDraftContent
+
+                selected = ProcessingDraftContent.model_validate(request["draft"]).read_query()
+                query = selected.model_dump(mode="json") if selected else None
+            else:
+                query = request["query"]
+            if event_id and (ref.get("members") or not query):
+                yield {
+                    "tool": "workspace.activity.source",
+                    "arguments": {"kind": "message", "id": str(event_id)},
+                }
+            elif query and query.get("input_materials"):
+                yield {"tool": "exploration.read", "arguments": {"query": query}}
+            continue
         if ref["kind"] == "material":
             identity = request["material_id"]
         elif ref["kind"] == "activity" and source.get("kind") == "material":
@@ -404,7 +420,7 @@ def previous_subject(task, parent, *, session):
     turn = task.payload.get("parent_turn")
     generation = turn["generation"] if turn else parent.generation
     if generation != parent.generation:
-        from grammosaic.app.storage import EventRow
+        from grammosaic.storage.workspace import EventRow
 
         # Session state and passive canvas readings belong to the latest attempt.
         # Only explicit attachments survive on the immutable earlier user event.
@@ -430,8 +446,6 @@ def previous_subject(task, parent, *, session):
     if not refs and generation == parent.generation:
         return (parent.payload.get("session_context") or {}).get("previous_subject")
     targets, records = discussion_targets(refs)
-    if not targets and not records:
-        return None
     sheets = [
         {"file_id": req["file_id"], "sheet": req["sheet"]}
         for ref in refs
@@ -441,6 +455,8 @@ def previous_subject(task, parent, *, session):
     for reader in _prior_product_readers(refs, targets, snapshot, question):
         if reader not in readers:
             readers.append(reader)
+    if not targets and not records and not readers:
+        return None
     return {
         "task_id": parent.id,
         "generation": generation,
@@ -456,7 +472,7 @@ def prior_readers(subject):
     readers = list(subject.get("readers", []))
     for index, target in enumerate(subject["targets"]):
         kind, identity = target["kind"], target["id"]
-        if kind in {"material", "visualization", "reduction", "trial"}:
+        if kind in {"material", "visualization", "reduction"}:
             continue
         if kind == "analysis":
             readers.append({"tool": "workspace.activity.source", "arguments": {
@@ -570,14 +586,6 @@ class DiscussionScope:
         if not selected and not ids and (prior := frame.get("previous_subject")):
             targets.extend(RecordTarget.model_validate(t) for t in prior["targets"])
             records.update(prior["record_ids"])
-        trial = research.get("trial")
-        if trial and any(
-            ref["kind"] == "trial"
-            and (draft := ref.get("request", ref).get("draft"))
-            and all(trial.get(k) == v for k, v in draft.items())
-            for ref in selected
-        ):
-            targets.append(RecordTarget(kind="trial", id=trial["id"]))
         mandate = frame.get("delegation") or {}
         targets.extend(RecordTarget.model_validate(t) for t in mandate.get("targets", []))
         for run in frame.get("completed_code_runs", []):

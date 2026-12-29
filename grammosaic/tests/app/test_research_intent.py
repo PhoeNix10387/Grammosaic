@@ -4,8 +4,8 @@
 from sqlalchemy import select
 
 from grammosaic.app.reports import collect_materials
-from grammosaic.app.storage import EventRow, ResearchRecord, TaskRow
 from grammosaic.research.reading import current_requirements
+from grammosaic.storage.workspace import EventRow, ResearchRecord, TaskRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -49,7 +49,7 @@ def test_initial_interest_starts_one_bounded_turn_and_survives_a_goal_change(cli
         messages = [event.payload["data"] for event in events if event.payload["kind"] == "message"]
         assert len(messages) == 1
         assert messages[0]["source"] == "initial_question" and messages[0]["role"] == "user"
-        from grammosaic.app.research.user_messages import read_user_message
+        from grammosaic.research.user_messages import read_user_message
 
         original = read_user_message(session, task)
         assert original.text == initial

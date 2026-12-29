@@ -1,5 +1,7 @@
 """Scientific facts that remain useful when a detailed reading leaves the current turn."""
 
+from grammosaic.assistant.tools.types import CODE_WRITES
+
 from .tabular_feedback import compact_table
 
 
@@ -22,15 +24,17 @@ def upload_access(item, request):
     return {"read": read, "complete_file": upload_mount(item)}
 
 
-def workspace_import(run_id):
-    return {
+def workspace_import(run_id, code_writes):
+    if "code.workspace" not in code_writes:
+        return {}
+    return {"workspace_import": {
         "tool": "code.workspace",
         "arguments": {"action": "fork", "from_run_id": run_id},
         "required": "name",
-    }
+    }}
 
 
-def artifact_access(run_id, name, row_indices=None):
+def artifact_access(run_id, name, row_indices=None, *, code_writes=CODE_WRITES):
     """Carry the original coordinates through screen, citation and retained readings."""
     from grammosaic.research.cited_objects import original_reader
     from grammosaic.research.code_inputs import artifact_bindings
@@ -42,7 +46,7 @@ def artifact_access(run_id, name, row_indices=None):
         **artifact_bindings(run_id, name, row_indices),
         "read": original_reader(target),
         "run_read": {"tool": "code.read", "arguments": {"run_id": run_id}},
-        "workspace_import": workspace_import(run_id),
+        **workspace_import(run_id, code_writes),
     }
 
 
@@ -90,7 +94,20 @@ def condition_value(value):
 
 
 def sample_scope(selection):
-    return {k: condition_value(v) for k, v in (selection or {}).items() if v not in (None, [], {})}
+    # An empty inclusion set excludes everything. An empty exclusion has no effect.
+    return {
+        key: condition_value(value)
+        for key, value in (selection or {}).items()
+        if value not in (None, {})
+        and not (value == [] and key in {"excluded_family_roots", "excluded_society_areas"})
+    }
+
+
+def matching_summary(match):
+    return fields(
+        match, "language_source", "society_collection_id", "matching_id", "selection",
+        "reused_from", "outside_table",
+    )
 
 
 def frozen_sample_read(receipt, pointer=""):
@@ -172,6 +189,8 @@ def common_sample_locator(tool, value):
             "society_collection_id",
             "matching_language_source",
         )
+        if member_list := value.get("member_list"):
+            selection["member_list_ref"] = member_list["ref"]
     elif tool == "exploration.sample":
         sample = value
         columns = list(sample.get("columns") or {})
@@ -206,9 +225,7 @@ def common_sample_locator(tool, value):
         if joint and joint.get("language_count") == result.get("language_count"):
             result.update(fields(joint, "language_object_levels"))
     if match := sample.get("matching"):
-        result["matching"] = fields(
-            match, "society_collection_id", "language_source", "matching_id"
-        )
+        result["matching"] = matching_summary(match)
     if scope := sample_scope(selection):
         result["selection"] = scope
     for v in variables:
@@ -268,7 +285,10 @@ def common_sample_locator(tool, value):
 def diagnosis_locator(value):
     args = {"sample_ref": value["sample_ref"], "audit": value["audit"]}
     return {
-        **fields(value, "sample_ref", "base", "selected", "conditions", "within_group", "unit"),
+        **fields(
+            value, "sample_ref", "base", "selected", "conditions", "within_group", "unit",
+            "outcome", "group_sources", "group_count", "base_group_count",
+        ),
         "records": {"tool": "exploration.diagnose", "arguments": {**args, "view": "records"}},
         "code_input": {"kind": "common_sample", "name": "candidates.json", **args},
     }
@@ -362,17 +382,14 @@ def connection_facts(value):
         if joint is None:
             facts["joint_sample_evaluated"] = False
         else:
-            # A historical observation may have counts but no saved member identity.
             facts["joint_sample"] = fields(
                 joint, "column_ids", "common_units", "languages", "societies", "unit", "sample_ref",
-                "language_alignment",
+                "language_alignment", "not_frozen",
             )
             if match := joint.get("matching"):
                 facts["joint_sample"].update(
                     unit="language_society_pair",
-                    matching=fields(
-                        match, "society_collection_id", "language_source", "matching_id"
-                    ),
+                    matching=matching_summary(match),
                 )
         return facts
     if value.get("kind") == "object_features" and summary.get("object"):

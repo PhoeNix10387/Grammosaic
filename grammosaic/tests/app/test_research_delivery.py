@@ -3,7 +3,7 @@
 # ruff: noqa: F401,F811
 import pytest
 
-from grammosaic.app.storage import (
+from grammosaic.storage.workspace import (
     MemoryRow,
     ReportRow,
     ResearchRecord,
@@ -255,8 +255,8 @@ def test_latest_saved_report_only_projects_identity_without_inheriting_closure(d
 
 
 def test_corrected_finding_opens_the_cited_figure_from_an_earlier_run(delivery_lab):
-    from grammosaic.app.storage import CodeRunRow
     from grammosaic.research.delivery import research_deliveries
+    from grammosaic.storage.workspace import CodeRunRow
 
     _, _, rid, service, _ = delivery_lab
     with service.database.session() as session:
@@ -277,8 +277,8 @@ def test_corrected_finding_opens_the_cited_figure_from_an_earlier_run(delivery_l
 
 
 def test_task_product_types_follow_original_metadata_even_when_names_suggest_otherwise(delivery_lab):
-    from grammosaic.app.storage import CodeRunRow
     from grammosaic.research.delivery import research_deliveries
+    from grammosaic.storage.workspace import CodeRunRow
 
     _, _, rid, service, _ = delivery_lab
     with service.database.session() as session:
@@ -300,8 +300,8 @@ def test_task_product_types_follow_original_metadata_even_when_names_suggest_oth
 def test_reply_file_citation_resolves_across_turns_without_reassigning_delivery(clients):
     from urllib.parse import quote
 
-    from grammosaic.app.storage import CodeRunRow
     from grammosaic.assistant.tasks.session import new_turn
+    from grammosaic.storage.workspace import CodeRunRow
 
     client, other, _ = clients
     study = create(client)

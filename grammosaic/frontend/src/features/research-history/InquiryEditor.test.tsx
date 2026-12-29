@@ -195,13 +195,12 @@ it("keeps the past question readable and explicitly clears the last link, even w
 it("can reuse another question's exact version and filters long lists without submitting the form", async () => {
   const extra = ["d", "e", "f", "0"].map(n => reading(n, n, "南亚", "其他").material);
   const { props, save } = editor([current.material, other.material, ...extra,
-    { ...reading("temp", "8", "未登记", "").material, reference_only: true },
     { ...reading("preview", "9", "未保存", "").material, adoption: null },
   ]);
   render(<InquiryEditor {...props} initial="question" />);
   change("研究问题", "原口径下的继承制度？");
   fireEvent.click(button("关联材料"));
-  expect(screen.queryByText(/未登记|未保存/)).toBeNull();
+  expect(screen.queryByText(/未保存/)).toBeNull();
   change("查找材料", "复合码");
   expect(fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Enter" })).toBe(false);
   expect(screen.queryByText(/亚洲/)).toBeNull();

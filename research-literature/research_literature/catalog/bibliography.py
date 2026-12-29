@@ -7,7 +7,7 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from research_literature.catalog.source_store import encoded, identity
 from research_literature.releases import catalog_path
@@ -37,18 +37,6 @@ FIELDS = frozenset(
     }
 )
 STATUSES = frozenset({"verified", "partial", "not_found", "conflict", "failed", "pending"})
-DDL = (
-    "CREATE TABLE metadata_batches (batch_id TEXT PRIMARY KEY, proposal_hash TEXT NOT NULL, "
-    "status TEXT NOT NULL, created_at TEXT NOT NULL, applied_at TEXT NOT NULL, "
-    "rolled_back_at TEXT, snapshots TEXT NOT NULL)",
-    "CREATE TABLE metadata_changes (batch_id TEXT NOT NULL REFERENCES metadata_batches, "
-    "work_id TEXT NOT NULL REFERENCES works, field TEXT NOT NULL, before_json TEXT NOT NULL, "
-    "after_json TEXT NOT NULL, evidence_json TEXT NOT NULL, "
-    "PRIMARY KEY(batch_id,work_id,field))",
-    "CREATE TABLE metadata_review (work_id TEXT PRIMARY KEY REFERENCES works, "
-    "status TEXT NOT NULL, issues_json TEXT NOT NULL, evidence_json TEXT NOT NULL, "
-    "batch_id TEXT NOT NULL REFERENCES metadata_batches, checked_at TEXT NOT NULL)",
-)
 
 
 def _now():
@@ -61,9 +49,18 @@ def doi(value):
         return None
     value = value.strip()
     if re.match(r"^https?://(?:dx\.)?doi\.org/", value, re.I):
-        value = unquote(urlsplit(value).path[1:])
+        try:
+            value = unquote(urlsplit(value).path[1:], errors="strict")
+        except UnicodeDecodeError:
+            # Replacement characters can collapse distinct malformed identifiers.
+            return None
     value = re.sub(r"^doi:\s*", "", value, flags=re.I).lower()
     return value if re.fullmatch(r"10\.\d{4,9}/\S+", value) else None
+
+
+def doi_url(identifier: str) -> str:
+    """Encode a bare DOI once, keeping literal percent escapes distinct from URL syntax."""
+    return "https://doi.org/" + quote(identifier)
 
 
 @contextmanager
@@ -75,6 +72,9 @@ def _connect(root, *, write=False):
     try:
         if write:
             db.execute("BEGIN IMMEDIATE")
+        version = db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone()
+        if not version or version[0] != "7":
+            raise ValueError("Catalogue schema 7 required")
         yield db
         if write:
             db.commit()
@@ -84,22 +84,6 @@ def _connect(root, *, write=False):
         raise
     finally:
         db.close()
-
-
-def initialize_bibliography(root):
-    """Atomically upgrade schema 4 to 5; a repeated call validates installation."""
-    with _connect(root, write=True) as db:
-        version = db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone()
-        if version and version[0] in {"5", "6", "7"}:
-            for name in ("metadata_batches", "metadata_changes", "metadata_review"):
-                db.execute(f"SELECT 1 FROM {name} LIMIT 0")
-            return {"schema_version": int(version[0]), "changed": False}
-        if not version or version[0] != "4":
-            raise ValueError("Bibliography migration requires source schema 4")
-        for statement in DDL:
-            db.execute(statement)
-        db.execute("UPDATE metadata SET value='5' WHERE key='schema_version'")
-    return {"schema_version": 5, "changed": True}
 
 
 def _evidence(proposal, field=None, db=None):
@@ -386,16 +370,12 @@ def rollback_batch(root, batch_id):
 
 def doi_conflicts(db: sqlite3.Connection) -> list[dict]:
     """A version decision can group several records. A shared DOI cannot make that decision."""
-    columns = {row[1] for row in db.execute("PRAGMA table_info(work_selections)")}
-    canonical = (
-        dict(db.execute("SELECT work_id,canonical_work_id FROM work_selections"))
-        if "canonical_work_id" in columns
-        else {}
-    )
+    canonical = dict(db.execute("SELECT work_id,canonical_work_id FROM work_selections"))
     # Check both catalogue claims and the fields displayed on individual copies.
-    query = "SELECT work_id,json_extract(payload,'$.doi') FROM works"
-    if any(row[1] == "doi" for row in db.execute("PRAGMA table_info(documents)")):
-        query += " UNION ALL SELECT work_id,doi FROM documents WHERE doi IS NOT NULL"
+    query = (
+        "SELECT work_id,json_extract(payload,'$.doi') FROM works"
+        " UNION ALL SELECT work_id,doi FROM documents WHERE doi IS NOT NULL"
+    )
     groups = {}
     for work_id, raw in db.execute(query):
         if code := doi(raw):
@@ -411,16 +391,9 @@ def doi_conflicts(db: sqlite3.Connection) -> list[dict]:
 
 
 def audit(root):
-    """Read-only catalogue audit, also usable before the explicit schema upgrade."""
+    """Read-only catalogue audit."""
     with _connect(root) as db:
-        installed = bool(
-            db.execute("SELECT 1 FROM sqlite_master WHERE name='metadata_review'").fetchone()
-        )
-        reviews = (
-            {row["work_id"]: dict(row) for row in db.execute("SELECT * FROM metadata_review")}
-            if installed
-            else {}
-        )
+        reviews = {row["work_id"]: dict(row) for row in db.execute("SELECT * FROM metadata_review")}
         conflicts = doi_conflicts(db)
         affected = {work_id for item in conflicts for work_id in item["work_ids"]}
         results = []

@@ -6,7 +6,6 @@ from functools import cache
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import PairingScenarioPage
 from grammosaic.data.exploration.sampling import allocate_rows, member_frame
 from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.judgment_dependencies import FrozenReads
@@ -14,6 +13,7 @@ from grammosaic.research.judgment_state import ReviewCause
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.pairing_authority import decisions_in_force
 from grammosaic.research.sample_estimate import _selection, _weights
+from grammosaic.storage.workspace import PairingScenarioPage
 
 
 def _contains(reading, index, values, contrast):
@@ -212,7 +212,7 @@ def check_pairings(session, study, events, uses, records, dependencies, *, reads
     recent, _ = decisions_in_force(events)
     if not recent:
         return
-    from .comparison_target import comparison_for
+    from .comparison_binding import comparison_for
 
     reads = reads or FrozenReads(session, {"id": study})
     relevant = {qid for qid, _ in recent}

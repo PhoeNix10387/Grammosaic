@@ -4,10 +4,10 @@ import json
 
 from sqlalchemy import func, literal_column, select
 
-from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
 from grammosaic.platform.contracts import Model
 from grammosaic.research.passages import verification_only, verification_title
 from grammosaic.research.source_locations import web_source
+from grammosaic.storage.workspace import ArtifactRow, EventRow, TaskRow
 
 
 class WebPosition(Model):

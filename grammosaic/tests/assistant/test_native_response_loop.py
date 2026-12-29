@@ -8,10 +8,10 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.report_contracts import ProgressReport
-from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.app.storage import ReportRow
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+from grammosaic.research.report_contracts import ProgressReport
+from grammosaic.research.workbench.state import CreateResearch
+from grammosaic.storage.workspace import ReportRow
 from tests.fixtures.assistant.native import current_frame, tool_receipts, user_text
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

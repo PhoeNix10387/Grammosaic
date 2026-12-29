@@ -122,7 +122,7 @@ def test_metadata_only_material_and_reference_freeze(materials):
 def test_stopped_task_cannot_change_materials(materials):
     a, b, service, research, route, version = materials
     with service.database.session() as session:
-        from grammosaic.app.storage import ResearchRecord
+        from grammosaic.storage.workspace import ResearchRecord
 
         owner = session.get(ResearchRecord, research["id"]).owner_id
     context = {"task_id": "missing-stopped-task", "generation": 1}
@@ -138,8 +138,8 @@ def test_stopped_task_cannot_change_materials(materials):
 def test_message_attachment_retains_original_metadata_after_material_removed(materials):
     from uuid import uuid4
 
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.assistant.tasks.store import StartTask
+    from grammosaic.storage.workspace import ResearchRecord
 
     a, b, service, research, route, version = materials
     store = a.app.state.assistant.store
@@ -175,9 +175,9 @@ def test_message_attachment_retains_original_metadata_after_material_removed(mat
 def test_web_source_http_shelf_and_message_share_saved_reading(materials, returned_text, scope):
     from uuid import uuid4
 
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.assistant.tasks.store import StartTask
     from grammosaic.assistant.tasks.web_sources import web_artifacts
+    from grammosaic.storage.workspace import ResearchRecord
 
     a, b, service, research, route, _ = materials
     store = a.app.state.assistant.store

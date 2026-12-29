@@ -15,20 +15,24 @@ def optional_routes(agent):
     return controls
 
 
-def discovery_instructions(permitted, controls):
+def discovery_instructions(permitted, controls, *, upload=False):
     text = (
-        "Call exposed functions directly. Open one or more capabilities.domains[].groups "
-        "together with tools(names=[...]). An exact function name opens its full contract. "
-        "Use discover:<purpose> for alternatives or discover:functions for the authorized index. "
-        "Use skill(name,part) alongside discovery when useful."
+        "Open several groups from capabilities.domains together with tools(names=[...]). "
+        "Use exact names for full contracts, discover:<purpose> for alternatives or "
+        "discover:functions for the authorized index."
     )
     if "search_variables" in controls:
         text += " Use variable search to find new measurements."
-    if "code.execute" in permitted:
+    if upload and "code.execute" in permitted:
+        text += (
+            " For Python/R on the attached tables, request tools(names=['code execution']) "
+            "with the file read. This group includes script execution and saving outputs."
+        )
+    elif "code.execute" in permitted:
         text += " Use code execution for scripts or code.execute for all inputs and assessment."
     if "workspace.inquiry.save" in permitted:
         text += " Inquiry links questions and findings. Activities organize work sessions."
-    return text + " Availability and suggestions do not grant permission to act."
+    return text
 
 
 def open_routes(agent, requested):

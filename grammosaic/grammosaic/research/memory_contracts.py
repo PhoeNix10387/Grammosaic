@@ -200,7 +200,12 @@ class MemoryEntry(Model):
     kind: Literal["decision", "evidence", "open_question", "suggestion", "researcher_note"]
     text: str
     status: Literal["active", "superseded", "needs_review"] = "active"
-    review_reasons: list[str] = Field(default_factory=list)
+    review_reasons: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Direct issues with the evidence. Changes and assessments have their own records."
+        ),
+    )
     source_task: str | None = None
     source_revision: int | None = None
     evidence_refs: list[str] = Field(default_factory=list)
@@ -246,6 +251,17 @@ class MemoryEntry(Model):
     judgment_checks: list[JudgmentCheck] = Field(default_factory=list)
     material_dependencies: list[MaterialDependency] = Field(default_factory=list)
     pending_impacts: list[JudgmentImpact] = Field(default_factory=list)
+
+    @property
+    def review_summary(self) -> list[str]:
+        """Short version for receipts without the detailed checks and dependencies."""
+        pending = (
+            check.judgment_review.reason
+            for check in self.judgment_checks
+            if check.judgment_review.outcome == "pending"
+        )
+        reasons = [*self.review_reasons, *(i.reason for i in self.pending_impacts), *pending]
+        return list(dict.fromkeys(reasons))
 
     @property
     def revision_reason(self) -> str | None:

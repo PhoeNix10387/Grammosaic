@@ -2,7 +2,7 @@
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import PersonalKnowledgeFile
+from grammosaic.storage.workspace import PersonalKnowledgeFile
 from tests.fixtures.knowledge import (  # noqa: F401
     LEFT,
     SCRIPT,

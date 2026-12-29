@@ -6,10 +6,10 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeRunRow, MemoryRow
 from grammosaic.assistant.tasks.context import model_research_state, worker_context
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+from grammosaic.storage.workspace import CodeRunRow, MemoryRow
 from tests.fixtures.assistant.tools import begin, call
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -44,9 +44,9 @@ def active(tools):
 def test_delivered_claim_retains_original_run_without_reopening_tool_receipts(tools, active):
     from sqlalchemy import event
 
-    from grammosaic.app.storage import ResearchRecord, TaskRow
     from grammosaic.research import records
     from grammosaic.research.objects import RecordTarget
+    from grammosaic.storage.workspace import ResearchRecord, TaskRow
 
     ctx, store, _ = active
     run_id = str(uuid4())
@@ -272,7 +272,7 @@ def test_code_finding_publishes_shared_record_with_exact_product_and_survives_fa
         {},
         artifact=result.model_dump(mode="json"),
     )
-    from grammosaic.app.storage import TaskRow
+    from grammosaic.storage.workspace import TaskRow
 
     with tools.service.database.session() as session:
         task = session.get(TaskRow, ctx.task_id)
@@ -494,7 +494,7 @@ def test_saved_guidance_is_one_record_source_in_memory_and_graph(tools, active):
 
 @pytest.mark.parametrize("citation", ["original", "save", "read"])
 def test_final_repetition_uses_saved_record_identity_and_stays_retired(tools, active, citation):
-    from grammosaic.app.storage import TaskRow
+    from grammosaic.storage.workspace import TaskRow
 
     ctx, store, source = active
     saved = call(tools, ctx, "research.record.save", **command(source))
@@ -550,7 +550,7 @@ def test_final_repetition_uses_saved_record_identity_and_stays_retired(tools, ac
 def test_final_claim_with_different_meaning_or_existing_identity_is_preserved(
     tools, active, difference
 ):
-    from grammosaic.app.storage import TaskRow
+    from grammosaic.storage.workspace import TaskRow
 
     ctx, store, source = active
     saved = call(tools, ctx, "research.record.save", **command(source))
@@ -712,31 +712,13 @@ def test_existing_needs_review_propagates_to_new_explicit_dependency(tools, acti
     reread = call(tools, ctx, "research.record.read", record_id=dependent["id"]).data["value"]
     assert dependent["status"] == "needs_review"
     assert reread["status"] == "needs_review"
-    assert reread["review_reasons"] == [
-        "Explicit supporting record uncertain-original is unavailable or needs review."
-    ]
+    assert not reread.get("review_reasons")
+    (impact,) = reread["pending_impacts"]
+    assert impact["kind"] == "supporting_record"
+    assert impact["trigger_record_id"] == "uncertain-original"
+    assert impact["dependency_record_id"] == "uncertain-original"
+    assert "uncertain-original" not in impact["reason"]
     assert reread["content"] == dependent["content"]
-
-
-def test_guidance_projection_keeps_trial_target():
-    from grammosaic.research.records import _guidance
-
-    research = SimpleNamespace(
-        payload={
-            "requirements": [
-                {
-                    "id": "guidance",
-                    "version": 1,
-                    "text": "Only this exploratory trial",
-                    "origin": {"actor": "user"},
-                    "targets": [{"kind": "trial", "id": "trial-original"}],
-                }
-            ]
-        }
-    )
-    entry = next(_guidance(research))
-    assert entry.targets[0].model_dump()["kind"] == "trial"
-    assert entry.targets[0].id == "trial-original"
 
 
 @pytest.mark.parametrize("second_state", ["complete", "missing", "malformed"])
@@ -830,14 +812,17 @@ def test_withdrawn_guidance_is_current_retirement_fact_in_default_memory(tools, 
     )
 
 
-def test_guidance_scope_uses_targets_and_keeps_referenced_source_through_human_revision(tools):
+def test_guidance_scope_uses_targets_and_keeps_referenced_source_through_human_revision(
+    tools, active,
+):
     from grammosaic.app.research.memory import HostMemoryService
     from grammosaic.app.research.memory_contracts import MemoryCorrection
     from grammosaic.assistant.tasks.memory import current_memory
     from grammosaic.research.choices import SaveRequirement, save_requirement
     from grammosaic.research.objects import ChoiceOrigin
+    from grammosaic.storage.workspace import TaskRow
 
-    ctx = begin(tools)
+    ctx, store, _ = active
     references = [
         {
             "kind": "code",
@@ -848,6 +833,12 @@ def test_guidance_scope_uses_targets_and_keeps_referenced_source_through_human_r
     ]
     with tools.service.database.session() as session:
         research = tools.service.owned(session, ctx.owner, ctx.research_id)
+        task = session.get(TaskRow, ctx.task_id)
+        task.payload = {
+            **task.payload,
+            "references": [{"kind": "code", "request": references[0]}],
+        }
+        session.flush()
         save_requirement(
             research,
             SaveRequirement(
@@ -855,11 +846,13 @@ def test_guidance_scope_uses_targets_and_keeps_referenced_source_through_human_r
                 text="Global professional correction",
                 targets=[],
             ),
-            ChoiceOrigin(actor="user"),
-            references=references,
+            ChoiceOrigin(actor="assistant", task_id=task.id),
+            session=session,
         )
         original = research.payload["requirements"][-1]
+        assert original["references"][0]["selection_ids"] == ["selected"]
         session.commit()
+    assert store.write(ctx.task_id, ctx.task_generation, "result", {}, status="succeeded")
     focus = [{"kind": "code", "request": {"run_id": "different-run"}}]
     entries = current_memory(tools.service, ctx.owner, ctx.research_id, None, focus)["entries"]
     identity = f"requirement:{original['id']}:1"
@@ -927,8 +920,8 @@ def test_explicit_guidance_scope_is_not_expanded_by_source_chart_reference():
 
 
 def test_worker_candidates_do_not_become_adopted_memory(tools, active):
-    from grammosaic.app.storage import TaskRow
     from grammosaic.research.records import read_records
+    from grammosaic.storage.workspace import TaskRow
 
     ctx, _, source = active
     with tools.service.database.session() as session:
@@ -955,8 +948,8 @@ def test_worker_candidates_do_not_become_adopted_memory(tools, active):
 
 
 def test_record_artifacts_select_exact_task_alias_and_keep_inherited_evidence(tools, active):
-    from grammosaic.app.storage import ArtifactRow, TaskRow
     from grammosaic.research.records import _artifact_directory, read_records
+    from grammosaic.storage.workspace import ArtifactRow, TaskRow
 
     ctx, _, source = active
     alias = source.result_ref.partition("#")[0]
@@ -994,9 +987,9 @@ def test_record_artifacts_select_exact_task_alias_and_keep_inherited_evidence(to
 def test_saved_record_targets_keep_plural_objects_and_code_without_reading_unneeded_bodies(
     tools, active, monkeypatch, code_event
 ):
-    from grammosaic.app.storage import ArtifactRow
     from grammosaic.research import records
     from grammosaic.research.memory_contracts import MemoryEntry
+    from grammosaic.storage.workspace import ArtifactRow
 
     ctx, store, _ = active
     predictive_ref, code_ref, explicit_ref = (
@@ -1090,8 +1083,8 @@ def test_saved_record_targets_keep_plural_objects_and_code_without_reading_unnee
 def test_task_claim_deduplication_keeps_full_metadata_for_known_noncode_evidence(
     tools, active, monkeypatch
 ):
-    from grammosaic.app.storage import TaskRow
     from grammosaic.research import records
+    from grammosaic.storage.workspace import TaskRow
 
     ctx, store, source = active
     saved = call(tools, ctx, "research.record.save", **command(source))

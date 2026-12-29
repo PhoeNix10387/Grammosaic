@@ -5,11 +5,11 @@ from uuid import uuid4
 from pydantic import ConfigDict, Field, field_validator
 from sqlalchemy import text
 
-from grammosaic.app.storage import CodeRunRow, VisualizationRow
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.common_samples import sample_summaries
 from grammosaic.research.objects import Operation
+from grammosaic.storage.workspace import CodeRunRow, VisualizationRow
 
 
 class ResearchAnalysis(Model):
@@ -80,11 +80,11 @@ def register(record, kind, identity, analysis_id=None, *, title="新分析", que
 
 
 def save(service, owner, research_id, command, analysis_id=None, *, task_context=None):
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
-    from grammosaic.research.workspace import now
 
     digest = request_digest("save_analysis", research_id, analysis_id, command.model_dump())
-    from grammosaic.app.storage import ReceiptRecord
+    from grammosaic.storage.workspace import ReceiptRecord
 
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
@@ -123,7 +123,7 @@ def save(service, owner, research_id, command, analysis_id=None, *, task_context
                     raise NotFoundError("工作不属于本研究")
                 register(record, kind, identity, value["id"])
         result = get(record, value["id"])
-        record.updated_at = now()
+        record.updated_at = utc_now_iso()
         session.add(
             ReceiptRecord(
                 owner_id=owner,

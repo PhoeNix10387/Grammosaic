@@ -625,6 +625,8 @@ class LiteratureKnowledgeBase:
         if (
             block["id"] != hit["chunk_id"]
             or block["document_id"] != hit["document_id"]
+            or block.get("pages", []) != hit["pages"]
+            or block.get("section_path", []) != hit["section_path"]
             or block["search_text"] != hit["text"]
             or text_hash(hit["text"]) != hit["text_sha256"]
         ):

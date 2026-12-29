@@ -29,16 +29,17 @@ GPU 与付费模型步骤必须显式运行，下面的清单本身不授权重�
 | 检索索引生产／校验 | `build_search_index.py --library WORKSPACE --plan PLAN --embeddings EMBEDDINGS --output INDEX`、`verify_search_index.py INDEX` | `INDEX` 须为 `WORKSPACE/search/releases/` 下的新目录，构建和核验均不切换正式版本 |
 | 检索核查 | `query_search_index.py QUERY [--lexical] [--literal] [--group-by passage\|chapter\|work] [--chapter-id ID] [--rerank]` | 精确地址和词法检索无需模型。`--literal` 在正文与编号例句中按原字符查找。开放混合查询按需编码，重排须另行指定 |
 
-各入口用 `--help` 查看参数。当前已锁定的 [KB release](reading.md)
-包括1,436份PDF及1部原生HTML书籍，共98,948个searchable prose blocks和152,182个context-only blocks。
+上表中的命令以模块名运行，例如 `python -m research_literature.commands.manage --help`。
 正式版本仅由馆藏根目录的 `current.json` 选择。使用[资产生产说明](production.md)区分可写工作目录和只读馆藏。
 
 ## 常用只读与恢复命令
 
+先按[安装与读取](../README.md#安装与读取)设置 `RESEARCH_LITERATURE_LIBRARY`。下列命令的位置参数直接指定馆藏。快照包与恢复目标各需一个新路径。
+
 ```bash
-python -m research_literature.commands.manage audit library runtime/previews/literature-next/audit.json
-python -m research_literature.commands.manage export library runtime/previews/literature-next/catalog.json
-python -m research_literature.commands.recovery snapshot library /path/to/new-package
+python -m research_literature.commands.manage audit "$RESEARCH_LITERATURE_LIBRARY" runtime/previews/literature-next/audit.json
+python -m research_literature.commands.manage export "$RESEARCH_LITERATURE_LIBRARY" runtime/previews/literature-next/catalog.json
+python -m research_literature.commands.recovery snapshot "$RESEARCH_LITERATURE_LIBRARY" /path/to/new-package
 python -m research_literature.commands.recovery verify /path/to/new-package
 python -m research_literature.commands.recovery restore /path/to/new-package runtime/previews/literature-restore
 ```
@@ -50,7 +51,7 @@ python -m research_literature.commands.recovery restore /path/to/new-package run
 
 ## 配置边界
 
-普通读取默认本项目`library`，可显式覆盖`--root`／`--library`或`RESEARCH_LITERATURE_LIBRARY`。编码与重排权重默认使用相邻`model-assets/huggingface/hub`，可通过`--cache`或`RESEARCH_LITERATURE_MODEL_CACHE`覆盖，不从Grammosaic配置推断。上述默认目录适用于项目源码／可编辑安装；wheel安装到其他目录时须显式指定两项资源路径。
+`query_search_index` 和 `verify_knowledge_base` 优先使用 `--root`，省略时由 `default_library()` 读取 `RESEARCH_LITERATURE_LIBRARY`。查询命令的本地模型缓存可由 `--cache` 或 `RESEARCH_LITERATURE_MODEL_CACHE` 指定。两项配置都独立于工作台。源码或可编辑安装在未配置时分别查找项目内的 `library/` 和相邻的 `model-assets/huggingface/hub/`。安装 wheel 时请显式指定所用资源的位置。仅查目录、词法检索和按位置阅读无需模型缓存。
 
 MinerU使用原生配置指定共用权重。以下从本项目目录执行，仅检查命令，不解析文献：
 

@@ -2,6 +2,8 @@
 
 import json
 
+from grammosaic.research.passages import SEARCHES
+
 from .analysis_evidence import evidence_read
 from .sample_feedback import exploration_column
 
@@ -187,7 +189,7 @@ def retained_navigation(receipt):
     if not isinstance(rows, list) or not rows:
         return None
 
-    if name in {"literature.hybrid", "literature.keyword"} and data.get("view") == "passage_matches":
+    if name in SEARCHES and data.get("view") == "passage_matches":
         # The discovery reader owns the meaning of this projection. Keyword
         # and semantic retrieval have the same lifecycle. Located source reads
         # and explicitly selected bibliography metadata keep their full content.

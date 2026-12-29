@@ -10,13 +10,13 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeRecordLinks, StudyKnowledgeRow
 from grammosaic.data.sources.record_files import delimited_rows
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.research.knowledge import assets
 from grammosaic.research.knowledge.models import SourceChoice, TableInfo
 from grammosaic.research.knowledge.sources import locate
 from grammosaic.research.objects import RecordTarget
+from grammosaic.storage.workspace import CodeRecordLinks, StudyKnowledgeRow
 
 
 def parse(data, fmt="csv"):
@@ -95,13 +95,9 @@ def project(records, table):
 
 def _material(ctx, ref):
     """Use the existing adopted-material reader, including user transformations."""
+    from grammosaic.research.exploration_inputs import exploration_inputs
     from grammosaic.research.knowledge.sources import fingerprint
     from grammosaic.research.material_description import read_material_population
-    from grammosaic.research.measurement_interpretations import (
-        exploration_inputs,
-        saved_reading,
-        store_for,
-    )
     from grammosaic.research.objects import ResearchExplorationQuery
     from grammosaic.research.transforms import saved_products
 
@@ -117,8 +113,8 @@ def _material(ctx, ref):
             variables=[ref.material_id], society_collection_id=ref.society_collection_id
         )
         inputs = exploration_inputs(session, study, record.payload, query)
-        definition = saved_reading(store_for(session), study, material).measurement_ref
-        products = saved_products(session, study)
+        definition = inputs.columns[0][1].measurement_ref
+        products = saved_products(session, study, inputs)
     population = read_material_population(
         service.exploration_assets(), service.evidence, query, inputs, products
     )

@@ -1,19 +1,24 @@
 import { explorationCoverageColumnId } from "./explorationColumns";
 import { formatNumber } from "../../shared/formatNumber";
 import {
+  Fragment,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
 import type { ExplorationResult } from "../../shared/api/workspace";
-import type { components } from "../../shared/api/generated";
+import {
+  coverageBucket,
+  coverageStates,
+  type GroupCoverageSelection,
+} from "./coverageSelection";
 import { availabilityColors, plotColors } from "../../shared/scientificVisuals";
 import "./GroupCoverageView.css";
 
 type Summary = NonNullable<ExplorationResult["descriptive"]>;
-export type GroupCoverageSelection = components["schemas"]["CoverageSelection"];
 type Row = NonNullable<Summary["grouped_coverage"]>[number]["rows"][number];
 type Metric = "count" | "proportion" | "candidate";
 const rowsPerPage = 8;
@@ -84,11 +89,25 @@ export function GroupCoverageView({
     GroupCoverageSelection,
     "status"
   > | null>(null);
-  const lastEmitted = useRef<string | null>(null);
+  const details = useRef<HTMLDivElement>(null);
+  const origin = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (detail)
+      details.current?.scrollIntoView?.({
+        block: "nearest",
+        inline: "nearest",
+      });
+  }, [detail]);
+  const lastSelection = useRef<GroupCoverageSelection | null>(null);
   useEffect(() => {
-    const emitted = lastEmitted.current;
-    lastEmitted.current = null;
-    if (!selectedCoverage || emitted === JSON.stringify(selectedCoverage))
+    const previous = lastSelection.current;
+    lastSelection.current = selectedCoverage ?? null;
+    if (!selectedCoverage || (
+      previous?.dimension === selectedCoverage.dimension &&
+      previous.group_key === selectedCoverage.group_key &&
+      explorationCoverageColumnId(previous) === explorationCoverageColumnId(selectedCoverage) &&
+      previous.status === selectedCoverage.status
+    ))
       return;
     const group = dimensions.find(
       (item) => item.dimension === selectedCoverage.dimension,
@@ -113,7 +132,8 @@ export function GroupCoverageView({
   }, [selectedCoverage]);
   if (!current)
     return <p className="group-coverage-caption">尚无组别覆盖资料。</p>;
-  const unit = current.unit === "language" ? "语言" : "社会";
+  const unit = current.unit === "language" ? "语言侧对象" : "社会";
+  const chosen = new Set(selectedObjects);
   const keys = (indices: number[]) => [
     ...new Set(
       indices.flatMap((index) => value.sample_sites![index].object_keys),
@@ -132,27 +152,18 @@ export function GroupCoverageView({
         explorationCoverageColumnId(selectedCoverage) === variable_id &&
         selectedCoverage.status === status
       );
+    if (!chosen.size) return false;
     const objects = keys(indices);
-    return (
-      objects.length > 0 &&
-      objects.every((key) => selectedObjects.includes(key))
-    );
+    return objects.length > 0 && objects.every((key) => chosen.has(key));
   };
-  const coordinate = (id: string | null) => {
-    const cell = current.rows
-      .flatMap((row) => row.cells)
-      .find((cell) => explorationCoverageColumnId(cell) === id);
-    return {
-      variable_id: cell?.variable_id ?? id,
-      ...(cell?.column_id ? { column_id: cell.column_id } : {}),
-    };
-  };
+  const coordinate = (row: Row, cell: Row["cells"][number]) => ({
+    dimension: current.dimension,
+    group_key: row.key,
+    variable_id: cell.variable_id ?? null,
+    ...(cell.column_id ? { column_id: cell.column_id } : {}),
+  });
   const select = (indices: number[], selection: GroupCoverageSelection) => {
-    selection = {
-      ...selection,
-      ...coordinate(explorationCoverageColumnId(selection)),
-    };
-    lastEmitted.current = JSON.stringify(selection);
+    lastSelection.current = selection;
     onSelection?.(keys(indices), selection);
   };
   const term = search.trim().toLocaleLowerCase();
@@ -181,7 +192,8 @@ export function GroupCoverageView({
     null,
   ];
   const detailRow =
-    detail?.dimension === current.dimension
+    detail?.dimension === current.dimension &&
+    visibleVariables.includes(explorationCoverageColumnId(detail))
       ? current.rows.find((row) => row.key === detail.group_key)
       : undefined;
   const detailCell = detailRow?.cells.find(
@@ -217,31 +229,31 @@ export function GroupCoverageView({
     );
   const bucketButton = (
     label: string,
-    count: number,
-    indices: number[],
-    group_key: string | null,
-    variable_id: string | null,
+    row: Row,
+    cell: Row["cells"][number],
     status: GroupCoverageSelection["status"],
     track?: ReactNode,
-  ) => (
-    <button
-      disabled={!onSelection}
-      aria-pressed={selected(indices, group_key, variable_id, status)}
-      onClick={() =>
-        select(indices, {
-          dimension: current.dimension,
-          group_key,
-          variable_id,
+  ) => {
+    const { count, indices } = coverageBucket(row, cell, status);
+    return (
+      <button
+        key={status}
+        disabled={!onSelection}
+        aria-pressed={selected(
+          indices,
+          row.key,
+          explorationCoverageColumnId(cell),
           status,
-        })
-      }
-    >
-      <span>
-        {label} {formatNumber(count)}
-      </span>
-      {track}
-    </button>
-  );
+        )}
+        onClick={() => select(indices, { ...coordinate(row, cell), status })}
+      >
+        <span>
+          {label} {formatNumber(count)}
+        </span>
+        {track}
+      </button>
+    );
+  };
   const maxCandidate = Math.max(
     1,
     ...current.rows.map((row) => row.candidate_count),
@@ -314,10 +326,11 @@ export function GroupCoverageView({
         </label>
       </div>
       <p className="group-coverage-caption">
-        {current.dimension === "family" ? "语系" : "Area"} · 按{unit}计数 ·
-        比例以各组候选{unit}为分母
+        各组以候选{unit}数为分母。
+        {current.unit === "language" && "同一对象可有多条来源记录，层级可能是语言、方言或语族。"}
+        {mode === "sample" && "条长表示数量，点选可查看成员。"}
         {current.dimension === "area" &&
-          "。同一语言可能对应多个 Area，各地区计数按组解读。"}
+          "同一语言可能对应多个地区，需分别解读。"}
       </p>
       {mode === "coverage" && (
         <>
@@ -344,11 +357,6 @@ export function GroupCoverageView({
           )}
         </>
       )}
-      {mode === "sample" && (
-        <p className="group-coverage-caption">
-          条长按同一数量尺度绘制，可点选查看对应成员。
-        </p>
-      )}
       <div className="group-coverage-scroll">
         <table className="group-coverage-table">
           <thead>
@@ -369,7 +377,7 @@ export function GroupCoverageView({
                   </th>
                 ))
               ) : (
-                <th scope="col">候选与共同{unit}</th>
+                <th scope="col">候选与共同样本（{unit}）</th>
               )}
             </tr>
           </thead>
@@ -384,142 +392,172 @@ export function GroupCoverageView({
                   (cell) => explorationCoverageColumnId(cell) === null,
                 )!;
                 return (
-                  <tr key={row.key ?? "unknown"}>
-                    <th scope="row" title={row.label}>
-                      {row.label}
-                      <div className="group-coverage-caption">
-                        {mode === "coverage"
-                          ? `候选 ${formatNumber(row.candidate_count)}`
-                          : `共同比例 ${percent(row.common_count, row.candidate_count)}`}
-                      </div>
-                    </th>
-                    {mode === "coverage" ? (
-                      visibleVariables.map((id) => {
-                        const cell = row.cells.find(
-                          (item) => explorationCoverageColumnId(item) === id,
-                        )!;
-                        return (
-                          <td key={id ?? "common"}>
+                  <Fragment key={row.key ?? "unknown"}>
+                    <tr>
+                      <th scope="row" title={row.label}>
+                        {row.label}
+                        <div className="group-coverage-caption">
+                          {mode === "coverage"
+                            ? `候选 ${formatNumber(row.candidate_count)}`
+                            : `共同比例 ${percent(row.common_count, row.candidate_count)}`}
+                        </div>
+                      </th>
+                      {mode === "coverage" ? (
+                        visibleVariables.map((id) => {
+                          const cell = row.cells.find(
+                            (item) => explorationCoverageColumnId(item) === id,
+                          )!;
+                          return (
+                            <td key={id ?? "common"}>
+                              <button
+                                className="group-coverage-cell"
+                                aria-label={`${row.label} · ${id ? name(id) : "共同"}：可用 ${formatNumber(cell.usable_count)} / ${formatNumber(row.candidate_count)}`}
+                                aria-pressed={
+                                  selectedCoverage
+                                    ? selectedCoverage.dimension ===
+                                        current.dimension &&
+                                      selectedCoverage.group_key === row.key &&
+                                      explorationCoverageColumnId(
+                                        selectedCoverage,
+                                      ) === id
+                                    : selected(
+                                        cell.usable_site_indices,
+                                        row.key,
+                                        id,
+                                        "usable",
+                                      )
+                                }
+                                aria-expanded={
+                                  detailRow === row && cell === detailCell
+                                }
+                                ref={
+                                  detailRow === row && cell === detailCell
+                                    ? origin
+                                    : null
+                                }
+                                onClick={() => {
+                                  const position = coordinate(row, cell);
+                                  setDetail(position);
+                                  select(cell.usable_site_indices, {
+                                    ...position,
+                                    status: "usable",
+                                  });
+                                }}
+                              >
+                                <span
+                                  className="group-coverage-strip"
+                                  aria-hidden="true"
+                                >
+                                  {(
+                                    [
+                                      ["available", cell.usable_count],
+                                      ["missing", cell.unavailable_count],
+                                      ["uncertain", cell.unresolved_count],
+                                      [
+                                        "excluded",
+                                        cell.excluded_by_selection_count ?? 0,
+                                      ],
+                                    ] as const
+                                  ).map(([kind, count]) => (
+                                    <span
+                                      key={kind}
+                                      className={`group-coverage-${kind}`}
+                                      style={{
+                                        ...(kind === "excluded"
+                                          ? { background: plotColors.axis }
+                                          : {}),
+                                        width: row.candidate_count
+                                          ? `${(100 * count) / row.candidate_count}%`
+                                          : "0%",
+                                      }}
+                                    />
+                                  ))}
+                                </span>
+                                <span className="group-coverage-cell-reading">
+                                  <span>
+                                    {cell.usable_count} / {row.candidate_count}
+                                  </span>
+                                  <span>
+                                    {percent(
+                                      cell.usable_count,
+                                      row.candidate_count,
+                                    )}
+                                  </span>
+                                </span>
+                              </button>
+                            </td>
+                          );
+                        })
+                      ) : (
+                        <td>
+                          <div className="group-coverage-sample-row">
+                            <div className="group-coverage-sample-bars">
+                              {bucketButton(
+                                "候选",
+                                row,
+                                common,
+                                "candidate",
+                                sampleBar(row.candidate_count, "candidate"),
+                              )}
+                              {bucketButton(
+                                "共同",
+                                row,
+                                common,
+                                "usable",
+                                sampleBar(row.common_count, "common"),
+                              )}
+                            </div>
+                            <div className="group-coverage-sample-actions">
+                              {bucketButton(
+                                "未进入",
+                                row,
+                                common,
+                                "not_common",
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                    {mode === "coverage" && detailRow === row && detailCell && (
+                      <tr>
+                        <td colSpan={1 + visibleVariables.length}>
+                          <div
+                            ref={details}
+                            className="group-coverage-detail"
+                            role="group"
+                            aria-label={`${row.label}，${explorationCoverageColumnId(detailCell) ? name(explorationCoverageColumnId(detailCell)!) : "共同样本"}`}
+                          >
+                            {(
+                              [
+                                "usable",
+                                "unavailable",
+                                "unresolved",
+                                "excluded_by_selection",
+                              ] as const
+                            ).map((status) =>
+                              bucketButton(
+                                coverageStates[status],
+                                row,
+                                detailCell,
+                                status,
+                              ),
+                            )}
                             <button
-                              className="group-coverage-cell"
-                              aria-label={`${row.label} · ${id ? name(id) : "共同"}：可用 ${formatNumber(cell.usable_count)} / ${formatNumber(row.candidate_count)}`}
-                              aria-pressed={
-                                selectedCoverage
-                                  ? selectedCoverage.dimension ===
-                                      current.dimension &&
-                                    selectedCoverage.group_key === row.key &&
-                                    explorationCoverageColumnId(
-                                      selectedCoverage,
-                                    ) === id
-                                  : selected(
-                                      cell.usable_site_indices,
-                                      row.key,
-                                      id,
-                                      "usable",
-                                    )
-                              }
+                              type="button"
+                              aria-label="关闭覆盖详情"
                               onClick={() => {
-                                setDetail({
-                                  dimension: current.dimension,
-                                  ...coordinate(id),
-                                  group_key: row.key,
-                                });
-                                select(cell.usable_site_indices, {
-                                  dimension: current.dimension,
-                                  group_key: row.key,
-                                  ...coordinate(id),
-                                  status: "usable",
-                                });
+                                setDetail(null);
+                                origin.current?.focus({ preventScroll: true });
                               }}
                             >
-                              <span
-                                className="group-coverage-strip"
-                                aria-hidden="true"
-                              >
-                                {(
-                                  [
-                                    ["available", cell.usable_count],
-                                    ["missing", cell.unavailable_count],
-                                    ["uncertain", cell.unresolved_count],
-                                    [
-                                      "excluded",
-                                      cell.excluded_by_selection_count ?? 0,
-                                    ],
-                                  ] as const
-                                ).map(([kind, count]) => (
-                                  <span
-                                    key={kind}
-                                    className={`group-coverage-${kind}`}
-                                    style={{
-                                      ...(kind === "excluded"
-                                        ? { background: plotColors.axis }
-                                        : {}),
-                                      width: row.candidate_count
-                                        ? `${(100 * count) / row.candidate_count}%`
-                                        : "0%",
-                                    }}
-                                  />
-                                ))}
-                              </span>
-                              <span className="group-coverage-cell-reading">
-                                <span>
-                                  {cell.usable_count} / {row.candidate_count}
-                                </span>
-                                <span>
-                                  {percent(
-                                    cell.usable_count,
-                                    row.candidate_count,
-                                  )}
-                                </span>
-                              </span>
+                              收起
                             </button>
-                          </td>
-                        );
-                      })
-                    ) : (
-                      <td>
-                        <div className="group-coverage-sample-row">
-                          <div className="group-coverage-sample-bars">
-                            {bucketButton(
-                              "候选",
-                              row.candidate_count,
-                              row.candidate_site_indices,
-                              row.key,
-                              null,
-                              "candidate",
-                              sampleBar(row.candidate_count, "candidate"),
-                            )}
-                            {bucketButton(
-                              "共同",
-                              row.common_count,
-                              common.usable_site_indices,
-                              row.key,
-                              null,
-                              "usable",
-                              sampleBar(row.common_count, "common"),
-                            )}
                           </div>
-                          <div className="group-coverage-sample-actions">
-                            {bucketButton(
-                              "未共同",
-                              common.unavailable_count +
-                                common.unresolved_count +
-                                (common.excluded_by_selection_count ?? 0),
-                              [
-                                ...common.unavailable_site_indices,
-                                ...common.unresolved_site_indices,
-                                ...(common.excluded_by_selection_site_indices ??
-                                  []),
-                              ],
-                              row.key,
-                              null,
-                              "not_common",
-                            )}
-                          </div>
-                        </div>
-                      </td>
+                        </td>
+                      </tr>
                     )}
-                  </tr>
+                  </Fragment>
                 );
               })}
           </tbody>
@@ -529,51 +567,6 @@ export function GroupCoverageView({
         <p className="group-coverage-caption">没有匹配的组别。</p>
       )}
       {controls("覆盖组别", effectivePage, pages, setPage)}
-      {mode === "coverage" && detailRow && detailCell && (
-        <div className="group-coverage-detail">
-          <strong>
-            {detailRow.label} ·{" "}
-            {explorationCoverageColumnId(detailCell)
-              ? name(explorationCoverageColumnId(detailCell)!)
-              : "共同"}
-          </strong>
-          {bucketButton(
-            "可用",
-            detailCell.usable_count,
-            detailCell.usable_site_indices,
-            detailRow.key,
-            explorationCoverageColumnId(detailCell),
-            "usable",
-          )}
-          {bucketButton(
-            "未可用",
-            detailCell.unavailable_count,
-            detailCell.unavailable_site_indices,
-            detailRow.key,
-            explorationCoverageColumnId(detailCell),
-            "unavailable",
-          )}
-          {bucketButton(
-            "未确定",
-            detailCell.unresolved_count,
-            detailCell.unresolved_site_indices,
-            detailRow.key,
-            explorationCoverageColumnId(detailCell),
-            "unresolved",
-          )}
-          {bucketButton(
-            "未纳入",
-            detailCell.excluded_by_selection_count ?? 0,
-            detailCell.excluded_by_selection_site_indices ?? [],
-            detailRow.key,
-            explorationCoverageColumnId(detailCell),
-            "excluded_by_selection",
-          )}
-          <button aria-label="关闭覆盖详情" onClick={() => setDetail(null)}>
-            关闭
-          </button>
-        </div>
-      )}
     </section>
   );
 }

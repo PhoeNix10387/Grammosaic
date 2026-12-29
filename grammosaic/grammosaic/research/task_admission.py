@@ -5,7 +5,7 @@ from contextvars import ContextVar
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import TaskRow
+from grammosaic.storage.workspace import TaskRow
 
 ACTIVE_TASK_STATES = ("queued", "running", "waiting_for_input", "stopping")
 

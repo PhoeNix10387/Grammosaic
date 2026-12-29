@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.storage import ResearchRecord, TaskRow
 from grammosaic.research import delegations as d
+from grammosaic.storage.workspace import ResearchRecord, TaskRow
 from tests.fixtures.assistant.native import current_frame, response, tool_receipts
 from tests.fixtures.workspace import op
 
@@ -46,7 +46,8 @@ def run_observed(f, row, decisions, *, automatic, before_response=None):
             if before_response is not None:
                 await before_response(frame)
             active = {(item["id"], item["part"]) for item in frame["active_skills"]}
-            assert (("research", "entry") in active) is bool(automatic or frame.get("autoresearch"))
+            delegated = bool(automatic or frame.get("autoresearch"))
+            assert (("research", "delegation") in active) is delegated
             if automatic:
                 automatic_frame = frame["autoresearch"]
                 assert automatic_frame["delegation_id"] == row["delegation_id"]

@@ -7,8 +7,8 @@ from pathlib import Path
 
 from sqlalchemy import delete, select, text
 
-from grammosaic.app.storage import CodeExitRow, CodeRunRow, ResearchRecord
 from grammosaic.errors import ConflictError, NotFoundError, diagnostic
+from grammosaic.storage.workspace import CodeExitRow, CodeRunRow, ResearchRecord
 
 log = logging.getLogger(__name__)
 

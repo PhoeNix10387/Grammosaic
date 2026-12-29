@@ -5,23 +5,14 @@ import json
 
 from sqlalchemy import text
 
-from grammosaic.app.research.contracts.continuity import (
+from grammosaic.errors import ConflictError
+from grammosaic.research.workbench.continuity import (
     ContinuityOut,
     ResearchContinuity,
 )
-from grammosaic.app.storage import (
+from grammosaic.storage.workspace import (
     ReceiptRecord,
 )
-from grammosaic.errors import ConflictError
-
-
-def preserve_view_continuity(existing_view, incoming_view, *, continuity_explicit):
-    """Full-view writers cannot erase or mutate the dedicated reading state."""
-    existing = existing_view.get("continuity")
-    incoming = incoming_view.get("continuity")
-    if continuity_explicit and incoming != existing:
-        raise ConflictError("Use the dedicated continuity command to change important state")
-    return {**incoming_view, "continuity": existing}
 
 
 class ContinuityService:

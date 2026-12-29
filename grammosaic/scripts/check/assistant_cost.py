@@ -12,16 +12,14 @@ from itertools import pairwise
 from os.path import commonprefix
 from pathlib import Path
 
-from grammosaic.app.research.user_messages import USER_INPUT_SOURCES
 from grammosaic.assistant.tasks.usage import (
     CURRENT_RECEIPT_SQL,
     RECEIPT_KIND_SQL,
     codex_usage_delta,
     first_receipt,
-    input_cache_split,
     is_codex_receipt,
-    weighted_receipt,
 )
+from grammosaic.research.user_messages import USER_INPUT_SOURCES
 from scripts.check.assistant_receipts import compaction_receipts, match_rollouts
 
 CANONICAL_REQUEST_FIELDS = ("tools", "schema", "input")
@@ -30,6 +28,30 @@ CODEX_COUNTERS = (
     "codex_native_callbacks", "codex_feedback_characters", "codex_usage_updates",
     "codex_padding_ms", "codex_padding_characters",
 )
+
+
+def input_cache_split(metrics, usage):
+    """Read cache counts from archived non-CLI receipts."""
+    sent = usage.get("input_tokens", metrics.get("input_tokens"))
+    hit = (usage.get("input_tokens_details") or {}).get("cached_tokens")
+    provider_hit = usage.get("prompt_cache_hit_tokens", metrics.get("cache_hit_tokens"))
+    if hit is not None and provider_hit is not None and hit != provider_hit:
+        return None, None
+    if hit is None:
+        hit = provider_hit
+    miss = usage.get("prompt_cache_miss_tokens", metrics.get("cache_miss_tokens"))
+    if any(v is not None and (type(v) is not int or v < 0) for v in (sent, hit, miss)):
+        return None, None
+    if sent is not None:
+        if hit is not None:
+            if hit > sent or miss is not None and hit + miss != sent:
+                return None, None
+            miss = sent - hit
+        elif miss is not None:
+            if miss > sent:
+                return None, None
+            hit = sent - miss
+    return hit, miss
 
 
 def read_tasks(database, users, *, codex_steps=None, unattributed=None, researches=None,
@@ -241,7 +263,7 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                     # These tokens belong to the research, possibly across several tasks.
                     subtotal = unattributed.setdefault(research, Counter())
                     subtotal["codex_intervals"] += 1
-                    subtotal["codex_weighted_tokens"] += weighted_receipt(interval.tokens, None)
+                    subtotal["codex_weighted_tokens"] += interval.weighted_tokens
                     for key, value in interval.tokens.items():
                         subtotal["codex_" + key] += value
                 if receipt is None:
@@ -252,11 +274,14 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
                         inputs[call] = receipt["input_tokens"]
                     for key, value in receipt.items():
                         stats["codex_" + key] += value
-                    stats["codex_weighted_tokens"] += weighted_receipt(receipt, None)
+                    stats["codex_weighted_tokens"] += interval.weighted_tokens
                 if codex_steps is not None or rollouts:
                     detail = {
                         "task": task, "generation": generation, "call": call, "kind": kind,
-                        "usage": receipt, "weighted_tokens": weighted_receipt(receipt, None),
+                        "usage": receipt,
+                        "weighted_tokens": (
+                            interval.weighted_tokens if receipt is not None else None
+                        ),
                         "spans_gap": bool(interval and interval.spans_gap),
                         **{k: metrics[k] for k in (
                             *CODEX_COUNTERS,

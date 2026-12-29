@@ -108,7 +108,7 @@ def test_shared_source_read_is_cached_before_independent_material_selection(
 ):
     from grammosaic.data.measurements.store import content_reference
     from grammosaic.research import material_description
-    from grammosaic.research.measurement_interpretations import ExplorationInputs
+    from grammosaic.research.exploration_inputs import ExplorationInputs
 
     population = explore_data(*exploration, {"variables": ["grambank:Y1"]})
     variable = population.variables[0]

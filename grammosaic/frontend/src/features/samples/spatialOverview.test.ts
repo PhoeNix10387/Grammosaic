@@ -179,7 +179,7 @@ it("places Y on fixed society sites while retaining the unpaired original langua
     { color, label: "Source yes" },
   ]);
   expect(overview.areaEnabled).toBe(true);
-  expect(overview.areaUnitLabel).toBe("原语言");
+  expect(overview.areaUnitLabel).toBe("语言侧对象");
 });
 
 it("gives X segments the same colors and structural weights as its actual fixed sites", () => {
@@ -320,7 +320,8 @@ it("uses the installed Area of each original language position in language-only 
   ];
   for (const variable of ["Y", null]) {
     const result = spatialOverview(data, variable, "availability", []);
-    expect(result.areaUnitLabel).toBe("原语言");
+    expect(result.areaUnitLabel).toBe(variable ? "语言记录" : "语言侧对象");
+    expect(result.areaWeightLabel).toBe(variable ? "按语言记录计数" : "按语言侧对象计数");
     expect(
       result.points.map((point) => [point.role, point.area, point.areaWeight]),
     ).toEqual([
@@ -401,4 +402,20 @@ it("hides unavailable marks without reallocating the surviving share or excludin
   expect(shown.languageColorSegments.get("L0")?.map(s => s.weight)).toEqual([0.25, 0.25]);
   expect(shown.topology.languages.map(l => l.language_id)).toEqual(["L0"]);
   expect(complete.topology).toBe(data.topology);
+});
+
+it("separates unlocated sites from filtered points and from source rows", () => {
+  const { data, sites } = fixture();
+  const selected = [language, "s:a", "s:b", "s:unlocated"];
+  const all = spatialOverview(data, null, "availability", selected);
+  const usable = spatialOverview(data, null, "availability", selected, true);
+  expect(all.points.filter(point => point.selected)).toHaveLength(2);
+  expect(usable.points.filter(point => point.selected)).toHaveLength(1);
+  expect(all.unlocatedSites).toBe(1);
+  expect(usable.unlocatedSites).toBe(1);
+  const subset = spatialOverview(data, null, "availability", selected, true, new Set([sites[1]]));
+  expect(subset.unlocatedSites).toBe(0);
+  expect(subset.points.some(point => point.selected)).toBe(false);
+  expect(spatialOverview({ ...data, descriptive: { ...data.descriptive, basis: "language_equal" } },
+    "Y", "value", selected).unlocatedSites).toBe(0);
 });

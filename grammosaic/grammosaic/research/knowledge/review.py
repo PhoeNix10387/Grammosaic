@@ -4,12 +4,12 @@ from uuid import uuid4
 
 from sqlalchemy import select, text
 
-from grammosaic.app.storage import KnowledgeReviewRow, StudyKnowledgeRow
 from grammosaic.errors import InvalidInputError
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.knowledge.models import ReviewExtent, ReviewReadings
 from grammosaic.research.knowledge.store import local, remember, replay
 from grammosaic.research.operation_receipts import request_digest
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import KnowledgeReviewRow, StudyKnowledgeRow
 
 
 def extent(session, row):
@@ -70,7 +70,7 @@ def record(service, owner, study, command: ReviewReadings, *, task_context=None,
                         id=str(uuid4()),
                         research_id=study,
                         edition_id=e.id,
-                        created_at=now(),
+                        created_at=utc_now_iso(),
                         payload={
                             **e.model_dump(exclude={"id"}),
                             "origin": service.choice_origin(session, task).model_dump(

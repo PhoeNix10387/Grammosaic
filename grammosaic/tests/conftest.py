@@ -1,6 +1,18 @@
 import pytest
 
 
+@pytest.fixture
+def recovery_root(tmp_path_factory):
+    """Each restore needs an empty destination outside the source research store."""
+    from grammosaic.platform.directories import remove_directory
+
+    root = tmp_path_factory.mktemp("recovery")
+    try:
+        yield root
+    finally:
+        remove_directory(root)
+
+
 @pytest.fixture(scope="session")
 def public_data_root():
     """Use the same public snapshot as the app, including an external installation."""

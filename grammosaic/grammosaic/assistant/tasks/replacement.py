@@ -2,13 +2,13 @@
 
 from sqlalchemy import delete, select
 
-from grammosaic.app import storage as rows
-from grammosaic.app.research.discussion_contracts import evidence_references
 from grammosaic.assistant.tasks.web_sources import WEB_SOURCE_EVENTS
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research import background_work
 from grammosaic.research.claims import reply_findings
+from grammosaic.research.discussion_contracts import evidence_references
 from grammosaic.research.turn_changes import restore_changes
-from grammosaic.research.workspace import now
+from grammosaic.storage import workspace as rows
 
 
 def _descendants(session, research, source, generation):
@@ -188,7 +188,7 @@ def withdraw(session, store, research, source, generation):
         row.version += 1
         row.payload = {
             **row.payload,
-            "updated_at": now(),
+            "updated_at": utc_now_iso(),
             "result": None,
             "citation_locations": {},
             "citation_quantities": {},
@@ -198,7 +198,6 @@ def withdraw(session, store, research, source, generation):
             "partial_search_plan": None,
             "partial_candidate_groups": [],
             "partial_sources": [],
-            "committed_proposals": [],
         }
         if threshold == 1:
             row.payload = {**row.payload, "withdrawn": True}
@@ -466,8 +465,8 @@ def withdraw(session, store, research, source, generation):
 
 def _replace_interruption(session, research, source, generation, link, cancelled):
     """Withdraw only the original disposition that depended on the edited reply."""
-    from grammosaic.app.research.user_messages import preserve_user_request
     from grammosaic.assistant.tasks.session import initialize_turn
+    from grammosaic.research.user_messages import preserve_user_request
 
     if not link:
         return None
@@ -508,7 +507,7 @@ def _replace_interruption(session, research, source, generation, link, cancelled
     parent.payload = {
         **parent.payload,
         "work_resolution": None,
-        "updated_at": now(),
+        "updated_at": utc_now_iso(),
         "resumed_after": None,
     }
     if resumed:
@@ -542,10 +541,13 @@ def replace_message(store, owner, research_id, command):
     from sqlalchemy import text
 
     from grammosaic.app.research.discussions import freeze_reference
-    from grammosaic.app.research.user_messages import _user_message, latest_research_user_event
     from grammosaic.assistant.tasks.session import initialize_turn, new_turn
     from grammosaic.assistant.tasks.store import task_output
     from grammosaic.errors import ConflictError
+    from grammosaic.research.user_messages import (
+        latest_research_user_event,
+        user_message_from_event,
+    )
 
     body = command.model_dump(mode="json")
     digest = hashlib.sha256(
@@ -575,7 +577,7 @@ def replace_message(store, owner, research_id, command):
         event = session.get(rows.EventRow, command.event_id)
         if not event.payload.get("replacement_tracking"):
             raise ConflictError("这条消息早于工作撤回记录，无法安全替换。")
-        original = _user_message(event)
+        original = user_message_from_event(event)
     references = []
     for reference in command.references:
         existing = next((item for item in original.references if item.request == reference), None)
@@ -594,7 +596,7 @@ def replace_message(store, owner, research_id, command):
         event = session.get(rows.EventRow, command.event_id)
         if not event.payload.get("replacement_tracking"):
             raise ConflictError("这条消息早于工作撤回记录，无法安全替换。")
-        message = _user_message(event)
+        message = user_message_from_event(event)
         source = store.owned(session, owner, research_id, message.task_id)
         input_source = event.payload["data"]["source"]
         old_payload = source.payload
@@ -638,7 +640,7 @@ def replace_message(store, owner, research_id, command):
                 changes["title"] = command.text[:200]
             research.payload = {**research.payload, **changes}
         research.version += 1
-        research.updated_at = now()
+        research.updated_at = utc_now_iso()
         store.service.revision(session, research, "replace_user_message")
         parent_id = source.id if message.generation > 1 else old_payload.get("parent_id")
         request = {

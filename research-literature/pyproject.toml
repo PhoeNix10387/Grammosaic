@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
 
 [project]
 name = "research-literature"
@@ -16,13 +16,22 @@ parsing = ["psutil>=7,<8"]
 encoding = ["torch>=2.6", "transformers>=4.51"]
 test = ["pytest>=9.1,<10", "ruff>=0.16,<0.17", "research-literature[documents,parsing]"]
 
-[tool.setuptools.packages.find]
-include = ["research_literature*"]
+[tool.hatch.build]
+ignore-vcs = true
+only-packages = true
+skip-excluded-dirs = true
+include = [
+    "/research_literature/**/*.py",
+    "/research_literature/commands/catalog_schema.sql",
+    "/research_literature/commands/parsing-policy.json",
+]
+exclude = ["/.venv*", "/runtime", "/build", "/library"]
 
-[tool.setuptools.package-data]
-"research_literature.commands" = ["*.json", "*.sql"]
+[tool.hatch.build.targets.sdist]
+artifacts = ["/README.md", "/docs/*.md", "/tests/**/*.py"]
 
 [tool.pytest.ini_options]
+tmp_path_retention_policy = "failed"
 addopts = "-q"
 pythonpath = ["."]
 testpaths = ["tests"]

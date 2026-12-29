@@ -1,10 +1,17 @@
-"""Material identity, scope composition and trial reading share one contract."""
+"""Material identity, scope composition and publication of working copies."""
 
 from copy import deepcopy
 from uuid import uuid4
 
+from grammosaic.data.measurements.models import Adoption
 from grammosaic.data.measurements.semantics import code_key
 from grammosaic.errors import ConflictError, InvalidInputError
+from grammosaic.research.material_versions import (
+    check_material_selection,
+    saved_adoption,
+    store_for,
+    validate_categories,
+)
 from grammosaic.research.objects import CombinedMaterialScope, Material, MaterialContent
 
 
@@ -39,62 +46,6 @@ def derive_scope(materials):
         scopes[side] = scope
     return CombinedMaterialScope(
         **{key: val for scope in scopes.values() for key, val in scope.items() if key != "kind"}
-    )
-
-
-def trial_query(trial, variable_ids=None):
-    from grammosaic.data.exploration.types import ExplorationQuery
-
-    focus = trial["focus"]
-    selected = variable_ids if variable_ids is not None else focus["variable_ids"]
-    sample = focus["sample_variables"]
-    items = {item["id"]: item for item in trial["variables"]}
-    ids = list(dict.fromkeys([*selected, *(sample or [])]))
-    if not set(ids) <= items.keys():
-        raise ConflictError("读取项目不在当前试验中")
-    scope = derive_scope([items[identity] for identity in ids])
-    return ExplorationQuery(
-        variables=[items[i]["measurement"]["id"] for i in selected],
-        sample_variables=[items[i]["measurement"]["id"] for i in sample]
-        if sample is not None
-        else None,
-        **scope.model_dump(exclude_none=True),
-    )
-
-
-def exploration_query(payload, request):
-    """Resolve only objects owned by this research, then derive their common scope."""
-    from grammosaic.data.exploration.types import ExplorationQuery
-    from grammosaic.research.objects import ResearchExplorationQuery
-
-    request = ResearchExplorationQuery.model_validate(request)
-    items = {item["id"]: item for item in payload["materials"]}
-    if payload["trial"] is not None:
-        items.update({item["id"]: item for item in payload["trial"]["variables"]})
-    if request.input_materials is not None:
-        items.update({item.id: item.model_dump(mode="json") for item in request.input_materials})
-    identities = list(dict.fromkeys([*request.variables, *(request.sample_variables or [])]))
-    if not set(identities) <= items.keys():
-        raise InvalidInputError(
-            "Exploration requires current research material IDs or trial item IDs, "
-            "not measurement/variable IDs. Read the current materials or trial and correct "
-            "the query; requested items may be absent or their trial may have been removed."
-        )
-    scope = derive_scope([items[identity] for identity in identities])
-
-    def measurements(ids):
-        return list(dict.fromkeys(items[identity]["measurement"]["id"] for identity in ids))
-
-    return ExplorationQuery(
-        variables=measurements(request.variables),
-        society_collection_id=request.society_collection_id,
-        matching_language_source=request.matching_language_source,
-        sample_variables=measurements(request.sample_variables)
-        if request.sample_variables is not None
-        else None,
-        offset=request.offset,
-        limit=request.limit,
-        **scope.model_dump(exclude_none=True),
     )
 
 
@@ -142,8 +93,6 @@ def matching_material(store, record, value, reading, *, include_excluded=False):
     Prefer an already pinned copy. Publication also needs an excluded exact match
     as a last resort so a new ID cannot silently bypass the exclusion.
     """
-    from grammosaic.research.measurement_interpretations import saved_reading
-
     if reading is None:
         return None
     pinned = set(record.payload["bag"])
@@ -151,8 +100,7 @@ def matching_material(store, record, value, reading, *, include_excluded=False):
     saved = blocked = None
     for item in record.payload["materials"]:
         if (
-            item.get("reference_only")
-            or item["measurement"] != value["measurement"]
+            item["measurement"] != value["measurement"]
             or item["scope"] != value["scope"]
             or code_key(item.get("included_codes")) != codes
         ):
@@ -160,11 +108,11 @@ def matching_material(store, record, value, reading, *, include_excluded=False):
         unavailable = any(excluded(entry, item) for entry in record.payload["exclusions"])
         if unavailable and not include_excluded:
             continue
-        adopted = saved_reading(store, record.id, item)
+        adopted = saved_adoption(store, record.id, item)
         if (
             not adopted
-            or adopted.measurement_ref != reading.measurement_ref
-            or adopted.interpretation_refs != reading.interpretation_refs
+            or adopted.measurement != reading.measurement_ref
+            or adopted.interpretations != reading.interpretation_refs
         ):
             continue
         if unavailable:
@@ -176,31 +124,81 @@ def matching_material(store, record, value, reading, *, include_excluded=False):
     return saved or blocked
 
 
-def publish_materials(record, values, *, restore_excluded=False, readings=None, origins=None):
-    from sqlalchemy.orm import object_session
+def adopt_materials(store, record, values, *, readings=None, origins=None, actor=None):
+    """Save each material's actual reading, including edits and explicit working copies."""
+    from grammosaic.research.adoption_changes import record_change
 
-    from grammosaic.research.measurement_interpretations import store_for
+    previous = {item["id"]: item.get("adoption") for item in record.payload["materials"]}
+    for material in values:
+        origin = (origins or {}).get(material["id"])
+        if origin is not None:
+            # Selection edits retain the checked version even when saved under a new ID.
+            measurement = origin.measurement
+            refs = origin.interpretations
+        else:
+            selected = (readings or {}).get(material["measurement"]["id"])
+            if selected is None:
+                raise InvalidInputError("Material adoption requires its actual measurement reading")
+            if selected.measurement.object_kind != material["scope"]["kind"]:
+                raise InvalidInputError("Material scope must match the measurement object kind")
+            validate_categories(selected.measurement, material.get("included_codes"))
+            measurement = selected.measurement_ref
+            refs = selected.interpretation_refs
+            # Derived content was registered with its frozen inputs by register_product.
+            if selected.measurement.derivation is None:
+                store.save_definition(selected.measurement)
+                for reading in selected.interpretations:
+                    store.save_interpretation(reading)
+        adoption = Adoption(
+            research_id=record.id,
+            material_id=material["id"],
+            measurement=measurement,
+            interpretations=refs,
+            scope=material["scope"],
+            included_codes=material.get("included_codes"),
+            representation=origin.representation if origin else {},
+            reason=origin.reason if origin else "Material selected for this research",
+        )
+        material["adoption"] = store.adopt(adoption).model_dump(mode="json")
+        record_change(record, material, previous.get(material["id"]), origin=actor)
+
+
+def publish_materials(
+    record, values, *, restore_excluded=False, readings=None, origins=None, actor=None
+):
+    from sqlalchemy.orm import object_session
 
     # Repeated source selection may reuse identical content, never just matching scopes.
     store = store_for(object_session(record))
-    registered = {item["id"] for item in record.payload["materials"]}
+    registered = {item["id"]: item for item in record.payload["materials"]}
+    pending = []
     for index, value in enumerate(values):
-        if value.get("reference_only"):
-            value = values[index] = {k: v for k, v in value.items() if k != "reference_only"}
-        if value["id"] in registered or (origins or {}).get(value["id"]):
+        if value["id"] in (origins or {}):
+            pending.append(value)
+            continue
+        if current := registered.get(value["id"]):
+            # Reopening a saved ID only changes its presence on the shelf.
+            if (
+                not same_material(current, value)
+                or saved_adoption(store, record.id, current) is None
+            ):
+                raise ConflictError("材料已更新，请刷新后重新选择。")
+            values[index] = deepcopy(current)
             continue
         reading = (readings or {}).get(value["measurement"]["id"])
         existing = matching_material(store, record, value, reading, include_excluded=True)
         if existing:
             values[index] = deepcopy(existing)
+        else:
+            pending.append(value)
     exclusions = record.payload["exclusions"]
     affected = [entry for entry in exclusions if any(excluded(entry, value) for value in values)]
     if affected and not restore_excluded:
         raise ConflictError("所选材料或测量已明确排除，请先解除排除再取用。")
-    from grammosaic.research.measurement_interpretations import adopt_materials
 
-    adopt_materials(record, values, readings=readings, origins=origins)
-    refresh_materials(record, values)
+    if pending:
+        adopt_materials(store, record, pending, readings=readings, origins=origins, actor=actor)
+        refresh_materials(record, pending)
     record.payload = {
         **record.payload,
         "bag": list(dict.fromkeys([*record.payload["bag"], *[v["id"] for v in values]])),
@@ -225,7 +223,7 @@ def _material_inputs(payload, identities, supplied, *, overwrite=False):
 
     copies = [
         material_for(
-            value.model_dump(mode="json", exclude={"id", "reference_only"}), identity=value.id
+            value.model_dump(mode="json", exclude={"id"}), identity=value.id
         )
         for value in supplied
     ]
@@ -236,69 +234,22 @@ def _material_inputs(payload, identities, supplied, *, overwrite=False):
             raise InvalidInputError("Working inputs require their saved measurement and adoption")
         if value["adoption"]["id"] != value["id"]:
             raise InvalidInputError("Working input adoption belongs to a different material")
-        if overwrite and value["adoption"] != original.get("adoption"):
-            raise ConflictError("材料已更新，请刷新后保存，或将当前尝试另存为材料。")
-        if original.get("reference_only"):
-            value["reference_only"] = True
+        if overwrite:
+            if value["adoption"] != original.get("adoption"):
+                raise ConflictError("材料已更新，请刷新后保存，或将当前尝试另存为材料。")
+            # Renames are independent of the adoption. Editing a selection never renames it.
+            value["name"] = original["name"]
     return copies
-
-
-def check_material_selection(store, research_id, material):
-    """Validate the effective selection against the exact retained definition."""
-    from grammosaic.research.measurement_interpretations import saved_adoption
-
-    adoption = saved_adoption(store, research_id, material)
-    if adoption is None:
-        raise InvalidInputError("Working inputs require their saved measurement and adoption")
-    definition = store.definition(adoption.measurement)
-    if material["scope"]["kind"] != definition.object_kind:
-        raise InvalidInputError("Working input scope must match its measurement object kind")
-    if any(
-        not entry.strip()
-        for values in material["scope"].values()
-        if isinstance(values, list)
-        for entry in values
-    ):
-        raise InvalidInputError("材料范围中的分类节点或社会 Area 不能为空。")
-    codes = material.get("included_codes")
-    validate_categories(definition, codes)
-    # Keep the retained serialization for a reorder of the same typed set.
-    if (
-        codes is not None
-        and adoption.included_codes is not None
-        and {code_key(c) for c in codes} == {code_key(c) for c in adoption.included_codes}
-    ):
-        material["included_codes"] = adoption.included_codes
-    return adoption
-
-
-def validate_categories(definition, codes):
-    from grammosaic.data.measurements.selection import validate_included_codes
-
-    try:
-        validate_included_codes(definition, codes)
-    except ValueError as exc:
-        raise InvalidInputError(str(exc)) from exc
 
 
 def working_copies(store, study, payload, identities, supplied):
     """Pair each explicit copy with the exact version against which it was checked."""
     copies = _material_inputs(payload, identities, supplied)
-    return [(item, check_material_selection(store, study, item)) for item in copies]
-
-
-def execution_materials(session, record, identities, supplied=None):
-    """Resolve current inputs or an explicit working copy's retained adoption."""
-    from grammosaic.research.measurement_interpretations import store_for
-
-    if supplied is None:
-        return _material_inputs(record.payload, identities, None)
-    copies = working_copies(store_for(session), record.id, record.payload, identities, supplied)
-    return [item for item, _ in copies]
+    return [check_material_selection(store, study, item) for item in copies]
 
 
 def saved_materials(payload, identities):
-    """Resolve saved research materials without consulting the transient UI trial."""
+    """Resolve saved research materials in the requested order."""
     items = {item["id"]: item for item in payload["materials"]}
     if len(set(identities)) != len(identities):
         raise ConflictError("同一份已保存材料被重复选择，请只选择一次。")
@@ -331,12 +282,11 @@ def _save_selection(
     """Check the whole effective material before publishing any member of the edit."""
     from sqlalchemy import text
 
-    from grammosaic.app.storage import ReceiptRecord
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.adoption_changes import category_change_receipt
-    from grammosaic.research.measurement_interpretations import store_for
     from grammosaic.research.operation_basis import record_operation, resolve_basis
     from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
-    from grammosaic.research.workspace import now
+    from grammosaic.storage.workspace import ReceiptRecord
 
     rescope = "scope" in changes
     digest = request_digest(
@@ -361,21 +311,22 @@ def _save_selection(
         edited = [Material.model_validate({**item, **changes}) for item in inputs]
         service.normalize_material_scopes(edited, ())
         store = store_for(session)
-        values = []
+        values, origins = [], {}
         for item in edited:
             value = item.model_dump(mode="json")
-            check_material_selection(store, record.id, value)
+            column = check_material_selection(store, record.id, value)
             if command.save_as_new:
-                value.pop("id")
-                value.pop("reference_only", None)
-                value = material_for(value)
+                value = material_for({key: val for key, val in value.items() if key != "id"})
             values.append(value)
+            origins[value["id"]] = column.adoption
+        origin = service.choice_origin(session, task)
         publish_materials(
             record,
             values,
-            origins={value["id"]: original for value, original in zip(values, inputs, strict=True)},
+            actor=origin,
+            origins=origins,
         )
-        record.updated_at = now()
+        record.updated_at = utc_now_iso()
         result = {"materials": values}
         if not rescope:
             result["change"] = category_change_receipt(session, research_id, inputs[0], values[0])
@@ -388,7 +339,7 @@ def _save_selection(
             inputs=inputs,
             outputs=values,
             targets=[{"kind": "material", "id": value["id"]} for value in values],
-            origin=service.choice_origin(session, task),
+            origin=origin,
         )
         session.add(
             ReceiptRecord(

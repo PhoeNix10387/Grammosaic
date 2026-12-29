@@ -79,18 +79,22 @@ def _spatial(data, keys, locations, neighbors):
         or np.any(np.abs(coords[:, 0]) > 90)
     ):
         raise ValueError("Supply coordinates as latitude and longitude in degrees")
+    return result | _moran_distribution(data[:, indices], coords, k)
+
+
+def _moran_distribution(data, coords, k):
+    """Rows start with the observation. Column order resolves equal distances."""
     lat, lon = np.radians(coords).T
     sphere = np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
     nearest = []
-    for start in range(0, len(indices), 256):
+    for start in range(0, len(coords), 256):
         distance = -(sphere[start : start + 256] @ sphere.T)
         distance[np.arange(len(distance)), np.arange(len(distance)) + start] = np.inf
         nearest.append(np.argsort(distance, axis=1, kind="stable")[:, :k])
     near = np.vstack(nearest)
     # Moran's I is invariant to translation and scale. Remove both before
     # forming products, including for tiny but genuinely varying measurements.
-    centered = data[:, indices]
-    centered -= centered.min(axis=1, keepdims=True)
+    centered = data - data.min(axis=1, keepdims=True)
     scale = centered.max(axis=1, keepdims=True)
     centered /= np.where(scale > 0, scale, 1)
     centered -= centered.mean(axis=1, keepdims=True)
@@ -98,7 +102,7 @@ def _spatial(data, keys, locations, neighbors):
     averages = sum(centered[:, near[:, j]] for j in range(k)) / k
     cross = (centered * averages).sum(axis=1)
     scores = np.divide(cross, variance, out=np.full(len(data), np.nan), where=variance > 0)
-    return result | _distribution(scores)
+    return _distribution(scores)
 
 
 def replication_checks(observed, replicated, keys, *, groups=None, locations=None, neighbors=5):

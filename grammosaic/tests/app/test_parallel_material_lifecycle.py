@@ -4,8 +4,8 @@
 import hashlib
 from copy import deepcopy
 
-from grammosaic.app.research.discussion_contracts import ExplorationReference, MaterialReference
-from grammosaic.app.research.discussions import freeze_reference, register_discussion_references
+from grammosaic.app.research.discussions import check_discussion_references, freeze_reference
+from grammosaic.research.discussion_contracts import ExplorationReference, MaterialReference
 from grammosaic.research.objects import ResearchExplorationQuery
 from tests.fixtures.data.code_foundation import code_foundation
 from tests.fixtures.material_exports import export
@@ -45,7 +45,7 @@ def test_parallel_reading_lifecycle_retains_discussion_files_and_working_copy(jo
     )
     with f.service.database.session() as session:
         record = f.service.owned(session, f.owner, f.research["id"])
-        register_discussion_references(record, [frozen])
+        check_discussion_references(record, [frozen])
         session.commit()
     payload, manifests = export(f, tmp_path / "retained", working)
     retained_bytes = {m.name: (tmp_path / "retained" / m.name).read_bytes() for m in manifests}
@@ -74,8 +74,7 @@ def test_parallel_reading_lifecycle_retains_discussion_files_and_working_copy(jo
         f.research["id"],
         ResearchExplorationQuery.model_validate(frozen["read_query"]),
     ).model_dump(mode="json")
-    retained_columns = [frozen["column_bindings"][identity] for identity in identities]
-    assert [v["column_id"] for v in retained["variables"]] == retained_columns
+    assert [v["column_id"] for v in retained["variables"]] == identities
     assert [v["valid_units"] for v in retained["descriptive"]["variables"]] == [4, 2]
     assert retained["descriptive"]["common_units"] == 2
     assert frozen["request"]["reading"]["column_id"] == other["id"]
@@ -88,16 +87,14 @@ def test_parallel_reading_lifecycle_retains_discussion_files_and_working_copy(jo
             query=frozen["read_query"],
             reading={
                 "view": "distribution",
-                "column_id": retained_columns[1],
+                "column_id": identities[1],
                 "variable_id": "grambank:Y1",
             },
         ),
     )
-    assert len(again["materials"]) == 2
-    assert again["request"]["reading"]["column_id"] == retained_columns[1]
-    assert {
-        k: v for k, v in again["value"].items() if k not in {"column_ids", "sample_column_ids"}
-    } == {k: v for k, v in frozen["value"].items() if k not in {"column_ids", "sample_column_ids"}}
+    assert len(again["read_query"]["input_materials"]) == 2
+    assert again["request"]["reading"]["column_id"] == identities[1]
+    assert again["value"] == frozen["value"]
     copy = scope(f, working[1], working[1]["scope"], input_materials=[working[1]], save_as_new=True)
     assert copy["id"] not in identities
     copied = read(f, [copy])

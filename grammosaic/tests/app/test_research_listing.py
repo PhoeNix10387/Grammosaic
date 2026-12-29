@@ -5,8 +5,8 @@ from copy import deepcopy
 import pytest
 from sqlalchemy import text
 
-from grammosaic.app.storage import InquiryRevisionRow, ReportRow, ResearchRecord
 from grammosaic.research import workspace
+from grammosaic.storage.workspace import InquiryRevisionRow, ReportRow, ResearchRecord
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 

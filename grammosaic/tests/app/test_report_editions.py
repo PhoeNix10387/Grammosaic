@@ -3,7 +3,7 @@
 import pytest
 from sqlalchemy import func, select
 
-from grammosaic.app.storage import ModelRequestRow, ReportRow
+from grammosaic.storage.workspace import ModelRequestRow, ReportRow
 from tests.fixtures.assistant.report_author import (
     draft,
     publish_report,

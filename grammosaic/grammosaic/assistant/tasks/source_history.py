@@ -4,15 +4,15 @@ from collections import defaultdict
 
 from sqlalchemy import func, select
 
-from grammosaic.app.storage import ArtifactRow
 from grammosaic.assistant.tasks.web_sources import WEB_SOURCE_EVENTS
 from grammosaic.research.web_readings import saved_verification_only
+from grammosaic.storage.workspace import ArtifactRow
 
 
 def previous_page(service, ctx, url):
     """Only completed fetches in this turn's ancestry can satisfy a new URL read."""
-    from grammosaic.app.storage import EventRow, TaskRow
     from grammosaic.research.task_history import parent_links
+    from grammosaic.storage.workspace import EventRow, TaskRow
 
     with service.database.session() as session:
         service.require_owner(session, ctx.owner, ctx.research_id)

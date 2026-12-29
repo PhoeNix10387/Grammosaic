@@ -8,7 +8,7 @@ import math
 import re
 from collections import Counter
 
-from pydantic import Field, ValidationError
+from pydantic import Field, PrivateAttr, ValidationError
 from research_methods.results import Diagnostic, MethodReference, Part, Result
 
 from grammosaic.errors import ConflictError, GrammosaicError, InvalidInputError, NotFoundError
@@ -50,6 +50,7 @@ class ResultSource(Model):
 
 
 class ReadingIssue(Model):
+    _position: int = PrivateAttr()
     affects: str
     severity: str
     message: str
@@ -380,9 +381,12 @@ def _read(sources, name, keys=None):
             reading.items.append(sources.item(raw, i))
         except _ERRORS as exc:
             reading.unreadable.append(f"第 {i + 1} 项（{key or '未命名'}）{_message(exc)}")
-    for raw in document.get("unassigned", []):
+    for i, raw in enumerate(document.get("unassigned", [])):
         try:
-            reading.unassigned.append(sources.diagnostic(Diagnostic.model_validate(raw)))
+            issue = sources.diagnostic(Diagnostic.model_validate(raw))
+            # Earlier unreadable diagnostics leave gaps in the original array.
+            issue._position = i
+            reading.unassigned.append(issue)
         except _ERRORS as exc:
             reading.unreadable.append("未定位到单项的诊断  " + _message(exc))
     return reading
@@ -518,7 +522,11 @@ def assistant_reading(reading, *, detailed):
         "unassigned_run_diagnostics": [
             d.model_dump(exclude={"source"})
             | (
-                {"evidence": _link(d.source, f"warning_{i}", reading, f"/unassigned/{i}/source")}
+                {
+                    "evidence": _link(
+                        d.source, f"warning_{i}", reading, f"/unassigned/{d._position}/source"
+                    )
+                }
                 if d.source
                 else {}
             )

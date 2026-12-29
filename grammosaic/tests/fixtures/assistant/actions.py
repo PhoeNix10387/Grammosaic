@@ -7,10 +7,10 @@ import pytest
 from sqlalchemy import select
 
 from grammosaic.app.research.action_contracts import ActionContext
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.assistant.tasks.execution import DurableTools
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.assistant.tools.types import Invocation
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.assistant.native import response
 from tests.fixtures.workspace import clients, create, op
 

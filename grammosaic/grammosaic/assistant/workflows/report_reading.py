@@ -330,7 +330,7 @@ def _attach_figure_readings(html, parser):
 
 def revision_reading(value):
     """Return authored paths once, without figures, repeated records or markup."""
-    from grammosaic.research.report_evidence import located_parts
+    from grammosaic.research.report_content import located_parts
 
     doc = value.get("narrative") or {}
     output = {k: v for k, v in value.items() if k not in {

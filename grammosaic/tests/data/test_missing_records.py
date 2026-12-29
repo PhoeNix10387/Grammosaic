@@ -2,11 +2,11 @@
 
 import pytest
 
-from grammosaic.app.research.discussion_contracts import ExplorationSelection
 from grammosaic.data.exploration.missing_records import read_missing_records
 from grammosaic.data.exploration.reader import explore_data
 from grammosaic.data.exploration.transforms import TransformCommand, execute_transform
 from grammosaic.errors import ConflictError
+from grammosaic.research.discussion_contracts import ExplorationSelection
 from tests.fixtures.data.exploration import exploration as exploration
 
 

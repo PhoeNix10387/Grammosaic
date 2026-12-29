@@ -4,20 +4,9 @@
     "partial-identification",
     "cluster-variance",
     "multiway-clustering",
-    "spherical-exponential",
-    "glm-link",
-    "inla",
-    "ordinal-logit",
-    "phylogenetic-bm",
-    "spde",
     "factor-methods",
     "famd",
-    "rubin-pooling",
-    "loo",
-    "ppc-discrepancy",
-    "empirical-quantile",
-    "chained-equations",
-    "predictive-mean-matching"
+    "loo"
   ],
   "design": [
     "cluster-variance",

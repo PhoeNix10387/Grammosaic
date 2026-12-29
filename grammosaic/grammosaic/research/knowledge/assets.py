@@ -7,15 +7,15 @@ import json
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import (
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.research import code_images
+from grammosaic.research.knowledge.models import InputVersion, Recipe
+from grammosaic.storage.workspace import (
     PersonalKnowledgeFile,
     PersonalKnowledgeRow,
     StudyKnowledgeFile,
     StudyKnowledgeRow,
 )
-from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
-from grammosaic.research import code_images
-from grammosaic.research.knowledge.models import InputVersion, Recipe
 
 
 def digest(data):

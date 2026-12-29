@@ -5,9 +5,20 @@ from decimal import Decimal
 import pytest
 from research_data.edge import EdgeReader
 from research_data.preprocessing.edge import _parse, prepare
+from research_data.source_catalog import SOURCE_FORMATS, pinned_sources, source_format
 from snapshot_paths import pinned_upstream
 
 SOURCE = pinned_upstream("edge") / "summary.tree"
+
+
+def test_edge_archive_is_checked_against_release_version():
+    lock = pinned_sources()["edge"]
+    source = {"provenance": lock}
+    metadata = {"source": source, "tables": {}, "format": SOURCE_FORMATS["edge"]}
+    assert source_format(metadata) == SOURCE_FORMATS["edge"]
+    source["provenance"] = {**lock, "version": "wrong"}
+    with pytest.raises(ValueError, match="archive and revision"):
+        source_format(metadata)
 
 
 def test_published_trees_roundtrip(tmp_path):

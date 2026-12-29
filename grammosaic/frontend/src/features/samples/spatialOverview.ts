@@ -1,9 +1,11 @@
-import { explorationColumnId, explorationCoverageColumnId } from "./explorationColumns";
+import { selectedBucket, type GroupCoverageSelection } from "./coverageSelection";
+import { explorationColumnId } from "./explorationColumns";
 import type { VisualizationPlotData } from "../../shared/api/visualizations";
 import { formatNumber } from "../../shared/formatNumber";
 import { availabilityColors, plotColors } from "../../shared/scientificVisuals";
 import type { ClassificationColorSegment } from "./ClassificationCrowns";
 import {
+  coordinates,
   explorationJointPoints,
   matchesPattern,
   selectionExcludedSite,
@@ -26,7 +28,7 @@ type PointColor = Pick<RecordMapPoint, "state" | "stateLabel"> & {
 export function selectedCoverageSites(
   data: VisualizationPlotData,
   pattern?: Record<string, string> | null,
-  coverage?: import("./GroupCoverageView").GroupCoverageSelection | null,
+  coverage?: GroupCoverageSelection | null,
   selectedInGroup?: string[],
 ) {
   const sites = data.descriptive.sample_sites ?? [];
@@ -36,15 +38,7 @@ export function selectedCoverageSites(
       (!member || site.object_keys.some(key => member.has(key)))));
   }
   if (!coverage) return undefined;
-  const row = data.descriptive.grouped_coverage?.find(group => group.dimension === coverage.dimension)
-    ?.rows.find(item => item.key === coverage.group_key);
-  const cell = row?.cells.find(item => explorationCoverageColumnId(item) === explorationCoverageColumnId(coverage));
-  if (!row || !cell) return new Set<ExplorationSampleSite>();
-  const status = coverage.status;
-  const indices = status === "candidate" ? row.candidate_site_indices :
-    status === "not_common" ? [...cell.unavailable_site_indices, ...cell.unresolved_site_indices,
-                                  ...(cell.excluded_by_selection_site_indices ?? [])] :
-    cell[`${status}_site_indices`] ?? [];
+  const indices = selectedBucket(data.descriptive, coverage)?.indices ?? [];
   return new Set(indices.map(index => sites[index]));
 }
 
@@ -52,7 +46,7 @@ export function selectedCoverageSites(
 export function selectedSampleReading(
   data: VisualizationPlotData,
   pattern?: Record<string, string> | null,
-  coverage?: import("./GroupCoverageView").GroupCoverageSelection | null,
+  coverage?: GroupCoverageSelection | null,
   selectedInGroup?: string[],
 ) {
   const selection = selectedCoverageSites(data, pattern, coverage, selectedInGroup);
@@ -107,25 +101,6 @@ function commonColor(site: ExplorationSampleSite): PointColor {
       color: availabilityColors.unavailable,
     };
   return unresolved("共同可用性未确定");
-}
-
-function coordinates({
-  latitude,
-  longitude,
-}: {
-  latitude: number | null;
-  longitude: number | null;
-}) {
-  if (
-    latitude === null ||
-    longitude === null ||
-    !Number.isFinite(latitude) ||
-    !Number.isFinite(longitude) ||
-    Math.abs(latitude) > 90 ||
-    Math.abs(longitude) > 180
-  )
-    return undefined;
-  return { latitude, longitude };
 }
 
 export function spatialOverview(
@@ -411,26 +386,31 @@ export function spatialOverview(
     };
   }
   const mapped = visibleTopology.languages.filter(row => row.state === "mapped");
-  const selectedKeys = new Set(selectedObjects);
   const scopeLabel = !scope || paired ? undefined : [
     ...(outside ? ["原选区在参照外，按全部候选定位"] : []),
     "选中 / 可定位",
     "地图 " + n(points.filter(p => p.selected).length) + " / " + n(points.length),
     ...(topology.languages.length
-      ? ["谱系 " + n(mapped.filter(l => selectedKeys.has(l.object_key)).length) + " / " + n(mapped.length)]
+      ? ["谱系 " + n(mapped.filter(l => selected.has(l.object_key)).length) + " / " + n(mapped.length)]
       : []),
   ].join("　");
   return {
     scopeLabel, points,
+    mappedRecords: mapped.length,
+    // A per-variable map without pairs uses source observations, not joint sites.
+    unlocatedSites: variableId === null || paired
+      ? [...selectedSites].filter(site => !coordinates(site)).length
+      : 0,
     topology: visibleTopology,
     pointObjects,
     languageColorSegments,
-    areaUnitLabel: descriptive.basis === "society_equal" ? "原社会" : "原语言",
+    areaUnitLabel: descriptive.basis === "society_equal" ? "社会" :
+      variableId === null || paired ? "语言侧对象" : "语言记录",
     areaWeightLabel: paired
       ? "语言等权 · 按全部固定配对分摊"
       : descriptive.basis === "society_equal"
         ? "按原社会记录计数"
-        : "按原语言记录计数",
+        : variableId === null ? "按语言侧对象计数" : "按语言记录计数",
     areaEnabled: points.some((point) => Boolean(point.area)),
   };
 }

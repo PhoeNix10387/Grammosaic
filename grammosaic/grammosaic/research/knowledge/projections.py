@@ -5,8 +5,8 @@ from functools import cached_property
 
 from sqlalchemy import case, select
 
-from grammosaic.app.storage import StudyKnowledgeRow
 from grammosaic.research.objects import RecordTarget
+from grammosaic.storage.workspace import StudyKnowledgeRow
 
 
 @dataclass

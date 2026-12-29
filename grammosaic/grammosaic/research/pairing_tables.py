@@ -5,14 +5,14 @@ import zlib
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import (
+from grammosaic.data.exploration.types import PairingReference, ResolvedPairing
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.storage.workspace import (
     CommonSampleRow,
     PairingScenarioPage,
     PairingScenarioRow,
     SampleFormationPage,
 )
-from grammosaic.data.exploration.types import PairingReference, ResolvedPairing
-from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 
 
 def decision_rows(session, study, sample_ref):

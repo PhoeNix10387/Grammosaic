@@ -1,13 +1,13 @@
 """Research adoption freezes meanings across shelf, scope and expert changes."""
 
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.assistant.tasks.context import model_research_state
 from grammosaic.data.measurements.models import CategoryInterpretation, Interpretation
 from grammosaic.data.measurements.store import content_reference
-from grammosaic.research.measurement_interpretations import store_for
+from grammosaic.research.material_versions import store_for
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.measurements import definition, install_definitions
 from tests.fixtures.workspace import clients as clients  # noqa: F401
-from tests.fixtures.workspace import create, op, seed_trial
+from tests.fixtures.workspace import create, op
 
 
 def test_adoption_uses_definition_not_identifier_and_scope_keeps_local_reading(
@@ -106,26 +106,26 @@ def test_adoption_uses_definition_not_identifier_and_scope_keeps_local_reading(
         ][-1]["category_rules"][0]["semantic"]
         == "not_applicable"
     )
-    # A local trial carries the source material's exact interpretation into discussion/save.
-    trial = seed_trial(
-        client,
-        root,
-        variables=[
-            {**scoped_material, "id": "draft-copy", "source_material_id": scoped_material["id"]}
-        ],
-    )
     preview = service.measurement_reading(
-        "user_a", research_id, "draft-copy", include_current_material=True
+        "user_a", research_id, scoped_material["id"], include_current_material=True
     )
-    assert preview.material is None
+    assert preview.material.model_dump(mode="json") == scoped_material
     assert [ref.model_dump() for ref in preview.interpretation_refs] == (
         scoped_read["interpretation_refs"]
     )
     saved = client.post(
-        root + "/trial/save-materials",
-        json=op(expected_trial_version=trial["version"], item_ids=["draft-copy"]),
+        root + "/materials/scope",
+        json=op(
+            material_ids=[scoped_material["id"]], input_materials=[scoped_material],
+            scope=scoped_material["scope"], save_as_new=True,
+        ),
     )
     assert saved.status_code == 200, saved.text
+    copy = saved.json()["materials"][0]
+    assert copy["id"] != scoped_material["id"]
+    assert client.get(root + "/materials/" + copy["id"] + "/interpretation").json()[
+        "interpretation_refs"
+    ] == scoped_read["interpretation_refs"]
     assert (
         client.get(root + "/materials/" + scoped_material["id"] + "/interpretation").json()[
             "interpretation_refs"
@@ -134,31 +134,29 @@ def test_adoption_uses_definition_not_identifier_and_scope_keeps_local_reading(
     )
 
 
-def test_wrong_side_is_checked_at_adoption_and_rolls_back(clients, monkeypatch):
+def test_wrong_side_is_checked_at_save_and_rolls_back(clients, monkeypatch):
     client, _, _ = clients
     service = client.app.state.research
     source = definition("unprefixed", kind="language")
     install_definitions(service, monkeypatch, {source.id: source})
     study = create(client)
     root = "/api/researches/" + study["id"]
-    trial = seed_trial(
-        client,
-        root,
-        variables=[
-            {
-                "id": "wrong",
-                "measurement": {"id": source.id, "sha256": "original"},
-                "name": "Wrong side",
-                "scope": {"kind": "society"},
-            }
-        ],
-    )
     response = client.post(
-        root + "/trial/save-materials",
-        json=op(expected_trial_version=trial["version"], item_ids=["wrong"]),
+        root + "/bag", json={"variables": [{"id": source.id, "sha256": "original"}]}
     )
-    assert response.status_code == 400, response.text
+    response.raise_for_status()
+    before = response.json()
+    material = before["materials"][0]
+    response = client.post(
+        root + "/materials/scope",
+        json=op(
+            material_ids=[material["id"]],
+            scope={"kind": "society"},
+            save_as_new=True,
+        ),
+    )
+    assert response.status_code == 409, response.text
     with service.database.session() as session:
         record = session.get(ResearchRecord, study["id"])
-        assert record.payload["materials"] == []
-        assert record.payload.get("measurement_readings", {}) == {}
+        assert record.payload["materials"] == before["materials"]
+        assert record.payload["bag"] == before["bag"]

@@ -2,6 +2,7 @@ import { locatedSampleTitle } from "../samples/sampleReadings";
 import { useEditionChanges } from "../knowledge/editions";
 import { useRef, useState } from "react";
 import { operationId, request } from "../../shared/api/client";
+import { judgmentScope } from "../../shared/judgmentScope";
 import type { components } from "../../shared/api/generated";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import { ReadFeedback } from "../../shared/ReadFeedback";
@@ -226,6 +227,7 @@ function Current({
   refresh: () => void;
 }) {
   const pending = answer.status === "pending";
+  const scope = judgmentScope(answer);
   return (
     <article className="judgment-statement" data-status={answer.status} data-finding={answer.record_id}>
       <div className="judgment-heading">
@@ -235,8 +237,7 @@ function Current({
             status: pending ? "pending" : "current",
             decision: answer.decision, researcher_confirmed: answer.researcher_confirmed,
           })}
-          {!pending && answer.scope_basis === "frozen" &&
-            (answer.scope_limit ? <>　<span>仅按原条件解读</span></> : "　仅限原始范围")}
+          {scope && <>　<span>{scope}</span></>}
         </span>
       </div>
       {answer.causes?.map((cause) => (

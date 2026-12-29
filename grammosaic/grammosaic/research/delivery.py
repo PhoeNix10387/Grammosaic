@@ -1,15 +1,24 @@
 """Bind deliveries to their actual replies, reports and saved editions."""
 
+import json
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal
 from urllib.parse import unquote
 
-from markdown_it import MarkdownIt
 from pydantic import ConfigDict, Field
 from sqlalchemy import JSON, case, func, select
 
-from grammosaic.app.storage import (
+from grammosaic.errors import InvalidInputError
+from grammosaic.platform.contracts import Model
+from grammosaic.platform.prose import reply_citations
+from grammosaic.research.memory_contracts import ClosureReview
+from grammosaic.research.objects import VisualizationReference
+from grammosaic.research.path import PathTarget
+from grammosaic.research.records import read_records
+from grammosaic.research.report_editions import ReportEditionRef
+from grammosaic.research.report_evidence import visible_report
+from grammosaic.storage.workspace import (
     CodeRunRow,
     EventRow,
     MemoryRow,
@@ -17,14 +26,6 @@ from grammosaic.app.storage import (
     TaskRow,
     VisualizationRow,
 )
-from grammosaic.errors import InvalidInputError
-from grammosaic.platform.contracts import Model
-from grammosaic.research.memory_contracts import ClosureReview
-from grammosaic.research.objects import VisualizationReference
-from grammosaic.research.path import PathTarget
-from grammosaic.research.records import read_records
-from grammosaic.research.report_editions import ReportEditionRef
-from grammosaic.research.report_evidence import visible_report
 
 TABLE_MEDIA_TYPES = (
     "text/csv",
@@ -54,6 +55,16 @@ class ReplyDelivery(ReplyReference):
     artifacts: list[DeliveryArtifact]
 
 
+def visualization_delivery_key(item):
+    """A saved view has one location per scope and selection, independent of its caption."""
+    reading = dict(item["target"]["visualization_reading"])
+    reading.pop("selection_label", None)
+    for key in ("object_keys", "site_indices"):
+        if reading.get(key):
+            reading[key] = sorted(reading[key])
+    return json.dumps(reading, sort_keys=True)
+
+
 def visualization_delivery(artifact):
     """Project a successful explicit delivery alongside its saved receipt."""
     if not artifact or artifact.get("status") != "ok" or not artifact.get("result_ref"):
@@ -69,7 +80,10 @@ def visualization_delivery(artifact):
     else:
         return None
     reference = VisualizationReference.model_validate(selection)
-    mode = {"map": "地图", "phylogeny": "谱系", "linked": "地图与谱系"}.get(reference.reading)
+    mode = {
+        "map": "地图", "phylogeny": "谱系", "linked": "地图与谱系",
+        "missing": "缺失", "sample": "共同样本",
+    }.get(reference.reading)
     focus = reference.selection_label
     if not focus and reference.missing_pattern is not None:
         focus = "所选缺失组合" if reference.missing_pattern else "共同可用的记录"
@@ -78,7 +92,7 @@ def visualization_delivery(artifact):
     if not focus and reference.object_keys:
         focus = f"已选 {len(reference.object_keys)} 个对象"
     return DeliveryArtifact(
-        label=f"{focus}｜{title}" if focus else f"{title} · {mode}" if mode else title,
+        label="｜".join(dict.fromkeys(part for part in (mode, focus, title) if part)),
         target=PathTarget(
             kind="visualization",
             id=reference.visualization_id,
@@ -211,25 +225,6 @@ def saved_visualization_readings(session, research_id):
             delivery["generation"].as_integer() == TaskRow.generation,
         )
     ).all())
-
-
-_PROSE = MarkdownIt("commonmark", {"html": False}).enable("table")
-
-
-def reply_citations(text):
-    """Read each rendered Markdown link and its caption, excluding code examples."""
-    for block in _PROSE.parse(text):
-        caption = []
-        href = None
-        for token in block.children or ():
-            if token.type == "link_open":
-                href = unquote(token.attrGet("href") or "")
-                caption = []
-            elif token.type == "link_close" and href is not None:
-                yield href, "".join(caption).strip()
-                href = None
-            elif href is not None:
-                caption.append(" " if token.type in {"softbreak", "hardbreak"} else token.content)
 
 
 @dataclass
@@ -460,7 +455,7 @@ def research_deliveries(
                     or target.visualization_reading is None):
                 continue
             products.setdefault(task, {}).pop(("visualization", target.id, None), None)
-            key = ("visualization", target.id, target.visualization_reading.model_dump_json())
+            key = ("visualization", target.id, visualization_delivery_key(item))
             products[task][key] = product
     if not products_only:
         materials = {item["id"]: item["name"] for item in research.payload.get("materials", [])}

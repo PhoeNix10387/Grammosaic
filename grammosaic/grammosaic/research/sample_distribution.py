@@ -95,12 +95,16 @@ def table_distribution(
 
     data, _ = calculation_input(service, owner, research_id, run_id, name)
     with open_table_records(name, data=data) as (columns, records):
-        if language_key_column and columns.count(language_key_column) != 1:
-            raise InvalidInputError("原表中没有唯一的语言来源键列。")
-        if not language_key_column and glottocode_column not in columns:
-            raise InvalidInputError(
-                f"Glottocode column {glottocode_column!r} is missing. Available columns: {columns}"
-            )
+        # dict(zip(...)) silently keeps the last value under a repeated header.
+        # Only fields used for this projection must resolve to a unique column.
+        fields = [language_key_column or glottocode_column]
+        if not language_key_column and "macroarea" in columns:
+            fields.append("macroarea")
+        if not glottolog_only and "latitude" in columns and "longitude" in columns:
+            fields.extend(("latitude", "longitude"))
+        for field in fields:
+            if columns.count(field) != 1:
+                raise InvalidInputError(f"原表中需要一列且仅一列 {field!r}，请核对列名。")
 
         wanted = None if row_indices is None else set(row_indices)
 
@@ -146,6 +150,9 @@ def table_distribution(
                     areas[index] = area
                 if language:
                     source_rows.setdefault(language, []).append(index)
+                if glottolog_only:
+                    yield index, language, code, label, None, None, None, None
+                    continue
                 # Only a complete, valid pair locates a row at its own coordinates.
                 try:
                     lat, lon = float(row["latitude"]), float(row["longitude"])
@@ -171,8 +178,8 @@ def table_distribution(
                     label,
                     None,
                     None,
-                    lat if valid and not glottolog_only else None,
-                    lon if valid and not glottolog_only else None,
+                    lat if valid else None,
+                    lon if valid else None,
                 )
 
             if wanted:

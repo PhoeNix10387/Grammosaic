@@ -5,14 +5,12 @@ from typing import Annotated, Literal
 from pydantic import Field, JsonValue, RootModel, field_validator, model_validator
 from research_literature.catalog.curation import CATEGORIES
 
-from grammosaic.app.research.contracts import (
-    Measurement,
-    Model,
-)
+from grammosaic.platform.contracts import Model
 from grammosaic.research import claims as research_claims
 from grammosaic.research.evidence_trace import EvidenceTrace
 from grammosaic.research.inquiry import InquiryOverview
 from grammosaic.research.judgment_state import JudgmentReading
+from grammosaic.research.objects import Measurement
 
 QUESTION_SCOPE = (
     "Separate independently answerable comparisons even when they share an analysis. "

@@ -2132,7 +2132,7 @@
                     "$ref": "#/components/schemas/MaterialReference"
                   },
                   {
-                    "$ref": "#/components/schemas/TrialReference-Input"
+                    "$ref": "#/components/schemas/ProcessingDraftReference-Input"
                   },
                   {
                     "$ref": "#/components/schemas/ExplorationReference"
@@ -2153,7 +2153,7 @@
                     "literature": "#/components/schemas/LiteratureReference",
                     "variable": "#/components/schemas/VariableReference",
                     "material": "#/components/schemas/MaterialReference",
-                    "trial": "#/components/schemas/TrialReference-Input",
+                    "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
                     "exploration": "#/components/schemas/ExplorationReference"
                   }
                 },
@@ -2206,7 +2206,7 @@
                       "$ref": "#/components/schemas/MaterialSnapshot"
                     },
                     {
-                      "$ref": "#/components/schemas/TrialSnapshot"
+                      "$ref": "#/components/schemas/ProcessingDraftSnapshot"
                     },
                     {
                       "$ref": "#/components/schemas/ExplorationSnapshot"
@@ -2227,7 +2227,7 @@
                       "literature": "#/components/schemas/LiteratureSnapshot",
                       "variable": "#/components/schemas/VariableSnapshot",
                       "material": "#/components/schemas/MaterialSnapshot",
-                      "trial": "#/components/schemas/TrialSnapshot",
+                      "processing_draft": "#/components/schemas/ProcessingDraftSnapshot",
                       "exploration": "#/components/schemas/ExplorationSnapshot"
                     }
                   },
@@ -8104,53 +8104,6 @@
         }
       }
     },
-    "/api/researches/{research_id}/trial": {
-      "get": {
-        "summary": "Trial",
-        "operationId": "trial_api_researches__research_id__trial_get",
-        "parameters": [
-          {
-            "name": "research_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Research Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/ResearchTrial"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "title": "Response Trial Api Researches  Research Id  Trial Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/researches/{research_id}/materials/transform": {
       "post": {
         "summary": "Transform Materials",
@@ -8491,104 +8444,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReductionFit"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/researches/{research_id}/trial/save-materials": {
-      "post": {
-        "summary": "Save Trial Materials",
-        "operationId": "save_trial_materials_api_researches__research_id__trial_save_materials_post",
-        "parameters": [
-          {
-            "name": "research_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Research Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SaveTrialMaterials"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResearchOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/researches/{research_id}/trial/discard": {
-      "post": {
-        "summary": "Discard Trial",
-        "operationId": "discard_trial_api_researches__research_id__trial_discard_post",
-        "parameters": [
-          {
-            "name": "research_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Research Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DiscardResearchTrial"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResearchOut"
                 }
               }
             }
@@ -10658,37 +10513,6 @@
           "adjustments"
         ],
         "title": "AdjustedTable"
-      },
-      "AdoptedReadingReference": {
-        "properties": {
-          "adoption": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContentReference"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "measurement": {
-            "$ref": "#/components/schemas/ContentReference"
-          },
-          "interpretations": {
-            "items": {
-              "$ref": "#/components/schemas/ContentReference"
-            },
-            "type": "array",
-            "title": "Interpretations"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "measurement",
-          "interpretations"
-        ],
-        "title": "AdoptedReadingReference"
       },
       "AffineMethod": {
         "properties": {
@@ -13067,7 +12891,7 @@
                   "$ref": "#/components/schemas/MaterialSnapshot"
                 },
                 {
-                  "$ref": "#/components/schemas/TrialSnapshot"
+                  "$ref": "#/components/schemas/ProcessingDraftSnapshot"
                 },
                 {
                   "$ref": "#/components/schemas/ExplorationSnapshot"
@@ -13082,11 +12906,11 @@
                   "exploration": "#/components/schemas/ExplorationSnapshot",
                   "literature": "#/components/schemas/LiteratureSnapshot",
                   "material": "#/components/schemas/MaterialSnapshot",
+                  "processing_draft": "#/components/schemas/ProcessingDraftSnapshot",
                   "reduction": "#/components/schemas/ReductionSnapshot",
                   "report": "#/components/schemas/ReportSnapshot",
                   "research_path": "#/components/schemas/ResearchPathSnapshot",
                   "transform": "#/components/schemas/TransformSnapshot",
-                  "trial": "#/components/schemas/TrialSnapshot",
                   "upload": "#/components/schemas/UploadSnapshot",
                   "variable": "#/components/schemas/VariableSnapshot",
                   "visualization": "#/components/schemas/VisualizationSnapshot"
@@ -16399,7 +16223,7 @@
               }
             ],
             "title": "Note Terms",
-            "description": "Observations: read frozen coding comments containing any of these literal terms (case-insensitive); [] lists comments. May span columns, before joint filtering."
+            "description": "In observations, search original comment, admin_comment, sub_case and source_comment before joint filtering. Match any literal term case-insensitively. [] lists all notes."
           },
           "object_key": {
             "anyOf": [
@@ -20660,28 +20484,6 @@
         ],
         "title": "DirectOriginal"
       },
-      "DiscardResearchTrial": {
-        "properties": {
-          "operation_id": {
-            "type": "string",
-            "maxLength": 80,
-            "minLength": 8,
-            "title": "Operation Id"
-          },
-          "expected_trial_version": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Expected Trial Version"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "operation_id",
-          "expected_trial_version"
-        ],
-        "title": "DiscardResearchTrial"
-      },
       "DiscussionPlace": {
         "properties": {
           "task_id": {
@@ -20939,7 +20741,7 @@
                   "$ref": "#/components/schemas/MaterialReference"
                 },
                 {
-                  "$ref": "#/components/schemas/TrialReference-Output"
+                  "$ref": "#/components/schemas/ProcessingDraftReference-Output"
                 },
                 {
                   "$ref": "#/components/schemas/ExplorationReference"
@@ -20954,11 +20756,11 @@
                   "exploration": "#/components/schemas/ExplorationReference",
                   "literature": "#/components/schemas/LiteratureReference",
                   "material": "#/components/schemas/MaterialReference",
+                  "processing_draft": "#/components/schemas/ProcessingDraftReference-Output",
                   "reduction": "#/components/schemas/ReductionReference",
                   "report": "#/components/schemas/ReportReference",
                   "research_path": "#/components/schemas/ResearchPathReference",
                   "transform": "#/components/schemas/TransformReference",
-                  "trial": "#/components/schemas/TrialReference-Output",
                   "upload": "#/components/schemas/UploadReference",
                   "variable": "#/components/schemas/VariableReference",
                   "visualization": "#/components/schemas/VisualizationReference"
@@ -23164,20 +22966,6 @@
       },
       "ExplorationSnapshot": {
         "properties": {
-          "materials": {
-            "items": {
-              "$ref": "#/components/schemas/Material"
-            },
-            "type": "array",
-            "title": "Materials"
-          },
-          "column_bindings": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "title": "Column Bindings"
-          },
           "measurement_readings": {
             "additionalProperties": {
               "additionalProperties": {
@@ -27196,11 +26984,6 @@
             "type": "string",
             "minLength": 1,
             "title": "Id"
-          },
-          "reference_only": {
-            "type": "boolean",
-            "title": "Reference Only",
-            "description": "Retained with a discussion. Explicitly save it before using it for delivery."
           }
         },
         "additionalProperties": false,
@@ -28389,7 +28172,8 @@
               "type": "string"
             },
             "type": "array",
-            "title": "Review Reasons"
+            "title": "Review Reasons",
+            "description": "Direct issues with the evidence. Changes and assessments have their own records."
           },
           "source_task": {
             "anyOf": [
@@ -28837,51 +28621,6 @@
         ],
         "title": "MemorySnapshot"
       },
-      "MessageTrialFocus": {
-        "properties": {
-          "read_query": {
-            "$ref": "#/components/schemas/ResearchExplorationQuery"
-          },
-          "trial_id": {
-            "type": "string",
-            "title": "Trial Id"
-          },
-          "trial_version": {
-            "type": "integer",
-            "title": "Trial Version"
-          },
-          "variables": {
-            "items": {
-              "$ref": "#/components/schemas/TrialChoice-Output"
-            },
-            "type": "array",
-            "title": "Variables"
-          },
-          "sample_variables": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/TrialChoice-Output"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sample Variables"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "read_query",
-          "trial_id",
-          "trial_version",
-          "variables"
-        ],
-        "title": "MessageTrialFocus"
-      },
       "MethodReference": {
         "properties": {
           "citation": {
@@ -29263,7 +29002,7 @@
                   "$ref": "#/components/schemas/MaterialReference"
                 },
                 {
-                  "$ref": "#/components/schemas/TrialReference-Output"
+                  "$ref": "#/components/schemas/ProcessingDraftReference-Output"
                 },
                 {
                   "$ref": "#/components/schemas/ExplorationReference"
@@ -29278,11 +29017,11 @@
                   "exploration": "#/components/schemas/ExplorationReference",
                   "literature": "#/components/schemas/LiteratureReference",
                   "material": "#/components/schemas/MaterialReference",
+                  "processing_draft": "#/components/schemas/ProcessingDraftReference-Output",
                   "reduction": "#/components/schemas/ReductionReference",
                   "report": "#/components/schemas/ReportReference",
                   "research_path": "#/components/schemas/ResearchPathReference",
                   "transform": "#/components/schemas/TransformReference",
-                  "trial": "#/components/schemas/TrialReference-Output",
                   "upload": "#/components/schemas/UploadReference",
                   "variable": "#/components/schemas/VariableReference",
                   "visualization": "#/components/schemas/VisualizationReference"
@@ -30012,25 +29751,22 @@
             "title": "Contributions"
           },
           "actual_pairs": {
+            "type": "integer",
+            "title": "Actual Pairs"
+          },
+          "member_list_title": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Actual Pairs"
+            "title": "Member List Title"
           },
           "query": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ResearchExplorationQuery"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/ResearchExplorationQuery"
           }
         },
         "additionalProperties": false,
@@ -30042,6 +29778,7 @@
           "languages",
           "societies",
           "contributions",
+          "actual_pairs",
           "query"
         ],
         "title": "PairedCoverageRow"
@@ -31394,6 +31131,125 @@
         ],
         "title": "ProcessingCategoryGroup"
       },
+      "ProcessingDraftContent-Input": {
+        "properties": {
+          "variables": {
+            "items": {
+              "$ref": "#/components/schemas/Material"
+            },
+            "type": "array",
+            "title": "Variables"
+          },
+          "focus": {
+            "$ref": "#/components/schemas/ProcessingDraftFocus-Input"
+          },
+          "transform_draft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransformDraft"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProcessingDraftContent"
+      },
+      "ProcessingDraftContent-Output": {
+        "properties": {
+          "variables": {
+            "items": {
+              "$ref": "#/components/schemas/Material"
+            },
+            "type": "array",
+            "title": "Variables"
+          },
+          "focus": {
+            "$ref": "#/components/schemas/ProcessingDraftFocus-Output"
+          },
+          "transform_draft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransformDraft"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "variables",
+          "focus",
+          "transform_draft"
+        ],
+        "title": "ProcessingDraftContent"
+      },
+      "ProcessingDraftFocus-Input": {
+        "properties": {
+          "variable_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Variable Ids"
+          },
+          "sample_variables": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Variables"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProcessingDraftFocus"
+      },
+      "ProcessingDraftFocus-Output": {
+        "properties": {
+          "variable_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Variable Ids"
+          },
+          "sample_variables": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Variables"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "variable_ids",
+          "sample_variables"
+        ],
+        "title": "ProcessingDraftFocus"
+      },
       "ProcessingDraftOut": {
         "properties": {
           "research_id": {
@@ -31416,6 +31272,83 @@
           "discarded"
         ],
         "title": "ProcessingDraftOut"
+      },
+      "ProcessingDraftReference-Input": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "processing_draft",
+            "title": "Kind",
+            "default": "processing_draft"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/ProcessingDraftContent-Input"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "draft"
+        ],
+        "title": "ProcessingDraftReference"
+      },
+      "ProcessingDraftReference-Output": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "processing_draft",
+            "title": "Kind",
+            "default": "processing_draft"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/ProcessingDraftContent-Output"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "draft"
+        ],
+        "title": "ProcessingDraftReference"
+      },
+      "ProcessingDraftSnapshot": {
+        "properties": {
+          "measurement_readings": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Measurement Readings"
+          },
+          "kind": {
+            "type": "string",
+            "const": "processing_draft",
+            "title": "Kind",
+            "default": "processing_draft"
+          },
+          "request": {
+            "$ref": "#/components/schemas/ProcessingDraftReference-Output"
+          },
+          "read_query": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchExplorationQuery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request"
+        ],
+        "title": "ProcessingDraftSnapshot"
       },
       "ProcessingLayoutDraft": {
         "properties": {
@@ -31484,17 +31417,6 @@
           },
           "draft": {
             "$ref": "#/components/schemas/MaterialProcessingDraft"
-          },
-          "source_trial_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Trial Id"
           },
           "source_exploration_id": {
             "anyOf": [
@@ -34049,7 +33971,6 @@
                   "visualization",
                   "analysis",
                   "material",
-                  "trial",
                   "task",
                   "report",
                   "reduction",
@@ -34942,7 +34863,7 @@
                   "$ref": "#/components/schemas/MaterialReference"
                 },
                 {
-                  "$ref": "#/components/schemas/TrialReference-Input"
+                  "$ref": "#/components/schemas/ProcessingDraftReference-Input"
                 },
                 {
                   "$ref": "#/components/schemas/ExplorationReference"
@@ -34957,11 +34878,11 @@
                   "exploration": "#/components/schemas/ExplorationReference",
                   "literature": "#/components/schemas/LiteratureReference",
                   "material": "#/components/schemas/MaterialReference",
+                  "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
                   "reduction": "#/components/schemas/ReductionReference",
                   "report": "#/components/schemas/ReportReference",
                   "research_path": "#/components/schemas/ResearchPathReference",
                   "transform": "#/components/schemas/TransformReference",
-                  "trial": "#/components/schemas/TrialReference-Input",
                   "upload": "#/components/schemas/UploadReference",
                   "variable": "#/components/schemas/VariableReference",
                   "visualization": "#/components/schemas/VisualizationReference"
@@ -36754,7 +36675,8 @@
                 "type": "null"
               }
             ],
-            "title": "Sample Variables"
+            "title": "Sample Variables",
+            "description": "Saved material IDs defining the common sample."
           },
           "offset": {
             "type": "integer",
@@ -37072,6 +36994,13 @@
             },
             "type": "array",
             "title": "Pending Impacts"
+          },
+          "review_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Review Reasons"
           }
         },
         "additionalProperties": false,
@@ -37227,13 +37156,6 @@
             "type": "array",
             "title": "Materials"
           },
-          "measurement_readings": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/AdoptedReadingReference"
-            },
-            "type": "object",
-            "title": "Measurement Readings"
-          },
           "exclusions": {
             "items": {
               "$ref": "#/components/schemas/MaterialExclusion"
@@ -37278,16 +37200,6 @@
             },
             "type": "array",
             "title": "Analyses"
-          },
-          "trial": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ResearchTrial"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "products": {
             "items": {
@@ -37730,8 +37642,7 @@
             "type": "string",
             "enum": [
               "material",
-              "analysis",
-              "trial"
+              "analysis"
             ],
             "title": "Kind"
           },
@@ -37749,49 +37660,6 @@
         ],
         "title": "ResearchTarget",
         "description": "An existing research object to which guidance or delegated work applies."
-      },
-      "ResearchTrial": {
-        "properties": {
-          "variables": {
-            "items": {
-              "$ref": "#/components/schemas/TrialChoice-Output"
-            },
-            "type": "array",
-            "title": "Variables"
-          },
-          "focus": {
-            "$ref": "#/components/schemas/TrialFocus-Output"
-          },
-          "transform_draft": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TransformDraft"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "id": {
-            "type": "string",
-            "title": "Id"
-          },
-          "version": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Version"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "variables",
-          "focus",
-          "transform_draft",
-          "id",
-          "version"
-        ],
-        "title": "ResearchTrial"
       },
       "ResolveProposal": {
         "properties": {
@@ -41879,52 +41747,6 @@
         ],
         "title": "SaveResearchRecord"
       },
-      "SaveTrialMaterials": {
-        "properties": {
-          "operation_id": {
-            "type": "string",
-            "maxLength": 80,
-            "minLength": 8,
-            "title": "Operation Id"
-          },
-          "expected_trial_version": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Expected Trial Version"
-          },
-          "operation_basis": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperationBasis"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "item_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "minItems": 1,
-            "title": "Item Ids"
-          },
-          "save_as_new": {
-            "type": "boolean",
-            "title": "Save As New",
-            "default": false
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "operation_id",
-          "expected_trial_version",
-          "item_ids"
-        ],
-        "title": "SaveTrialMaterials"
-      },
       "SaveView": {
         "properties": {
           "operation_id": {
@@ -44281,7 +44103,7 @@
                     "$ref": "#/components/schemas/MaterialReference"
                   },
                   {
-                    "$ref": "#/components/schemas/TrialReference-Input"
+                    "$ref": "#/components/schemas/ProcessingDraftReference-Input"
                   },
                   {
                     "$ref": "#/components/schemas/ExplorationReference"
@@ -44296,11 +44118,11 @@
                     "exploration": "#/components/schemas/ExplorationReference",
                     "literature": "#/components/schemas/LiteratureReference",
                     "material": "#/components/schemas/MaterialReference",
+                    "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
                     "reduction": "#/components/schemas/ReductionReference",
                     "report": "#/components/schemas/ReportReference",
                     "research_path": "#/components/schemas/ResearchPathReference",
                     "transform": "#/components/schemas/TransformReference",
-                    "trial": "#/components/schemas/TrialReference-Input",
                     "upload": "#/components/schemas/UploadReference",
                     "variable": "#/components/schemas/VariableReference",
                     "visualization": "#/components/schemas/VisualizationReference"
@@ -44359,7 +44181,7 @@
                   "$ref": "#/components/schemas/MaterialReference"
                 },
                 {
-                  "$ref": "#/components/schemas/TrialReference-Input"
+                  "$ref": "#/components/schemas/ProcessingDraftReference-Input"
                 },
                 {
                   "$ref": "#/components/schemas/ExplorationReference"
@@ -44374,11 +44196,11 @@
                   "exploration": "#/components/schemas/ExplorationReference",
                   "literature": "#/components/schemas/LiteratureReference",
                   "material": "#/components/schemas/MaterialReference",
+                  "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
                   "reduction": "#/components/schemas/ReductionReference",
                   "report": "#/components/schemas/ReportReference",
                   "research_path": "#/components/schemas/ResearchPathReference",
                   "transform": "#/components/schemas/TransformReference",
-                  "trial": "#/components/schemas/TrialReference-Input",
                   "upload": "#/components/schemas/UploadReference",
                   "variable": "#/components/schemas/VariableReference",
                   "visualization": "#/components/schemas/VisualizationReference"
@@ -44993,7 +44815,7 @@
                     "$ref": "#/components/schemas/MaterialReference"
                   },
                   {
-                    "$ref": "#/components/schemas/TrialReference-Input"
+                    "$ref": "#/components/schemas/ProcessingDraftReference-Input"
                   },
                   {
                     "$ref": "#/components/schemas/ExplorationReference"
@@ -45008,11 +44830,11 @@
                     "exploration": "#/components/schemas/ExplorationReference",
                     "literature": "#/components/schemas/LiteratureReference",
                     "material": "#/components/schemas/MaterialReference",
+                    "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
                     "reduction": "#/components/schemas/ReductionReference",
                     "report": "#/components/schemas/ReportReference",
                     "research_path": "#/components/schemas/ResearchPathReference",
                     "transform": "#/components/schemas/TransformReference",
-                    "trial": "#/components/schemas/TrialReference-Input",
                     "upload": "#/components/schemas/UploadReference",
                     "variable": "#/components/schemas/VariableReference",
                     "visualization": "#/components/schemas/VisualizationReference"
@@ -45067,7 +44889,7 @@
                       "$ref": "#/components/schemas/MaterialReference"
                     },
                     {
-                      "$ref": "#/components/schemas/TrialReference-Input"
+                      "$ref": "#/components/schemas/ProcessingDraftReference-Input"
                     },
                     {
                       "$ref": "#/components/schemas/ExplorationReference"
@@ -45082,11 +44904,11 @@
                       "exploration": "#/components/schemas/ExplorationReference",
                       "literature": "#/components/schemas/LiteratureReference",
                       "material": "#/components/schemas/MaterialReference",
+                      "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
                       "reduction": "#/components/schemas/ReductionReference",
                       "report": "#/components/schemas/ReportReference",
                       "research_path": "#/components/schemas/ResearchPathReference",
                       "transform": "#/components/schemas/TransformReference",
-                      "trial": "#/components/schemas/TrialReference-Input",
                       "upload": "#/components/schemas/UploadReference",
                       "variable": "#/components/schemas/VariableReference",
                       "visualization": "#/components/schemas/VisualizationReference"
@@ -45221,7 +45043,7 @@
                     "$ref": "#/components/schemas/MaterialReference"
                   },
                   {
-                    "$ref": "#/components/schemas/TrialReference-Output"
+                    "$ref": "#/components/schemas/ProcessingDraftReference-Output"
                   },
                   {
                     "$ref": "#/components/schemas/ExplorationReference"
@@ -45236,11 +45058,11 @@
                     "exploration": "#/components/schemas/ExplorationReference",
                     "literature": "#/components/schemas/LiteratureReference",
                     "material": "#/components/schemas/MaterialReference",
+                    "processing_draft": "#/components/schemas/ProcessingDraftReference-Output",
                     "reduction": "#/components/schemas/ReductionReference",
                     "report": "#/components/schemas/ReportReference",
                     "research_path": "#/components/schemas/ResearchPathReference",
                     "transform": "#/components/schemas/TransformReference",
-                    "trial": "#/components/schemas/TrialReference-Output",
                     "upload": "#/components/schemas/UploadReference",
                     "variable": "#/components/schemas/VariableReference",
                     "visualization": "#/components/schemas/VisualizationReference"
@@ -45470,13 +45292,6 @@
             "type": "string",
             "title": "Updated At"
           },
-          "committed_proposals": {
-            "items": {
-              "$ref": "#/components/schemas/ProposalOut"
-            },
-            "type": "array",
-            "title": "Committed Proposals"
-          },
           "partial_candidate_groups": {
             "items": {
               "$ref": "#/components/schemas/CandidateGroup"
@@ -45583,7 +45398,7 @@
                   "$ref": "#/components/schemas/MaterialSnapshot"
                 },
                 {
-                  "$ref": "#/components/schemas/TrialSnapshot"
+                  "$ref": "#/components/schemas/ProcessingDraftSnapshot"
                 },
                 {
                   "$ref": "#/components/schemas/ExplorationSnapshot"
@@ -45598,11 +45413,11 @@
                   "exploration": "#/components/schemas/ExplorationSnapshot",
                   "literature": "#/components/schemas/LiteratureSnapshot",
                   "material": "#/components/schemas/MaterialSnapshot",
+                  "processing_draft": "#/components/schemas/ProcessingDraftSnapshot",
                   "reduction": "#/components/schemas/ReductionSnapshot",
                   "report": "#/components/schemas/ReportSnapshot",
                   "research_path": "#/components/schemas/ResearchPathSnapshot",
                   "transform": "#/components/schemas/TransformSnapshot",
-                  "trial": "#/components/schemas/TrialSnapshot",
                   "upload": "#/components/schemas/UploadSnapshot",
                   "variable": "#/components/schemas/VariableSnapshot",
                   "visualization": "#/components/schemas/VisualizationSnapshot"
@@ -45705,7 +45520,7 @@
                 "$ref": "#/components/schemas/MaterialReference"
               },
               {
-                "$ref": "#/components/schemas/TrialReference-Output"
+                "$ref": "#/components/schemas/ProcessingDraftReference-Output"
               },
               {
                 "$ref": "#/components/schemas/ExplorationReference"
@@ -45721,11 +45536,11 @@
                 "exploration": "#/components/schemas/ExplorationReference",
                 "literature": "#/components/schemas/LiteratureReference",
                 "material": "#/components/schemas/MaterialReference",
+                "processing_draft": "#/components/schemas/ProcessingDraftReference-Output",
                 "reduction": "#/components/schemas/ReductionReference",
                 "report": "#/components/schemas/ReportReference",
                 "research_path": "#/components/schemas/ResearchPathReference",
                 "transform": "#/components/schemas/TransformReference",
-                "trial": "#/components/schemas/TrialReference-Output",
                 "upload": "#/components/schemas/UploadReference",
                 "variable": "#/components/schemas/VariableReference",
                 "visualization": "#/components/schemas/VisualizationReference"
@@ -46066,7 +45881,7 @@
                     "$ref": "#/components/schemas/MaterialReference"
                   },
                   {
-                    "$ref": "#/components/schemas/TrialReference-Output"
+                    "$ref": "#/components/schemas/ProcessingDraftReference-Output"
                   },
                   {
                     "$ref": "#/components/schemas/ExplorationReference"
@@ -46081,11 +45896,11 @@
                     "exploration": "#/components/schemas/ExplorationReference",
                     "literature": "#/components/schemas/LiteratureReference",
                     "material": "#/components/schemas/MaterialReference",
+                    "processing_draft": "#/components/schemas/ProcessingDraftReference-Output",
                     "reduction": "#/components/schemas/ReductionReference",
                     "report": "#/components/schemas/ReportReference",
                     "research_path": "#/components/schemas/ResearchPathReference",
                     "transform": "#/components/schemas/TransformReference",
-                    "trial": "#/components/schemas/TrialReference-Output",
                     "upload": "#/components/schemas/UploadReference",
                     "variable": "#/components/schemas/VariableReference",
                     "visualization": "#/components/schemas/VisualizationReference"
@@ -46314,13 +46129,6 @@
           "updated_at": {
             "type": "string",
             "title": "Updated At"
-          },
-          "committed_proposals": {
-            "items": {
-              "$ref": "#/components/schemas/ProposalOut"
-            },
-            "type": "array",
-            "title": "Committed Proposals"
           },
           "partial_candidate_groups": {
             "items": {
@@ -47423,375 +47231,6 @@
         ],
         "title": "TransformSummary"
       },
-      "TrialChoice-Input": {
-        "properties": {
-          "included_codes": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/JsonValue"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Included Codes"
-          },
-          "measurement": {
-            "$ref": "#/components/schemas/Measurement"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Name"
-          },
-          "scope": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/LanguageMaterialScope"
-              },
-              {
-                "$ref": "#/components/schemas/SocietyMaterialScope"
-              }
-            ],
-            "title": "Scope",
-            "discriminator": {
-              "propertyName": "kind",
-              "mapping": {
-                "language": "#/components/schemas/LanguageMaterialScope",
-                "society": "#/components/schemas/SocietyMaterialScope"
-              }
-            }
-          },
-          "adoption": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContentReference"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Id"
-          },
-          "source_material_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Material Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "measurement",
-          "name",
-          "scope",
-          "id"
-        ],
-        "title": "TrialChoice"
-      },
-      "TrialChoice-Output": {
-        "properties": {
-          "included_codes": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/JsonValue"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Included Codes"
-          },
-          "measurement": {
-            "$ref": "#/components/schemas/Measurement"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Name"
-          },
-          "scope": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/LanguageMaterialScope"
-              },
-              {
-                "$ref": "#/components/schemas/SocietyMaterialScope"
-              }
-            ],
-            "title": "Scope",
-            "discriminator": {
-              "propertyName": "kind",
-              "mapping": {
-                "language": "#/components/schemas/LanguageMaterialScope",
-                "society": "#/components/schemas/SocietyMaterialScope"
-              }
-            }
-          },
-          "adoption": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContentReference"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Id"
-          },
-          "source_material_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Material Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "included_codes",
-          "measurement",
-          "name",
-          "scope",
-          "adoption",
-          "id",
-          "source_material_id"
-        ],
-        "title": "TrialChoice"
-      },
-      "TrialContent-Input": {
-        "properties": {
-          "variables": {
-            "items": {
-              "$ref": "#/components/schemas/TrialChoice-Input"
-            },
-            "type": "array",
-            "title": "Variables"
-          },
-          "focus": {
-            "$ref": "#/components/schemas/TrialFocus-Input"
-          },
-          "transform_draft": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TransformDraft"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "TrialContent"
-      },
-      "TrialContent-Output": {
-        "properties": {
-          "variables": {
-            "items": {
-              "$ref": "#/components/schemas/TrialChoice-Output"
-            },
-            "type": "array",
-            "title": "Variables"
-          },
-          "focus": {
-            "$ref": "#/components/schemas/TrialFocus-Output"
-          },
-          "transform_draft": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TransformDraft"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "variables",
-          "focus",
-          "transform_draft"
-        ],
-        "title": "TrialContent"
-      },
-      "TrialFocus-Input": {
-        "properties": {
-          "variable_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Variable Ids"
-          },
-          "sample_variables": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sample Variables"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "TrialFocus"
-      },
-      "TrialFocus-Output": {
-        "properties": {
-          "variable_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Variable Ids"
-          },
-          "sample_variables": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sample Variables"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "variable_ids",
-          "sample_variables"
-        ],
-        "title": "TrialFocus"
-      },
-      "TrialReference-Input": {
-        "properties": {
-          "kind": {
-            "type": "string",
-            "const": "trial",
-            "title": "Kind",
-            "default": "trial"
-          },
-          "draft": {
-            "$ref": "#/components/schemas/TrialContent-Input"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "draft"
-        ],
-        "title": "TrialReference"
-      },
-      "TrialReference-Output": {
-        "properties": {
-          "kind": {
-            "type": "string",
-            "const": "trial",
-            "title": "Kind",
-            "default": "trial"
-          },
-          "draft": {
-            "$ref": "#/components/schemas/TrialContent-Output"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "draft"
-        ],
-        "title": "TrialReference"
-      },
-      "TrialSnapshot": {
-        "properties": {
-          "measurement_readings": {
-            "additionalProperties": {
-              "additionalProperties": {
-                "$ref": "#/components/schemas/JsonValue"
-              },
-              "type": "object"
-            },
-            "type": "object",
-            "title": "Measurement Readings"
-          },
-          "kind": {
-            "type": "string",
-            "const": "trial",
-            "title": "Kind",
-            "default": "trial"
-          },
-          "request": {
-            "$ref": "#/components/schemas/TrialReference-Output"
-          },
-          "value": {
-            "$ref": "#/components/schemas/TrialContent-Output"
-          },
-          "materials": {
-            "items": {
-              "$ref": "#/components/schemas/Material"
-            },
-            "type": "array",
-            "title": "Materials"
-          },
-          "read_query": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ResearchExplorationQuery"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "request",
-          "value",
-          "materials"
-        ],
-        "title": "TrialSnapshot"
-      },
       "TurnLink": {
         "properties": {
           "target": {
@@ -48720,7 +48159,7 @@
                       "$ref": "#/components/schemas/MaterialReference"
                     },
                     {
-                      "$ref": "#/components/schemas/TrialReference-Input"
+                      "$ref": "#/components/schemas/ProcessingDraftReference-Input"
                     },
                     {
                       "$ref": "#/components/schemas/ExplorationReference"
@@ -48735,11 +48174,11 @@
                       "exploration": "#/components/schemas/ExplorationReference",
                       "literature": "#/components/schemas/LiteratureReference",
                       "material": "#/components/schemas/MaterialReference",
+                      "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
                       "reduction": "#/components/schemas/ReductionReference",
                       "report": "#/components/schemas/ReportReference",
                       "research_path": "#/components/schemas/ResearchPathReference",
                       "transform": "#/components/schemas/TransformReference",
-                      "trial": "#/components/schemas/TrialReference-Input",
                       "upload": "#/components/schemas/UploadReference",
                       "variable": "#/components/schemas/VariableReference",
                       "visualization": "#/components/schemas/VisualizationReference"
@@ -48859,7 +48298,7 @@
                   "$ref": "#/components/schemas/MaterialSnapshot"
                 },
                 {
-                  "$ref": "#/components/schemas/TrialSnapshot"
+                  "$ref": "#/components/schemas/ProcessingDraftSnapshot"
                 },
                 {
                   "$ref": "#/components/schemas/ExplorationSnapshot"
@@ -48874,11 +48313,11 @@
                   "exploration": "#/components/schemas/ExplorationSnapshot",
                   "literature": "#/components/schemas/LiteratureSnapshot",
                   "material": "#/components/schemas/MaterialSnapshot",
+                  "processing_draft": "#/components/schemas/ProcessingDraftSnapshot",
                   "reduction": "#/components/schemas/ReductionSnapshot",
                   "report": "#/components/schemas/ReportSnapshot",
                   "research_path": "#/components/schemas/ResearchPathSnapshot",
                   "transform": "#/components/schemas/TransformSnapshot",
-                  "trial": "#/components/schemas/TrialSnapshot",
                   "upload": "#/components/schemas/UploadSnapshot",
                   "variable": "#/components/schemas/VariableSnapshot",
                   "visualization": "#/components/schemas/VisualizationSnapshot"
@@ -48887,16 +48326,6 @@
             },
             "type": "array",
             "title": "References"
-          },
-          "trial_focus": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/MessageTrialFocus"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "additionalProperties": false,
@@ -51335,7 +50764,6 @@
               "visualization",
               "analysis",
               "material",
-              "trial",
               "task",
               "report",
               "reduction",

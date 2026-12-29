@@ -4,9 +4,9 @@
 import json
 from uuid import uuid4
 
-from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.research.code_inputs import MaterialsInput, ObservationsInput, resolve_files
+from grammosaic.storage.workspace import TaskRow
 from tests.fixtures.data.code_foundation import code_foundation
 from tests.fixtures.research_journey import journey
 from tests.fixtures.workspace import clients, op

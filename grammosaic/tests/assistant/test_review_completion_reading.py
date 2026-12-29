@@ -6,10 +6,10 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import ArtifactRow, ReportRow
 from grammosaic.assistant.tasks import reviewers, workers
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.assistant.tools.types import Invocation
+from grammosaic.storage.workspace import ArtifactRow, ReportRow
 from tests.fixtures.assistant.actions import finish_review as finish
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create

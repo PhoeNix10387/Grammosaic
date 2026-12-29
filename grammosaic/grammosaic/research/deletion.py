@@ -7,7 +7,8 @@ from uuid import UUID, uuid5
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import load_only
 
-from grammosaic.app.storage import (
+from grammosaic.errors import ConflictError, DeletedCreationError, ResearchBusyError
+from grammosaic.storage.workspace import (
     ActivitySourceRow,
     ArtifactRow,
     AttemptRow,
@@ -30,7 +31,6 @@ from grammosaic.app.storage import (
     TransformRow,
     VisualizationRow,
 )
-from grammosaic.errors import ConflictError, DeletedCreationError, ResearchBusyError
 
 
 def creation_identity(session, owner, operation_id):

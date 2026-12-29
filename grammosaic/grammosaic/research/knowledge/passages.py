@@ -1,12 +1,10 @@
 """Resolve saved passage positions without widening them to a reader or its neighbours."""
 
 import hashlib
-import re
 
 from grammosaic.research.evidence_readings import (
     citation_location,
     narrow_passage,
-    passage_location,
     public_document_reading,
 )
 from grammosaic.research.library_readings import library_reading, library_receipt
@@ -19,16 +17,6 @@ def _reader_position(saved, pointer, source, origin):
         return origin
     source_path = origin.partition("#")[2]
     body = saved["data"]["value"].get("content") or {}
-    if source["tool"] == "web.fetch":
-        hit = re.fullmatch(r"/data/value/content/passages/(0|[1-9]\d*)", base)
-        if not hit:
-            return None
-        index = int(hit[1])
-        if source_path in {"", "/data/value", "/data/value/passages"}:
-            origin = source["result_ref"] + f"#/data/value/passages/{index}"
-        elif index != 0:
-            raise ValueError("A single selected passage cannot denote a second block")
-        return narrow_passage(source, origin, body["passages"][index], span)
     if base in {"/data/value/content/text", "/data/value/content/source_text"}:
         # A single literal reread of an already sliced library unit.
         path, _ = split_span(source_path)
@@ -39,7 +27,7 @@ def _reader_position(saved, pointer, source, origin):
 
 def original_passage(saved, reference, lookup):
     """Recover one *issued* original reference. Leave a multi-hit page as a page."""
-    saved, reference = passage_location(saved, lookup, reference)
+    saved, reference = citation_location(saved, lookup, reference)
     if saved["tool"] == "literature.read" and (saved.get("input") or {}).get("source_ref"):
         source, origin = citation_location(saved, lookup, saved["result_ref"] + "#/data/value")
         position = _reader_position(saved, reference.partition("#")[2], source, origin)

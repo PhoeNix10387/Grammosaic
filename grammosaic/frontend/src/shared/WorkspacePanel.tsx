@@ -10,11 +10,9 @@ import { DisclosureIcon, Icon, type IconName } from "./Icon";
 import { hasResearchElementDrag } from "./ResearchElement";
 import "./workspace-panel.css";
 
-let topPanelOrder = 30;
 export type Placement = "floating" | "left" | "right" | "bottom";
 type Point = { x: number; y: number };
 type Layout = {
-  placement: Placement;
   width: number;
   bottomHeight?: number;
   floatingWidth?: number;
@@ -26,13 +24,11 @@ const bound = (n: number, min: number, max: number) => Math.max(min, Math.min(n,
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const sizeKey = (id: string) => `grammosaic.panel-layout.${id}`;
 
-function readLayout(id: string, width: number): Layout {
+function readLayout(id: string): Layout {
   try {
     const value = JSON.parse(localStorage.getItem(sizeKey(id)) || "null");
-    if (value && ["floating", "left", "right", "bottom"].includes(value.placement)
-        && finite(value.width)) {
+    if (value && finite(value.width)) {
       return {
-        placement: value.placement,
         width: bound(value.width, 260, 720),
         bottomHeight: finite(value.bottomHeight) ? value.bottomHeight : undefined,
         floatingWidth: finite(value.floatingWidth) && value.floatingWidth >= 280 ? value.floatingWidth : undefined,
@@ -43,50 +39,41 @@ function readLayout(id: string, width: number): Layout {
   } catch {
     // The panel remains usable without browser storage.
   }
-  return {
-    placement: id === "workspace-assistant" ? "right" : "floating",
-    width,
-  };
+  return { width: 344 };
 }
 
 /** Keep the child mounted, including when resizing, folding, or temporarily hiding a panel. */
 export function WorkspacePanel({
-  id, title, icon, side, open, onOpenChange, children, expanded = false,
-  onDock, launcherId, floatingHeaderActions, placement, onPlacementChange,
-  fullPage = false, bottom = false, draft, reveal, questionMode, onToggleQuestion, onDetach,
+  id, title, icon, open, onOpenChange, children, expanded = false,
+  launcherId, floatingHeaderActions, placement: edge, onPlacementChange,
+  fullPage = false, draft, reveal, questionMode, onToggleQuestion, onDetach,
 }: {
   id: string;
   title: string;
   icon: IconName;
-  side: "left" | "right";
   open: boolean;
   onOpenChange: (open: boolean) => void;
   children: ReactNode;
   expanded?: boolean;
-  onDock?: () => void;
   launcherId?: string;
   floatingHeaderActions?: ReactNode;
-  placement?: Placement;
-  onPlacementChange?: (placement: Placement) => void;
+  placement: Placement;
+  onPlacementChange: (placement: Placement) => void;
   fullPage?: boolean;
-  bottom?: boolean;
   draft?: string;
   reveal?: object;
   questionMode?: "full";
   onToggleQuestion?: () => void;
   onDetach?: () => void;
 }) {
-  const [layout, setLayout] = useState<Layout>(() =>
-    readLayout(id, side === "left" ? 300 : id === "workspace-assistant" ? 344 : 380),
-  );
+  const [layout, setLayout] = useState(() => readLayout(id));
+  const previous = useRef(layout);
   const [screen, setScreen] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   const [folded, setFolded] = useState(false);
-  const [zIndex, setZIndex] = useState(22);
   const [draggingObject, setDraggingObject] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const drag = useRef<Point | null>(null);
   const resize = useRef<{ start: number; size: number } | null>(null);
-  const edge = placement ?? (expanded ? "floating" : layout.placement);
   const floating = edge === "floating" && !fullPage;
   const horizontal = edge === "bottom";
   const collapsible = !fullPage && !questionMode && (floating || horizontal);
@@ -101,8 +88,18 @@ export function WorkspacePanel({
     setLayout(old => ({ ...old, [horizontal ? "bottomHeight" : "width"]: next }));
   };
   useEffect(() => {
+    const before = previous.current;
+    if (layout === before) return;
+    previous.current = layout;
     try {
-      localStorage.setItem(sizeKey(id), JSON.stringify(layout));
+      // A second workbench may have resized a different part of the panel.
+      const saved = readLayout(id);
+      if (layout.width !== before.width) saved.width = layout.width;
+      if (layout.bottomHeight !== before.bottomHeight) saved.bottomHeight = layout.bottomHeight;
+      if (layout.position !== before.position) saved.position = layout.position;
+      if (layout.floatingWidth !== before.floatingWidth) saved.floatingWidth = layout.floatingWidth;
+      if (layout.floatingHeight !== before.floatingHeight) saved.floatingHeight = layout.floatingHeight;
+      localStorage.setItem(sizeKey(id), JSON.stringify(saved));
     } catch {
       // Storage is optional.
     }
@@ -130,9 +127,7 @@ export function WorkspacePanel({
   }, [open, floating, expanded, compact]);
 
   const place = (next: Placement) => {
-    if (onPlacementChange) onPlacementChange(next);
-    else setLayout(old => ({ ...old, placement: next }));
-    if (next !== "floating") onDock?.();
+    onPlacementChange(next);
     setFolded(false);
   };
   const moveStart = (event: PointerEvent<HTMLElement>) => {
@@ -162,17 +157,15 @@ export function WorkspacePanel({
     ...(position
       ? { left: `clamp(64px, ${position.x}px, 100vw - var(--window-width) - 8px)`,
           top: `clamp(60px, ${position.y}px, 100dvh - var(--window-height) - 8px)` }
-      : { [side]: side === "left" ? 72 : 24, top: "min(108px, 100dvh - var(--window-height) - 8px)" }),
-    zIndex,
+      : { right: 24, top: "min(108px, 100dvh - var(--window-height) - 8px)" }),
     width: expanded ? undefined : layout.floatingWidth,
     height: expanded || compact ? undefined : layout.floatingHeight,
   };
   const foldLabel = (compact ? "展开" : "折叠") + title;
   return (
     <div
-      className={`workspace-panel-host ${edge === "floating" ? side : edge}${open && !floating && !fullPage ? " is-docked" : ""}`}
+      className={`workspace-panel-host ${edge === "floating" ? "right" : edge}${open && !floating && !fullPage ? " is-docked" : ""}`}
       data-placement={fullPage ? "page" : edge}
-      data-floating-edge={open && floating && !position ? side : undefined}
       data-panel={id}
       data-folded={compact || undefined}
       data-question={questionMode}
@@ -187,8 +180,6 @@ export function WorkspacePanel({
         className={`workspace-auxiliary ${floating ? "floating" : "docked"}${expanded && floating ? " expanded" : ""}`}
         data-dragging-object={draggingObject || undefined}
         style={floating ? floatingStyle : undefined}
-        onPointerDownCapture={() => { if (floating) setZIndex(++topPanelOrder); }}
-        onFocusCapture={() => { if (floating) setZIndex(++topPanelOrder); }}
         onDrag={event => { if (hasResearchElementDrag(event.dataTransfer)) setDraggingObject(true); }}
         onDragEnd={() => setDraggingObject(false)}
         onKeyDown={event => {
@@ -221,10 +212,10 @@ export function WorkspacePanel({
               aria-pressed={edge === "right"} onClick={() => place("right")}>
               <Icon name="panel-right" size={15} />
             </button>
-            {bottom && <button type="button" title="固定到底部" aria-label={`底部固定${title}`}
+            <button type="button" title="固定到底部" aria-label={`底部固定${title}`}
               aria-pressed={horizontal} onClick={() => place("bottom")}>
               <Icon name="panel-bottom" size={15}/>
-            </button>}
+            </button>
           </div>}
           {!floating && !fullPage && !questionMode && <button type="button" className="workspace-undock" title="改为悬浮窗口"
             aria-label={`悬浮${title}`} onClick={() => place("floating")}>

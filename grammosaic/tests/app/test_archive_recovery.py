@@ -8,12 +8,12 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.app.accounts.service import AuthService
-from grammosaic.app.storage import ResearchRecord, TaskRow
 from grammosaic.config import ResourceConfig
 from grammosaic.errors import NotFoundError
 from grammosaic.platform.database import Database
 from grammosaic.research import files, privacy
 from grammosaic.research.workspace import ResearchService
+from grammosaic.storage.workspace import ResearchRecord, TaskRow
 from scripts.ops.initialize_workspace import initialize
 from scripts.ops.restore_workspace import restore_runtime, snapshot_runtime
 

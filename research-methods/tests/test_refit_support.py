@@ -296,6 +296,24 @@ def test_saved_scores_cannot_silently_drop_weights_leakage_or_grouped_design():
             paired_elpd_difference([a], [a], old_task=task, new_task=task)
 
 
+def test_imported_leave_one_out_keeps_real_fold_labels_and_rejects_a_shared_test_fold():
+    rows = [
+        dict(observation_key="a", fold="west", y=0, elpd_loo=-1),
+        dict(observation_key="b", fold="east", y=1, elpd_loo=-2),
+    ]
+    saved = Scores.from_loo(dict(pointwise=iter(rows)), task=LOO)
+    assert saved.index()["b"]["fold"] == "east"
+    relabelled = [dict(row, fold=i) for i, row in enumerate(reversed(rows))]
+    paired = paired_elpd_difference(rows, relabelled, old_task=LOO, new_task=LOO)
+    assert paired["paired_se"] == 0
+
+    together = [dict(row, fold="west") for row in rows]
+    with pytest.raises(ValueError, match="shared test fold"):
+        Scores.from_loo(dict(pointwise=together), task=LOO)
+    with pytest.raises(ValueError, match="shared test fold"):
+        paired_elpd_difference(together, together, old_task=LOO, new_task=LOO)
+
+
 def test_leave_one_out_uses_the_eligible_sample_and_never_reintroduces_missing_targets():
     y = dict(a=0, b=1, c=None)
     split = split_records(
@@ -308,3 +326,11 @@ def test_leave_one_out_uses_the_eligible_sample_and_never_reintroduces_missing_t
     assert set(scores.index()) == {"a", "b"}
     assert all(set(step["held_out"] + step["training"]) == {"a", "b"} for step in steps)
     assert scores.refit_support["ineligible"] == [dict(key="c", reason="target_unobserved")]
+
+
+def test_grouped_evaluation_keeps_uncertainty_unavailable_even_with_singletons():
+    score, _ = refit(dict(a=1, b=0, c=0), dict(a="east", b="west", c="south"), task=BLOCK)
+    result = compare_scores(score, {"same": score})
+    assert result["comparisons"]["same"]["total"] == 0
+    assert result["comparisons"]["same"]["paired_se"] is None
+    assert result["paired_se_assumption"] is None

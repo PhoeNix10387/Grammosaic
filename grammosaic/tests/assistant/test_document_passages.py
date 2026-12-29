@@ -356,12 +356,12 @@ def test_plain_verification_notice_is_not_a_page_even_if_scripts_are_missing(mon
 def test_saved_verification_can_be_audited_but_not_reused(tools, monkeypatch):  # noqa: F811
     from sqlalchemy import select
 
-    from grammosaic.app.storage import EventRow
     from grammosaic.assistant.tasks.source_history import project_access
     from grammosaic.assistant.tasks.store import TaskStore
     from grammosaic.assistant.tasks.writing_sources import source_entries
     from grammosaic.research.evidence_readings import read_saved_evidence
     from grammosaic.research.web_readings import web_excerpt
+    from grammosaic.storage.workspace import EventRow
     from tests.fixtures.assistant.source_receipts import source, task
 
     calls = []

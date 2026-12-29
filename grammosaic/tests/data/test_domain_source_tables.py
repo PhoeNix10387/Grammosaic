@@ -57,6 +57,7 @@ def test_record_kinds_survive_raw_column_projection_and_input_reuse(assets, tmp_
     kind = schema["record_kind"]
     assert described["record_kind"] == kind
     assert kind["path"] == "rows[].record_kind"
+    assert "record_kind=language" in kind["language_rows"]
     assert "genus-" in kind["derived_from"]
     assert "record_kind" not in described["field_definitions"]
     assert "record_kind" not in source_schema(assets, "grambank", "languages")["tables"][0]
@@ -98,6 +99,9 @@ def test_record_kinds_survive_raw_column_projection_and_input_reuse(assets, tmp_
     feedback = code_run_feedback({"result_ref": "E3"}, "code.execute", {"value": value}, value)
     attached = feedback["data"]["value"]["resolved_files"][0]
     assert attached["source_table"]["record_kind"] == result["record_kind"]
+    run = SimpleNamespace(id="run", research_id="study", resolved_files=[file])
+    preview = code.read_bound_input(service, run, file.name)
+    assert preview["source_table"] == attached["source_table"]
 
 
 def test_unkeyed_tables_select_by_original_ordinal_and_keep_source_fields(assets):

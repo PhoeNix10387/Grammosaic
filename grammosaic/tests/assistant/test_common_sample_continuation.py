@@ -249,6 +249,25 @@ def test_large_scope_keeps_full_overview_available_and_does_not_repeat_member_id
     assert value["selection"]["glottocodes"] == identifiers
 
 
+def test_sample_directory_preserves_empty_inclusions_and_unfrozen_counts():
+    from grammosaic.assistant.workflows.object_facts import common_sample_locator, connection_facts
+
+    value = {
+        "sample_ref": "sample:filtered",
+        "count": 0,
+        "unit": "original_language",
+        "selection": {"family_roots": [], "excluded_family_roots": [], "glottocodes": None},
+        "columns": {"var": {"name": "V", "scope": {"glottocodes": []}}},
+    }
+    locator = common_sample_locator("exploration.sample", value)
+    assert locator["selection"] == {"family_roots": []}
+    assert locator["column_conditions"]["var"]["scope"] == {"glottocodes": []}
+    count = {"common_units": 0, "not_frozen": "excluded_measurement"}
+    data = {"kind": "coverage", "summary": {"columns": [], "matched_sample": count}}
+    assert connection_facts(data)["joint_sample"] == count
+    assert common_sample_locator("data.connections", data) is None
+
+
 def test_selected_cell_reaches_save_receipt_with_json_coordinates(tools):
     """A successful write must not come back as an invalid-parameters retry."""
     research = create(tools)

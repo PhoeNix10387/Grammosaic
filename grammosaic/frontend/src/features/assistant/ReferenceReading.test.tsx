@@ -169,16 +169,25 @@ it("reads the frozen research relationship in words without refetching current w
   expect(screen.queryByText(/work-original/)).toBeNull();
   expect(workspaceApi.readReference).not.toHaveBeenCalled();
 });
-const exploration = (variables = ["Y", "X"]): ReferenceSnapshot => ({
-  kind: "exploration",
-  read_query: {
-    variables: variables.map((id) => `material-${id}`),
-    offset: 0,
-    limit: 20,
-  },
-  request: { kind: "exploration", query: { variables, offset: 0, limit: 20 } },
-  value: { variables, family_roots: ["语系甲"], offset: 0, limit: 20 },
-});
+const exploration = (variables = ["Y", "X"]): Extract<ReferenceSnapshot, { kind: "exploration" }> => {
+  const names: Record<string, string> = { Y: "语序", X: "生计", old: "原变量" };
+  const query = { variables: variables.map(id => "material-" + id), offset: 0, limit: 20 };
+  return {
+    kind: "exploration",
+    read_query: {
+      ...query,
+      input_materials: variables.map((id, index) => ({
+        id: query.variables[index],
+        name: names[id],
+        adoption: { id: query.variables[index], digest: "a".repeat(64) },
+        measurement: { id, sha256: "original" },
+        scope: { kind: "language", family_roots: ["语系甲"] },
+      })),
+    },
+    request: { kind: "exploration", query },
+    value: { variables, family_roots: ["语系甲"], offset: 0, limit: 20 },
+  };
+};
 it("reads a pending original only when its reader mounts, with the exact attachment", async () => {
   vi.mocked(workspaceApi.readReference).mockResolvedValue(exploration());
   const reference = exploration().request;
@@ -195,7 +204,7 @@ it("reads a pending original only when its reader mounts, with the exact attachm
     reference,
     expect.any(AbortSignal),
   );
-  expect(screen.getByText("语系：语系甲")).toBeTruthy();
+  expect(screen.getAllByText("语系：语系甲")).toHaveLength(2);
 });
 it("keeps submitted variable content from its snapshot and opens the original definition", () => {
   const openCard = vi.fn();
@@ -230,13 +239,10 @@ it("shows read failures rather than an empty original", async () => {
 });
 it("distinguishes an empty included scope from an unrestricted query", () => {
   const snapshot = exploration();
-  if (snapshot.kind !== "exploration") throw new Error("Unexpected fixture");
-  snapshot.value.family_roots = [];
-  snapshot.value.excluded_family_roots = [];
+  snapshot.read_query.input_materials![0].scope = { kind: "language", family_roots: [] };
   render(<ReferenceReading research="r" snapshot={snapshot} />);
-  expect(screen.getByText("语系：空范围")).toBeTruthy();
-  expect(screen.queryByText("未限定额外范围")).toBeNull();
-  expect(screen.queryByText("排除语系：空范围")).toBeNull();
+  expect(screen.getByText("语系：未纳入任何范围")).toBeTruthy();
+  expect(screen.queryByText("语系：全部语系")).toBeNull();
 });
 it("uses the existing variable definition entry without resolving an attachment", () => {
   const openCard = vi.fn();
@@ -332,7 +338,7 @@ it("reads only saved selected originals and distinguishes query coverage", () =>
     />,
   );
   expect(screen.getByText(/所选原对象 1 个/)).toBeTruthy();
-  expect(screen.getByText(/变量覆盖统计对应完整查询/)).toBeTruthy();
+  expect(screen.getByText(/各变量的覆盖数按原查询范围计算/)).toBeTruthy();
   fireEvent.click(screen.getByText("原语言甲"));
   expect(screen.getByText("原取值：原编码甲")).toBeTruthy();
   expect(screen.getByText("测量取值：事件甲")).toBeTruthy();
@@ -426,55 +432,60 @@ it.each([
     expect(table.getByText(second).closest("tr")?.textContent).toContain("乙");
   },
 );
-it("reads the submitted trial materials and processing draft from the frozen draft", () => {
-  const snapshot: ReferenceSnapshot = {
-    kind: "trial",
-    request: {
-      kind: "trial",
-      draft: {
-        variables: [],
-        focus: { variable_ids: [], sample_variables: null },
-        transform_draft: null,
-      },
-    },
-    value: {
-      variables: [
-        {
-          id: "draft-old",
-          included_codes: null,
-          source_material_id: "material-old",
-          adoption: null,
-          name: "发送时的名字",
-          measurement: { id: "X", sha256: "original" },
-          scope: {
-            kind: "society",
-            society_areas: ["原范围"],
-            excluded_society_areas: [],
-          },
-        },
-      ],
-      focus: { variable_ids: ["draft-old"], sample_variables: null },
-      transform_draft: null,
-    },
-    materials: [
-      {
-        id: "material-old",
-        name: "发送时的名字",
-        measurement: { id: "X", sha256: "original" },
-        scope: {
-          kind: "society",
-          society_areas: ["原范围"],
-          excluded_society_areas: [],
-        },
-      },
-    ],
-    read_query: { variables: ["draft-old"], offset: 0, limit: 100 },
+it("reads the submitted processing draft both as an attachment and as the original viewing", async () => {
+  const material = {
+    id: "material-old",
+    name: "发送时的名字",
+    measurement: { id: "X", sha256: "original" },
+    adoption: { id: "material-old", digest: "a".repeat(64) },
+    scope: { kind: "society" as const, society_areas: ["原范围"] },
   };
-  render(<ReferenceReading research="r" snapshot={snapshot} />);
-  expect(screen.getAllByText(/发送时的名字/).length).toBeGreaterThan(0);
-  expect(screen.getByText("社会 Area：原范围")).toBeTruthy();
+  const draft = {
+    variables: [material],
+    focus: { variable_ids: [material.id], sample_variables: null },
+    transform_draft: null,
+  };
+  const snapshot: ReferenceSnapshot = {
+    kind: "processing_draft",
+    request: { kind: "processing_draft", draft },
+    read_query: {
+      variables: [material.id],
+      input_materials: [material],
+      offset: 0,
+      limit: 100,
+    },
+  };
+  const onExplore = vi.fn();
+  const view = render(
+    <ReferenceReading research="r" snapshot={snapshot} onExplore={onExplore} />,
+  );
+  expect(screen.getByText("描述材料：发送时的名字")).toBeTruthy();
+  expect(screen.getByText("共同样本：发送时的名字")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /查看发送时的数据/ }));
+  expect(onExplore).toHaveBeenCalledExactlyOnceWith({
+    kind: "exploration",
+    query: snapshot.read_query,
+  });
+  view.rerender(
+    <ReferenceReading
+      research="r"
+      snapshot={{ ...snapshot, read_query: null }}
+      onExplore={onExplore}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: /查看发送时的数据/ })).toBeNull();
+  expect(screen.getByText("社会地区：原范围")).toBeTruthy();
   expect(screen.getByText(/发送时的草稿/)).toBeTruthy();
   expect(workspaceApi.readReference).not.toHaveBeenCalled();
+  onExplore.mockClear();
+  vi.mocked(workspaceApi.readReference).mockResolvedValue(snapshot);
+  view.rerender(
+    <PendingReferenceReading retained research="r" reference={snapshot.request} onExplore={onExplore} />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /查看发送时的数据/ }));
+  expect(onExplore).toHaveBeenLastCalledWith({
+    kind: "exploration", query: snapshot.read_query,
+  });
 });
 
 it("restores the saved domain reading and exact original keys", () => {
@@ -640,34 +651,36 @@ const parallelSnapshot = (): Extract<
       object_keys: ["language:original"],
     },
     read_query: {
-      variables: ["retained:A", "retained:B"],
-      sample_variables: ["retained:A", "retained:B"],
+      variables: ["original:A", "original:B"],
+      sample_variables: ["original:A", "original:B"],
       offset: 0,
       limit: 20,
+      input_materials: [
+        {
+          id: "original:A",
+          adoption: { id: "original:A", digest: "a".repeat(64) },
+          name: "原范围解释",
+          measurement: { id: "source:Y", sha256: "measurement" },
+          scope: {
+            kind: "language",
+            family_roots: ["family:A"],
+            excluded_family_roots: [],
+          },
+        },
+        {
+          id: "original:B",
+          adoption: { id: "original:B", digest: "b".repeat(64) },
+          name: "另一个范围解释",
+          included_codes: ["GB059-1"],
+          measurement: { id: "source:Y", sha256: "measurement" },
+          scope: {
+            kind: "language",
+            family_roots: ["family:B"],
+            excluded_family_roots: [],
+          },
+        },
+      ],
     },
-    column_bindings: { "original:A": "retained:A", "original:B": "retained:B" },
-    materials: [
-      {
-        id: "retained:A",
-        name: "原范围解释",
-        measurement: { id: "source:Y", sha256: "measurement" },
-        scope: {
-          kind: "language",
-          family_roots: ["family:A"],
-          excluded_family_roots: [],
-        },
-      },
-      {
-        id: "retained:B",
-        name: "另一个范围解释",
-        measurement: { id: "source:Y", sha256: "measurement" },
-        scope: {
-          kind: "language",
-          family_roots: ["family:B"],
-          excluded_family_roots: [],
-        },
-      },
-    ],
     value: {
       variables: ["source:Y", "source:Y"],
       family_roots: ["combined-union"],
@@ -708,7 +721,7 @@ const parallelSnapshot = (): Extract<
     },
   }) as unknown as Extract<ReferenceSnapshot, { kind: "exploration" }>;
 
-it("reads parallel frozen materials with their own names and scopes and reopens exact retained B", () => {
+it("reads parallel frozen materials with their own names and scopes and reopens the original column B", () => {
   const snapshot = parallelSnapshot();
   const onExplore = vi.fn();
   const openCard = vi.fn();
@@ -727,15 +740,17 @@ it("reads parallel frozen materials with their own names and scopes and reopens 
   );
   expect(
     within(materials).getByLabelText("另一个范围解释").textContent,
-  ).toContain("语系：family:B");
+  ).toContain("语系：family:B，仅取 GB059-1");
   expect(screen.queryByText(/combined-union/)).toBeNull();
   const members = screen.getByRole("region", { name: "原成员" });
   expect(members.querySelectorAll("details")).toHaveLength(2);
   expect(within(members).getByText("原范围解释")).toBeTruthy();
   expect(within(members).getByText("另一个范围解释")).toBeTruthy();
-  expect(
-    screen.getAllByRole("button", { name: "另一个范围解释" }),
-  ).toHaveLength(3);
+  expect(screen.getByRole("heading", {
+    name: "可用 1 个语言侧对象（原语系，另一个范围解释）",
+  })).toBeTruthy();
+  // One definition link in the reading and one in the list of original materials.
+  expect(screen.getAllByRole("button", { name: "另一个范围解释" })).toHaveLength(2);
   fireEvent.click(
     within(materials).getByRole("button", { name: "另一个范围解释" }),
   );
@@ -744,8 +759,6 @@ it("reads parallel frozen materials with their own names and scopes and reopens 
   expect(onExplore).toHaveBeenCalledExactlyOnceWith({
     ...snapshot.request,
     query: snapshot.read_query,
-    reading: { ...snapshot.request.reading, column_id: "retained:B" },
-    coverage: { ...snapshot.request.coverage, column_id: "retained:B" },
   });
 });
 
@@ -832,7 +845,6 @@ it("reads a saved web snapshot with its source link and reading scope", () => {
 
 it("shows a saved exploration selection name while preserving its object keys", () => {
   const snapshot = exploration();
-  if (snapshot.kind !== "exploration") throw new Error("Unexpected fixture");
   snapshot.request.selection_label = "Austronesian · 323 种语言";
   snapshot.request.object_keys = ["language:original"];
   render(<ReferenceReading research="r" snapshot={snapshot} />);
@@ -877,4 +889,32 @@ it("reads the original table and preserves ordered row indices while a newer ver
   });
   expect(original).toHaveBeenCalledWith("r", "saved", expect.any(AbortSignal));
   expect(screen.queryByRole("table")).toBeNull();
+});
+
+it("keeps the frozen coverage unit, source count and observation rows distinct across pages", () => {
+  const saved = exploration();
+  const snapshot = {
+    ...saved,
+    request: { ...saved.request, reading: {view: "missing"}, selection_label: "自定义标题" },
+    members: {
+      coverage_scope: "query", variables: [], object_keys: ["a", "b"],
+      coverage: {
+        selection: { dimension: "family", group_key: "g", status: "not_common" },
+        group_label: "同一语系", unit: "language", count: 1,
+      },
+      observations: Array.from({length: 21}, (_, n) => ({
+        name: "来源 " + n, status: n === 0 ? "no_observation" : "usable",
+      })),
+    },
+  } as unknown as ReferenceSnapshot;
+  render(<ReferenceReading research="r" snapshot={snapshot} />);
+  expect(screen.getByRole("heading", {name: "1 个语言侧对象未进入共同样本（同一语系）"})).toBeTruthy();
+  expect(screen.getByText(/所选原对象 2 个，原观察表 21 行，其中 1 行无原观察/)).toBeTruthy();
+  expect(screen.queryByText(/种语言|匹配 21/)).toBeNull();
+  const rows = screen.getByRole("region", {name: "原成员"});
+  fireEvent.click(rows.querySelector("summary")!);
+  expect(rows.querySelector("details[open]")).toBeTruthy();
+  fireEvent.click(within(rows).getByRole("button", {name: "下一页"}));
+  expect(rows.textContent).toContain("来源 20");
+  expect(rows.querySelector("details[open]")).toBeNull();
 });

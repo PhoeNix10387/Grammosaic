@@ -6,18 +6,18 @@ from typing import Literal
 from pydantic import Field
 from sqlalchemy import select, text
 
-from grammosaic.app.report_contracts import ProgressReport
-from grammosaic.app.report_judgments import DeliveredCitations
-from grammosaic.app.report_narrative import ReportDraft
 from grammosaic.app.report_rendering import render_report
-from grammosaic.app.storage import ReceiptRecord, ReportRow, TaskRow
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.platform.time import utc_now
 from grammosaic.research.objects import Operation
 from grammosaic.research.operation_receipts import read_receipt, request_digest
+from grammosaic.research.report_content import ReportDraft
+from grammosaic.research.report_contracts import ProgressReport
 from grammosaic.research.report_editions import next_edition
 from grammosaic.research.report_evidence import report_origin, visible_report
+from grammosaic.research.report_judgments import DeliveredCitations
+from grammosaic.storage.workspace import ReceiptRecord, ReportRow, TaskRow
 
 FieldKind = Literal["title", "text", "qualification", "caption"]
 

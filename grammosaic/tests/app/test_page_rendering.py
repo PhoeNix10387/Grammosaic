@@ -11,7 +11,6 @@ import pymupdf
 import pytest
 from research_literature.search import knowledge_base
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.assistant.tools.handlers import public_text
 from grammosaic.errors import (
     ConflictError,
@@ -22,6 +21,7 @@ from grammosaic.errors import (
 )
 from grammosaic.research import code, files, page_rendering
 from grammosaic.research.page_rendering import resolve
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.assistant.source_receipts import source, task
 from tests.fixtures.assistant.tools import begin, tools  # noqa: F401
 from tests.fixtures.workspace import clients, create  # noqa: F401

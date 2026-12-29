@@ -419,7 +419,7 @@ it("retains a human readable tree selection label in the discussion reference", 
   render(<DomainVisualization value={fixture()} onReference={onReference} />);
   fireEvent.click(screen.getByRole("button", { name: "高亮原语言 Language one" }));
   expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({
-    selection_label: "Language one · 1 种原语言",
+    selection_label: "Language one · 1 条语言记录",
     object_keys: ["L"],
   }));
 });

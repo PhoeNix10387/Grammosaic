@@ -6,13 +6,13 @@ from copy import deepcopy
 import pytest
 
 from grammosaic.app import reports
-from grammosaic.app.report_narrative import ReportDraft
-from grammosaic.app.storage import MemoryRow, ResearchRecord
 from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.claims import Claim
 from grammosaic.research.memory_contracts import ClosureReview, MemoryEntry
+from grammosaic.research.report_content import ReportDraft
+from grammosaic.storage.workspace import MemoryRow, ResearchRecord
 from tests.fixtures.assistant.actions import finish_review as finish
 from tests.fixtures.autoresearch import ordinary, read_reviewed_report
 from tests.fixtures.workspace import clients
@@ -211,8 +211,8 @@ def test_publishing_a_report_cannot_end_a_different_agreement(delivery, clients)
 
 
 def test_report_and_delivered_table_share_the_original_among_diagnostic_tables(delivery, clients):
-    from grammosaic.app.storage import CodeRunRow
     from grammosaic.research.delegations import find, put
+    from grammosaic.storage.workspace import CodeRunRow
 
     f, service, delegation = delivery
     task_id = delegation["task_id"]
@@ -300,9 +300,9 @@ def test_report_render_rechecks_related_basis_but_ignores_unrelated_notes(
 def test_report_keeps_review_failure_visible_after_actual_treatment(delivery):
     from uuid import uuid4
 
-    from grammosaic.app.storage import TaskRow
     from grammosaic.assistant.tools.handlers.workers import ReviewResolve
     from grammosaic.assistant.tools.types import ToolFailure
+    from grammosaic.storage.workspace import TaskRow
 
     f, service, delegation = delivery
     runtime = service.actions.runtime

@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import pymupdf
+from research_literature.catalog.bibliography import doi
 from research_literature.catalog.enrichment import (
     BOOKS,
     contributors_match,
@@ -21,7 +22,6 @@ from research_literature.catalog.enrichment import (
 from research_literature.catalog.metadata_sources import (
     MetadataClient,
     bad_title,
-    doi,
     normalize_crossref,
     normalize_datacite,
     text,
@@ -45,7 +45,9 @@ _FIELDS = {
     "resource_type",
     "bibliographic_url",
 }
-_DOI = re.compile(r"(?:\bdoi\s*:\s*|https?://(?:dx\.)?doi\.org/)(10\.\d{4,9}/[^\s<>\"]+)", re.I)
+_DOI = re.compile(
+    r'(?:\bdoi\s*:\s*(10\.\d{4,9}/[^\s<>"]+)|https?://(?:dx\.)?doi\.org/[^\s<>"]+)', re.I
+)
 _BODY = re.compile(
     r"^(?:abstract|keywords)(?:\s*$|\s*[:.\-—])"
     r"|^(?:introduction|references|bibliography|摘要|关键词|参考文献|參考文獻)\s*$",
@@ -234,7 +236,7 @@ def _evidence(pdf_path: str | Path) -> tuple[dict, list[str]]:
     identifiers = {
         identifier: {"kind": "pdf_metadata", "key": key}
         for key in ("doi", "subject", "keywords")
-        for part in (embedded.get(key) or "").split(";")
+        for part in _metadata_parts(embedded.get(key) or "")
         if (identifier := _doi(part))
     }
     for i, (value, _) in enumerate(front):
@@ -248,12 +250,18 @@ def _evidence(pdf_path: str | Path) -> tuple[dict, list[str]]:
     return local, byline
 
 
+def _metadata_parts(value: str) -> list[str]:
+    # A semicolon inside an identifier can be registered punctuation.
+    if doi(value):
+        return re.split(r";(?=10\.\d{4,9}/|doi:|https?://)", value, flags=re.I)
+    return value.split(";")
+
+
 def _doi(value: str) -> str | None:
-    match = _DOI.search(value)
-    if match:
-        return doi(match[1].rstrip(".,;"))
-    if re.fullmatch(r"10\.\d{4,9}/\S+", value.strip(), re.I):
-        return doi(value.strip().rstrip(".,;"))
+    if identifier := doi(value):
+        return identifier
+    if match := _DOI.search(value):
+        return doi((match[1] or match[0]).rstrip(".,;"))
     return None
 
 

@@ -6,13 +6,13 @@ from functools import cache
 from markdown_it import MarkdownIt
 from sqlalchemy import select
 
-from grammosaic.app.storage import CommonSampleRow, PairingScenarioRow, SampleDesignRow
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import NotFoundError
+from grammosaic.platform.prose import reply_citations
 from grammosaic.research.cited_objects import cited_objects
-from grammosaic.research.delivery import reply_citations
 from grammosaic.research.evidence_readings import citation_location, resolve
 from grammosaic.research.path import PathTarget
+from grammosaic.storage.workspace import CommonSampleRow, PairingScenarioRow, SampleDesignRow
 
 _PARSER = MarkdownIt()
 

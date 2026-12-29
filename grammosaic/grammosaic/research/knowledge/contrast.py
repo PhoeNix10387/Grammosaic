@@ -10,7 +10,6 @@ from typing import Literal
 from pydantic import Field, model_validator
 from research_methods import compare_sensitivity
 
-from grammosaic.app.storage import StudyKnowledgeRow
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.comparison_target import GroupContrast
@@ -18,6 +17,7 @@ from grammosaic.research.knowledge import tables
 from grammosaic.research.knowledge.identity import KeyAlignment, read_pair
 from grammosaic.research.knowledge.models import Index, Text
 from grammosaic.research.sample_comparison import keyed_support
+from grammosaic.storage.workspace import StudyKnowledgeRow
 
 
 class Frame(Model):

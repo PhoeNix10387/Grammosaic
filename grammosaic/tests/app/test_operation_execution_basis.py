@@ -4,8 +4,8 @@
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeRunRow, MemoryRow, ResearchRecord, TaskRow
 from grammosaic.research import code
+from grammosaic.storage.workspace import CodeRunRow, MemoryRow, ResearchRecord, TaskRow
 from tests.fixtures.workspace import clients, create  # noqa: F401
 
 
@@ -32,7 +32,7 @@ def test_code_basis_frozen_before_execution_and_only_success_linked(
                     generation=1,
                     payload={},
                 )
-            from grammosaic.app.research.user_messages import record_user_message
+            from grammosaic.research.user_messages import record_user_message
             session.add(task)
             message = record_user_message(session, session.get(ResearchRecord,research_id),task,operation_id="question",text="Inspect the actual synthetic sample.")
             session.commit()

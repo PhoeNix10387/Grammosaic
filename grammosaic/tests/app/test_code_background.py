@@ -6,8 +6,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeExitRow, CodeRunRow, EventRow, TaskRow
 from grammosaic.research import code
+from grammosaic.storage.workspace import CodeExitRow, CodeRunRow, EventRow, TaskRow
 from tests.fixtures.workspace import ManualExecutor, clients, create
 
 
@@ -114,7 +114,9 @@ def test_queued_receipt_freezes_inputs_and_survives_successful_origin(background
         assert all(event.payload["data"]["title"] == receipt.title for event in events)
 
 
-def test_snapshot_keeps_only_sealed_products_before_publication(background, monkeypatch, tmp_path):
+def test_snapshot_keeps_only_sealed_products_before_publication(
+    background, monkeypatch, tmp_path, recovery_root,
+):
     from grammosaic.app.http import create_app
     from scripts.ops.restore_workspace import restore_runtime
 
@@ -131,7 +133,7 @@ def test_snapshot_keeps_only_sealed_products_before_publication(background, monk
     folder = code._root(service, study, job.id) / "work/outputs"
     (folder / "scratch").write_text("never registered")
     (folder / "external").symlink_to(tmp_path)
-    target = tmp_path.with_name(tmp_path.name + "-restore")
+    target = recovery_root / "restore"
     restore_runtime(tmp_path, target, current=tmp_path)
     assert [p.name for p in (target / folder.relative_to(tmp_path)).iterdir()] == ["data.csv"]
     app = create_app(service.config.model_copy(update={"runtime_root": target}))
@@ -148,7 +150,7 @@ def test_snapshot_keeps_only_sealed_products_before_publication(background, monk
 
 @pytest.mark.parametrize("pending", [True, False])
 def test_restore_keeps_failed_files_separate_before_and_after_registration(
-    background, monkeypatch, tmp_path, pending
+    background, monkeypatch, tmp_path, recovery_root, pending
 ):
     from grammosaic.app.http import create_app
     from grammosaic.errors import NotFoundError
@@ -170,7 +172,7 @@ def test_restore_keeps_failed_files_separate_before_and_after_registration(
         executor.run()
     folder = code._root(service, study, run.id) / "work/outputs"
     (folder / "extra").write_text("outside receipt")
-    target = tmp_path.with_name(tmp_path.name + "-failed-restore")
+    target = recovery_root / "failed-restore"
     restore_runtime(tmp_path, target, current=tmp_path)
     assert [p.name for p in (target / folder.relative_to(tmp_path)).iterdir()] == ["data.csv"]
     app = create_app(service.config.model_copy(update={"runtime_root": target}))
@@ -361,10 +363,10 @@ def test_background_failure_delivers_saved_terminal_run(background):
 
 
 def test_stopped_mandate_prevents_queued_code_even_after_origin_turn_succeeds(background):
-    from grammosaic.app.storage import ResearchRecord
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.delegations import ResearchDelegation, control
     from grammosaic.research.objects import Operation
-    from grammosaic.research.workspace import now
+    from grammosaic.storage.workspace import ResearchRecord
 
     service, owner, research, context, executor = background
     with service.database.session() as session:
@@ -374,8 +376,8 @@ def test_stopped_mandate_prevents_queued_code_even_after_origin_turn_succeeds(ba
             origin="user_action",
             status="active",
             task_id=context["task_id"],
-            created_at=now(),
-            updated_at=now(),
+            created_at=utc_now_iso(),
+            updated_at=utc_now_iso(),
         ).model_dump(mode="json")
         source = session.get(TaskRow, context["task_id"])
         source.payload = {**source.payload, "delegation_id": value["id"]}
@@ -417,9 +419,9 @@ def test_ordinary_turn_pending_work_is_bound_to_its_actual_task_generation(backg
 
 
 def test_existing_authorized_code_survives_same_mandate_expert_reply(background):
-    from grammosaic.app.storage import ResearchRecord
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.delegations import ResearchDelegation
-    from grammosaic.research.workspace import now
+    from grammosaic.storage.workspace import ResearchRecord
 
     service, owner, research, context, executor = background
     with service.database.session() as session:
@@ -429,8 +431,8 @@ def test_existing_authorized_code_survives_same_mandate_expert_reply(background)
             origin="user_action",
             status="active",
             task_id=context["task_id"],
-            created_at=now(),
-            updated_at=now(),
+            created_at=utc_now_iso(),
+            updated_at=utc_now_iso(),
         ).model_dump(mode="json")
         source = session.get(TaskRow, context["task_id"])
         source.payload = {**source.payload, "delegation_id": value["id"]}

@@ -1,7 +1,7 @@
 """One study turn can offer exact, immutable choices. Only a browser action applies one."""
 
-from grammosaic.app.storage import TaskRow
 from grammosaic.errors import InvalidInputError, NotFoundError, StaleVersionError
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.knowledge.models import (
     ConfirmationItem,
     CopyReading,
@@ -10,7 +10,7 @@ from grammosaic.research.knowledge.models import (
     ReviewReadings,
 )
 from grammosaic.research.operation_receipts import request_digest
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import TaskRow
 
 
 def _item(row, scope):
@@ -205,7 +205,7 @@ def accept(session, study, request, command):
     rest = {k: v for k, v in pending["entries"].items() if k != request.id}
     task.payload = {
         **task.payload, "result": {**result, "knowledge_confirmations": items},
-        "knowledge_pending": {**pending, "entries": rest}, "updated_at": now(),
+        "knowledge_pending": {**pending, "entries": rest}, "updated_at": utc_now_iso(),
     }
     task.version += 1
 

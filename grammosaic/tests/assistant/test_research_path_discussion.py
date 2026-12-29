@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.app.research.discussion_contracts import ResearchPathReference
 from grammosaic.app.research.discussions import freeze_reference
 from grammosaic.assistant.tools.handlers.workspace import WorkspaceTools
+from grammosaic.research.discussion_contracts import ResearchPathReference
 from grammosaic.research.path import PathEdge, PathNode, PathSelection
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
@@ -90,7 +90,6 @@ def test_path_tool_uses_shared_reader_without_scientific_execution(monkeypatch):
 
 
 def test_owned_path_selection_matches_http_and_rejects_foreign_or_missing_identity(clients):
-    from grammosaic.app.storage import MemoryRow, ReportRow, ResearchRecord
     from grammosaic.assistant.tasks.actions import read_discussion
     from grammosaic.assistant.tasks.context import worker_context
     from grammosaic.assistant.tasks.store import StartTask, TaskStore
@@ -99,6 +98,7 @@ def test_owned_path_selection_matches_http_and_rejects_foreign_or_missing_identi
     from grammosaic.assistant.workflows.tool_feedback import compact
     from grammosaic.errors import NotFoundError
     from grammosaic.research.memory_contracts import MemoryEntry
+    from grammosaic.storage.workspace import MemoryRow, ReportRow, ResearchRecord
 
     a, b, config = clients
     research = a.post("/api/researches", json=op(title="Study")).json()

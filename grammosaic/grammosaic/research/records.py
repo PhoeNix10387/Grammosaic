@@ -13,16 +13,6 @@ from uuid import uuid4
 from pydantic import Field, model_validator
 from sqlalchemy import JSON, func, select, text, tuple_
 
-from grammosaic.app.storage import (
-    ArtifactRow,
-    CodeRunRow,
-    MemoryRow,
-    ReceiptRecord,
-    ReductionRow,
-    ReportRow,
-    TaskRow,
-    VisualizationRow,
-)
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research.cited_objects import cited_objects, original_reader
 from grammosaic.research.claims import ClaimBasis, reply_findings
@@ -41,6 +31,16 @@ from grammosaic.research.memory_contracts import (
 )
 from grammosaic.research.objects import ChoiceOrigin, Operation, RecordKind, RecordTarget
 from grammosaic.research.quantity_readings import CitedQuantity, cited_quantities
+from grammosaic.storage.workspace import (
+    ArtifactRow,
+    CodeRunRow,
+    MemoryRow,
+    ReceiptRecord,
+    ReductionRow,
+    ReportRow,
+    TaskRow,
+    VisualizationRow,
+)
 
 _PRESERVED_SCIENTIFIC_FIELDS = (
     "judgment_kind",
@@ -234,9 +234,9 @@ def revision(session, research_id):
 
 
 def touch(session, research, task=None):
-    from grammosaic.research.workspace import now
+    from grammosaic.platform.time import utc_now_iso
 
-    research.updated_at = now()
+    research.updated_at = utc_now_iso()
     if task is not None:
         task.payload = {**task.payload, "updated_at": research.updated_at}
 
@@ -461,7 +461,7 @@ def _task_records(task_id, payload):
             assessment["status"] = "needs_review"
             assessment["review_reasons"] = [
                 *assessment.get("review_reasons", []),
-                "The judgment contains unresolved evidence references.",
+                "原判断引用的依据尚未找到或核实。",
             ]
         identity = f"task:{task_id}:claim:{i}"
         entries.append(
@@ -580,8 +580,8 @@ def read_records(
     decisions=None,
     reads=None,
 ):
-    from grammosaic.app.research.user_messages import request_event_id
     from grammosaic.research import judgment_evolution
+    from grammosaic.research.user_messages import request_event_id
 
     if decisions is None:
         decisions = judgment_evolution.changes(session, research.id)
@@ -761,69 +761,14 @@ def read_records(
         if item.supersedes in by_id:
             by_id[item.supersedes].superseded_by = item.id
     reviews = _review_index(entries, by_id)
+    review_dispositions = {}
     for item in entries:
-        item.judgment_checks = (
-            current_judgment_checks(entries, item.id, by_id=by_id, reviews=reviews)
-            if item.record_type == "finding"
-            else []
-        )
-    review_dispositions = {
-        item.id: _review_dispositions(entries, item.id, by_id=by_id, reviews=reviews)
-        for item in entries
-    }
-    addressed_dependencies = {
-        identity: {
-            trigger
-            for trigger, outcome in dispositions.items()
-            if outcome != "pending" and trigger in by_id and by_id[trigger].status != "needs_review"
-        }
-        for identity, dispositions in review_dispositions.items()
-    }
-    for item in entries:
-        addressed = addressed_dependencies[item.id]
-        if item.status == "needs_review" and addressed:
-            item.review_reasons = [
-                reason
-                for reason in item.review_reasons
-                if not any(
-                    trigger in by_id
-                    and reason
-                    == f"Explicit supporting record {trigger} is unavailable or needs review."
-                    for trigger in addressed
-                )
-            ]
-            if not item.review_reasons:
-                item.status = "active"
-    for item in entries:
-        if item.status == "superseded" or item.action == "retire":
-            continue
-        pending = [
-            f"Judgment check pending for record {trigger}."
-            for trigger, outcome in review_dispositions[item.id].items()
-            if outcome == "pending"
-        ]
-        if pending:
-            item.status = "needs_review"
-            item.review_reasons = list(dict.fromkeys([*item.review_reasons, *pending]))
-    from grammosaic.research.judgment_dependencies import FrozenReads, enrich_dependencies
-    from grammosaic.research.judgment_impacts import project_impacts
-
-    # A finding that originally described a fixed sample may subsequently be
-    # used to speak about a live population in just one question.
-    from grammosaic.research.judgment_state import QuestionApplication
-    live_uses = {e.decision.record_id for e in decisions if isinstance(e.decision, QuestionApplication)
-                 and e.decision.scope_basis in {"current", "unspecified"}}
-    reads = reads or FrozenReads(session, research)
-    enrich_dependencies(session, research, entries, live_uses=live_uses, reads=reads)
-    from grammosaic.research.measurement_interpretations import store_for
-
-    project_impacts(
-        entries,
-        review_dispositions,
-        adoption_store=store_for(session),
-        research_id=research.id,
+        checks = current_judgment_checks(entries, item.id, by_id=by_id, reviews=reviews)
+        item.judgment_checks = checks if item.record_type == "finding" else []
+        review_dispositions[item.id] = _review_dispositions(checks)
+    judgment_evolution.project(
+        session, research, entries, decisions, review_dispositions, reads=reads
     )
-    judgment_evolution.project(session, research, entries, decisions, reads=reads)
     if not include_citations:
         # The compact reader needs the effect of a cited location, not the
         # potentially large sets of selected rows behind each task judgment.
@@ -880,10 +825,7 @@ def read(service, owner, research_id, record_id):
 
 def validate_targets(session, research, targets):
     for target in targets:
-        if target.kind == "trial":
-            if (research.payload.get("trial") or {}).get("id") != target.id:
-                raise NotFoundError("记录指向的试验区不存在。")
-        elif target.kind in {"analysis", "material"}:
+        if target.kind in {"analysis", "material"}:
             field = {
                 "analysis": "analyses",
                 "material": "materials",
@@ -990,10 +932,10 @@ def current_judgment_checks(entries, identity, *, by_id=None, reviews=None):
     ]
 
 
-def _review_dispositions(entries, identity, *, by_id=None, reviews=None):
+def _review_dispositions(checks):
     return {
         trigger: check.judgment_review.outcome
-        for check in current_judgment_checks(entries, identity, by_id=by_id, reviews=reviews)
+        for check in checks
         for trigger in check.judgment_review.trigger_record_ids
     }
 
@@ -1001,7 +943,7 @@ def _review_dispositions(entries, identity, *, by_id=None, reviews=None):
 def _completed_review_triggers(entries, identity):
     return {
         trigger
-        for trigger, outcome in _review_dispositions(entries, identity).items()
+        for trigger, outcome in _review_dispositions(current_judgment_checks(entries, identity)).items()
         if outcome != "pending"
     }
 
@@ -1048,19 +990,20 @@ def _save_feedback(entries, item, feedback, previous=()):
     by_id = {entry.id: entry for entry in entries}
     before = {entry.id: entry for entry in previous}
 
+    def review_state(entry):
+        return entry.status, entry.review_reasons, entry.pending_impacts, entry.judgment_checks
+
     affected = [
         entry
         for entry in entries
-        if entry.id in before
-        and (entry.status, entry.review_reasons)
-        != (before[entry.id].status, before[entry.id].review_reasons)
+        if entry.id in before and review_state(entry) != review_state(before[entry.id])
     ]
     feedback.update(
         status=item.status,
         reading_role=record_reading(item),
         effective=item.status == "active" and item.action != "retire",
         replacement_id=_dependency_status(by_id, item.id)["replacement_id"],
-        review_reasons=item.review_reasons,
+        review_reasons=item.review_summary,
         judgment_review=item.judgment_review.model_dump(mode="json")
         if item.judgment_review
         else None,
@@ -1083,9 +1026,12 @@ def _save_feedback(entries, item, feedback, previous=()):
             {
                 "record_id": entry.id,
                 "status": entry.status,
-                "review_reasons": entry.review_reasons,
+                "review_reasons": entry.review_summary,
                 **({"upstream_checks": [
-                    {"record_id": impact.check_record_id, "trigger_record_id": impact.trigger_record_id}
+                    {
+                        "record_id": impact.check_record_id,
+                        "trigger_record_id": impact.trigger_record_id,
+                    }
                     for impact in entry.pending_impacts if impact.check_record_id
                 ]} if any(impact.check_record_id for impact in entry.pending_impacts) else {}),
                 "dependencies": [

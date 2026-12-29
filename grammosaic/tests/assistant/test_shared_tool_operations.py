@@ -11,7 +11,7 @@ from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from tests.fixtures.data.code_foundation import code_foundation
-from tests.fixtures.workspace import clients, create, op, seed_trial
+from tests.fixtures.workspace import clients, create, op
 
 
 @pytest.fixture
@@ -25,18 +25,6 @@ def synthetic_tools(clients, code_foundation):
     materials = service.add_variables(
         owner, research["id"], [{key: catalog.cards["dplace:X1"][key] for key in ("id", "sha256")}]
     )["materials"]
-    trial = seed_trial(
-        client,
-        research["id"],
-        variables=[
-            {
-                **{key: materials[0][key] for key in ("measurement", "name", "scope")},
-                "id": "draft:unrelated",
-                "source_material_id": materials[0]["id"],
-            }
-        ],
-        focus={"variable_ids": ["draft:unrelated"]},
-    )
     store = TaskStore(service, config)
     row = store.command(
         owner,
@@ -53,7 +41,7 @@ def synthetic_tools(clients, code_foundation):
     tools = ResearchTools(service, config)
     ctx = tools.begin(owner, research["id"])
     ctx.task_id, ctx.task_generation = row["id"], row["generation"]
-    yield tools, ctx, materials[0], trial
+    yield tools, ctx, materials[0]
     tools.close()
 
 
@@ -64,7 +52,7 @@ def checked(tools, ctx, tool_name, **arguments):
 
 
 def test_native_strict_surface_exposes_shared_operations_and_saved_science(synthetic_tools):
-    tools, ctx, _, _ = synthetic_tools
+    tools, ctx, _ = synthetic_tools
     names = [
         "materials.transform",
         "materials.scope",
@@ -86,7 +74,9 @@ def test_native_strict_surface_exposes_shared_operations_and_saved_science(synth
     assert set(record["basis"]["enum"]) == {"source", "program_fact", "inference", "unknown"}
     assert "supersedes" in record["action"]["description"]
     code = native["code__execute"]["parameters"]
-    assert "/work/outputs/" in code["properties"]["code"]["description"]
+    writing = code["properties"]["code"]["description"]
+    assert "/work/outputs/" in writing and "reusable" in writing
+    assert ".science.json" in writing and "analysis/computation" in writing
     assert code["properties"]["background"]["type"] == "boolean"
     encoded = json.dumps(code)
     assert '"const": "run_input"' in encoded and '"const": "artifact"' in encoded
@@ -94,8 +84,8 @@ def test_native_strict_surface_exposes_shared_operations_and_saved_science(synth
     assert {"run_id", "result_keys"} <= native["code__artifact"]["parameters"]["properties"].keys()
 
 
-def test_direct_material_to_method_free_code_and_chart_preserves_current_trial(synthetic_tools):
-    tools, ctx, original, trial = synthetic_tools
+def test_direct_material_to_method_free_code_and_chart_preserves_source_material(synthetic_tools):
+    tools, ctx, original = synthetic_tools
     scoped = checked(
         tools,
         ctx,
@@ -180,4 +170,4 @@ Path('outputs/values.csv').write_text('category,value\\noriginal,1\\nderived,2\\
         evidence_refs=[observed.result_ref],
     )
     assert saved["value"]["targets"][0] == chart["record_target"]
-    assert tools.service.get(ctx.owner, ctx.research_id)["trial"] == trial
+    assert original in tools.service.get(ctx.owner, ctx.research_id)["materials"]

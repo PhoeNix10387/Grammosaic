@@ -1,6 +1,6 @@
 # Agent 数据工具与命令行
 
-2026-11-13 · 六源、变量发现资料、谱系参照、地理 Area 与语言—社会配对
+使用前按[安装与读取](../README.md#安装与读取)指定 `RESEARCH_DATA_ROOT`。示例中的导出路径请换成资料目录之外尚不存在的文件。
 
 ## 使用边界
 
@@ -18,12 +18,14 @@
 
 `data_catalog` 与 preview 默认每页 20 条，offset/limit 明确指定页。目录末页和读取末页的 next_offset、read_again 为 null。full/export 不受分页 limit 限制。
 
+同名表在不同来源中可能按不同单位记行。`data_catalog(kind="tables")` 的目录项、`data_describe(kind="table")` 的 `data` 和 `data_read(form="table")` 的 `summary` 共用[原表行含义说明](../research_data/source_catalog.py)。[WALS 语言表](wals.md)的 `record_kind` 说明如何区分语言和分类节点。Grambank 语言表、D-PLACE 社会与观察表、Glottolog 与 EDGE 节点表的 `population` 说明各自的标识和计数单位。说明所指的字段属于原表，实际返回哪些列仍由 `columns` 决定。原表行数按 `table_row` 统计，工具不会自动筛选或合并记录。
+
 `data_read` 的 mode：
 
 - `overview`：默认。返回选中资料的完整行数、列说明、空值计数及适用的来源缺失／数值错误统计，附下一次可用的预览查询。
 - `preview`：读取明确的一页，同时返回总行数和下一页位置。
 - `full`：返回全部选中记录，不设置隐式上限。
-- `export`：把完整选中记录写入消费者指定位置，返回文件与 metadata 路径。数据文件和元数据文件都应写入消费者目录。指定路径和解析符号链接后的路径均须在受保护的原始资料、预处理资料和数据项目目录以外。
+- `export`：把完整选中记录写入消费者指定位置，返回文件与 metadata 路径。数据文件和元数据文件都应写入消费者目录。指定路径和解析符号链接后的路径均须在受保护的原始资料、预处理资料和数据安装目录以外。
 
 D-PLACE 长表默认给出观察身份、原值、编码、数值、来源缺失和数值问题，以及编码标签、变量 dataset、社会集。Grambank 长表默认给出观察 ID、language_id、变量、原值、Code_ID、source_missing、原代码文字 code_value 和原代码解释 code_label。备注、出处等补充字段可通过 columns 明确取出，或使用 table 形式读取全部字段。显式选列按调用者要求执行，查询条件仍保留在回执中。
 
@@ -35,7 +37,9 @@ Glottolog 的 `ancestry`、`subtree` 和 EDGE 的 `tree` 可以在 `columns` 中
 
 表级 `filters` 支持字段等值或列表匹配。原字段按来源文字匹配，`None` 匹配来源声明的空值。派生数值列使用实际类型，布尔字段按来源声明匹配。特殊字段 `_source_row` 仅接受从 1 开始的 SQLite 正整数或其列表。传 `true`、`"1"`、`1.0`、`null` 或在列表中混入这些值都会使整个请求失败。普通字段查询和合法行号查询可以没有匹配行。
 
-宽表保留所选对象全集及实际表示。D-PLACE 的对象是 society，Grambank 的对象是来源 languages 记录，可能属于 language、dialect 或 family 层级；长表以 observation 行计数。null_cells 表示输出列中的空值。原始表 raw 模式及 Grambank 的 raw 宽表保留原缺失标记，不能单凭 JSON null 数量判断来源缺失。
+宽表保留所选对象全集。D-PLACE 的对象是社会，Grambank 的对象是来源 languages 记录，可能属于语言、方言或语系层级。长表按观察行计数。`raw_fields` 按输出列序列出以原值呈现的变量，`raw_cells` 表示所选列中是否有此类变量。只选择标识列时，列表为空，标记为假。
+
+`null_cells` 只统计输出中的空值。Grambank 的原值宽表保留 `?`。D-PLACE 的原值宽表中，来源声明缺失和没有观察都可能成为空值，多条观察也无法直接归入一个单元格。应结合 `issues` 与长表的观察标识、`source_missing` 和 `number_error` 核对。需要逐字核对来源字段时读取 `form=table` 并指定 `raw=true`。
 
 ## 适用于变量发现的结构化资料
 
@@ -88,8 +92,13 @@ Grambank 支持 code、label、raw 宽表以及逐变量表示；数字外观的
 
 ## Python 宿主接入
 
+读取器的 `schema(table)` 给出字段解码实际使用的类型、空值标记和分隔符，列声明优先于表级默认值。显式空列表 `null=[]` 会取消继承的空值标记。核对来源原始声明时，读取 `metadata["tables"][table]`。
+
 ```python
+from os import environ
 from research_data.tools import TOOL_DEFINITIONS, call_tool
+
+data_root = environ["RESEARCH_DATA_ROOT"]
 
 # TOOL_DEFINITIONS: name、description、parameters。
 # 宿主按模型客户端要求注册定义，并将模型返回的工具名和 JSON 参数传入。
@@ -97,11 +106,11 @@ result = call_tool(
     "data_catalog",
     {"database": "dplace", "kind": "variables", "query": "richness",
      "society_collection_id": "dplace-dataset-ea"},
-    root="/path/to/research-data",
+    root=data_root,
 )
 ```
 
-`root` 或 `path` 是宿主配置，不属于模型可填写的工具参数。`root` 指向数据项目根目录，`path` 可直接指定准备库。工具入参通过同一份 JSON Schema 在边界检查，使用 jsonschema 库；内部读取继续依靠已有接口。
+`root` 或 `path` 是宿主配置，不属于模型可填写的工具参数。`root` 指向资料安装根目录，`path` 可直接指定准备库。工具入参通过同一份 JSON Schema 在边界检查，使用 jsonschema 库；内部读取继续依靠已有接口。
 
 三个工具函数也可直接调用，返回同样的成功结果。模型与 CLI 应调用 `call_tool`，以获得统一的预期错误回执。
 
@@ -115,7 +124,7 @@ result = call_tool(
      "collection_ids": ["dplace-dataset-ea"],
      "mode": "export", "output_format": "jsonl",
      "output_path": "/path/to/consumer-work/ea-birds.jsonl"},
-    root="/path/to/research-data",
+    root=data_root,
 )
 ```
 
@@ -136,7 +145,7 @@ rows = [json.loads(line) for line in Path(result["artifact"]["path"]).read_text(
 metadata = json.loads(Path(result["artifact"]["metadata_path"]).read_text())
 ```
 
-导出仅写入消费者的目录，不回写源资料、准备库或本项目；已存在文件不被覆盖。输出失败时清理本次临时文件及尚未完成的导出。
+导出仅写入消费者的目录，不回写源资料、准备库或资料安装目录；已存在文件不被覆盖。输出失败时清理本次临时文件及尚未完成的导出。
 
 通过 `root`、`RESEARCH_DATA_ROOT` 或标准安装路径选择资料时，保护范围覆盖整套安装。单独传入非标准位置的库文件时，按库文件、原件元数据、上游目录和附件记录划定范围。关联库还保护建库时记录的来源及迁址后可定位的来源。单个附件仅保护文件本身，目录附件保护整个子树。数据文件和元数据文件都检查指定路径和解析符号链接后的路径。
 
@@ -172,7 +181,7 @@ CSV 规则写入 metadata：
 
 ## CLI
 
-当前开发环境已安装新包。先 source Grammosaic 的 `scripts/dev/env.sh`，切换到新 `research-data` 目录后运行：
+以下示例使用默认来源 D-PLACE。
 
 ```bash
 python -m research_data.cli schemas
@@ -196,15 +205,9 @@ python -m research_data.cli --database grambank read --form wide --variables GB0
 
 在独立环境安装本项目后，也可使用 `research-data` 命令。`--root`、`--path`、`--database` 可放在子命令前或后；root 与 path 二选一。每次调用 stdout 输出一个 JSON 对象，成功退出码 0，工具错误为 1，命令行语法错误为 2。
 
-## 已完成验证
+## 核对导出中的缺失
 
-已验证 Python／工具／CLI 同查询一致，分页完整，原字段及 Decimal 精度保留，完整导出可被代码读取，错误可接续及读取不改库。真实 EA066 × BirdRichness 的导出有 1,291 条 EA 社会，1,049 条共同非空，与原 CSV 逐对象核对一致。
-
-另在临时目录普通安装新包，从项目外实际调用 console entry，完成发现、导出和工具定义读取。该项历史安装检查未调用模型、拟合或发布；Grammosaic 环境已在应用接合第五批换装新包。
-
-
-Grambank 的工具与 CLI 已用真实资料验证：GB059／GB052／GB024 宽表有 2,467 条来源对象、1,751 条三项共同非缺失对象；GB059 原值导出区分 356 个未知标记和 80 个未记录单元格。从临时普通安装的 console entry 完成目录、定义、覆盖和 JSONL／CSV 导出，并由开放代码重读核对。该次历史验证未调用研究模型或切换 Grammosaic；当前应用已接入。
-
+按[固定快照](../README.md)读取，EA066 与 BirdRichness 的宽表有 1,291 条 EA 社会，两项共同非空的有 1,049 条。GB059、GB052、GB024 的宽表有 2,467 个来源对象，三项共同非缺失的有 1,751 个。核对 GB059 时用 `--representation raw` 区分 356 个未知标记和 80 个没有观察的单元格。
 
 ## WALS 章节与来源对象
 
@@ -218,7 +221,7 @@ WALS 长表默认字段包括观察／语言／变量身份、原值、code_id�
 research-data --database wals catalog --kind chapters --query gender
 research-data --database wals describe 31 --kind chapter
 research-data --database wals read --form coverage --variables 31A --mode full
-research-data --database wals read --form wide --variables 39A 39B --representation label --mode export --output-path /tmp/wals-pronouns.jsonl
+research-data --database wals read --form wide --variables 39A 39B --representation label --mode export --output-path /path/to/consumer-work/wals-pronouns.jsonl
 ```
 
 ## AUTOTYP、Glottolog 与 EDGE
@@ -237,20 +240,20 @@ Glottolog 节点目录省略原 md.ini 的 source_text 和 sections，节点定�
 
 EDGE 的 tree 定义只返回树名、原根和规模，不返回整棵拓扑。`form="tree"` 必须明确 tree_id；可传 `language_ids` 选择原 Translate token，而非 Glottocode。输出为完整所选节点行，含 parent_id、来源标签、注释、原枝长文字及精确十进制枝长。所选叶到原全局根的全部路径和一度祖先都保留，不重新定根、折叠或缩放。全部原 NEXUS 仍从附件读取，Python 也提供 `rawtree()`。
 
-树形式同样支持 overview、preview、full、export。默认 overview 只返回规模、字段和根等简短信息，不把全部节点或原文装入反馈；full/export 才返回完整选择。Glottolog 树形式默认省略 source_text、sections，可通过 columns 明确读取。完整表的 raw、筛选、CSV/JSONL 导出沿用既有规则，消费者输出不得落入来源、准备库或本项目目录。
+树形式同样支持 overview、preview、full、export。默认 overview 只返回规模、字段和根等简短信息，不把全部节点或原文装入反馈；full/export 才返回完整选择。Glottolog 树形式默认省略 source_text、sections，可通过 columns 明确读取。完整表的 raw、筛选、CSV/JSONL 导出沿用既有规则，消费者输出不得落入来源、准备库或资料安装目录。
 
 ```bash
 research-data --database autotyp catalog --kind areas
 research-data --database autotyp read --form table --table register --mode preview
 research-data --database glottolog describe stan1293 --kind node
-research-data --database glottolog read --form subtree --node-id berb1260 --mode export --output-path /tmp/glottolog-subtree.jsonl
+research-data --database glottolog read --form subtree --node-id berb1260 --mode export --output-path /path/to/consumer-work/glottolog-subtree.jsonl
 research-data --database edge catalog --kind trees
 research-data --database edge read --form tree --tree-id STATE_1 --languages 1 87 --mode full
 ```
 
 ## 对象分类与谱系参照接合
 
-第三步已接通。沿用三个工具，`database="language-references"` 选择关联资源；它表示基于六源生成的对应资料，不是新增原始数据库。普通六源读取保持原行为。
+`database="language-references"` 选择关联资源；它表示基于六源生成的对应资料，不是新增原始数据库。普通六源读取保持原行为。
 
 | 需求 | 调用 |
 |---|---|
@@ -284,11 +287,9 @@ python -m research_data.cli --database language-references read --form related_t
 python -m research_data.cli --database language-references read --form phylogeny --reference-ids graft:aghu1254 --mode export --output-path /path/to/consumer-work/aghu-tree.jsonl
 ```
 
-导出目录由消费者提供，来源、准备库和本项目目录保持只读。通过标准路径 `associations/<名称>/prepared/data.sqlite` 打开关联库时，导出保护覆盖当前安装目录及解析符号链接后的资料路径。迁移不改写建库时记录的来源。单独复制到其他目录的关联文件仍依据原有来源记录定位依赖。方法依据和完整规则见[对象对应与谱系补充](language-references.md)。Grammosaic 已接入关联工具，研究内的对象选择和数值准备由应用负责。
+导出目录由消费者提供，来源、准备库和资料安装目录保持只读。通过标准路径 `associations/<名称>/prepared/data.sqlite` 打开关联库时，导出保护覆盖当前安装目录及解析符号链接后的资料路径。迁移不改写建库时记录的来源。单独复制到其他目录的关联文件仍依据原有来源记录定位依赖。方法依据和完整规则见[对象对应与谱系补充](language-references.md)。Grammosaic 已接入关联工具，研究内的对象选择和数值准备由应用负责。
 
-关联接合已用真实已保存资产核对：Python、工具及 CLI 的对象／参照与原读取一致，55 条 D-PLACE 多码社会不展开。平均路径候选、方言继承、组效应和全局根路径保留。JSONL／CSV 导出可在消费者临时目录读回，混合参照的可选字段以明确空值表达，缺少枝长的组效应不解释成观测缺失。目录翻页保留选择条件，未知代码与有效代码无直接叶分别反馈。该次独立工具验证未重建六源、调用模型或接入应用；Grammosaic 的后续接合已完成。
-
-第三步工具回归 60 项通过、2 项跳过；跳过项是需要指定原始快照目录的 D-PLACE／Grambank 全量核验。本批新增关联消费者检查 14 项均包含在通过数内，覆盖工具、CLI、概览、候选精度、混合参照 CSV、JSONL、组效应、路径完整与只读保护。实际消费者试读完成 Aghu／Nama 对象选择和两参照补充树导出，读回 31 个节点及 2 个参照，原根路径完整。没有重新生成六源或关联资产。
+D-PLACE 的 55 条多码社会仍各占一个对象。读取混合参照时，组效应的枝长为空，变量是否缺失须回到观察表核对。
 
 ## 地理坐标与 Area 关联
 
@@ -320,7 +321,7 @@ python -m research_data.cli --database geographic-areas read --form objects --so
 python -m research_data.cli --database geographic-areas read --form objects --source wals --mode export --output-path /path/to/consumer-work/wals-areas.jsonl
 ```
 
-此接合面向独立数据消费者，Grammosaic 已接合。科学规则及真实覆盖见[地理补充说明](geographic-areas.md)。
+科学规则及真实覆盖见[地理补充说明](geographic-areas.md)。
 
 ## 语言—社会配对
 
@@ -351,7 +352,7 @@ nama = call_tool(
 )
 ```
 
-在数据项目目录可运行：
+命令行也可指定同一配对方案。
 
 ```bash
 python -m research_data.cli --database language-society catalog --kind profiles

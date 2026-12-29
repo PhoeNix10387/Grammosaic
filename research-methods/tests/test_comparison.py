@@ -51,3 +51,15 @@ def test_observation_support_keeps_weights_and_source_identity():
     ]
     assert same_observations(rows, rows[::-1])
     assert not same_observations(rows, [dict(rows[0], weight=1.0)])
+
+
+def test_loo_unit_follows_task_and_rejects_relabeling():
+    from research_methods.evaluation import PredictionTask
+
+    points = [dict(observation_key="s", y=1, elpd_loo=-1)]
+    task = PredictionTask("y", "binary", "society", "leave_one_out", "eligible")
+    for identity in (task, vars(task)):
+        paired = partial(compare, points, points, old_task=identity, new_task=identity)
+        assert paired()["score_semantics"]["observation_unit"] == "society"
+        with pytest.raises(ValueError, match="unit"):
+            paired(observation_unit="language")

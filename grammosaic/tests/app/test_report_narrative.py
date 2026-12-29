@@ -3,9 +3,9 @@
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.app.report_narrative import ReportDraft, ReportFinding
 from grammosaic.assistant.tools.handlers.workspace import ReportGenerate
 from grammosaic.research.claims import Claim
+from grammosaic.research.report_content import ReportDraft, ReportFinding
 
 
 def claim(text):
@@ -84,8 +84,9 @@ def test_native_delivery_rejects_retired_findings_and_incomplete_prose():
 def test_report_links_distinguish_saved_analyses_and_same_named_charts_by_run():
     from types import SimpleNamespace
 
-    from grammosaic.app.report_narrative import ReportEvidence, render_narrative
+    from grammosaic.app.report_narrative import render_narrative
     from grammosaic.research.objects import RecordTarget
+    from grammosaic.research.report_content import ReportEvidence
 
     evidence = ReportEvidence(
         reference="read#/data/value", tool="code.execute",
@@ -136,9 +137,9 @@ def test_reader_background_and_methods_precede_findings_and_technical_readings()
     assert html.index("Material definition") < html.index("Main finding")
 @pytest.mark.parametrize("with_narrative", [False, True])
 def test_narrative_uses_current_answer_without_repeating_request_or_old_records(with_narrative):
-    from grammosaic.app.report_contracts import ReportMaterials
     from grammosaic.app.report_rendering import render_report
     from grammosaic.research.memory_contracts import MemoryEntry
+    from grammosaic.research.report_contracts import ReportMaterials
 
     answer = claim("Current reviewed scientific answer").model_copy(update={"evidence_refs": []})
     materials = ReportMaterials(
@@ -236,7 +237,8 @@ def test_literature_links_map_each_receipt_to_its_actual_distinct_works():
     import re
     from types import SimpleNamespace
 
-    from grammosaic.app.report_narrative import ReportEvidence, render_narrative
+    from grammosaic.app.report_narrative import render_narrative
+    from grammosaic.research.report_content import ReportEvidence
 
     first = dict(work_id="first", title="First paper", authors=["Author"])
     second = dict(work_id="second", title="Second paper")
@@ -251,16 +253,16 @@ def test_literature_links_map_each_receipt_to_its_actual_distinct_works():
             ReportEvidence(
                 reference="read:first",
                 tool="literature.read",
-                value=dict(source=first, location=dict(page_label="17")),
+                value=dict(source=first, location=dict(page=17)),
             ),
             ReportEvidence(
                 reference="read:again",
                 tool="literature.read",
-                value=dict(source=first, location=dict(page_label="23")),
+                value=dict(source=first, location=dict(page=23)),
             ),
             ReportEvidence(
                 reference="search",
-                tool="literature.search",
+                tool="literature.keyword",
                 value=dict(items=[dict(source=first), dict(source=second)]),
             ),
         ],
@@ -277,9 +279,9 @@ def test_literature_links_map_each_receipt_to_its_actual_distinct_works():
     first_claim = re.search(r"<p>First passage .*?</p>", html)[0]
     second_claim = re.search(r"<p>Second passage .*?</p>", html)[0]
     search_claim = re.search(r"<p>Search context .*?</p>", html)[0]
-    assert "文献 1（页码：17）" in first_claim and "页码：23" not in first_claim
-    assert "文献 1（页码：23）" in second_claim and "页码：17" not in second_claim
-    assert "页码：" not in search_claim
+    assert "文献 1（文件页：17）" in first_claim and "文件页：23" not in first_claim
+    assert "文献 1（文件页：23）" in second_claim and "文件页：17" not in second_claim
+    assert "文件页：" not in search_claim
     for target in re.findall(r'href="#([^"]+)"', html):
         assert f'id="{target}"' in html
     assert [item.model_dump(mode="json") for item in materials.evidence] == before
@@ -392,7 +394,8 @@ def test_comparison_reading_distinguishes_no_denominator_zero_and_a_small_change
 def test_frozen_comparisons_resolve_by_record_and_index_at_the_point_of_use():
     from types import SimpleNamespace
 
-    from grammosaic.app.report_narrative import ReportContentError, render_narrative
+    from grammosaic.app.report_narrative import render_narrative
+    from grammosaic.research.report_content import ReportContentError
 
     record = SimpleNamespace(
         id="finding",
@@ -505,9 +508,9 @@ def test_comparison_can_only_link_a_unique_plot_of_the_exact_rows():
 def test_shared_comparison_used_as_history_in_a_caption_and_current_in_the_answer():
     from types import SimpleNamespace
 
-    from grammosaic.app.report_judgments import bind_citations, check_current, judgment_updates
     from grammosaic.app.report_narrative import render_narrative
     from grammosaic.errors import InvalidInputError
+    from grammosaic.research.report_judgments import bind_citations, check_current, judgment_updates
 
     def position(key, state):
         return SimpleNamespace(
@@ -600,9 +603,9 @@ def test_shared_conditions_return_to_every_use_and_follow_figure_reading():
 
     from bs4 import BeautifulSoup
 
-    from grammosaic.app.report_judgments import ReportCitation
     from grammosaic.app.report_narrative import render_narrative
     from grammosaic.assistant.workflows.report_reading import report_body, report_figures
+    from grammosaic.research.report_judgments import ReportCitation
 
     record = SimpleNamespace(
         id="estimate", qualification="Each language counts once.",

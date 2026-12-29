@@ -19,8 +19,8 @@ def background_report_request(service, ctx):
     A host notice alone grants no write authority. Bounded workers retain their
     separate tool scope; this permits only an interim document, never calculation.
     """
-    from grammosaic.app.research.user_messages import bound_user_message
-    from grammosaic.app.storage import TaskRow
+    from grammosaic.research.user_messages import bound_user_message
+    from grammosaic.storage.workspace import TaskRow
 
     if ctx.task_id is None:
         return None

@@ -572,7 +572,8 @@ def _locations(original, pointer):
             and (not part or part.split("/")[1] in {
                 "audit", "base", "selected", "connections", "patterns", "reasons",
                 "missing_by_column", "missing_overlaps", "conditions", "group_count",
-                "within_group", "outcome", "shared_measurements",
+                "base_group_count", "group_sources", "within_group", "outcome",
+                "shared_measurements",
             })
             and (part or value.get("view", "overview") == "overview")
         ):

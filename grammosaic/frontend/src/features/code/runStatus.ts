@@ -9,6 +9,14 @@ export const runStatus: Record<CodeRun["status"], string> = {
   timed_out: "已超时",
 };
 
+export function isCalculationFailure(status: unknown) {
+  return status === "failed" || status === "timed_out";
+}
+
+export function isCalculationActive(status: unknown) {
+  return status === "queued" || status === "running";
+}
+
 type Reading = Pick<CodeRunSummary, "status" | "progress" | "case_results">;
 
 const stages = {

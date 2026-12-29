@@ -112,15 +112,20 @@ def test_code_chain_records_only_direct_inputs(exploration):
     direct = read_observations(
         assets, catalog, {"variables": [first.variable_id]}, products={first.variable_id: first}
     )
-    second = build_code_measurement(
-        declaration(direct, input_variable_ids=[first.variable_id]),
-        {"materials.json": frozen(direct)},
+    inputs = dict(
+        declaration=declaration(direct, input_variable_ids=[first.variable_id]),
+        inputs={"materials.json": frozen(direct)},
         variable_id="derived:second",
         run_id="second-run",
         artifact_name="second.measurement.json",
         artifact_sha256="b" * 64,
-        products={first.variable_id: first},
     )
+    with pytest.raises(InvalidInputError, match="Missing sources"):
+        build_code_measurement(**inputs)
+    second = build_code_measurement(
+        **inputs, product_sources={first.variable_id: first.source_variable_ids}
+    )
+    assert second.source_variable_ids == first.source_variable_ids
     assert second.definition.derivation.inputs[0].id == first.variable_id
     assert len(second.operation_chain) == 1
     for row in second.observations:

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.storage import ReceiptRecord
+from grammosaic.storage.workspace import ReceiptRecord
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import op

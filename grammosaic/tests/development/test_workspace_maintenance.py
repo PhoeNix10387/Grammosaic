@@ -9,13 +9,13 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.app.accounts.service import AuthService
-from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.assistant.tasks.execution import ResearchModelSlots
 from grammosaic.assistant.tasks.store import TaskStore
 from grammosaic.config import ResourceConfig
 from grammosaic.data.variables.catalog import FoundationCatalog
 from grammosaic.platform.database import Database
 from grammosaic.research import code, code_workspace
+from grammosaic.research.workbench.state import CreateResearch
 from grammosaic.research.workspace import ResearchService
 from scripts.ops import inspect_state
 from scripts.ops.initialize_workspace import initialize
@@ -76,7 +76,7 @@ def test_empty_sqlite_cannot_become_a_restored_workspace(tmp_path):
     assert not target.exists()
 
 
-def test_restored_workspace_requires_registered_upload_bytes(clients, tmp_path):
+def test_restored_workspace_requires_registered_upload_bytes(clients, recovery_root):
     client, _, cfg = clients
     rid = create(client)["id"]
     data = b"language,value\nabc,42\n"
@@ -88,7 +88,7 @@ def test_restored_workspace_requires_registered_upload_bytes(clients, tmp_path):
     response.raise_for_status()
     relative = f"uploads/{rid}/{response.json()['id']}/original"
     original = cfg.runtime_root / relative
-    target = tmp_path.with_name(tmp_path.name + "-copy")
+    target = recovery_root / "copy"
     original.unlink()
     with pytest.raises(ValueError, match="Missing"):
         restore_runtime(cfg.runtime_root, target, current=cfg.runtime_root)
@@ -102,12 +102,12 @@ def test_restored_workspace_requires_registered_upload_bytes(clients, tmp_path):
     assert (target / relative).read_bytes() == data
 
 
-def test_reset_retains_accounts_and_backs_up_parent_and_child_revisions(clients, tmp_path):
+def test_reset_retains_accounts_and_backs_up_parent_and_child_revisions(clients, recovery_root):
     client, _, config = clients
     args = (client.app.state.research, "user_a", create(client)["id"], "main.py")
     original = code_workspace.save_file(*args, text="value = 1\n")
     code_workspace.save_file(*args, base_revision=original["revision"], old_text="1", new_text="2")
-    target = tmp_path.with_name(tmp_path.name + "-reset")
+    target = recovery_root / "reset"
     restore_runtime(config.runtime_root, target, current=config.runtime_root)
     database = target / "state/accounts.sqlite3"
     url = f"sqlite+pysqlite:///{database.as_uri()}?mode=rw&uri=true"
@@ -126,7 +126,7 @@ def test_reset_retains_accounts_and_backs_up_parent_and_child_revisions(clients,
 
 @pytest.mark.parametrize("external", [False, True])
 def test_recovery_verifies_output_on_the_target_and_refuses_external_links(
-    clients, tmp_path, external
+    clients, recovery_root, external
 ):
     client, _, config = clients
     rid = create(client)["id"]
@@ -145,9 +145,9 @@ def test_recovery_verifies_output_on_the_target_and_refuses_external_links(
     relative = f"code-runs/{rid}/{run.id}/work/outputs/table.csv"
     data = config.runtime_root / relative
     original = data.read_bytes()
-    target = tmp_path.with_name(tmp_path.name + "-relocated")
+    target = recovery_root / "relocated"
     if external:
-        outside = tmp_path.with_name(tmp_path.name + "-external")
+        outside = recovery_root / "external"
         data.rename(outside)
         data.symlink_to(outside)
     else:

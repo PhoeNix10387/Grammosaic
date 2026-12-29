@@ -4,9 +4,9 @@ from typing import Literal
 
 from pydantic import Field, JsonValue
 
-from grammosaic.app.research.contracts.continuity import ReadingPosition
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import RecordTarget
+from grammosaic.research.workbench.continuity import ReadingPosition
 
 
 class NavigationRequest(Model):

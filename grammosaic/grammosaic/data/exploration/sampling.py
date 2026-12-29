@@ -177,7 +177,10 @@ def contribution_weights(members, weighting):
 def select_population_sample(assets, population, observations, required):
     """Apply the original query's matching settings to a complete population."""
     if (fixed := getattr(population, "restricted_sample", None)) is not None:
-        if list(required) != fixed["sample_column_ids"] or observations is not population.observations:
+        if (
+            list(required) != fixed["sample_column_ids"]
+            or observations is not population.observations
+        ):
             raise InvalidInputError("换列时请从原名单重新对应，不能沿用前一份表中的位置。")
         return fixed
     return select_sample(
@@ -478,7 +481,6 @@ def select_sample(
         )
         inspected.append(
             dict(
-                site_index=len(sample_sites) - 1,
                 actual_correspondence=actual_correspondence,
                 fixed_match=fixed_matches.get(society_key),
                 values=values,
@@ -523,11 +525,7 @@ def select_sample(
         matching=binding.model_dump(mode="json") if binding is not None else None,
         candidate_unit=unit,
         missing_pattern_unit=unit,
-        **summarize_sites(
-            sample_sites,
-            [{k: v for k, v in c.items() if k != "site_index"} for c in inspected],
-            points, basis, qualifications,
-        ),
+        **summarize_sites(sample_sites, inspected, points, basis, qualifications),
     )
 
 

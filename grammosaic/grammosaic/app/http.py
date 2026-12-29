@@ -1,4 +1,4 @@
-"""P1 local HTTP boundary. Importing this module does not initialize storage or models."""
+"""HTTP application boundary. Importing this module does not initialize storage or models."""
 
 import re
 from contextlib import ExitStack, asynccontextmanager
@@ -11,11 +11,38 @@ from grammosaic.config import ResourceConfig
 from grammosaic.data.variables.catalog import FoundationCatalog
 from grammosaic.errors import GrammosaicError, SocietyCollectionRequiredError
 from grammosaic.platform.database import Database
-from grammosaic.platform.handover import service_lifetime
+from grammosaic.platform.handover import service_lifetime, writing_request
 from grammosaic.research.workspace import ResearchService
 
 COOKIE = "grammosaic_session"
 FINGERPRINTED_ASSET = re.compile(r"[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9.]+")
+
+
+class PublishedRequests:
+    """Hold admission through body consumption, response and ASGI background work."""
+
+    def __init__(self, app, root):
+        self.app = app
+        self.root = root
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] in {"GET", "HEAD", "OPTIONS"}:
+            await self.app(scope, receive, send)
+            return
+
+        with writing_request(self.root) as admitted:
+            if admitted:
+                await self.app(scope, receive, send)
+                return
+        response = JSONResponse(
+            {
+                "detail": "工作台正在更新，本次操作尚未提交。请稍后重试。",
+                "code": "service_updating",
+            },
+            status_code=503,
+            headers={"Retry-After": "5", "Cache-Control": "no-store"},
+        )
+        await response(scope, receive, send)
 
 
 def create_app(
@@ -87,13 +114,13 @@ def create_app(
         database.check()
         from sqlalchemy import select
 
-        from grammosaic.app.storage import TABLES, ensure_workbench_triggers
+        from grammosaic.storage.workspace import TABLES, ensure_workbench_triggers
 
         with database.session() as session:
             for table in TABLES:
                 session.execute(select(table).limit(0))
             ensure_workbench_triggers(session.connection(), repair=False)
-        from grammosaic.assistant.tasks.code_continuation import recover_notices
+        from grammosaic.assistant.tasks.code_continuation import recover_deliveries
         from grammosaic.research import code
         from grammosaic.research.completion_retry import CompletionRetry
         from grammosaic.research.privacy import before_recovery, retry_during_service
@@ -103,8 +130,7 @@ def create_app(
         cleanup.callback(code.recover, researches, shutting_down=True)
         researches.completion_retry = CompletionRetry()
         cleanup.callback(researches.completion_retry.close)
-        recover_notices(runtime)
-        deliveries = runtime.store.recover()
+        deliveries = recover_deliveries(runtime)
         researches.upload_preparation.recover(researches)
         if prewarm_calculations:
             assets.prewarm_classification()
@@ -168,7 +194,7 @@ def create_app(
             raise HTTPException(401, "Authentication required")
         return current
 
-    from grammosaic.assistant.tasks.http import install_routes
+    from grammosaic.app.assistant_http import install_routes
 
     install_routes(app, runtime, user, config)
 
@@ -196,22 +222,20 @@ def create_app(
     for route in (auth_routes, research_routes, evidence_routes):
         route.install_routes(app, auth, researches, evidence, runtime, config, user)
 
-    from grammosaic.research.code_http import install_routes as install_code
+    from grammosaic.app.research.code_http import install_routes as install_code
 
     install_code(app, researches, user)
-    from grammosaic.research.files_http import install_routes as install_files
+    from grammosaic.app.research.files_http import install_routes as install_files
 
     install_files(app, researches, user)
-    from grammosaic.research.page_images import install_routes as install_page_images
+    from grammosaic.app.research.page_images_http import install_routes as install_page_images
 
     install_page_images(app, researches, user)
-    from grammosaic.research.http import install_routes as install_workspace
+    from grammosaic.app.research.workspace_http import install_routes as install_workspace
 
     install_workspace(app, researches, user)
 
     if release_id:
-        from grammosaic.platform.handover import PublishedRequests
-
         app.add_middleware(PublishedRequests, root=config.runtime_root)
 
     return app

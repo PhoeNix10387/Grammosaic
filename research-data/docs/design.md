@@ -4,7 +4,7 @@
 
 ## 来源与预处理
 
-六个来源各自维护 `databases/<source>/original/` 下的固定快照和 `prepared/` 下的读库。来源的观察单位决定长表中的一行代表什么。便利宽表保留重复观察的情况，只有在值的归属清楚时才能直接组成分析行。[D-PLACE](dplace.md)按 dataset 保留观察及社会集，[Grambank](grambank.md)按来源对象保存测量，[WALS](wals.md)区分被观察语言和分类背景节点。同章变量可关联同一份 WALS 章节。[AUTOTYP](autotyp.md)提供 Register、地理参照点及 Area 定义。
+六个来源各自维护 `databases/<source>/original/` 下的固定快照和 `prepared/` 下的读库。来源的观察单位决定长表中的一行代表什么。长表保留重复观察。宽表遇到同一单元格的多条观察时报告冲突，允许从原观察 ID 逐条回查。[D-PLACE](dplace.md)按 dataset 保留观察及社会集，[Grambank](grambank.md)按来源对象保存测量，[WALS](wals.md)区分被观察语言和分类背景节点。同章变量可关联同一份 WALS 章节。[AUTOTYP](autotyp.md)提供 Register、地理参照点及 Area 定义。
 
 ## 预处理清单与核对
 
@@ -22,7 +22,7 @@
 | 地理 Area | `geographic-areas-v2` | Grambank、WALS、D-PLACE、AUTOTYP，种子 0 | 10,782 个对象，3,041 个原参照点 |
 | 谱系参照 | `language-references-v1` | 全部六库，EDGE 树 `STATE_0` | 10,782 个对象，3,936 个参照，6,636 个原叶匹配记录 |
 
-**打开读库。** 各来源预处理程序把[来源专属格式](../research_data/source_catalog.py)同时写入 SQLite 的 `metadata.format` 与 `prepared/manifest.json`。读取器核对文件内部的格式、归档摘要和提交或版本。固定来源可由归档 SHA-256 与完整版本共同识别。使用其他本地材料时必须有明确格式。身份不明、格式不支持、锁定归档与版本相互矛盾或请求来源不符时停止读取。三类关联各自在 SQLite 的 `metadata` 中记录格式、输入来源及规则。普通读取无需扫描全库。
+**打开读库。** 各来源预处理程序把[来源专属格式](../research_data/source_catalog.py)同时写入 SQLite 的 `metadata.format` 与 `prepared/manifest.json`。读取器核对文件内部的格式、归档摘要和提交或版本。所有来源在打开和计算快照摘要时都必须有明确的库内格式。缺少格式时请用当前预处理程序重建。归档 SHA-256 与提交或版本用于核对来源，不能代替格式声明。身份不明、格式不支持、锁定归档与版本相互矛盾或请求来源不符时停止读取。三类关联各自在 SQLite 的 `metadata` 中记录格式、输入来源及规则。普通读取无需扫描全库。
 
 **核对科学身份。** [`prepared_digest`](../research_data/snapshot.py) 的第二版摘要覆盖预处理元数据、所有实体数据表及来源目录声明的 SQL 视图。实体表按 `rowid` 读取，视图按与读取器相同的 `_source_row` 顺序核对字段和值。视图若改写了语言编号或筛掉了数据集，摘要随之改变。进程按文件路径和文件状态缓存结果，计算期间文件改变会报错。工作台据九份摘要生成底本标识，摘要算法换版后需重新核对依赖原标识的冻结结果。
 

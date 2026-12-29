@@ -4,8 +4,6 @@ import fcntl
 import time
 from contextlib import ExitStack, contextmanager
 
-from starlette.responses import JSONResponse
-
 
 @contextmanager
 def _lock(path, mode, timeout=0, *, create=True):
@@ -72,34 +70,13 @@ def service_lifetime(root, *, database=None, offline=False):
         yield
 
 
-class PublishedRequests:
-    """Hold admission through body consumption, response and ASGI background work."""
+def accepting_writes(root):
+    with _lock(root / "admission.lock", fcntl.LOCK_SH) as admitted:
+        return admitted
 
-    def __init__(self, app, root):
-        self.app = app
-        self.root = root
 
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["method"] in {"GET", "HEAD", "OPTIONS"}:
-            await self.app(scope, receive, send)
-            return
-
-        # Take the writer lock first, then check admission. A publisher waiting
-        # for pre-existing writes must never admit more while draining them.
-        with _lock(self.root / "writers.lock", fcntl.LOCK_SH) as registered:
-            if registered and self._admitting():
-                await self.app(scope, receive, send)
-                return
-        response = JSONResponse(
-            {
-                "detail": "工作台正在更新，本次操作尚未提交。请稍后重试。",
-                "code": "service_updating",
-            },
-            status_code=503,
-            headers={"Retry-After": "5", "Cache-Control": "no-store"},
-        )
-        await response(scope, receive, send)
-
-    def _admitting(self):
-        with _lock(self.root / "admission.lock", fcntl.LOCK_SH) as admitted:
-            return admitted
+@contextmanager
+def writing_request(root):
+    """Register before checking admission so a publisher can drain pre-existing writes."""
+    with _lock(root / "writers.lock", fcntl.LOCK_SH) as registered:
+        yield registered and accepting_writes(root)

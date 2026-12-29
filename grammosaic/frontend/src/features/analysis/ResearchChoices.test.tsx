@@ -53,7 +53,6 @@ function setup(proposals = [proposal], onAdopted = vi.fn()) {
       question: "亲属与语言是否有关",
       goal_origin: { actor: "user", task_id: null, message_event_id: 4 },
       materials: [{ id: "m", name: "亲属材料" }],
-      trial: { id: "trial" },
       updated_at: "2026-10-17T01:00:00Z",
 analyses:[{id:"p",title:"共同样本比较"}],
       requirements: [
@@ -206,7 +205,7 @@ it("saves specific guidance targets and preserves both text and targets after a 
           ...requirement,
           version: 3,
           text: "另一条专业判断",
-          targets: [{ kind: "trial" as const, id: "trial" }],
+          targets: [{ kind: "analysis" as const, id: "p" }],
           history: [
             {
               version: requirement.version,
@@ -570,11 +569,22 @@ vi.mock("../assistant/ReferenceReading", () => ({
   PendingReferenceReading: ({
     research,
     reference,
+    retained,
+    onExplore,
   }: {
     research: string;
-    reference: unknown;
+    reference: { kind: string };
+    retained?: boolean;
+    onExplore?: (reference: unknown) => void;
   }) => (
-    <div aria-label="原指导资料">{JSON.stringify({ research, reference })}</div>
+    <>
+      <div aria-label="原指导资料">{JSON.stringify({ research, reference })}</div>
+      {reference.kind === "exploration" && retained && onExplore && (
+        <button onClick={() => onExplore({ ...reference, query: { variables: ["saved"] } })}>
+          在工作区查看
+        </button>
+      )}
+    </>
   ),
 }));
 
@@ -609,10 +619,12 @@ it.each([
   "opens and drags the original graphical guidance source %j, including revision history",
   (reference, label) => {
     const { study, view, beforeAdopt } = setup([]);
+    const onExplore = vi.fn();
     const requirement = study.server.requirements![0];
     view.rerender(
       <ResearchChoices
         beforeAdopt={beforeAdopt}
+        onExplore={onExplore}
         study={
           {
             ...study,
@@ -653,6 +665,13 @@ it.each([
       expect(
         JSON.parse(screen.getByLabelText("原指导资料").textContent!),
       ).toEqual({ research: "r", reference });
+      if (typeof reference !== "string" && reference.kind === "exploration") {
+        fireEvent.click(screen.getByRole("button", { name: "在工作区查看" }));
+        expect(onExplore).toHaveBeenLastCalledWith({
+          ...reference,
+          query: { variables: ["saved"] },
+        });
+      }
       fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
     }
   },

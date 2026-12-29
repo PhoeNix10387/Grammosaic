@@ -3,7 +3,7 @@ import { StartFiles } from "./StartFiles";
 import type { ResearchStart, StagedFile } from "./researchStart";
 import { Wordmark } from "./Wordmark";
 import { Icon } from "../shared/Icon";
-import { useEffect, useLayoutEffect, useId, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { ResearchSummary } from "../shared/api/client";
 import { Modal } from "../shared/Modal";
@@ -20,6 +20,44 @@ const examples = [
 type Action = { kind: "create" | "delete" } | { kind: "select"; id: string };
 
 const normalize = (s: string) => s.normalize("NFKC").trim().toLocaleLowerCase();
+const studyTitle = (item: ResearchSummary) => item.title || "尚未填写研究问题";
+const updated = (item: ResearchSummary) => item.updated_at &&
+  <time dateTime={item.updated_at}>更新于 {new Date(item.updated_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short", hour12: false })}</time>;
+
+// Use only the existing directory summaries. The distinguishing clue must
+// remain the same when a search temporarily hides the other study.
+function duplicateHints(items: ResearchSummary[]) {
+  const groups = new Map<string, ResearchSummary[]>();
+  for (const item of items) {
+    const title = normalize(studyTitle(item));
+    if (!groups.has(title)) groups.set(title, []);
+    groups.get(title)!.push(item);
+  }
+  const hints = new Map<string, string>();
+  for (const [title, group] of groups) {
+    if (group.length < 2) continue;
+    const owners = new Map<string, string | null>();
+    const labels = group.map(item => {
+      const options = new Map<string, string>();
+      for (const [kind, values] of [
+        ["问题", item.questions], ["报告", item.report_titles], ["文件", item.file_names],
+      ] as const) {
+        for (const value of values ?? []) {
+          const key = normalize(value);
+          if (!key || key === title || options.has(key)) continue;
+          options.set(key, `${kind}　${value}`);
+          owners.set(key, owners.has(key) ? null : item.id);
+        }
+      }
+      return options;
+    });
+    group.forEach(({ id }, i) => {
+      const unique = [...labels[i]].find(([key]) => owners.get(key) === id);
+      hints.set(id, unique?.[1] ?? "");
+    });
+  }
+  return hints;
+}
 
 function availabilityNote(research: ResearchSummary) {
   if (research.available) return;
@@ -30,7 +68,7 @@ function availabilityNote(research: ResearchSummary) {
 function searchStudies(items: ResearchSummary[], query: string) {
   const words = normalize(query).split(/\s+/).filter(Boolean);
   return items.flatMap((research) => {
-    const title = normalize(research.title || "尚未填写研究问题");
+    const title = normalize(studyTitle(research));
     let remaining = words.filter((word) => !title.includes(word));
     const matches: string[] = [];
     for (const [kind, labels] of [
@@ -52,6 +90,7 @@ function searchStudies(items: ResearchSummary[], query: string) {
 function ResearchChoice({
   research,
   matches,
+  hint,
   select,
   remove,
   disabled,
@@ -63,6 +102,7 @@ function ResearchChoice({
 }: {
   research: ResearchSummary;
   matches: string[];
+  hint?: string;
   select: () => void;
   remove?: (button: HTMLButtonElement) => void;
   disabled: boolean;
@@ -76,7 +116,7 @@ function ResearchChoice({
   const [overflowing, setOverflowing] = useState(false);
   const text = useRef<HTMLSpanElement>(null);
   const id = useId();
-  const label = research.title || "尚未填写研究问题";
+  const label = studyTitle(research);
   useEffect(() => {
     const measure = () => {
       if (!expanded && text.current)
@@ -100,6 +140,7 @@ function ResearchChoice({
     <article className="picker-row" data-unreadable={research.available === false || undefined}>
       <button
         className="research-choice"
+        id={id + "-choice"}
         aria-current={current || undefined}
         aria-describedby={notice ? id + "-notice" : sharedNoticeId}
         title={label}
@@ -117,13 +158,12 @@ function ResearchChoice({
         {matches.map((match) => (
           <span className="picker-match" key={match} title={match}>{match}</span>
         ))}
+        {!matches.length && hint && <span className="picker-hint" title={hint}>{hint}</span>}
         <small>
           {current && <span className="picker-current">当前研究</span>}
           {opening
             ? <span role="status">正在打开…</span>
-            : research.updated_at
-              ? <time dateTime={research.updated_at}>更新于 {new Date(research.updated_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short", hour12: false })}</time>
-              : ""}
+            : updated(research)}
         </small>
       </button>
       {notice && <p id={id + "-notice"} className="picker-unavailable" role="note">{notice}</p>}
@@ -145,7 +185,8 @@ function ResearchChoice({
             type="button"
             className="picker-delete"
             disabled={disabled}
-            aria-label={`删除研究：${research.title}`}
+            aria-label={`删除研究：${label}`}
+            aria-describedby={hint !== undefined ? id + "-choice" : undefined}
             onClick={(event) => remove(event.currentTarget)}
           >
             <Icon name="trash" size={15} />
@@ -218,6 +259,7 @@ export function ResearchPicker({
       ? {question,web:allowWeb,files:staged} : undefined);
   }, [staged,question,allowWeb,planned,book,webSearchAvailable]);
   const [query, setQuery] = useState("");
+  const hints = useMemo(() => duplicateHints(items), [items]);
   const [searchShown, setSearchShown] = useState(items.length > 4);
   const [deleting, setDeleting] = useState<ResearchSummary>();
   const [action, setAction] = useState<Action>();
@@ -340,6 +382,7 @@ export function ResearchPicker({
       <ResearchChoice
         key={research.id}
         matches={matches}
+        hint={hints.get(research.id)}
         research={research}
         current={research.id === currentId}
         notice={sharedNoticeId ? undefined : reason}
@@ -560,7 +603,11 @@ export function ResearchPicker({
           <div className="picker-confirm" aria-busy={locked}>
             <div className="picker-scroll">
               {feedback}
-              <blockquote>{deleting.title}</blockquote>
+              <blockquote>{studyTitle(deleting)}</blockquote>
+              {hints.has(deleting.id) && <>
+                {hints.get(deleting.id) && <p>{hints.get(deleting.id)}</p>}
+                {updated(deleting)}
+              </>}
               <p>对话、上传资料、分析结果和报告将一并删除，无法在工作台中恢复。</p>
               <details>
                 <summary>哪些副本会保留？</summary>

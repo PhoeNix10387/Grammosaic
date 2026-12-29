@@ -536,6 +536,31 @@ it("keeps the two uses and all three distinct producers when a synthesis spans b
   fireEvent.click(screen.getByText("返回研究图"));
   expect(screen.getAllByText("查看依据")).toHaveLength(1);
 });
+it("keeps an off-page pending use separate from the shared judgment's current evidence", () => {
+  const ids = ["one", "two", "three", "four"];
+  const shared = finding("shared", ids, ["a"], {
+    judgment_kind: "interpretation",
+    cited_records: ["local"],
+    positions: [
+      ...ids.slice(0, 3).map(id => ({ ...position(id), scope_basis: "frozen" as const })),
+      { ...position("four", true), scope_basis: "current", reason: "原件暂时无法读取。" },
+    ],
+  });
+  const overview = {
+    ...study,
+    items: ids.map(id => question(id, id === "four" ? ["a", "b"] : ["a"])),
+    findings: [shared, finding("local", ["four"], ["b"])],
+    pending_questions: ["four"],
+    judgment_questions: ids,
+  };
+  render(<InquiryMap overview={overview} onOpen={vi.fn()} onSelect={vi.fn()} />);
+  fireEvent.click(screen.getByText("查看依据"));
+  const dossier = within(screen.getByRole("region", { name: "分析与判断依据" }));
+  expect(dossier.getByRole("button", { name: /Question four/ }).textContent).toMatch(/需复核.*原件暂时无法读取/);
+  expect(dossier.getByRole("button", { name: /Question one/ }).textContent).toContain("仅限原始范围");
+  expect(within(screen.getByRole("navigation")).queryByText("Analysis b")).toBeNull();
+});
+
 it("keeps a single observation visible once without merging its different scopes", () => {
   const first = question("one", ["b"]);
   const second = question("two", ["b"]);

@@ -2,24 +2,23 @@ from typing import Annotated
 
 from fastapi import BackgroundTasks, Depends
 
-from grammosaic.app.research.contracts import (
+from grammosaic.app.research.discussions import freeze_reference
+from grammosaic.research.discussion_contracts import (
+    ResearchObjectReference,
+    ResearchObjectSnapshot,
+)
+from grammosaic.research.objects import AddLiterature
+from grammosaic.research.workbench.processing_drafts import save_processing_draft
+from grammosaic.research.workbench.state import (
     CreateResearch,
     DeletedResearch,
     DeleteResearch,
     EditResearch,
     ResearchOut,
+    ResearchSummary,
     RevisionOut,
-    SaveView,
 )
-from grammosaic.app.research.contracts.research import ResearchSummary
-from grammosaic.app.research.contracts.views import ProcessingDraftOut, SaveProcessingDraft
-from grammosaic.app.research.discussion_contracts import (
-    ResearchObjectReference,
-    ResearchObjectSnapshot,
-)
-from grammosaic.app.research.discussions import freeze_reference
-from grammosaic.app.research.processing_drafts import save_processing_draft
-from grammosaic.research.objects import AddLiterature
+from grammosaic.research.workbench.views import ProcessingDraftOut, SaveProcessingDraft, SaveView
 
 COOKIE = "grammosaic_session"
 

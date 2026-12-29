@@ -152,6 +152,29 @@ it("finds a single study by question, file and delivered title without changing 
   expect(props.select).toHaveBeenCalledWith(record);
 });
 
+it("distinguishes namesakes by one unique clue even when a search hides one of them", () => {
+  const props = defaults();
+  const first = { ...studies[0], title: "语言调查", questions: ["语言调查", "共同问题"],
+    report_titles: ["主宾动是否过半"], file_names: ["order.csv"] };
+  const second = { ...studies[1], title: "语言调查", questions: ["共同问题"], file_names: ["施用.csv"] };
+  const remove = vi.fn();
+  render(<ResearchPicker {...props} items={[first, second]} remove={remove} />);
+  expect(screen.getByRole("button", { name: /语言调查\s*报告.*主宾动是否过半/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /语言调查\s*文件.*施用.csv/ })).toBeTruthy();
+  expect(screen.queryByText(/共同问题|order.csv/)).toBeNull();
+  fireEvent.change(screen.getByLabelText("查找研究"), { target: { value: "施用" } });
+  expect(screen.getAllByText(/施用.csv/)).toHaveLength(1);
+  const deletion = screen.getByRole("button", { name: "删除研究：语言调查" });
+  fireEvent.click(deletion);
+  const confirm = within(screen.getByRole("dialog", { name: "删除研究" }));
+  expect(confirm.getByText(/施用.csv/)).toBeTruthy();
+  expect(confirm.queryByText(/主宾动/)).toBeNull();
+  fireEvent.click(confirm.getByRole("button", { name: "取消" }));
+  expect(remove).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /语言调查\s*文件.*施用.csv/ }));
+  expect(props.select).toHaveBeenCalledWith(second);
+});
+
 it("clears an unmatched local search and keeps query and new-question draft across mode changes", () => {
   render(<ResearchPicker {...defaults()} />);
   const search = screen.getByLabelText("查找研究");

@@ -5,14 +5,14 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app import storage as db
-from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.app.research.user_messages import bound_user_message, read_user_message
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskOut
 from grammosaic.research import inquiry, judgment_decisions, judgment_evolution
 from grammosaic.research.discussion import DiscussionUpdate
 from grammosaic.research.judgment_state import DecideJudgment
+from grammosaic.research.user_messages import bound_user_message, read_user_message
+from grammosaic.research.workbench.state import CreateResearch
+from grammosaic.storage import workspace as db
 from tests.fixtures.assistant.native import current_frame, response, tool_receipts
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

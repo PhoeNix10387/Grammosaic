@@ -1,11 +1,13 @@
 """Read separate variable populations; never manufacture a cross-variable sample."""
 
 
+from grammosaic.data.exploration.coverage import coverage
 from grammosaic.data.exploration.descriptive import describe
 from grammosaic.data.exploration.measurement_reading import (
     measurement_value,
     numeric_definition,
     observation_status,
+    source_code_counts,
 )
 from grammosaic.data.exploration.types import (
     OUTSIDE_MEASUREMENT_SCOPE,
@@ -15,7 +17,6 @@ from grammosaic.data.exploration.types import (
     ObservationPopulation,
 )
 from grammosaic.data.measurements.derived import (
-    derived_code_counts,
     product_has_code_lineage,
     product_object_source_ids,
     product_sha256,
@@ -215,7 +216,6 @@ def _project_products(
                     row.unit_usable = (
                         None if row.unit_observation_count > 1 else row.status == "usable"
                     )
-                from grammosaic.data.exploration.transforms import coverage
 
                 variable = variable.model_copy(
                     update={
@@ -237,7 +237,7 @@ def _project_products(
                         },
                         "interpretation": product.interpretation,
                         "adopted_interpretations": adopted_readings,
-                        "source_code_counts": derived_code_counts(selected_rows),
+                        "source_code_counts": source_code_counts(selected_rows, definition),
                         "recode_code_ids": sorted(
                             {
                                 str(row.value)

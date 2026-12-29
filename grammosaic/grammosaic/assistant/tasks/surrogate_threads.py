@@ -5,8 +5,8 @@ from uuid import uuid4
 
 from sqlalchemy import delete, select, text, update
 
-from grammosaic.app.storage import ResearchRecord, TaskRow, TaskThreadRow
 from grammosaic.research.task_admission import work_ended
+from grammosaic.storage.workspace import ResearchRecord, TaskRow, TaskThreadRow
 
 
 class ResearchThreadClaimRejected(RuntimeError):

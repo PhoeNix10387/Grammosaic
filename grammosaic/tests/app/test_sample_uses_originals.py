@@ -2,8 +2,8 @@
 
 from uuid import uuid4
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.research.objects import RecordTarget
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.knowledge import coding, new_study, ok, read, run, save, upload
 from tests.fixtures.knowledge import study as study
 from tests.fixtures.workspace import op

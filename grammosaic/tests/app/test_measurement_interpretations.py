@@ -2,28 +2,26 @@
 
 from types import SimpleNamespace
 
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.data.measurements.models import (
     Category,
     CategoryInterpretation,
+    ContentReference,
     Interpretation,
     MeasurementDefinition,
     SourceBinding,
     SourceIdentity,
     ValueDomain,
 )
-from grammosaic.data.measurements.semantics import default_interpretation
 from grammosaic.data.measurements.store import content_reference
-from grammosaic.research.measurement_interpretations import (
-    exploration_readings,
-    source_read,
-    store_for,
-)
+from grammosaic.research.exploration_inputs import exploration_inputs
+from grammosaic.research.material_versions import store_for
+from grammosaic.research.measurement_interpretations import source_read
 from grammosaic.research.objects import ResearchExplorationQuery
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.measurements import adopt_frozen_materials
+from tests.fixtures.measurements import install_definitions
 from tests.fixtures.workspace import clients as clients  # noqa: F401
-from tests.fixtures.workspace import create, seed_trial, trial_item
+from tests.fixtures.workspace import create
 
 
 def definition():
@@ -56,31 +54,14 @@ def definition():
 def setup(client, monkeypatch):
     study = create(client)
     service = client.app.state.research
-    monkeypatch.setattr(service.evidence.foundation, "definition", lambda *args: definition())
+    source = definition()
+    install_definitions(service, monkeypatch, {source.id: source})
     root = f"/api/researches/{study['id']}"
-    seed_trial(
-        client,
-        root,
-        variables=[
-            trial_item({"id": "grambank:synthetic", "sha256": "same"}, identity="material-1")
-        ],
-    )
-    with service.database.session() as session:
-        record = session.get(ResearchRecord, study["id"])
-        payload = dict(record.payload)
-        trial = dict(payload["trial"])
-        variables = [dict(item) for item in trial["variables"]]
-        source = definition()
-        adopt_frozen_materials(
-            session,
-            record,
-            variables,
-            {source.id: source},
-            {source.id: [default_interpretation(source)]},
-        )
-        record.payload = {**record.payload, "trial": {**trial, "variables": variables}}
-        session.commit()
-    return study, service, root + "/materials/material-1/interpretation"
+    response = client.post(root + "/bag", json={"variables": [{"id": source.id, "sha256": "same"}]})
+    response.raise_for_status()
+    study = response.json()
+    identity = study["materials"][0]["id"]
+    return study, service, root + f"/materials/{identity}/interpretation"
 
 
 def change(value, semantic="mixed"):
@@ -120,14 +101,15 @@ def test_http_and_agent_share_saved_reading_and_research_isolation(clients, monk
     with service.database.session() as session:
         record = session.get(ResearchRecord, study["id"])
         owner = record.owner_id
-        definitions, readings = exploration_readings(
-            session, study["id"], record.payload, ResearchExplorationQuery(variables=["material-1"])
+        (_, selected), = exploration_inputs(
+            session,
+            study["id"],
+            record.payload,
+            ResearchExplorationQuery(variables=[study["materials"][0]["id"]]),
         )
-        assert readings["grambank:synthetic"][-1].category_rules[0].semantic == "mixed"
-        assert (
-            content_reference(definitions["grambank:synthetic"]).model_dump()
-            == saved["measurement_ref"]
-        )
+        assert selected.measurement.id == "grambank:synthetic"
+        assert selected.interpretations[-1].category_rules[0].semantic == "mixed"
+        assert content_reference(selected.measurement).model_dump() == saved["measurement_ref"]
         store = store_for(session)
         shared = Interpretation(
             id="shared-review",
@@ -154,9 +136,12 @@ def test_http_and_agent_share_saved_reading_and_research_isolation(clients, monk
     tool_value = WorkspaceTools.measurement_reading(
         SimpleNamespace(service=service),
         SimpleNamespace(owner=owner, research_id=study["id"]),
-        MeasurementReadingRequest(material_id="material-1"),
+        MeasurementReadingRequest(material_id=study["materials"][0]["id"]),
     )
-    assert tool_value["value"] == saved
+    assert tool_value["value"] == {
+        **saved,
+        "material": client.get(f"/api/researches/{study['id']}").json()["materials"][0],
+    }
     assert client.get(url).json() == saved
     # A shared reading is available for new adoption, not silently applied to an old one.
     assert source_read(service, "grambank:synthetic").interpretations[-1].id == shared.id
@@ -189,7 +174,6 @@ def test_exploration_http_and_agent_apply_same_persisted_interpretation(
     clients, exploration, monkeypatch
 ):
     from grammosaic.assistant.tools.handlers.workspace import ExplorationRead, WorkspaceTools
-    from tests.fixtures.workspace import trial_item
 
     client, _, _ = clients
     study = create(client)
@@ -203,34 +187,16 @@ def test_exploration_http_and_agent_apply_same_persisted_interpretation(
     monkeypatch.setattr(service, "exploration_assets", lambda: exploration[0])
     root = f"/api/researches/{study['id']}"
     source = service.evidence.cards["grambank:Y1"]
-    trial = seed_trial(
-        client,
-        root,
-        variables=[
-            trial_item(
-                {"id": "grambank:Y1", "sha256": source["sha256"]},
-                identity="source-y",
-            )
-        ],
+    response = client.post(
+        root + "/bag", json={"variables": [{"id": "grambank:Y1", "sha256": source["sha256"]}]}
     )
-    with service.database.session() as session:
-        record = session.get(ResearchRecord, study["id"])
-        variables = [dict(item) for item in trial["variables"]]
-        measurement = load_measurement(exploration[0], "grambank:Y1")
-        adopt_frozen_materials(
-            session,
-            record,
-            variables,
-            {measurement.id: measurement},
-            {measurement.id: [default_interpretation(measurement)]},
-        )
-        record.payload = {**record.payload, "trial": {**trial, "variables": variables}}
-        session.commit()
-    request = {"variables": ["source-y"]}
+    response.raise_for_status()
+    identity = response.json()["materials"][0]["id"]
+    request = {"variables": [identity]}
     before = client.post(root + "/exploration/read", json=request)
     assert before.status_code == 200, before.text
     assert before.json()["descriptive"]["variables"][0]["valid_units"] == 1
-    reading_url = root + "/materials/source-y/interpretation"
+    reading_url = root + f"/materials/{identity}/interpretation"
     reading = client.get(reading_url).json()
     command = change(reading, "unknown")
     command["category_rules"][0]["code"] = "Y1-0"
@@ -240,12 +206,15 @@ def test_exploration_http_and_agent_apply_same_persisted_interpretation(
     assert after["descriptive"]["variables"][0]["valid_units"] == 0
     assert sum(row["count"] for row in after["variables"][0]["source_code_counts"]) == 5
     current = client.get(root).json()
-    assert (
-        current["measurement_readings"]["source-y"]["interpretations"]
-        == saved.json()["interpretation_refs"]
-    )
     with service.database.session() as session:
         owner = session.get(ResearchRecord, study["id"]).owner_id
+        reference = current["materials"][0]["adoption"]
+        adoption = store_for(session).adoption_content(
+            study["id"], ContentReference.model_validate(reference)
+        )
+        assert [ref.model_dump() for ref in adoption.interpretations] == saved.json()[
+            "interpretation_refs"
+        ]
     assistant = WorkspaceTools.exploration_read(
         SimpleNamespace(service=service),
         SimpleNamespace(owner=owner, research_id=study["id"]),
@@ -266,7 +235,7 @@ def test_missing_adoption_does_not_borrow_current_source_or_latest_stored_adopti
     with service.database.session() as session:
         record = session.get(ResearchRecord, study["id"])
         payload = deepcopy(record.payload)
-        payload["trial"]["variables"][0].pop("adoption")
+        payload["materials"][0].pop("adoption")
         record.payload = payload
         session.commit()
 
@@ -278,7 +247,8 @@ def test_missing_adoption_does_not_borrow_current_source_or_latest_stored_adopti
     assert reading.status_code == 400, reading.text
     assert "no saved adoption" in reading.json()["detail"]
     response = client.post(
-        f"/api/researches/{study['id']}/exploration/read", json={"variables": ["material-1"]}
+        f"/api/researches/{study['id']}/exploration/read",
+        json={"variables": [study["materials"][0]["id"]]},
     )
     assert response.status_code == 400, response.text
     assert "no saved adoption" in response.json()["detail"]

@@ -2,10 +2,10 @@
 
 import pytest
 
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.research.materials import scope_materials, select_material_categories
 from grammosaic.research.objects import Material, ScopeMaterials, SelectMaterialCategories
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.measurements import definition, install_definitions
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
@@ -134,7 +134,7 @@ def test_category_set_reorder_preserves_adoption_and_original_content(
 ):
 
     from grammosaic.data.measurements.models import Category
-    from grammosaic.research.measurement_interpretations import store_for
+    from grammosaic.research.material_versions import store_for
 
     client, _, _ = clients
     service = client.app.state.research

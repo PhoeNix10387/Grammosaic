@@ -3,9 +3,9 @@
 # ruff: noqa: F401,F811
 import pytest
 
-from grammosaic.app.storage import ArtifactRow, CodeRunRow, TaskRow
 from grammosaic.assistant.tasks.store import TaskCommand
 from grammosaic.errors import ConflictError
+from grammosaic.storage.workspace import ArtifactRow, CodeRunRow, TaskRow
 from tests.fixtures.assistant.actions import action_lab, clients, start, task
 from tests.fixtures.workspace import op
 

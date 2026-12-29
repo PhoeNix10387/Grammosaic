@@ -79,11 +79,10 @@ def test_research_exploration_preserves_asset_and_host_error_identity(monkeypatc
     service = object.__new__(ResearchService)
     service.database = NS(session=lambda: nullcontext(object()))
     service.owned = Mock(return_value=NS(payload={}))
-    service.evidence = NS(foundation=Mock())
     service.evidence = object()
     service.exploration_assets = lambda: object()
     monkeypatch.setattr(
-        "grammosaic.research.measurement_interpretations.exploration_inputs", lambda *_: []
+        "grammosaic.research.exploration_inputs.exploration_inputs", lambda *_: []
     )
     monkeypatch.setattr("grammosaic.research.transforms.saved_products", lambda *_: {})
 
@@ -203,16 +202,19 @@ def test_unknown_exploration_material_is_correctable_without_losing_owned_or_ver
     service = object.__new__(ResearchService)
     service.get = lambda *_: research
     service.database = NS(session=lambda: nullcontext(object()))
-    service.owned = Mock(return_value=NS(payload={"materials": [material], "trial": None}))
-    service.evidence = NS(foundation=Mock())
+    service.owned = Mock(return_value=NS(payload={"materials": [material]}))
     service.evidence = object()
     service.exploration_assets = lambda: object()
     monkeypatch.setattr("grammosaic.research.transforms.saved_products", lambda *_: {})
     monkeypatch.setattr(
-        "grammosaic.research.measurement_interpretations.store_for", lambda *_: object()
+        "grammosaic.research.exploration_inputs.store_for", lambda *_: object()
     )
     monkeypatch.setattr(
-        "grammosaic.research.measurement_interpretations.saved_reading",
+        "grammosaic.research.exploration_inputs.saved_adoption",
+        lambda *_: NS(scope=material["scope"], included_codes=None),
+    )
+    monkeypatch.setattr(
+        "grammosaic.research.exploration_inputs.adopted_reading",
         lambda *_: NS(measurement=NS(id=material["measurement"]["id"])),
     )
     read = Mock(

@@ -2,12 +2,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.report_contracts import ReportMaterials
 from grammosaic.app.report_rendering import (
     render_records,
     render_report,
 )
 from grammosaic.research.memory_contracts import MemoryEntry
+from grammosaic.research.report_contracts import ReportMaterials
 
 
 def test_report_records_render_markdown_without_executing_source_html():
@@ -59,21 +59,21 @@ def test_report_records_preserve_review_reason_and_original_conditions():
         kind="evidence",
         text="原判断",
         status="needs_review",
-        review_reasons=["Explicit supporting record prior-record is unavailable or needs review."],
+        review_reasons=["原判断引用的依据无法读取。"],
         qualification="只适用于原样本",
         limitations=["不能推断因果"],
         reconsider_when="新增组内对照或测量定义改变时",
     )
     rendered = render_records([entry])
     assert "待核实" in rendered
-    assert "原判断明确依赖的记录无法读取或仍待核实，需要重新检查。" in rendered
+    assert "原判断引用的依据无法读取。" in rendered
     assert "只适用于原样本" in rendered
     assert "不能推断因果" in rendered
     assert "何时重新评估：新增组内对照或测量定义改变时" in rendered
 
 
 def test_authored_report_excludes_invalid_judgments_but_preserves_record_snapshot():
-    from grammosaic.app.report_narrative import ReportDraft
+    from grammosaic.research.report_content import ReportDraft
 
     materials = ReportMaterials(
         research=dict(
@@ -88,7 +88,7 @@ def test_authored_report_excludes_invalid_judgments_but_preserves_record_snapsho
                 status="needs_review",
                 qualification="仅限原语言样本",
                 limitations=["依据已被修正"],
-                review_reasons=["Original frozen scope unknown: analysis_input_id"],
+                review_reasons=["原判断的依据或适用条件记录不完整，需要核实。"],
             ),
             MemoryEntry(
                 id="retired",
@@ -109,7 +109,6 @@ def test_authored_report_excludes_invalid_judgments_but_preserves_record_snapsho
     assert "待核实的研究判断" not in html
     assert "原解释" not in html
     assert "原判断的依据或适用条件记录不完整，需要核实。" not in html
-    assert "analysis_input_id" not in html
     assert "仅限原语言样本" not in html
     assert "依据已被修正" not in html
     assert "Obsolete wording must stay in history" not in html
@@ -119,7 +118,7 @@ def test_authored_report_excludes_invalid_judgments_but_preserves_record_snapsho
 
 @pytest.mark.parametrize("authored", [False, True])
 def test_report_retains_current_scientific_uncertainties_without_repeating_closure(authored):
-    from grammosaic.app.report_narrative import ReportDraft
+    from grammosaic.research.report_content import ReportDraft
 
     concern = dict(
         question="Unquantified sensitivity",
@@ -214,7 +213,7 @@ def test_report_retains_current_scientific_uncertainties_without_repeating_closu
 
 @pytest.mark.parametrize("state", ["active", "needs_review"])
 def test_narrative_does_not_present_incomplete_or_invalid_closure_as_finished(state):
-    from grammosaic.app.report_narrative import ReportDraft
+    from grammosaic.research.report_content import ReportDraft
 
     materials = ReportMaterials(
         research=dict(
@@ -255,7 +254,7 @@ def test_narrative_does_not_present_incomplete_or_invalid_closure_as_finished(st
 
 
 def test_authored_report_does_not_append_current_or_pending_records():
-    from grammosaic.app.report_narrative import ReportDraft
+    from grammosaic.research.report_content import ReportDraft
 
     review = dict(
         reviewed_record_id="old",
@@ -276,15 +275,12 @@ def test_authored_report_does_not_append_current_or_pending_records():
         judgment_review=review,
         judgment_checks=[dict(record_id="current", judgment_review=review)],
         status="needs_review",
-        review_reasons=[
-            "An independent objection remains unresolved.",
-            "Changed basis requires judgment check: new-material-change",
-        ],
+        review_reasons=["An independent objection remains unresolved."],
         pending_impacts=[
             dict(
                 trigger_record_id="new-material-change",
                 kind="material_adoption",
-                reason="Saved adopted reading exported to code code-run-private-id",
+                reason="代码分析采用的材料含义已变化。",
             )
         ],
     )
@@ -315,8 +311,11 @@ def test_authored_report_does_not_append_current_or_pending_records():
     assert "An independent objection remains unresolved." not in report.html
     assert "Every family has the same relationship." not in report.html
     assert report.materials.model_dump(mode="json") == before
-    assert current.text in render_records([current])
-    assert current.summary not in render_records([current])
+    rendered = render_records([current])
+    assert current.text in rendered and current.summary not in rendered
+    assert rendered.count(current.review_reasons[0]) == 1
+    assert rendered.count(current.pending_impacts[0].reason) == 1
+    assert "new-material-change" not in rendered
 
 
 def test_report_pending_check_shows_human_rationale_without_raw_trigger():
@@ -329,7 +328,6 @@ def test_report_pending_check_shows_human_rationale_without_raw_trigger():
     entry = MemoryEntry(
         id="finding", kind="evidence", record_type="finding", text="Limited pooled result",
         status="needs_review",
-        review_reasons=["Judgment check pending for record trigger-private-id."],
         judgment_checks=[dict(record_id="check-private-id", judgment_review=review)],
     )
     html = render_records([entry])
@@ -337,7 +335,70 @@ def test_report_pending_check_shows_human_rationale_without_raw_trigger():
     assert html.count(review["reason"]) == 1
     assert "trigger-private-id" not in html
     assert "check-private-id" not in html
-    assert "Judgment check pending" not in html
+
+
+def test_pending_causes_follow_the_cited_question_only():
+    from grammosaic.research.report_judgments import ReportCitation, judgment_updates
+
+    def usage(name, status, causes):
+        return dict(
+            question_id="private-" + name, question=name, record_id="finding",
+            scope_basis="current", decision_id="private-choice", origin=dict(actor="user"),
+            decision="apply", status=status, reason="采用原解释。", causes=causes,
+        )
+
+    objection = dict(id="private-objection", kind="objection", reason="组内样本不足。")
+    entry = MemoryEntry(
+        id="finding", kind="evidence", record_type="finding", text="总体估计。",
+        status="needs_review",
+        pending_impacts=[dict(
+            kind="material_adoption", trigger_record_id="private-material",
+            reason="工作材料已改变。",
+        )],
+        question_uses=[
+            usage("总体", "current", []),
+            usage("组内", "pending", [objection]),
+            usage("已撤回", "history", []),
+        ],
+    )
+    html = render_records([entry])
+    assert "「组内」待核实" in html and html.count(objection["reason"]) == 1
+    assert "「总体」待核实" not in html and "已撤回" not in html
+    assert "工作材料已改变。" not in html and "private-" not in html
+    citations = [
+        ReportCitation(claim_path=use.question, record_id=entry.id, question_id=use.question_id)
+        for use in entry.question_uses[:2]
+    ]
+    updates = judgment_updates(citations, [entry])
+    assert set(updates) == {citations[1].key}
+    assert updates[citations[1].key].reason == objection["reason"]
+
+
+def test_unassigned_judgment_combines_fact_and_other_pending_reasons_once():
+    from grammosaic.research.report_judgments import ReportCitation, judgment_updates
+
+    entry = MemoryEntry(
+        id="finding", kind="evidence", record_type="finding", text="总体估计。",
+        status="needs_review", review_reasons=["原件无法读取。"],
+        fact_checks=[dict(id="private-fact", kind="fact", reason="原表已更正。")],
+        pending_impacts=[dict(
+            kind="supporting_record", trigger_record_id="private-change",
+            reason="依据已修订。",
+        )],
+        judgment_checks=[dict(
+            record_id="private-check",
+            judgment_review=dict(
+                reviewed_record_id="finding", trigger_record_ids=["private-objection"],
+                outcome="pending", reason="仍需核对组内样本。",
+            ),
+        )],
+    )
+    citation = ReportCitation(claim_path="answer", record_id=entry.id)
+    update = judgment_updates([citation], [entry])[citation.key]
+    for value in (render_records([entry]), update.reason):
+        for reason in ("原件无法读取。", "原表已更正。", "依据已修订。", "仍需核对组内样本。"):
+            assert value.count(reason) == 1
+        assert "private-" not in value
 
 
 def test_pending_closure_can_accompany_interim_report_but_cannot_complete_research():
@@ -357,8 +418,9 @@ def test_pending_closure_can_accompany_interim_report_but_cannot_complete_resear
 def test_report_hides_objection_only_when_all_challenged_findings_are_checked():
     from bs4 import BeautifulSoup
 
-    from grammosaic.app.report_judgments import ReportCitation
-    from grammosaic.app.report_narrative import ReportDraft, render_narrative, research_limits
+    from grammosaic.app.report_narrative import render_narrative, research_limits
+    from grammosaic.research.report_content import ReportDraft
+    from grammosaic.research.report_judgments import ReportCitation
 
     concern = dict(
         question="Does family composition explain the pooled relationship?",
@@ -463,4 +525,6 @@ def test_report_full_records_embed_routine_check_once_but_keep_substantive_reaso
         ),
     ]:
         substantive = MemoryEntry.model_validate({**before, **extra})
-        assert "Routine check body" in render_records([finding, substantive])
+        rendered = render_records([finding, substantive])
+        assert "Routine check body" in rendered
+        assert rendered.count(review["reason"]) == 1

@@ -6,7 +6,9 @@ from pathlib import Path
 
 from sqlalchemy.schema import CreateIndex
 
-from grammosaic.app.storage import (
+from grammosaic.config import ResourceConfig
+from grammosaic.platform.database import Base, Database, sqlite_file
+from grammosaic.storage.workspace import (
     ARTIFACT_READING_INDEX,
     BACKGROUND_RUN_INDEX,
     PATH_ARTIFACT_INDEX,
@@ -14,8 +16,6 @@ from grammosaic.app.storage import (
     TABLES,
     ensure_workbench_triggers,
 )
-from grammosaic.config import ResourceConfig
-from grammosaic.platform.database import Base, Database, sqlite_file
 from scripts.ops.workspace_maintenance import backup_sqlite, check_installation, maintenance
 
 

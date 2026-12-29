@@ -348,8 +348,8 @@ it("opens only unmodified evidence clicks in the workbench and keeps unreadable 
 
 it("expands just this paragraph, preserving two figures and an unavailable source independently", async () => {
   const figure=(id:string,number:number)=>
-    `<div class="report-figure"><span class="figure-number">图 ${number}</span></div>`+
-    `<span hidden data-workbench-object='{"kind":"code","id":"${id}","artifact_name":"same.view.json"}'>打开原图</span>`;
+    `<div class="report-figure"><p class="figure-number">图 ${number}</p><figure></figure>`+
+    `<div class="figure-reading"><span hidden data-workbench-object='{"kind":"code","id":"${id}","artifact_name":"same.view.json"}'>打开原图</span></div></div>`;
   const report={...saved("plots"), html:`<html><head></head><body><section>
     <article class="finding"><div class="report-claim"><p>两次观察
     <span class="evidence-links"><span hidden data-workbench-object='broken'>原件</span></span>
@@ -1386,4 +1386,28 @@ it("uses delivery time and version and omits owner links even from the portable 
   expect(content).toContain("2026-11-06T06:02:33Z");
   expect(content).not.toMatch(/private|secret|127\.0\.0\.1|2026-10-17/);
   expect(content).toContain('href="https://example.org/chapters/5"');
+});
+
+it("opens the edition's figure origin from a paragraph without taking an adjacent judgment for the figure", () => {
+  const source = { kind: "code", id: "chart-run", artifact_name: "chart.view.json" };
+  const mark = (target: object) => `<span hidden data-workbench-object='${JSON.stringify(target)}'>原件</span>`;
+  const report = { ...saved("archive"), html: `<html><head></head><body><section>
+    <article class="finding"><div class="report-claim"><p>分布
+      <span class="evidence-links">${mark({kind:"record",id:"claim"})}</span>
+    </p></div><div class="report-figure"><p class="figure-number">图 3</p>
+      <figure><figcaption>词序</figcaption></figure>
+      <div class="figure-reading">${mark(source)}${mark({kind:"record",id:"caption"})}</div>
+    </div>${mark({kind:"record",id:"other"})}</article></section></body></html>` };
+  const onOriginal = vi.fn();
+  render(<SavedReportPreview report={report} onOriginal={onOriginal} />);
+  const frame = screen.getByTitle("研究报告预览") as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.body.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").body.innerHTML;
+  fireEvent.load(frame);
+  fireEvent.click(doc.querySelector(".report-note-call")!);
+  const link = doc.querySelector<HTMLAnchorElement>(".inline-note a:last-child")!;
+  expect(link.textContent).toBe("图 3");
+  fireEvent.click(link);
+  expect(onOriginal).toHaveBeenCalledWith(source, report);
+  expect(link.hash).toBe("#study=r&report=archive&basis=1");
 });

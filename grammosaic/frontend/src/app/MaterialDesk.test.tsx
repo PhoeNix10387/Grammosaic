@@ -101,7 +101,7 @@ function Desk({
   return <>
     <WorkspaceNavigation
       title="分析双数" username="Test" active="overview" pages={[]} questions={topics}
-      recentPages={{ current: [] }} statusRef={{ current: null }}
+      statusRef={{ current: null }}
       focused={false} historyOpen={false} following={false} assistantOpen={false}
       onFocus={idle} onChoose={idle} onLogout={idle} onSelect={idle} onReport={idle}
       onHistory={idle} onQuestion={idle} onClosePage={idle} onAssistant={idle}

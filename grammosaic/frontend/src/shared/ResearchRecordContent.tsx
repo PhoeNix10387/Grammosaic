@@ -89,7 +89,10 @@ export function ResearchConcernContent({
   );
 }
 
-export function ResearchRecordContent({ entry }: { entry: MemoryEntry }) {
+export function ResearchRecordContent({ entry, onRecord }: {
+  entry: MemoryEntry;
+  onRecord?: (id: string) => void;
+}) {
   const { concern, closure_review: closure } = entry;
   const formatNumbers = entry.origin?.actor === "assistant";
   const historical =
@@ -114,7 +117,9 @@ export function ResearchRecordContent({ entry }: { entry: MemoryEntry }) {
   return (
     <>
       {entry.judgment_kind && <p>{judgmentLabels[entry.judgment_kind]}</p>}
-      {entry.research_question && (
+      {entry.research_question && !entry.question_uses?.some(
+        use => use.question === entry.research_question,
+      ) && (
         <section aria-label="所回答的研究问题">
           <h4>研究问题</h4>
           <MarkdownReading text={entry.research_question} />
@@ -123,23 +128,8 @@ export function ResearchRecordContent({ entry }: { entry: MemoryEntry }) {
       {!scientificTexts.some((value) => value.trim() === narrative.trim()) && (
         <MarkdownReading text={narrative} formatNumbers={formatNumbers} />
       )}
-      {!!entry.question_uses?.length && <section aria-label="各问题下的适用情况">
-        <h4>各问题下的适用情况</h4>
-        {entry.question_uses.map(use=><div key={use.question_id}>
-          <p><strong>{use.question}</strong>　{use.status==="history"?"仅作历史记录":use.status==="pending"?"需复核":"仍可沿用"}</p>
-{use.scope_limit && use.scope_limit!==use.reason && <p>适用范围　{use.scope_limit}</p>}
-          {use.causes?.map(c=><p key={c.id}>{c.reason}</p>)}
-          {use.status!=="pending" && <p>{use.reason}</p>}
-        </div>)}
-      </section>}
-      {!entry.question_uses?.length && entry.fact_checks?.map(c=><p key={c.id}>依据已纠正，需复核。{c.reason}</p>)}
       <JudgmentReviewContent review={entry.judgment_review} />
-      <JudgmentReading
-        checks={entry.judgment_checks?.filter(
-          (check) => check.record_id !== entry.id,
-        )}
-        impacts={entry.question_uses?.length ? undefined : entry.pending_impacts}
-      />
+      <JudgmentReading entry={entry} onRecord={onRecord} />
       <ResearchConcernContent concern={concern} />
       {closure && (
         <section aria-label="本轮研究结论">

@@ -1,13 +1,11 @@
 """Read original scope and citations at a frozen observation, independently of adoption."""
 
-from collections import defaultdict
-
-from research_data.observation_context import snapshot_bibliography
-from research_literature.reading.citations import cited_works
+from collections import Counter
 
 from grammosaic.errors import InvalidInputError
 
 from .common_samples import CommonSampleRead, _formation_rows, formation_rows
+from .source_review import cited_bibliography
 
 
 def records_for_object(service, study, sample, column, object_key):
@@ -59,7 +57,7 @@ def records_for_object(service, study, sample, column, object_key):
 
 def scope_evidence(root, sample, records):
     """Read bibliographic metadata separately from the value, its time, and any passage."""
-    works = defaultdict(set)
+    citations = []
     observed = []
     for column, record in records:
         info = sample["columns"][column]
@@ -69,6 +67,7 @@ def scope_evidence(root, sample, records):
                 "object_key",
                 "source_groups",
                 "observation_id",
+                "raw_code",
                 "value",
                 "kind",
                 "status",
@@ -88,21 +87,9 @@ def scope_evidence(root, sample, records):
         }
         observed.append(dict(column_id=column, measurement_id=info["measurement_id"], **item))
         for reading in (record, *record.get("inputs", [])):
-            source = reading["source"]
             if reading.get("source_works"):
-                works[source["source"], source["version"]].update(reading["source_works"])
-    references = []
-    for (source, version), keys in sorted(works.items()):
-        path = snapshot_bibliography(root, source, version)
-        for key, title in cited_works(path, sorted(keys)).items():
-            work = dict(source=source, version=version, key=key, **title)
-            if query := (title.get("doi") or title.get("title") or "").strip():
-                work["catalogue_read"] = {
-                    "tool": "literature.catalogue",
-                    "arguments": {"query": query, "include_study": True},
-                }
-            references.append(work)
-    return {"observations": observed, "works": references}
+                citations.append((reading["source"], reading["source_works"]))
+    return {"observations": observed, "works": cited_bibliography(root, citations)}
 
 
 def _matching_notes(service, study, sample, query, columns):
@@ -110,6 +97,8 @@ def _matching_notes(service, study, sample, query, columns):
     terms = tuple(term.strip().casefold() for term in query.note_terms)
     items = []
     count = 0
+    scanned = with_notes = 0
+    by_field = Counter()
     stop = query.offset + query.limit
     for column in columns:
         if column not in sample["columns"]:
@@ -119,18 +108,26 @@ def _matching_notes(service, study, sample, query, columns):
             if query.object_key
             else formation_rows(service, study, sample, "source_records", column)
         )
+        # Frozen records are grouped by object. The direct read is indexed within
+        # that object and includes rows without notes, even when this search does not.
+        previous, index = None, -1
         for record in records:
+            scanned += 1
+            key = record["object_key"]
+            index = index + 1 if key == previous else 0
+            previous = key
             notes = {
                 k: v
                 for k, v in (record.get("source_notes") or {}).items()
                 if k in ("comment", "admin_comment", "source_comment", "sub_case")
                 and str(v).strip()
             }
-            if not notes or (
-                terms
-                and not any(
-                    term in str(value).casefold() for term in terms for value in notes.values()
-                )
+            if not notes:
+                continue
+            with_notes += 1
+            by_field.update(notes.keys())
+            if terms and not any(
+                term in str(value).casefold() for term in terms for value in notes.values()
             ):
                 continue
             if query.offset <= count < stop:
@@ -141,6 +138,8 @@ def _matching_notes(service, study, sample, query, columns):
                         object_key=record["object_key"],
                         observation_id=record.get("observation_id"),
                         status=record.get("status"),
+                        raw_code=record.get("raw_code"),
+                        value=record.get("value"),
                         notes=notes,
                         original_read=dict(
                             tool="exploration.sample",
@@ -149,6 +148,8 @@ def _matching_notes(service, study, sample, query, columns):
                                 view="observations",
                                 object_key=record["object_key"],
                                 column_id=column,
+                                offset=index,
+                                limit=1,
                             ),
                         ),
                     )
@@ -157,6 +158,9 @@ def _matching_notes(service, study, sample, query, columns):
     return dict(
         scope="source_records_before_joint_selection",
         note_terms=query.note_terms,
+        records_scanned=scanned,
+        records_with_notes=with_notes,
+        records_by_note_field=dict(by_field),
         total=count,
         offset=query.offset,
         next_offset=stop if stop < count else None,

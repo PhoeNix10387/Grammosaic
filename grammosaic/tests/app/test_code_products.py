@@ -5,10 +5,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from grammosaic.app import reports
-from grammosaic.app.report_narrative import ReportDraft
-from grammosaic.app.research.discussion_contracts import CodeReference
 from grammosaic.app.research.discussions import freeze_reference
 from grammosaic.assistant.tools.dispatcher import ResearchTools
+from grammosaic.research.discussion_contracts import CodeReference
+from grammosaic.research.report_content import ReportDraft
 from tests.fixtures.workspace import clients, create
 
 
@@ -46,10 +46,10 @@ print(sum(v)/len(v))
     content = tools.call(ctx, "code.artifact", {"run_id": run["id"], "name": "summary.html"})
     assert "<p>4.0</p>" in content.data["value"]["content"]
     # Publication is committed by the ordinary tool loop before this task ends.
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.assistant.tasks.execution import DurableTools
     from grammosaic.assistant.tasks.memory import snapshot
     from grammosaic.assistant.tasks.store import StartTask
+    from grammosaic.storage.workspace import ResearchRecord
 
     runtime = a.app.state.assistant
     current = service.get(owner, research["id"])
@@ -83,7 +83,7 @@ print(sum(v)/len(v))
     }
     before_finding = runtime.store.get(owner, research["id"], task["id"])
     finding_time = "2026-10-24T15:00:00+00:00"
-    monkeypatch.setattr("grammosaic.assistant.tasks.store.now", lambda: finding_time)
+    monkeypatch.setattr("grammosaic.assistant.tasks.store.utc_now_iso", lambda: finding_time)
     published = durable.call(invocation, "research.record.save", args)
     assert published.status == "ok", published.error
     active = next(
@@ -104,7 +104,9 @@ print(sum(v)/len(v))
         ).json()
         == []
     )
-    monkeypatch.setattr("grammosaic.assistant.tasks.store.now", lambda: "2026-10-24T15:01:00+00:00")
+    monkeypatch.setattr(
+        "grammosaic.assistant.tasks.store.utc_now_iso", lambda: "2026-10-24T15:01:00+00:00"
+    )
     assert not runtime.store.write(
         task["id"], task["generation"] - 1, "tool_completed", {}, artifact=published.model_dump()
     )

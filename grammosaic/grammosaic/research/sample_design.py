@@ -9,7 +9,6 @@ from pydantic import Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.dialects.sqlite import insert
 
-from grammosaic.app.storage import SampleDesignRow
 from grammosaic.data.exploration.formation import FORMATION_VERSION
 from grammosaic.data.exploration.measurement_reading import display_codes
 from grammosaic.data.exploration.sampling import contribution_weights, select_population_sample
@@ -19,21 +18,22 @@ from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import AssetChangedError, ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.common_samples import prepared_sample, sample_exclusions, save_sample
+from grammosaic.research.comparison_binding import current_question
 from grammosaic.research.comparison_target import (
     CountingUnit,
     GroupContrast,
     Weighting,
     comparison_domain,
-    current_question,
     require_comparison_codes,
 )
 from grammosaic.research.contribution_readings import contribution_summary
+from grammosaic.research.exploration_inputs import exploration_inputs
 from grammosaic.research.material_description import read_material_population
 from grammosaic.research.materials import saved_materials
-from grammosaic.research.measurement_interpretations import exploration_inputs
 from grammosaic.research.objects import ResearchExplorationQuery
 from grammosaic.research.question_materials import question_inputs
 from grammosaic.research.transforms import saved_products
+from grammosaic.storage.workspace import SampleDesignRow
 
 
 class SampleUse(Model):
@@ -352,7 +352,7 @@ def form_sample(service, owner, research_id, request: SampleDesign, *, task_cont
             society_collection_id=request.society_collection_id,
         )
         inputs = exploration_inputs(session, research_id, payload, query)
-        products = saved_products(session, research_id)
+        products = saved_products(session, research_id, inputs)
     freeze = request.mode == "freeze"
     try:
         assets = service.exploration_assets()
@@ -472,7 +472,7 @@ def form_sample(service, owner, research_id, request: SampleDesign, *, task_cont
             use["joint_selection"] = {"sample_ref": shared["sample_ref"], "design": binding}
     if len(uses) == 1:
         shared["mount"]["design"] = uses[0]["mount"]["design"]
-    from grammosaic.research.workspace import now
+    from grammosaic.platform.time import utc_now_iso
 
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
@@ -491,7 +491,7 @@ def form_sample(service, owner, research_id, request: SampleDesign, *, task_cont
                 # receipt. A repeated freeze keeps the original date.
                 description={
                     "rule": design, "version": version, "receipt": result,
-                    "created_at": now(), "origin": origin.model_dump(mode="json"),
+                    "created_at": utc_now_iso(), "origin": origin.model_dump(mode="json"),
                 },
             )
             .on_conflict_do_nothing()

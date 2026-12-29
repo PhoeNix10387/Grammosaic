@@ -399,22 +399,22 @@ def test_interrupted_cli_is_reaped_without_dispatching_a_second_step(monkeypatch
 
 @pytest.mark.parametrize("development", [False, True])
 def test_continuous_cli_is_the_default_backend_and_never_falls_back(monkeypatch, development):
-    from scripts.ops.serve_workspace import _surrogate_factory
+    from scripts.ops.serve_workspace import _cli_factory
 
     monkeypatch.delenv("GRAMMOSAIC_CODEX_MODE", raising=False)
-    assert _surrogate_factory(development=development) is ContinuousCodexClient
+    assert _cli_factory(development=development) is ContinuousCodexClient
     monkeypatch.setenv("GRAMMOSAIC_CODEX_MODE", "continuous")
-    assert _surrogate_factory(development=development) is ContinuousCodexClient
+    assert _cli_factory(development=development) is ContinuousCodexClient
     monkeypatch.setenv("GRAMMOSAIC_CODEX_MODE", "blind")
     if development:
-        assert _surrogate_factory(development=True) is CodexClient
+        assert _cli_factory(development=True) is CodexClient
     else:
         with pytest.raises(ValueError):
-            _surrogate_factory()
+            _cli_factory()
     for invalid in ("0", "1", "misspelled"):
         monkeypatch.setenv("GRAMMOSAIC_CODEX_MODE", invalid)
         with pytest.raises(ValueError):
-            _surrogate_factory(development=development)
+            _cli_factory(development=development)
 
 
 def test_workbenches_check_service_login_before_opening_the_store(monkeypatch, tmp_path):
@@ -486,7 +486,7 @@ def test_cli_rejects_a_state_directory_linked_into_personal_history(tmp_path, mo
 
 def test_runtime_probe_uses_cli_user_and_env_without_api_credentials(monkeypatch, tmp_path):
     from types import SimpleNamespace
-    from scripts.ops import codex_surrogate as probe
+    from scripts.ops import cli_runtime as probe
 
     calls = []
     monkeypatch.setenv("OPENAI_API_KEY", "test-only")

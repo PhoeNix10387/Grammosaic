@@ -1,14 +1,14 @@
 """Discover cited saved objects while preserving the scope of each judgment."""
 
-from grammosaic.app.storage import (
+from grammosaic.research import records
+from grammosaic.research.memory_contracts import MemoryEntry
+from grammosaic.storage.workspace import (
     ArtifactRow,
     CodeRunRow,
     MemoryRow,
     ResearchRecord,
     TaskRow,
 )
-from grammosaic.research import records
-from grammosaic.research.memory_contracts import MemoryEntry
 from tests.fixtures.assistant.tools import begin, create
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

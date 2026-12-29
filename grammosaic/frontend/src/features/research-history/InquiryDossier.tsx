@@ -1,4 +1,5 @@
 import type { InquiryOverview } from "../../shared/api/workspace";
+import { judgmentScope, judgmentUseLabel } from "../../shared/judgmentScope";
 import { comparisonsFor, ResearchComparison } from "./ResearchComparisons";
 import { Icon } from "../../shared/Icon";
 import { ComparisonDirectory } from "./InquiryMiniature";
@@ -87,7 +88,7 @@ export function InquiryDossier({
   const cited =
     combined &&
     new Set(
-      combined.positions.flatMap((p) => [
+      combined.positions.filter(p => p.status === "current").flatMap((p) => [
         ...basis(
           combined,
           (overview.findings ?? []).filter(
@@ -260,7 +261,11 @@ export function InquiryDossier({
                     key={p.question_id}
                     onClick={() => open({ question: p.question_id, record: combined.id })}
                   >
-                    <span>{q.content.text}</span>
+                    <span>
+                      <strong>{q.content.text}</strong>
+                      {judgmentUseLabel(p)}
+                      {p.status === "pending" && `　${p.reason}`}
+                    </span>
                     <Icon name="chevron-right" size={15} />
                   </button>
                 )
@@ -282,7 +287,10 @@ export function InquiryDossier({
           ) : (
             facts.map((f) => (
               <article key={f.id}>
-                <small>{findingLabel(f, position(f, question?.id))}</small>
+                <small>
+                  {[findingLabel(f, position(f, question?.id)), judgmentScope(position(f, question?.id))]
+                    .filter(Boolean).join("　")}
+                </small>
                 {f.judgment_kind === "hypothesis" && (
                   <strong>待检验的解释</strong>
                 )}

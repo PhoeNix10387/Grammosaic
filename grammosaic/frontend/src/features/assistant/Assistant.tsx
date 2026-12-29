@@ -3,11 +3,12 @@ import { readComposer, writeComposer, type QuestionDraft, type LocalComposer } f
 import { interruptedAnswer, linkedWork, pairedReadings, questionPosition } from "./pairedReadings";
 import { ReplyReading } from "./ReplyReading";
 import { locatedSampleTitle } from "../samples/sampleReadings";
+import { viewLabel } from "../samples/readingLabels";
 import { memberFocusLabel } from "../code/chartMemberTables";
 import { TraceButton } from "../evidence/EvidenceReader";
 import type { ReadingCaption } from "../../shared/ResearchElement";
 import { samplingTableTitle } from "../../shared/samplingArtifacts";
-import { hasDiscussionReference, hasObjectDetail, SampleHistory } from "./DiscussionContext";
+import { hasDiscussionReference, SampleHistory } from "./DiscussionContext";
 import type { ComposerTarget } from "../../shared/ResearchElement";
 import { formatNumberText } from "../../shared/formatNumberText";
 import { ModalDiscussionContext } from "../../shared/ModalAssistant";
@@ -1012,8 +1013,9 @@ export function Assistant({
     return title || (value.artifact_name.endsWith(".view.json") ? "研究图形" : value.artifact_name.endsWith(".science.json") ? "逐项结果" : value.artifact_name);
   };
   const referenceLabel = (value: ResearchObjectReference, usage: "viewing" | "reference" = "reference") => {
-    const label = draftLabels.get(researchReferenceKey(value));
-    if (label && usage === "reference") return label;
+    const label = usage === "reference" ? draftLabels.get(researchReferenceKey(value)) : undefined;
+    if (value.kind === "exploration" || value.kind === "visualization") return viewLabel(value, {caption: label});
+    if (label) return label;
     if (value.kind === "literature" && value.identity) {
       const source = readableSources.find(item =>
         item.document_id === value.document_id && item.release === value.release &&
@@ -1046,31 +1048,23 @@ export function Assistant({
             readableSources.find((item) => item.work_id === value.work_id)
               ?.title ??
             "文献")
-            : value.kind === "exploration"
-              ? value.selection_label ||
-                (value.object_keys?.length
-                  ? `所选探索对象（${value.object_keys.length} 个）`
-                  : `探索（${value.query.variables.length} 个变量）`)
-              : value.kind === "visualization"
-                ? value.selection_label ||
-                  `领域视图${value.object_keys?.length ? `（所选 ${value.object_keys.length} 个对象）` : ""}`
-                : value.kind === "code"
-                  ? codeReferenceLabel(value, usage)
-                    : {
-                        common_sample: value.kind === "common_sample" ? locatedSampleTitle(value.sample_ref, value.sample_reading) : "共同样本",
-                        report: "研究报告",
-                        reduction: "降维计算",
-                        transform: "加工前后",
-                        trial: "试验材料与加工草稿",
-                        research_path: "研究图",
-                      }[value.kind];
+          : value.kind === "code"
+            ? codeReferenceLabel(value, usage)
+            : {
+                common_sample: value.kind === "common_sample" ? locatedSampleTitle(value.sample_ref, value.sample_reading) : "共同样本",
+                report: "研究报告",
+                reduction: "降维计算",
+                transform: "加工前后",
+                processing_draft: "加工草稿与输入材料",
+                research_path: "研究图",
+              }[value.kind];
   };
   const preview = (
     reference: ResearchObjectReference,
     title: string,
     options?: { inherit?: boolean; closeList?: () => void },
   ) => {
-    if (!hasObjectDetail(reference)) return <span>{title}</span>;
+    if (!hasDiscussionReference(reference)) return <span>{title}</span>;
     if (reference.kind === "common_sample")
       return <SampleHistory study={study.server.id} reference={reference} title={title} />;
     return (
@@ -1552,7 +1546,7 @@ export function Assistant({
                   {submittedReferences.slice(2).map((value, extraIndex) => (
                     <div key={JSON.stringify(value)}>
                       <strong>{referenceLabel(value)}</strong>
-                      {hasObjectDetail(value) && preview(value, "查看原对象", { closeList })}
+                      {hasDiscussionReference(value) && preview(value, "查看原对象", { closeList })}
                       <button
                         type="button"
                         aria-label={`移除引用 ${extraIndex + 3}`}

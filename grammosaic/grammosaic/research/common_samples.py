@@ -12,27 +12,24 @@ from pydantic import Field, JsonValue, model_validator
 from sqlalchemy import select, text, tuple_
 from sqlalchemy.dialects.sqlite import insert
 
-from grammosaic.app.storage import (
-    CommonSampleRow,
-    ResearchRecord,
-    SampleDesignRow,
-    SampleFormationPage,
-)
 from grammosaic.data.exploration.sampling import contribution_weights
 from grammosaic.data.exploration.types import SampleMatchingBinding
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.data.measurements.store import content_reference
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.comparison_target import (
-    comparison_domain,
-    comparison_levels,
-    resolve_selection,
-)
+from grammosaic.research.comparison_binding import resolve_selection
+from grammosaic.research.comparison_target import comparison_domain, comparison_levels
 from grammosaic.research.estimate_contract import Allocation, SampleEstimate
 from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.sample_estimate import project_estimate
 from grammosaic.research.sample_table import SampleSelection, SampleTable, SelectedCell, tabulate
+from grammosaic.storage.workspace import (
+    CommonSampleRow,
+    ResearchRecord,
+    SampleDesignRow,
+    SampleFormationPage,
+)
 
 
 class CommonSampleRead(SampleSelection):
@@ -42,8 +39,8 @@ class CommonSampleRead(SampleSelection):
     note_terms: list[str] | None = Field(
         default=None,
         description=(
-            "Observations: read frozen coding comments containing any of these literal terms "
-            "(case-insensitive); [] lists comments. May span columns, before joint filtering."
+            "In observations, search original comment, admin_comment, sub_case and source_comment "
+            "before joint filtering. Match any literal term case-insensitively. [] lists all notes."
         ),
     )
     object_key: str | None = Field(
@@ -507,7 +504,7 @@ def save_sample(session, study, pending, *, coverage_only=False):
         )
         is None
     ):
-        from grammosaic.research.measurement_interpretations import store_for
+        from grammosaic.research.material_versions import store_for
 
         store = store_for(session)
         for definition in pending.definitions:

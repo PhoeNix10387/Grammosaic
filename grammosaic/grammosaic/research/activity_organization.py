@@ -7,11 +7,11 @@ from typing import Literal
 from pydantic import Field
 from sqlalchemy import text
 
-from grammosaic.app import storage as s
 from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research import activities as a
 from grammosaic.research.objects import Operation
+from grammosaic.storage import workspace as s
 
 
 class ActivityParent(Model):

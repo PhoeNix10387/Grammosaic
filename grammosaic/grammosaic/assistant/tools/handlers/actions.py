@@ -4,10 +4,10 @@ import hashlib
 import json
 
 from grammosaic.app.research import action_contracts as host
-from grammosaic.app.storage import ReceiptRecord
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import AssetUnavailableError, ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.storage.workspace import ReceiptRecord
 
 AskInput = host.AskInput
 
@@ -47,7 +47,7 @@ class ActionOutcomeUnknown(Exception):
 def operation_receipt(service, owner, research_id, operation_id, *, command=None, action=None):
     """Same owned receipt lookup as HTTP; never replay an unknown command."""
     with service.database.session() as session:
-        service.research.owned(session, owner, research_id)
+        service.research.require_owner(session, owner, research_id)
         row = session.get(ReceiptRecord, (owner, operation_id))
         if row is None:
             raise NotFoundError

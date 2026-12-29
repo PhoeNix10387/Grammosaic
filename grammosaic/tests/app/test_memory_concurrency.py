@@ -11,8 +11,8 @@ import pytest
 from sqlalchemy import select
 
 from grammosaic.app.research.memory_contracts import MemoryCorrection
-from grammosaic.app.storage import ArtifactRow, MemoryRow, ResearchRecord, TaskRow
 from grammosaic.errors import ConflictError
+from grammosaic.storage.workspace import ArtifactRow, MemoryRow, ResearchRecord, TaskRow
 from tests.fixtures.assistant.actions import action_lab, clients
 from tests.fixtures.workspace import op
 

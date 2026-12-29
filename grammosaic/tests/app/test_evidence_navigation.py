@@ -7,9 +7,9 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.app.evidence.navigation_contracts import NavigationRequest
-from grammosaic.app.storage import ArtifactRow, TaskRow
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.errors import ConflictError
+from grammosaic.storage.workspace import ArtifactRow, TaskRow
 from tests.fixtures.workspace import clients
 
 
@@ -96,9 +96,9 @@ def resolve(app, owner, research_id, task, artifact):
 def test_saved_object_evidence_opens_original_pointer_with_owned_return(
     clients, monkeypatch, tool, value, pointer, selected
 ):
-    from grammosaic.app.research.contracts.continuity import ReferencePosition
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.errors import NotFoundError
+    from grammosaic.research.workbench.continuity import ReferencePosition
+    from grammosaic.storage.workspace import ResearchRecord
     from tests.fixtures.workspace import create
 
     a, b, _ = clients
@@ -310,7 +310,7 @@ def test_saved_measurement_span_keeps_original_range_and_own_chapter(monkeypatch
 
 
 def test_variable_read_opens_the_saved_measurement_reference(clients):
-    from grammosaic.app.storage import ResearchRecord
+    from grammosaic.storage.workspace import ResearchRecord
     from tests.fixtures.workspace import create
 
     a, _, _ = clients

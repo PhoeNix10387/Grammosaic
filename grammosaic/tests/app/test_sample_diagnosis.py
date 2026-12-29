@@ -15,7 +15,7 @@ from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.sample_diagnosis import diagnose_sample
 from grammosaic.research.sample_filters import AuditPosition, AuditQuery
 from tests.fixtures.foundation import foundation_app as foundation_app
-from tests.fixtures.foundation import saved_sample
+from tests.fixtures.foundation import saved_sample, setup_study
 
 
 def reader(app, columns):
@@ -184,6 +184,87 @@ def test_group_support_counts_and_native_wals_keys_survive_cross_references(foun
             assert codes.pop(None) == 3 and len(codes) == 403
 
 
+def test_zero_occurrences_keep_reference_groups_but_never_add_support(foundation_app):
+    run, context, ref = reader(foundation_app, ["wals:13A", "wals:12A"])
+    scope = dict(
+        base="joint",
+        by=["wals_family", "wals_macroarea"],
+        outcome="wals:12A",
+        contrast={"column_id": "wals:13A", "codes": ["13A-2", "13A-3"]},
+    )
+    first = run("members", **scope)["rows"][0]["id"]
+    one = run("groups", **scope, members=[first])
+    assert one["group_count"] == 1
+    assert one["base_group_count"] == one["total"] == 56
+    assert sum(row["base_units"] for row in one["rows"]) == one["base"]["units"] == 196
+    assert one["within_group"]["groups_by_support"] == {"one_side": 1}
+    assert one["within_group"]["observed_contrasts"]["groups"] == 0
+    assert one["rows"][0]["units"] == 1
+    for row in one["rows"][1:]:
+        assert row["base_units"] > 0 and row["units"] == row["observed"] == 0
+        assert row["arms"] == [0, 0] and row["support"] == "empty_selection"
+        assert not row["observations"]["supported"]
+
+    rest = run("groups", **scope, members=[first], complement=True)
+    counts = {tuple(r["group"]): r["units"] for r in rest["rows"]}
+    assert all(r["units"] + counts[tuple(r["group"])] == r["base_units"] for r in one["rows"])
+    empty = run("groups", **scope, site_indices=[])
+    assert empty["total"] == 56 and empty["group_count"] == 0
+    assert empty["within_group"]["groups_by_support"] == {}
+    assert empty["within_group"]["observed_contrasts"]["groups"] == 0
+
+    group = one["rows"][0]["group"]
+    assert run("groups", **scope, group=group)["total"] == 1
+    assert run("groups", **scope, group=group, complement=True)["total"] == 55
+    page = diagnose_sample(
+        *context,
+        AuditQuery(
+            sample_ref=ref, audit={**scope, "members": [first]}, view="groups", offset=1, limit=2
+        ),
+        atlas=True,
+    )
+    assert page["rows"] == one["rows"][1:3] and page["total"] == 56
+    assert page["within_group"] == one["within_group"]
+    assert sum(item["units"] for item in page["base_patterns"]) == 196
+    assert sum(point["selected"] for point in page["atlas"]["points"]) == 1
+
+
+def test_external_assignments_remain_in_originals_without_adding_languages(foundation_app):
+    client, service = foundation_app
+    language, society = "wals:81A", "dplace:EA066"
+    study, root, owner, materials = setup_study(client, service, [language, society])
+    english = {**materials[language], "scope": {"kind": "language", "family_roots": ["stan1293"]}}
+    inputs = [english, materials[society]]
+    response = client.post(
+        root + "/exploration/read",
+        json={"variables": [m["id"] for m in inputs], "input_materials": inputs, "limit": 1},
+    )
+    response.raise_for_status()
+    desc = response.json()["descriptive"]
+    audit = {"by": ["language_key"], "group": [None]}
+    out = diagnose_sample(
+        service,
+        owner,
+        study,
+        AuditQuery(sample_ref=desc["sample_ref"], audit=audit),
+        mount=True,
+        atlas=True,
+    )
+    assert out["base"]["languages"] == desc["pair_coverage"]["paired_languages"] == 1
+    assert out["base"]["repeated_languages"] == 1
+    assert out["base"]["largest_language_contribution"] == desc["pair_coverage"]["pairs"] == 2
+    assert out["base"]["unknown_family"] == 0
+    assert out["selected"]["languages"] == 0
+    assert out["connections"] == {"society_without_language": 1289}
+    assert sum(point["selected"] for point in out["atlas"]["points"]) == 1289
+    external = [row for row in out["rows"] if row["original"]["language_key"]]
+    assert len(external) == out["reasons"]["fixed_language_outside_scope"] == 932
+    assert all(
+        r["language_key"] is None and not r["original"]["materials"][english["id"]]["object_keys"]
+        for r in external
+    )
+
+
 def test_a_diagnostic_selection_cannot_mix_contribution_weights_or_cell_indices():
     with pytest.raises(ValidationError):
         SampleReading(audit=AuditPosition(), member_index=0)
@@ -208,10 +289,10 @@ def test_delivery_labels_distinguish_a_visualization_from_its_specific_missing_p
         "result_ref": "r",
         "data": {"value": record},
     }
-    assert visualization_delivery(receipt)["label"] == "核对分布"
+    assert visualization_delivery(receipt)["label"] == "缺失｜核对分布"
     ref["missing_pattern"] = {"v": "unknown"}
     located = visualization_delivery(receipt)
-    assert located["label"] == "所选缺失组合｜核对分布"
+    assert located["label"] == "缺失｜所选缺失组合｜核对分布"
     assert located["target"]["visualization_reading"]["missing_pattern"] == {"v": "unknown"}
 
 
@@ -270,6 +351,40 @@ def test_direct_contrasts_distinguish_observations_from_sharing_a_grammar(founda
             for reading in r["original"]["materials"].values()
             for record in reading["records"]
         )
+
+
+def test_one_outcome_reused_across_societies_is_still_a_single_observation(foundation_app):
+    language, society = "grambank:GB043", "dplace:EA076"
+    run, _, _ = reader(foundation_app, [language, society])
+    scope = dict(base="joint", by=["language_key"])
+    grouped = run("groups", outcome=language, **scope)
+    assert grouped["outcome"] == {
+        "observed_rows": 530,
+        "observed": 447,
+        "different_values": 2,
+        "variation": "observed_difference",
+    }
+    repeated = [g for g in grouped["rows"] if g["units"] > 1]
+    assert len(repeated) == 42
+    assert all(g["observed"] == 1 and g["variation"] == "single_observation" for g in repeated)
+    most = max(repeated, key=lambda g: g["units"])
+    assert most["observed_rows"] == most["societies"] == 15
+    reverse = run("records", outcome=society, group=most["group"], **scope)
+    assert reverse["outcome"]["observed"] == reverse["outcome"]["observed_rows"] == 15
+    assert reverse["outcome"]["variation"] == "constant_observed"
+    for column, count in ((language, 1), (society, 15)):
+        ids = {row["original"]["materials"][column]["records"][0]["id"] for row in reverse["rows"]}
+        assert len(ids) == count
+
+    limited = run(
+        "groups",
+        outcome=language,
+        contrast={"column_id": society, "codes": ["EA076-7", "EA076-1"]},
+        **scope,
+    )
+    observed = limited["within_group"]["observed_contrasts"]
+    assert observed["not_supported_among_two_sided"] == 4 and observed["groups"] == 0
+    assert all(g["observed"] == g["observations"]["distinct"] == 1 for g in limited["rows"])
 
 
 def test_restricted_joint_sample_retains_original_positions_and_mounts(foundation_app, tmp_path):

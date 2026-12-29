@@ -4,14 +4,19 @@ from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 
+from research_literature.reading.validation import file_signature
+
 
 @lru_cache(maxsize=4)
-def _index(file, stamp):
+def _index(signature):
     from pycldf.sources import Sources
 
     # Never look up a URL or try an alternate file when a snapshot is unavailable.
 
-    content = Path(file).read_bytes()
+    file = Path(signature[0])
+    content = file.read_bytes()
+    if file_signature(file) != signature:
+        raise ValueError("Bibliography changed while reading")
     library = Sources()
     library.add(content.decode("utf-8-sig"))
     fields = {
@@ -23,8 +28,7 @@ def _index(file, stamp):
         "glottolog_ref_id": "glottolog_ref_id",
     }
     return sha256(content).hexdigest(), {
-        entry.id: {out: entry[k] for k, out in fields.items() if entry.get(k)}
-        for entry in library
+        entry.id: {out: entry[k] for k, out in fields.items() if entry.get(k)} for entry in library
     }
 
 
@@ -34,9 +38,7 @@ def cited_works(bibliography, keys):
         return {}
     if bibliography is None:
         return {key: {"status": "bibliography_unavailable"} for key in keys}
-    file = Path(bibliography)
-    metadata = file.stat()
-    digest, records = _index(file, (metadata.st_ino, metadata.st_mtime_ns, metadata.st_size))
+    digest, records = _index(file_signature(bibliography))
     return {
         key: {
             "status": "bibliographic_record" if key in records else "key_not_found",

@@ -1,7 +1,7 @@
 """Explicit measurement projection of research-data 0.2 prepared source readers.
 
 Locations use normalized table names and the recorded original ``_source_row``.
-They must never be passed to the legacy frozen-record reader.
+Resolve them against the exact source snapshot used to define the measurement.
 """
 
 from __future__ import annotations
@@ -61,29 +61,13 @@ class FoundationMeasurementSource:
     def describe(self, variable_id):
         return self.database.describe(variable_id)
 
-    def _nulls(self):
-        schema = self.database.schema("observations")
-        declaration = {}
-        for level in (
-            self.database.metadata["source"].get("metadata", {}),
-            schema.get("source_metadata", {}),
-            schema.get("schema_metadata", {}),
-            schema["columns"]["value_raw"],
-        ):
-            declaration.update(level)
-        nulls = declaration.get("null", [""])
-        return nulls if isinstance(nulls, list) else [nulls]
-
-    def _datatype(self, variable):
+    def _datatype(self, variable, column):
         try:
             spec = json.loads(variable.get("column_spec") or "{}")
         except json.JSONDecodeError:
             spec = None
         if isinstance(spec, dict):
-            return spec.get(
-                "datatype",
-                self.database.schema("observations")["columns"]["value_raw"].get("datatype"),
-            )
+            return spec.get("datatype", column.get("datatype"))
         if self.name == "dplace" and variable.get("source_type") == "Continuous":
             # The prepared reader records invalid ColumnSpec on each nonmissing cell.
             # Preserve access to those diagnostics and the original variable record.
@@ -92,12 +76,14 @@ class FoundationMeasurementSource:
 
     def value_domain(self, variable, *, categories=()):
         """Resolve the effective source declarations for an already read variable."""
+        column = self.database.schema("observations")["columns"]["value_raw"]
+        nulls = column.get("null", [""])
         return ValueDomain(
-            datatype=self._datatype(variable),
+            datatype=self._datatype(variable, column),
             declared_scale=(variable.get("source_type") or "").lower() or None,
             unit=variable.get("unit") or None,
             categories=list(categories),
-            missing_markers=self._nulls(),
+            missing_markers=nulls if isinstance(nulls, list) else [nulls],
         )
 
     def definition(self, variable_id, *, measurement_id=None):

@@ -6,12 +6,12 @@ from typing import Literal
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.errors import AssetChangedError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.analyses import owner_of
 from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.pairing_dependencies import mounted_weights, review_rows
+from grammosaic.storage.workspace import CodeRunRow
 
 
 class PairChange(Model):

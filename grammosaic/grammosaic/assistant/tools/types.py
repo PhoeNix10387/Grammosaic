@@ -25,6 +25,7 @@ class IssuedObservation(dict):
 
 
 CODE_WORKSPACE_READ_ACTIONS = ("list", "read", "search", "diff")
+CODE_WRITES = frozenset({"code.workspace", "code.edit", "code.execute"})
 INLINE_CODE_CHARACTERS = 8000
 
 

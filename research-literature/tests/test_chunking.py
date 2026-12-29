@@ -155,3 +155,23 @@ def test_reviewed_non_heading_cannot_split_body_section():
     assert units[1]["section"] == units[3]["section"]
     assert units[2]["kind"] == "paragraph_title"  # original remains readable
     assert "p1:b2" not in {n["anchor"] for n in structure["nodes"]}
+
+
+def test_quote_requires_source_characters_and_integer_offsets(tmp_path):
+    from research_literature.errors import InvalidQuotation
+
+    (unit,) = sample([("text", ["a", "b"])])
+    unit["navigation"] = "heading"
+    path = tmp_path / "joined.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute("create table units(id text primary key,payload text)")
+        db.execute("insert into units values (?,?)", (unit["id"], json.dumps(unit)))
+    reader = ChunkReader(path)
+    try:
+        assert unit["text"] == "a\nb"
+        assert reader.quote(unit["id"], 0, 1, unit["text_sha256"])["navigation"] == "heading"
+        for start, end in [(1, 2), (False, 1), (0, 1.0)]:
+            with pytest.raises(InvalidQuotation):
+                reader.quote(unit["id"], start, end, unit["text_sha256"])
+    finally:
+        reader.close()

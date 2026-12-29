@@ -1,13 +1,15 @@
 """Bounded saved-result deliveries retain the original document request, without fitting."""
 
 import json
+import sys
 
 import pytest
 
-from grammosaic.app.research.user_messages import read_user_message
-from grammosaic.app.storage import TaskRow
+from grammosaic.assistant import tasks
 from grammosaic.assistant.tasks.session import initialize_turn, new_turn
 from grammosaic.assistant.tasks.store import StartTask
+from grammosaic.research.user_messages import read_user_message
+from grammosaic.storage.workspace import TaskRow
 from tests.fixtures.assistant.native import current_frame, response
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
@@ -61,11 +63,9 @@ def test_bounded_result_report_delivery_preserves_original_scope(
         )
         task_id = row.id
         session.commit()
-    def unexpected_review(*args, **kwargs):
-        pytest.fail("A main-only turn started independent review")
 
-    monkeypatch.setattr("grammosaic.assistant.tasks.reviewers.snapshot", unexpected_review)
-    monkeypatch.setattr("grammosaic.assistant.tasks.reviewers.request_report", unexpected_review)
+    monkeypatch.delattr(tasks, "reviewers", raising=False)
+    monkeypatch.setitem(sys.modules, "grammosaic.assistant.tasks.reviewers", None)
     calls = []
 
     class Reply:

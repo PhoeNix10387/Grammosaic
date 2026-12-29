@@ -8,7 +8,6 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.assistant.tasks.context import worker_context
 from grammosaic.assistant.tasks.memory import current_memory
 from grammosaic.assistant.tasks.session import SessionPrompt, initialize_turn, new_turn
@@ -18,6 +17,7 @@ from grammosaic.research import activities
 from grammosaic.research.activity_organization import context_summary
 from grammosaic.research.choices import SaveRequirement
 from grammosaic.research.records import SaveResearchRecord, save
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.assistant.native import current_frame, response
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401

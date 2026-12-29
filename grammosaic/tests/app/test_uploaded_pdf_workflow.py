@@ -133,7 +133,7 @@ def test_no_text_pdf_retains_original_and_reports_missing_coverage(clients):
 
 
 def test_registry_requires_permission_both_at_upload_and_at_worker_start(clients, monkeypatch):
-    from grammosaic.app.storage import ResearchRecord
+    from grammosaic.storage.workspace import ResearchRecord
 
     client, _, config = clients
     service = client.app.state.assistant.store.service

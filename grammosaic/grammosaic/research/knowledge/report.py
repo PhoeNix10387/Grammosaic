@@ -2,27 +2,9 @@
 
 from html import escape
 
-from grammosaic.platform.contracts import Model
 from grammosaic.research.knowledge import adoption, store
-from grammosaic.research.knowledge.models import ReviewExtent
+from grammosaic.research.knowledge.models import EditionUse
 from grammosaic.research.objects import RecordTarget
-
-
-class EditionUse(Model):
-    id: str
-    revision: int
-    title: str
-    series: str
-    recorded_by: str
-    scope: str | None
-    unresolved: str | None
-    source_labels: list[str]
-    row_count: int | None
-    table_sha256: str | None
-    criterion: str | None
-    review: ReviewExtent
-    choices: list[dict[str, str]]
-    passages: list[str]
 
 
 def freeze(service, owner, study, uses):

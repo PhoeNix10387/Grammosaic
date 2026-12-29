@@ -1,18 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
 import { codeApi } from "../../shared/api/code";
 import { Modal } from "../../shared/Modal";
 import { ModalAssistantContext } from "../../shared/ModalAssistant";
 import { filesApi } from "../../shared/api/files";
 import { saveCsvDownload } from "./CsvSourceDownload";
 
-export function RecordSearch({ value, apply }: { value: string; apply: (value: string) => void }) {
+export function RecordSearch({ value, apply, inputRef }: { value: string; apply: (value: string) => void; inputRef: Ref<HTMLInputElement> }) {
   const [draft, setDraft] = useState(value);
   return <form role="search" aria-label="数表查找" className="code-row-search"
     onSubmit={event => {
       event.preventDefault();
       apply(draft.trim());
     }}>
-    <input type="search" aria-label="查找原表记录" placeholder="跨页查找原值" value={draft}
+    <input ref={inputRef} type="search" aria-label="查找原表记录" placeholder="跨页查找原值" value={draft}
       onChange={event => setDraft(event.target.value)} />
     <button type="submit" className="text-button">查找</button>
     {value && <button type="button" className="text-button" onClick={() => apply("")}>清除查找</button>}
@@ -28,6 +28,7 @@ type ColumnOptions = {
   columns: string[];
   selected: number[];
   visible?: number[];
+  filtered: boolean;
   total: number;
 };
 
@@ -42,7 +43,7 @@ export function ExportColumns(props: ColumnOptions) {
   </>;
 }
 
-function ColumnDialog({ researchId, runId, uploadId, name, sha256, columns, selected, visible, total, close }:
+function ColumnDialog({ researchId, runId, uploadId, name, sha256, columns, selected, visible, filtered, total, close }:
   ColumnOptions & { close: () => void }) {
   const [scope, setScope] = useState(selected.length ? "selected" : visible?.length ? "visible" : "all");
   const [fields, setFields] = useState<number[]>([]);
@@ -83,7 +84,7 @@ function ColumnDialog({ researchId, runId, uploadId, name, sha256, columns, sele
       <label>导出范围
         <select value={scope} disabled={busy} onChange={event => setScope(event.target.value)}>
           {!!selected.length && <option value="selected">全部已勾选记录（{selected.length} 条）</option>}
-          {!!visible?.length && <option value="visible">当前范围的所有页（{visible.length} 条）</option>}
+          {!!visible?.length && <option value="visible">{filtered ? "筛选结果" : "当前范围"}（共 {visible.length} 条）</option>}
           <option value="all">整张原表（{total} 条）</option>
         </select>
       </label>

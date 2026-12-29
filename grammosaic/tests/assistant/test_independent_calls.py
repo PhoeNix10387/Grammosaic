@@ -11,12 +11,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from grammosaic.app.research.contracts.research import EditResearch
 from grammosaic.assistant.tasks.store import StartTask, observe_journal
 from grammosaic.assistant.tools.handlers import public_text
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.independent_calls import _group, independent_calls
 from grammosaic.research import code
+from grammosaic.research.workbench.state import EditResearch
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.actions import start, tools
 from tests.fixtures.assistant.native import tool_receipts

@@ -11,9 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.responses import PlainTextResponse
 
-from grammosaic.app.http import create_app
+from grammosaic.app.http import PublishedRequests, create_app
 from grammosaic.config import ResourceConfig
-from grammosaic.platform.handover import PublishedRequests, pause_writes, publishing
+from grammosaic.platform.handover import accepting_writes, pause_writes, publishing
 from scripts.ops import service_processes
 from scripts.ops.initialize_workspace import initialize_schema
 
@@ -47,9 +47,8 @@ def test_draining_does_not_abandon_a_started_request_or_admit_new_writes(tmp_pat
                 pytest.fail("The first operation was still running")
             change = pool.submit(publish)
             # Wait until the publisher has closed admission before ending the first request.
-            barrier = PublishedRequests(service, tmp_path)
             for _ in range(200):
-                if not barrier._admitting():
+                if not accepting_writes(tmp_path):
                     break
                 paused.wait(0.01)
             else:
@@ -167,38 +166,31 @@ def test_probes_require_the_candidate_on_both_ports(tmp_path, monkeypatch, bad):
         assert len(seen) == 3
 
 
-def test_unversioned_rollback_matches_only_the_previously_observed_api(tmp_path, monkeypatch):
+@pytest.mark.parametrize("active", [(service_processes.NAME,), service_processes.APPS])
+def test_rollback_requires_an_identified_api(tmp_path, monkeypatch, active):
+    # The same API schema can be served by different software revisions.
     home = tmp_path / "frontend/dist/index.html"
     home.parent.mkdir(parents=True)
     home.write_bytes(b"former")
-    payload = b'{"paths":{"/api/auth/me":{}}}'
     headers = {}
 
     def open_url(url, timeout):
         return nullcontext(SimpleNamespace(
             status=200, geturl=lambda: url, headers=headers,
-            read=lambda: home.read_bytes() if url.endswith("/") else payload,
+            read=lambda: home.read_bytes() if url.endswith("/") else b'{"paths":{"/test":{}}}',
         ))
 
     monkeypatch.setattr(
         service_processes.urllib.request, "build_opener", lambda *_: SimpleNamespace(open=open_url)
     )
-    original = service_processes.capture_previous_api(tmp_path, 3832)
-    assert original is not None
-
-    def probe(**kw):
-        service_processes.check_endpoints(tmp_path, 3831, 3832, timeout=0, **kw)
-
-    with pytest.raises(RuntimeError, match="healthy"):
-        probe()  # A new candidate must always identify itself.
-    probe(previous_api=original)
-    headers["X-Grammosaic-Release"] = "unexpected"
-    with pytest.raises(RuntimeError, match="healthy"):
-        probe(previous_api=original)
-    headers.clear()
-    payload = b'{"paths":{"/removed":{}}}'
-    with pytest.raises(RuntimeError, match="healthy"):
-        probe(previous_api=original)
+    for version in (None, "unexpected", tmp_path.name):
+        if version:
+            headers["X-Grammosaic-Release"] = version
+        if version == tmp_path.name:
+            service_processes.check_endpoints(tmp_path, 3831, 3832, timeout=0, active=active)
+        else:
+            with pytest.raises(RuntimeError, match="healthy"):
+                service_processes.check_endpoints(tmp_path, 3831, 3832, timeout=0, active=active)
 
 
 def test_cli_proxy_probe_checks_the_first_hop_without_sending_credentials(monkeypatch):

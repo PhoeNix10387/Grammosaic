@@ -12,8 +12,8 @@ from grammosaic.data.exploration.sampling import (
 )
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import AssetChangedError, InvalidInputError
+from grammosaic.research.exploration_inputs import exploration_inputs
 from grammosaic.research.material_description import read_material_population
-from grammosaic.research.measurement_interpretations import exploration_inputs
 from grammosaic.research.objects import ResearchExplorationQuery
 from grammosaic.research.transforms import saved_products
 
@@ -45,11 +45,18 @@ def _object_sources(population, required):
 def compare_explorations(service, owner, research_id, left, right) -> SampleComparison:
     left = ResearchExplorationQuery.model_validate(left)
     right = ResearchExplorationQuery.model_validate(right)
+    # Python equality conflates JSON codes such as 1 and true. Sharing a read
+    # must preserve the exact category selection, including the original type.
+    same_query = left.model_dump_json() == right.model_dump_json()
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
-        products = saved_products(session, research_id)
         left_inputs = exploration_inputs(session, research_id, record.payload, left)
-        right_inputs = exploration_inputs(session, research_id, record.payload, right)
+        right_inputs = (
+            left_inputs
+            if same_query
+            else exploration_inputs(session, research_id, record.payload, right)
+        )
+        products = saved_products(session, research_id, [*left_inputs, *right_inputs])
 
     try:
         assets = service.exploration_assets()
@@ -70,11 +77,7 @@ def compare_explorations(service, owner, research_id, left, right) -> SampleComp
             }
 
         left_sample = sample(left, left_inputs)
-        right_sample = (
-            left_sample
-            if left == right and left_inputs == right_inputs
-            else sample(right, right_inputs)
-        )
+        right_sample = left_sample if same_query else sample(right, right_inputs)
         return compare_samples(left_sample, right_sample)
     except FrozenAssetChangedError as error:
         raise AssetChangedError(str(error)) from error

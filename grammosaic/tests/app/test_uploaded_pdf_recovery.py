@@ -12,12 +12,12 @@ import pytest
 from sqlalchemy import event
 
 from grammosaic.app.accounts.service import AuthService
-from grammosaic.app.storage import ArtifactRow, ResearchRecord, TaskRow
 from grammosaic.config import ResourceConfig
 from grammosaic.errors import ConflictError
 from grammosaic.platform.database import Database
 from grammosaic.research import files, privacy, upload_jobs, upload_text
 from grammosaic.research.workspace import ResearchService
+from grammosaic.storage.workspace import ArtifactRow, ResearchRecord, TaskRow
 from scripts.ops.initialize_workspace import initialize
 from scripts.ops.restore_workspace import restore_runtime, snapshot_runtime
 from scripts.ops.workspace_maintenance import require_idle

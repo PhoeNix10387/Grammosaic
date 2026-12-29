@@ -3,8 +3,8 @@
 
 import pytest
 
-from grammosaic.app.storage import ArtifactRow, ResearchRecord, TaskRow
 from grammosaic.errors import ConflictError
+from grammosaic.storage.workspace import ArtifactRow, ResearchRecord, TaskRow
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.actions import context, no_runs
 from tests.fixtures.assistant.actions import start as task

@@ -15,12 +15,14 @@
 在仓库根执行。资料安装须含 WALS 及语言谱系参照。复核环境使用 R 4.5.3、INLA 26.8.7、fmesher 0.8.0、Matrix 1.7.6 和 jsonlite 2.0.0。INLA 在此提供空间精度矩阵，后验概率由下述重要性抽样计算。
 
 ```bash
+set -e
+export GRAMMOSAIC_SECRETS_FILE=/dev/null
 source grammosaic/scripts/dev/env.sh
 umask 077
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-data="${RESEARCH_DATA_ROOT:-$PWD/research-data}"
+data="${RESEARCH_DATA_ROOT:-${GRAMMOSAIC_RESEARCH_DATA_ROOT:?请先指定公开资料根目录}}"
 src=grammosaic/scripts/experiments/sample_evaluation
-out="$(mktemp -d "$PWD/grammosaic/runtime/development/wals-spatial-XXXXXXXX")"
+out="$(bash grammosaic/scripts/dev/new_experiment.sh wals-spatial)"
 python "$src/wals_spatial.py" "$data" "$out/case"
 Rscript --vanilla "$src/wals_spatial.R" "$out/case"
 ```

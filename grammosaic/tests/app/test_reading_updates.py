@@ -4,11 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.storage import ReportRow
 from grammosaic.research.inquiry import AnalysisReading
 from grammosaic.research.member_changes import Unlinked, original_members
 from grammosaic.research.objects import CodeTableSelection, RecordTarget
 from grammosaic.research.reading_updates import _groups, _pairs
+from grammosaic.storage.workspace import ReportRow
 from tests.fixtures.inquiry import answers, decide, ok, save
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op

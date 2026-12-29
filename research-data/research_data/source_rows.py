@@ -1,7 +1,7 @@
 """Build row selections and column definitions from the prepared sources."""
 
 from .selection import column_names
-from .source_catalog import MEASUREMENT_SOURCES, PUBLIC_SOURCES, record_kind_metadata
+from .source_catalog import MEASUREMENT_SOURCES, PUBLIC_SOURCES, table_row_metadata
 
 SUPPLEMENTAL = set(PUBLIC_SOURCES).difference(MEASUREMENT_SOURCES)
 
@@ -39,6 +39,15 @@ def _columns(data, table: str, selected, *, raw=False):
         }
         for name in names
     ]
+
+
+def _table_rows(data, query):
+    table = query["table"]
+    if table is None:
+        raise ValueError("table is required for form=table")
+    rows = data.table(table, query["columns"], query["filters"], raw=query["raw"])
+    fields = _columns(data, table, query["columns"], raw=query["raw"])
+    return rows, fields, table_row_metadata(data.database, table, data.schema(table))
 
 
 def source_rows(data, query):
@@ -91,6 +100,7 @@ def source_rows(data, query):
         fields = {name: {"datatype": "string"} for name in identity}
         fields.update({col["variable_id"]: col for col in result["columns"]})
         definitions = [{"field": name, **fields[name]} for name in names]
+        raw_fields = [name for name in names if fields[name].get("representation") == "raw"]
         rows = ({name: row[name] for name in names} for row in result["rows"])
         return (
             rows,
@@ -102,23 +112,16 @@ def source_rows(data, query):
                 else "All selected published language objects (including dialect/family); missing values retained"
                 if grambank
                 else "All selected societies; missing values retained",
-                **(
-                    {
-                        "raw_fields": [
-                            col["variable_id"]
-                            for col in result["columns"]
-                            if col["representation"] == "raw"
-                            and col["variable_id"] in names
-                        ],
-                        "raw_cells": any(
-                            col["representation"] == "raw"
-                            and col["variable_id"] in names
-                            for col in result["columns"]
-                        ),
-                        "missingness": "JSON null counts are not complete missingness counts: raw wide retains source null markers (e.g. '?'); null denotes absent observations. Code/label nulls can include source unknown or unrepresentable values; use coverage/long and issues.",
-                    }
+                "raw_fields": raw_fields,
+                "raw_cells": bool(raw_fields),
+                "missingness": (
+                    "Raw wide retains source null markers (e.g. '?'); null denotes absent "
+                    "observations. Code/label nulls can include source unknown or "
+                    "unrepresentable values; use coverage/long and issues."
                     if grambank
-                    else {}
+                    else "Nulls include absent observations and source-declared missing "
+                    "values even in raw columns. Check issues for numeric errors and "
+                    "long for source_missing, number_error and observation IDs."
                 ),
             },
         )
@@ -200,11 +203,7 @@ def source_rows(data, query):
             raise ValueError(
                 "Use filters for form=table; variable/collection/society selection belongs to long/wide"
             )
-        if query["table"] is None:
-            raise ValueError("table is required for form=table")
-        rows = data.table(query["table"], selected, query["filters"], raw=query["raw"])
-        fields = _columns(data, query["table"], selected, raw=query["raw"])
-        return rows, fields, record_kind_metadata(data.schema(query["table"]))
+        return _table_rows(data, query)
     raise ValueError("form must be long, wide, table or coverage")
 
 
@@ -231,15 +230,7 @@ def _supplemental_rows(data, query):
             raise ValueError(
                 "Use filters for form=table; tree/object selectors belong to tree forms"
             )
-        if query["table"] is None:
-            raise ValueError("table is required for form=table")
-        return (
-            data.table(
-                query["table"], query["columns"], query["filters"], raw=query["raw"]
-            ),
-            _columns(data, query["table"], query["columns"], raw=query["raw"]),
-            {},
-        )
+        return _table_rows(data, query)
     if database in {"glottolog", "edge"}:
         names = query["columns"] if query["columns"] is not None else node_columns(data)
         definitions = _columns(data, "nodes", names)

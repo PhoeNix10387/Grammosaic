@@ -108,10 +108,8 @@ export function Delegations({
                 target.kind === "material"
                   ? study.server.materials.find((item) => item.id === target.id)
                       ?.name
-                  : target.kind === "analysis"
-                    ? study.server.analyses?.find((item) => item.id === target.id)
-                        ?.title
-                    : "试验";
+                  : study.server.analyses?.find((item) => item.id === target.id)
+                      ?.title;
               return label ?? "原研究对象";
             })
             .join("、")}

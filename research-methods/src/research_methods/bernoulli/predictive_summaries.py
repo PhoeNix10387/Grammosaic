@@ -97,8 +97,9 @@ def derive_checks(
     keys = review.language_object_keys
     index = {k: i for i, k in enumerate(keys)}
     rep = np.asarray(review.replicated_language_y)
-    y = np.array([next(r["y"] for r in rows if r["language_object_key"] == k) for k in keys])
-    weights = np.array([r["weight"] for r in rows])
+    first = [language.contribution_indices[0] for language in review.language_probabilities]
+    y = np.asarray([rows[i]["y"] for i in first], dtype=float)
+    weights = np.asarray([r["weight"] for r in rows], dtype=float)
     cols = np.array([index[r["language_object_key"]] for r in rows])
     for variable in review.nominal_terms:
         groups = [
@@ -283,11 +284,21 @@ def derive_checks(
     borrowed = set()
     grafted = set()
     if phylogeny_basis is not None:
-        basis = phylogeny_basis
-        if basis.shape[0] != len(rows):
-            raise ValueError("Frozen phylogenetic basis must align with contributions")
-        for li, k in enumerate(keys):
-            ri = next(i for i, r in enumerate(rows) if r["language_object_key"] == k)
+        from scipy.sparse import csr_matrix, issparse
+
+        sparse = issparse(phylogeny_basis)
+        basis = (csr_matrix if sparse else np.asarray)(phylogeny_basis, dtype=float)
+        if (
+            basis.ndim != 2
+            or basis.shape[0] != len(rows)
+            or not basis.shape[1]
+            or not np.isfinite(basis.data if sparse else basis).all()
+        ):
+            raise ValueError("Finite frozen phylogenetic basis must align with contributions")
+        differing = basis != basis[np.asarray(first)[cols]]
+        if differing.nonzero()[0].size:
+            raise ValueError("A language must share one frozen phylogenetic basis row")
+        for li, (k, ri) in enumerate(zip(keys, first, strict=True)):
             reference = rows[ri].get("phylogeny_reference_id") or ""
             phylogeny = rows[ri].get("language_phylogeny") or {}
             kind = rows[ri].get("phylogeny_reference_kind") or phylogeny.get("kind")
@@ -311,12 +322,7 @@ def derive_checks(
             if pair_index % 4096 == 0 and stop_requested():
                 raise InterruptedError("Predictive summary derivation stopped")
             delta = basis[ri] - basis[rj]
-            d = (
-                float(delta.multiply(delta).sum())
-                if hasattr(delta, "multiply")
-                else float(delta @ delta)
-            )
-            distances.append(max(0, d))
+            distances.append(float(delta.multiply(delta).sum() if sparse else delta @ delta))
             masses.append(1.0)
             left.append(li)
             right.append(lj)

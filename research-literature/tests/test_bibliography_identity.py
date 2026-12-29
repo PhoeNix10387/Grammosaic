@@ -7,7 +7,6 @@ from research_literature.catalog.bibliography import (
     apply_batch,
     audit,
     doi_conflicts,
-    initialize_bibliography,
 )
 from research_literature.commands.metadata_batch import validate_batch
 from tests.fixtures.sources import fixture
@@ -15,7 +14,6 @@ from tests.fixtures.sources import fixture
 
 def test_doi_audit_preserves_review_and_respects_confirmed_versions(tmp_path):
     fixture(tmp_path)
-    initialize_bibliography(tmp_path)
     with sqlite3.connect(tmp_path / "catalog.sqlite") as db:
         db.executemany(
             "INSERT INTO works VALUES (?,?)",
@@ -45,8 +43,9 @@ def test_doi_audit_preserves_review_and_respects_confirmed_versions(tmp_path):
         {"doi": "10.1234/a/b", "work_ids": ids, "canonical_work_ids": ids}
     ]
     with sqlite3.connect(tmp_path / "catalog.sqlite") as db:
-        db.execute("CREATE TABLE work_selections(work_id TEXT PRIMARY KEY, canonical_work_id TEXT)")
-        db.execute("INSERT INTO work_selections VALUES ('version', 'work')")
+        db.execute(
+            "INSERT INTO work_selections VALUES ('version','work',NULL,'suppressed','selection')"
+        )
     before = (tmp_path / "catalog.sqlite").read_bytes()
     result = audit(tmp_path)
     assert (tmp_path / "catalog.sqlite").read_bytes() == before
@@ -67,6 +66,7 @@ def test_doi_audit_preserves_review_and_respects_confirmed_versions(tmp_path):
 def test_conflict_checks_the_doi_on_the_copy_even_when_work_metadata_is_missing():
     with sqlite3.connect(":memory:") as db:
         db.executescript("""
+            CREATE TABLE work_selections(work_id TEXT, canonical_work_id TEXT);
             CREATE TABLE works(work_id TEXT, payload TEXT);
             INSERT INTO works VALUES ('paper', '{"doi":"10.1234/ARTICLE"}'), ('appendix', '{}');
             CREATE TABLE documents(work_id TEXT, doi TEXT);

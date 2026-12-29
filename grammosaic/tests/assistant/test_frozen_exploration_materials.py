@@ -1,143 +1,69 @@
-"""Message exploration identities survive trial edits without publishing materials."""
-
-from copy import deepcopy
+"""A sent exploration keeps its original columns and sample through material edits."""
 
 import pytest
 
-from grammosaic.app.research.discussion_contracts import ExplorationReference
 from grammosaic.app.research.discussions import freeze_reference
-from grammosaic.app.research.user_messages import read_user_message
-from grammosaic.app.storage import ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
-from grammosaic.data.measurements.semantics import default_interpretation
-from grammosaic.errors import InvalidInputError
+from grammosaic.research.discussion_contracts import (
+    ExplorationReference,
+    ProcessingDraftReference,
+)
 from grammosaic.research.objects import ResearchExplorationQuery
-from tests.fixtures.measurements import adopt_frozen_materials, definition
+from grammosaic.research.user_messages import read_user_message
+from grammosaic.storage.workspace import TaskRow
+from tests.fixtures.measurements import adopt_materials
 from tests.fixtures.workspace import clients as clients  # noqa: F401
-from tests.fixtures.workspace import create, op, seed_trial
+from tests.fixtures.workspace import create, op
 
 
-@pytest.mark.parametrize("change", ["scope", "discard"])
-def test_explicit_exploration_keeps_send_time_scope(clients, monkeypatch, change):
+@pytest.mark.parametrize("kind", ["exploration", "processing_draft"])
+def test_explicit_exploration_keeps_send_time_scope(clients, monkeypatch, kind):
     client, _, config = clients
     service = client.app.state.research
-    monkeypatch.setattr(service.evidence, "measurements", lambda _: None)
-    research = create(client)
-    identity = research["id"]
+    identity = create(client)["id"]
     root = "/api/researches/" + identity
-    variables = [
-        dict(
-            id="draft:y",
-            measurement=dict(id="grambank:Y", sha256="y"),
-            name="Y",
-            scope=dict(kind="language"),
-        ),
-        dict(
-            id="draft:x",
-            measurement=dict(id="dplace:X", sha256="x"),
-            name="X",
-            scope=dict(kind="society"),
-        ),
-        dict(
-            id="draft:z",
-            measurement=dict(id="dplace:Z", sha256="z"),
-            name="Z",
-            scope=dict(kind="society"),
-        ),
-    ]
-    from grammosaic.research.materials import material_for
-
-    with service.database.session() as session:
-        record = session.get(ResearchRecord, identity)
-        record.payload = {
-            **record.payload,
-            "materials": [
-                material_for(
-                    {
-                        "measurement": item["measurement"],
-                        "name": "Original " + item["name"],
-                        "scope": item["scope"],
-                    }
-                )
-                for item in variables
-            ],
-        }
-        definitions = {
-            item["measurement"]["id"]: definition(
-                item["measurement"]["id"], kind=item["scope"]["kind"]
-            )
-            for item in variables
-        }
-        interpretations = {
-            key: [default_interpretation(value)] for key, value in definitions.items()
-        }
-        adopt_frozen_materials(
-            session, record, record.payload["materials"], definitions, interpretations
-        )
-        adopt_frozen_materials(session, record, variables, definitions, interpretations)
-        session.commit()
-    request_query = dict(
-        variables=["draft:y", "draft:x"],
-        sample_variables=["draft:y", "draft:x", "draft:z"],
-        offset=0,
-        limit=100,
-    )
-    seed_trial(
-        client,
-        root,
-        variables=variables,
-        focus=dict(
-            variable_ids=request_query["variables"],
-            sample_variables=request_query["sample_variables"],
-        ),
-    )
-    with service.database.session() as session:
-        owner = session.get(ResearchRecord, identity).owner_id
+    variables = adopt_materials(client, root, monkeypatch, [
+        dict(id="grambank:Y", sha256="y"),
+        dict(id="dplace:X", sha256="x"),
+        dict(id="dplace:Z", sha256="z"),
+    ])
+    ids = [item["id"] for item in variables]
+    request_query = dict(variables=ids[:2], sample_variables=ids)
+    owner = client.get("/api/auth/me").json()["id"]
     before = service.get(owner, identity)
-    reference = ExplorationReference(query=request_query)
+    if kind == "processing_draft":
+        reference = ProcessingDraftReference(draft=dict(
+            variables=variables,
+            focus=dict(variable_ids=ids[:2], sample_variables=ids),
+        ))
+    else:
+        reference = ExplorationReference(query=request_query)
     preview = freeze_reference(service, owner, identity, reference)
-    assert len(service.get(owner, identity)["materials"]) == 3
     store = TaskStore(service, config)
-    command = StartTask(
-        **op(
-            expected_version=before["version"],
-            question="Read the original exploration",
-            references=[reference],
-        )
-    )
+    command = StartTask(**op(
+        expected_version=before["version"], question="Read the original exploration",
+        references=[reference],
+    ))
     task = store.command(owner, identity, "start", command)
     with service.database.session() as session:
         row = session.get(TaskRow, task["id"])
         message = read_user_message(session, row)
-        assert message.trial_focus is None
+        assert message.references[0].read_query.model_dump(mode="json") == preview["read_query"]
     read_query = ResearchExplorationQuery.model_validate(task["references"][0]["read_query"])
-    after_send = service.get(owner, identity)
-    # Message reads retain separate stable content identities beside live materials.
-    assert len(after_send["materials"]) == 6
-    assert {item["id"] for item in before["materials"]} <= {
-        item["id"] for item in after_send["materials"]
-    }
-    assert after_send["bag"] == before["bag"] == []
-    assert after_send["trial"] == before["trial"]
-    assert after_send["analyses"] == before["analyses"]
-    assert task["references"][0]["request"]["query"] == reference.query.model_dump(mode="json")
+    assert len(read_query.input_materials) == 3
     assert task["references"][0]["read_query"] == preview["read_query"]
-    # Retries reuse the same identities and do not publish or duplicate materials.
     assert store.command(owner, identity, "start", command) == task
-    assert service.get(owner, identity)["materials"] == after_send["materials"]
-    trial = after_send["trial"]
-    if change == "discard":
-        response = client.post(
-            root + "/trial/discard", json=op(expected_trial_version=trial["version"])
-        )
-        assert response.status_code == 200, response.text
-    else:
-        edited = deepcopy(trial["variables"])
-        for item in edited:
-            item["scope"][
-                "family_roots" if item["scope"]["kind"] == "language" else "society_areas"
-            ] = []
-        seed_trial(client, root, variables=edited, focus=trial["focus"])
+    after_send = service.get(owner, identity)
+    for field in ("materials", "bag", "analyses"):
+        assert after_send[field] == before[field]
+
+    for selected, scope in (
+        (ids[:1], dict(kind="language", family_roots=[])),
+        (ids[1:], dict(kind="society", society_areas=[])),
+    ):
+        client.post(
+            root + "/materials/scope", json=op(material_ids=selected, scope=scope)
+        ).raise_for_status()
     calls = []
     # This test checks saved query scope; scientific source reads are independent.
     monkeypatch.setattr(service, "exploration_assets", lambda: None)
@@ -214,20 +140,16 @@ def test_explicit_exploration_keeps_send_time_scope(clients, monkeypatch, change
         else v.scope["society_areas"] is None
         for v in resolved.variables
     )
-    if change == "discard":
-        with pytest.raises(InvalidInputError):
-            service.read_exploration(owner, identity, request_query)
-    else:
-        current = service.read_exploration(owner, identity, request_query)
-        assert all(
-            v.scope["family_roots"] == []
-            if v.scope["kind"] == "language"
-            else v.scope["society_areas"] == []
-            for v in current.variables
-        )
-        # A live scoped read and an unscoped formation-source read serve different stages.
-        assert [(q.variables[0], q.family_roots, q.society_areas) for q in calls[3:]] == [
-            ("grambank:Y", [], None), ("dplace:X", None, []), ("dplace:Z", None, []),
-            ("grambank:Y", None, None), ("dplace:X", None, None), ("dplace:Z", None, None),
-        ]
-    assert service.get(owner, identity)["bag"] == []
+    current = service.read_exploration(owner, identity, request_query)
+    assert all(
+        v.scope["family_roots"] == []
+        if v.scope["kind"] == "language"
+        else v.scope["society_areas"] == []
+        for v in current.variables
+    )
+    # A live scoped read and an unscoped formation-source read serve different stages.
+    assert [(q.variables[0], q.family_roots, q.society_areas) for q in calls[3:]] == [
+        ("grambank:Y", [], None), ("dplace:X", None, []), ("dplace:Z", None, []),
+        ("grambank:Y", None, None), ("dplace:X", None, None), ("dplace:Z", None, None),
+    ]
+    assert service.get(owner, identity)["bag"] == before["bag"]

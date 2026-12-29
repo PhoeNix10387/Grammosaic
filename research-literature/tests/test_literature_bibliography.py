@@ -6,10 +6,10 @@ import pytest
 from research_literature.catalog.bibliography import (
     apply_batch,
     audit,
-    initialize_bibliography,
     rollback_batch,
 )
 from research_literature.catalog.source_store import SourceStore
+from research_literature.commands.empty_library import initialize
 from tests.fixtures.sources import fixture
 
 EVIDENCE = [
@@ -45,20 +45,41 @@ def snapshot(root):
         }
 
 
-def test_explicit_upgrade_and_read_only_audit(tmp_path):
+def test_empty_publication_is_ready_for_audit_and_rejects_direct_edits(tmp_path):
+    root = tmp_path / "published"
+    initialize(root)
+    catalog = root / "releases/empty/catalog.sqlite"
+    before = catalog.read_bytes()
+    assert audit(root)["works"] == 0
+    with pytest.raises(ValueError, match="Stage catalogue"):
+        apply_batch(root, "batch", [proposal(title="Updated")])
+    assert catalog.read_bytes() == before
+
+
+def test_read_only_audit(tmp_path):
     fixture(tmp_path)
+    catalog = tmp_path / "catalog.sqlite"
+    before = catalog.read_bytes()
     assert audit(tmp_path)["statuses"]["pending"] == 1
-    with sqlite3.connect(tmp_path / "catalog.sqlite") as db:
-        assert (
-            db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone()[0] == "4"
-        )
-    assert initialize_bibliography(tmp_path)["changed"]
-    assert not initialize_bibliography(tmp_path)["changed"]
+    assert catalog.read_bytes() == before
+
+
+@pytest.mark.parametrize("version", ["4", "5", "6", "8"])
+def test_unsupported_catalogue_is_never_upgraded(tmp_path, version):
+    fixture(tmp_path)
+    catalog = tmp_path / "catalog.sqlite"
+    with sqlite3.connect(catalog) as db:
+        db.execute("UPDATE metadata SET value=? WHERE key='schema_version'", (version,))
+    before = catalog.read_bytes()
+    with pytest.raises(ValueError, match="schema 7"):
+        audit(tmp_path)
+    with pytest.raises(ValueError, match="schema 7"):
+        apply_batch(tmp_path, "batch", [proposal(title="Updated")])
+    assert catalog.read_bytes() == before
 
 
 def test_batch_evidence_identity_preservation_and_exact_rollback(tmp_path):
     fixture(tmp_path)
-    initialize_bibliography(tmp_path)
     before = snapshot(tmp_path)
     ref = SourceStore(tmp_path).reference("old-parent")
     update = proposal(
@@ -93,7 +114,6 @@ def test_batch_evidence_identity_preservation_and_exact_rollback(tmp_path):
 
 def test_transaction_rolls_back_if_any_proposal_is_invalid(tmp_path):
     fixture(tmp_path)
-    initialize_bibliography(tmp_path)
     before = snapshot(tmp_path)
     bad = {**proposal(title="Unsupported"), "work_id": "unknown"}
     with pytest.raises(ValueError, match="Unknown work"):
@@ -107,7 +127,6 @@ def test_transaction_rolls_back_if_any_proposal_is_invalid(tmp_path):
 
 def test_conflicts_stale_proposals_and_batch_id_reuse_are_rejected(tmp_path):
     fixture(tmp_path)
-    initialize_bibliography(tmp_path)
     with pytest.raises(ValueError, match="Unconfirmed"):
         apply_batch(tmp_path, "conflict", [{**proposal(title="Wrong"), "status": "conflict"}])
     with pytest.raises(ValueError, match="Stale"):
@@ -128,7 +147,6 @@ def test_conflicts_stale_proposals_and_batch_id_reuse_are_rejected(tmp_path):
 
 def test_unresolved_records_keep_original_values_and_state(tmp_path):
     fixture(tmp_path)
-    initialize_bibliography(tmp_path)
     original = snapshot(tmp_path)
     apply_batch(
         tmp_path,
@@ -151,7 +169,6 @@ def test_unresolved_records_keep_original_values_and_state(tmp_path):
 
 def test_field_evidence_map_and_source_abstract_keep_provider_rights(tmp_path):
     fixture(tmp_path)
-    initialize_bibliography(tmp_path)
     abstract = {
         "text": "Public provider abstract",
         "source_url": EVIDENCE[0]["url"],
@@ -172,7 +189,6 @@ def test_field_evidence_map_and_source_abstract_keep_provider_rights(tmp_path):
 
 def test_source_abstract_requires_source_and_legacy_spellings_are_rejected(tmp_path):
     fixture(tmp_path)
-    initialize_bibliography(tmp_path)
     for fields in (
         {"abstract": "Wrong field"},
         {"version": "File version"},
@@ -186,7 +202,6 @@ def test_source_abstract_requires_source_and_legacy_spellings_are_rejected(tmp_p
 
 def test_physical_evidence_and_wrong_work_fields_can_be_withdrawn(tmp_path):
     fixture(tmp_path)
-    initialize_bibliography(tmp_path)
     apply_batch(
         tmp_path,
         "seed",

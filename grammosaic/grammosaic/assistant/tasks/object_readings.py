@@ -2,6 +2,7 @@
 
 import json
 
+from grammosaic.assistant.tools.types import CODE_WRITES
 from grammosaic.assistant.workflows.object_facts import (
     artifact_access,
     fields,
@@ -291,7 +292,7 @@ def visualization_reader(request):
     return {"tool": "workspace.visualization.read", "arguments": args}
 
 
-def object_readings(service, ctx, screen):
+def object_readings(service, ctx, screen, *, code_writes=CODE_WRITES):
     """Attachments take precedence. A passive page remains a location, never an instruction."""
     subjects = [(item["request"], item.get("value"), "attachment") for item in ctx.references]
     if not subjects and screen:
@@ -344,12 +345,22 @@ def object_readings(service, ctx, screen):
                     }
             elif ref["kind"] == "material":
                 material_id = ref["material_id"]
-                if not any(m["id"] == material_id for m in ctx.research.get("materials", [])):
+                if source == "attachment":
+                    if not captured or not captured.get("adoption"):
+                        continue
+                    reading = {"distribution_read": {
+                        "tool": "exploration.read",
+                        "arguments": {"query": {
+                            "variables": [material_id], "input_materials": [captured],
+                        }},
+                    }}
+                elif digest := ref.get("adoption_digest"):
+                    reading = {"read": {
+                        "tool": "measurement.read",
+                        "arguments": {"material_id": material_id, "adoption_digest": digest},
+                    }}
+                else:
                     continue
-                reading = {"current_distribution_read": {
-                    "tool": "exploration.read",
-                    "arguments": {"query": {"variables": [material_id]}},
-                }}
             elif ref["kind"] == "code" and (ref.get("artifact_name") or "").endswith(".view.json"):
                 if captured and captured.get("scope") == "selection":
                     continue  # Frozen marks, axes and source rows are in requested_reads.
@@ -362,7 +373,8 @@ def object_readings(service, ctx, screen):
                 # The workbench checked this location at send time. Do not load a
                 # potentially large result or pick a replacement by its display name.
                 reading = artifact_access(
-                    ref["run_id"], ref["artifact_name"], ref.get("row_indices")
+                    ref["run_id"], ref["artifact_name"], ref.get("row_indices"),
+                    code_writes=code_writes,
                 )
             elif ref["kind"] == "visualization" and captured is None:
                 from grammosaic.research.visualizations import saved_reading

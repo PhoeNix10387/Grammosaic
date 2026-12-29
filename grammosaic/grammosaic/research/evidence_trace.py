@@ -9,7 +9,6 @@ from typing import Literal
 from pydantic import Field, JsonValue
 from sqlalchemy import func, select
 
-from grammosaic.app import storage as db
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research import code_basis, code_record_links, inquiry
@@ -31,6 +30,7 @@ from grammosaic.research.source_excerpts import (
 )
 from grammosaic.research.source_locations import SourceReference, located_source
 from grammosaic.research.table_locations import unique_column
+from grammosaic.storage import workspace as db
 
 
 class EvidenceLink(Model):
@@ -302,7 +302,7 @@ def _cited(session, rid, replaced, *, reading_task=None):
                     "discusses",
                     row[1] or "研究记录",
                 )
-    from grammosaic.app.research.user_messages import request_event_id
+    from grammosaic.research.user_messages import request_event_id
 
     tasks = db.TaskRow
     directory = None
@@ -330,7 +330,7 @@ def _cited(session, rid, replaced, *, reading_task=None):
         answer = "" if identity == reading_task else "助手答复"
         captions = {}
         if identity == reading_task and text and inline:
-            from grammosaic.research.delivery import reply_citations
+            from grammosaic.platform.prose import reply_citations
 
             captions = dict(reply_citations(text))
         if text and "/files/" in text:
@@ -422,7 +422,7 @@ def _inquiry_links(item):
 
 def _question_inputs(ctx, links):
     """Resolve each distinct definition from the adopted content of this edition."""
-    from grammosaic.research.measurement_interpretations import store_for
+    from grammosaic.research.material_versions import store_for
 
     service, owner, rid = ctx
     seen = set()
@@ -454,7 +454,7 @@ def _identify_replies(session, rid, links):
     """Name each cited answer by the actual question, including background continuations."""
     from sqlalchemy.orm import aliased
 
-    from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, request_event_id
+    from grammosaic.research.user_messages import USER_INPUT_SOURCES, request_event_id
 
     replies = {
         link.target.id: link for link in links
@@ -1204,7 +1204,7 @@ def _read_other(ctx, trace):
         _identify_replies(session, rid, trace.uses)
         if t.kind == "measurement" and t.version:
             from grammosaic.data.measurements.models import ContentReference
-            from grammosaic.research.measurement_interpretations import store_for
+            from grammosaic.research.material_versions import store_for
 
             try:
                 ref = ContentReference(id=t.id, digest=t.version)

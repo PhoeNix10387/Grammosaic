@@ -8,9 +8,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, select
 
-from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
 from grammosaic.assistant.tasks import store as store_module
 from grammosaic.assistant.tasks.store import TaskStore
+from grammosaic.storage.workspace import ArtifactRow, EventRow, TaskRow
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -157,7 +157,7 @@ def test_ongoing_output_advances_last_confirmation_without_repeated_commits(tool
         session.commit()
     start = datetime(2026, 1, 2, tzinfo=UTC)
     current = start
-    monkeypatch.setattr("grammosaic.assistant.tasks.store.now", lambda: current.isoformat())
+    monkeypatch.setattr("grammosaic.assistant.tasks.store.utc_now_iso", lambda: current.isoformat())
     for offset in (0, 0, 2, 30, 31, 60, 61):
         current = start + timedelta(seconds=offset)
         assert store.write(task_id, 1, "model_progress", {"state": "responding"})
@@ -452,7 +452,7 @@ def test_task_readers_authorize_by_identity_before_loading_the_requested_object(
 
 
 def test_source_reads_do_not_query_research_state(tools):
-    from grammosaic.app.storage import ResearchRecord
+    from grammosaic.storage.workspace import ResearchRecord
 
     ctx = begin(tools)
     db = tools.service.database

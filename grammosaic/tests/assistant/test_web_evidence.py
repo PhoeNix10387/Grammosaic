@@ -167,9 +167,9 @@ def test_native_receipts_saved_atomically_in_owned_artifact_store(tools):
 
     from sqlalchemy import select
 
-    from grammosaic.app.storage import EventRow, TaskRow
     from grammosaic.assistant.tasks.store import StartTask, TaskStore
     from grammosaic.research.evidence_readings import read_saved_evidence
+    from grammosaic.storage.workspace import EventRow, TaskRow
     from tests.fixtures.assistant.tools import begin
 
     ctx = begin(tools)

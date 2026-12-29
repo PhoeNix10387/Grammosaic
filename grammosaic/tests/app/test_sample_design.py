@@ -5,10 +5,10 @@ from uuid import uuid4
 
 from sqlalchemy import func, select
 
-from grammosaic.app import storage
 from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 from grammosaic.assistant.workflows.reply_links import sample_links
 from grammosaic.research.code_inputs import CommonSampleInput, resolve_files
+from grammosaic.storage import workspace as storage
 from tests.fixtures.foundation import foundation_app as foundation_app
 from tests.fixtures.foundation import setup_study
 

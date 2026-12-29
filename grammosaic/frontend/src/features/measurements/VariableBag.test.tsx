@@ -903,7 +903,7 @@ it("identifies same-name readings by scope, interpretation and basis and cites t
     scope: {kind: "language" as const, family_roots: ["fami1234"]},
     included_codes: ["1", "3"],
   };
-  study.server.materials = [first, second, {...base, id: "retained", reference_only: true}];
+  study.server.materials = [first, second];
   study.server.bag = [first.id];
   const readings = new Map([
     [first.adoption.digest, {

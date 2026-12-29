@@ -653,19 +653,20 @@ it("replies to the waiting task with its original query reference and saves firs
   const beforeSend = vi.fn(async () => {});
   const { result, unmount } = renderHook(() => useAssistant(study, beforeSend));
   await act(async () => {});
-const discussion={kind:"code" as const,run_id:"run",artifact_name:"sample.csv",row_indices:[50,51]};
+  const discussion = { kind: "code" as const, run_id: "run", artifact_name: "sample.csv", row_indices: [50, 51] };
   await act(async () => {
-    await result.current.command(waiting, "reply", "请审阅这个临时视图", [
-      discussion,
-    ]);
+    await result.current.send("请审阅这个临时视图", {
+      parentTaskId: waiting.id,
+      references: [discussion],
+    });
   });
-  expect(beforeSend).toHaveBeenCalledTimes(1);
-  expect(bodies.some(({ path }) => path.endsWith("/reply"))).toBe(true);
-  expect(
-    bodies.find(({ path }) => path.endsWith("/reply"))?.body,
-  ).toMatchObject({
+  expect(beforeSend).toHaveBeenCalledWith([discussion]);
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0].path).toBe("/researches/r/tasks");
+  expect(bodies[0].body).toMatchObject({
+    parent_id: waiting.id,
     references: [discussion],
-    reply: "请审阅这个临时视图",
+    question: "请审阅这个临时视图",
   });
   expect(study.updateContext).not.toHaveBeenCalledWith(
     expect.objectContaining({ family_roots: [] }),
@@ -1242,7 +1243,7 @@ it("stops the active work from the fixed composer while reading completed histor
   view.unmount();
 });
 
-it("saves before a direct legacy reply and keeps the command unsent when saving fails", async () => {
+it("keeps a follow-up to a waiting task unsent when saving fails", async () => {
   const beforeSend = vi.fn(async () => {
     throw Error("save failed");
   });
@@ -1259,7 +1260,7 @@ it("saves before a direct legacy reply and keeps the command unsent when saving 
   ).length;
   await act(async () => {
     await expect(
-      result.current.command(waiting, "reply", "原回复", []),
+      result.current.send("原回复", { parentTaskId: waiting.id }),
     ).rejects.toThrow("save failed");
   });
   expect(beforeSend).toHaveBeenCalledTimes(1);

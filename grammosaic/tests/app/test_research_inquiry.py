@@ -4,7 +4,12 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeRunRow, CommonSampleRow, InquiryRevisionRow, ResearchRecord
+from grammosaic.storage.workspace import (
+    CodeRunRow,
+    CommonSampleRow,
+    InquiryRevisionRow,
+    ResearchRecord,
+)
 from tests.fixtures.inquiry import ok, save
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import create, op
@@ -232,6 +237,44 @@ def test_saved_shelf_definition_is_available_before_any_sample(clients, monkeypa
     assert ok(client.get(root + "/history/work"))["inquiry"]["items"] == [concept]
 
 
+def test_options_only_include_selected_and_frozen_definitions(clients, monkeypatch):
+    from grammosaic.data.measurements.models import ContentReference
+    from grammosaic.research.inquiry import measurement_options
+    from grammosaic.research.material_versions import store_for
+    from tests.fixtures.measurements import adopt_materials, definition
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    measure = "grambank:synthetic"
+    material, = adopt_materials(
+        client, "/api/researches/" + rid, monkeypatch, [{"id": measure, "sha256": "synthetic"}]
+    )
+    with client.app.state.database.session() as session:
+        record = session.get(ResearchRecord, rid)
+        store = store_for(session)
+        first = store.adoption_content(rid, ContentReference(**material["adoption"]))
+        second = store.save_definition(definition(measure, name="Updated definition"))
+        changed = store.adopt(
+            first.model_copy(update={"measurement": second, "interpretations": []})
+        )
+
+        def readings():
+            return [item.measurement for item in measurement_options(session, record)]
+
+        # A saved variant alone does not change the selected meaning.
+        assert readings() == [first.measurement]
+        record.payload = {
+            **record.payload, "materials": [{**material, "adoption": changed.model_dump()}],
+        }
+        assert readings() == [second]
+        session.add(CommonSampleRow(
+            research_id=rid, ref="evidence", members=b"not read by the directory",
+            basis={"columns": [{"definition": first.measurement.model_dump(), "name": "Original"}]},
+        ))
+        session.flush()
+        assert readings() == [second, first.measurement]
+
+
 def test_blank_desk_uses_first_live_user_request_without_opening_a_scientific_question(clients):
     from grammosaic.assistant.tasks.session import initialize_turn, new_turn
     from grammosaic.research.inquiry import overview
@@ -255,8 +298,8 @@ def test_blank_desk_uses_first_live_user_request_without_opening_a_scientific_qu
 
 
 def test_initial_message_and_object_versions_are_distinct_from_live_goal(clients):
-    from grammosaic.app.storage import EventRow, TaskRow
     from grammosaic.research.inquiry import initial_interest
+    from grammosaic.storage.workspace import EventRow, TaskRow
 
     client, _, _ = clients
     study = ok(client.post("/api/researches", json=op(question="First interest")))

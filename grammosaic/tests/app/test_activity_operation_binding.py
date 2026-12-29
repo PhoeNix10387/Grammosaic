@@ -3,11 +3,11 @@
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import MemoryRow, TaskRow
 from grammosaic.errors import ConflictError
 from grammosaic.research.operation_basis import record_operation
+from grammosaic.storage.workspace import MemoryRow, TaskRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
-from tests.fixtures.workspace import create, op, seed_trial
+from tests.fixtures.workspace import create, op
 
 
 def test_basis_free_ui_operation_is_retained_without_scientific_record(clients):
@@ -64,21 +64,18 @@ def test_ui_material_save_without_basis_has_exact_history_entry(clients, monkeyp
         monkeypatch,
         {"grambank:GB001": definition("grambank:GB001", name="Original", kind="language")},
     )
-    material = dict(
-        id="draft-ui",
-        measurement=dict(id="grambank:GB001", sha256="fixture"),
-        name="Original",
-        scope=dict(kind="language"),
+    response = client.post(
+        root + "/bag", json={"variables": [{"id": "grambank:GB001", "sha256": "fixture"}]}
     )
-    response = client.post(root + "/bag", json={"variables": [material["measurement"]]})
-    assert response.status_code == 200, response.text
-    trial = seed_trial(client, root, variables=[material])
-    command = op(expected_trial_version=trial["version"], item_ids=[material["id"]])
-    response = client.post(root + "/trial/save-materials", json=command)
-    assert response.status_code == 200, response.text
-    assert client.post(root + "/trial/save-materials", json=command).status_code == 200
+    response.raise_for_status()
+    material = response.json()["materials"][0]
+    command = op(material_id=material["id"], included_codes=["a"], save_as_new=True)
+    response = client.post(root + "/materials/categories", json=command)
+    response.raise_for_status()
+    assert response.json()["materials"][0]["id"] != material["id"]
+    assert client.post(root + "/materials/categories", json=command).json() == response.json()
     history = activities.read(service, owner, research["id"]).model_dump(mode="json")
-    identity = command["operation_id"] + ":working_materials_saved"
+    identity = command["operation_id"] + ":material_categories_saved"
     assert (
         sum(
             item["ref"]["kind"] == "operation" and item["ref"]["id"] == identity

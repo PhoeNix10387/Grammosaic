@@ -29,6 +29,6 @@ Grammosaic 是语言类型学专家与研究助手共用的研究工作台。一
 
 ## 开发与版本控制
 
-四个项目共用仓库根目录的[开发协作指令](AGENTS.md)。环境配置、隔离测试和检查命令见[常用命令](grammosaic/docs/operations/commands.md)。
+四个项目共用仓库根目录的[开发协作指令](AGENTS.md)。环境配置和检查见[常用命令](grammosaic/docs/operations/commands.md)。在应用目录用 `python -m scripts.dev.test app` 运行隔离测试。其余目标和清理规则见[回归测试与临时资料](grammosaic/docs/operations/commands.md#回归测试与临时资料)。
 
 从包含四个项目的本目录运行 Git。进入任一子项目后，`git rev-parse --show-toplevel` 仍应返回本目录；`git status --short` 可查看四个项目的未提交改动，`git diff -- research-methods/` 等路径限定用于核对单项修改。发布目录与实验工作区保存的是运行或验收材料，日常编辑、提交与推送均从开发工作树进行。

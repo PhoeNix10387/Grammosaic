@@ -163,7 +163,7 @@
 
 | 现有入口 | 改造后的责任 | 可以撤去的做法 |
 |---|---|---|
-| [研究目标](../../../grammosaic/research/workspace.py)、[原话](../../../grammosaic/app/research/user_messages.py)、[活动](../../../grammosaic/research/activities.py) | 首问保留原话。研究问题有独立身份、表述版本和决定来源，问题之间可关联。活动组织工作经过，讨论和任务记录本次针对的问题。 | 从活动树、最后浏览的页签或重复出现的问题文本推断当前问题。把助手待用户回答的提问当作科研问题。 |
+| [研究目标](../../../grammosaic/research/workspace.py)、[原话](../../../grammosaic/research/user_messages.py)、[活动](../../../grammosaic/research/activities.py) | 首问保留原话。研究问题有独立身份、表述版本和决定来源，问题之间可关联。活动组织工作经过，讨论和任务记录本次针对的问题。 | 从活动树、最后浏览的页签或重复出现的问题文本推断当前问题。把助手待用户回答的提问当作科研问题。 |
 | [分析](../../../grammosaic/research/analyses.py)、[测量解释](../../../grammosaic/research/measurement_interpretations.py) | 保留成果的生产归属。问题与分析多对多，分别记录用途。概念有独立定义和来源，通过研究者接受或正在考察的解释关联测量，注明适用条件和局限。 | 为另一问题复制运行或改绑原件。用测量名称充当概念，要求先建问题才能查看资料。 |
 | [原件与选区](../../../grammosaic/research/evidence_readings.py)、[引用解析](../../../grammosaic/research/cited_objects.py)、[共同样本](../../../grammosaic/research/common_samples.py)、[操作依据](../../../grammosaic/research/operation_basis.py) | 引用定位研究内的对象、确切版本和局部位置。计算记录实际使用方式。证据关系另说明所支持、反驳、复核或限制的判断。可从任一端反查。 | 复制证据正文作为另一份原件，按工具名称、文件名、相同数值或仅按成员数认定同源。 |
 | [判断记录](../../../grammosaic/research/records.py)、[依赖](../../../grammosaic/research/judgment_dependencies.py)、[变化影响](../../../grammosaic/research/judgment_impacts.py) | 保存判断时确定身份、版本、适用条件和直接依据。分别记录提出者、实际决定者及所据原话。研究层解释各问题下哪些判断仍适用、哪些有异议及原因。 | 读时拼接任务回复和记录再按文字去重，从讨论对象或挂载清单反推全部科学前提，依赖助手线程判定科学有效性。 |
@@ -608,7 +608,7 @@
 |---|---|---|
 | `data/exploration`、`data/samples`、`research/common_samples.py`、`app/preparations`、`app/relationships/comparison.py` | 共用成员计算、观察和贡献冻结。资料可直接交给脚本，复核与实际计算相互独立 | 依赖二值方案才能编译或挂载的输入、相同和不同结局分设的冻结限制、冻结与拟合捆绑的启动逻辑 |
 | `research/plan_*`、`modeling/methods`、`research-methods` 的 `models/binary` 和 `models/bayesian_regression` | 逐项清点估计、依赖、先验、组内外及异质性、概率与条件对照、纳入、预测检查和评价。独立验证、重写或说明不成立的假设。专属局部 ESS 继续隔离，不默认推广 | 固定向导、预设决策树、专用计划编译与提交、重复公式、由默认结局推断可用能力的判断。确实依赖特定分布的计算保留明确适用范围 |
-| `research/code*.py`、`app/storage.py`、工具注册、助手任务与工作流 | 统一运行、成果、输入及其版本。提交、幂等、停止、只交付仍待交付的成果、暂停、撤回、重启恢复、跨分析复用均工作 | 专属方案表及作业和结果写入者、专用服务与路由、仅为方案工作的接续、状态猜测和重复序列化。不得连带删掉研究问题、样本形成方案或通用后台任务 |
+| `research/code*.py`、`storage/workspace.py`、工具注册、助手任务与工作流 | 统一运行、成果、输入及其版本。提交、幂等、停止、只交付仍待交付的成果、暂停、撤回、重启恢复、跨分析复用均工作 | 专属方案表及作业和结果写入者、专用服务与路由、仅为方案工作的接续、状态猜测和重复序列化。不得连带删掉研究问题、样本形成方案或通用后台任务 |
 | `workspace.plan.*`、`analysis.*`、`code.*`、`exploration.*`、技能及方法引用 | 按对象提供少量可组合操作，按需提供专业组件和参数说明。读取后可直接挂载、复用或引用。实测哪些应由宿主直接完成 | 旧工具名及别名、隐式启动、二值优先路由、以工具顺序规定研究步骤的提示、只为匹配旧调用而存在的转换。保留通用读取能力 |
 | `frontend/src/features/{analysis,results,samples,code}`、工作台与助手导航 | 分析目的、实际方法、先验与设置、样本、结果、诊断、比较、图表和脚本均可读。保留局部就绪、原始数据、拖入引用、点选、框选、地图谱系与返回。可手动发起研究动作，无需填写程序参数 | 预设方案编辑器、按专用结果类型打开页面的唯一路径、与后台重复计算的状态、旧深链生成器和已无消费者的类型与样式 |
 | `research/quantity_readings.py`、`research/key_comparisons.py`、研究图、判断、证据和报告 | 同一计算量从工具、工作台、比较、引用、报告及导出读到同一版本、条件与诊断，能够局部复核 | 从文本、文件名或工具名猜身份，按旧结果壳重建分母和警告的支路，专属报告与导出流程 |

@@ -353,6 +353,11 @@ def test_inclusion_joint_summaries_preserve_axis_and_undefined_draws():
     assert value["geographic_clustering"]["undefined_draws"] == 2
     assert value["geographic_clustering"]["distribution"]["draws"] == [-1.0, -1.0]
     assert summarize(rows[::-1], [p[::-1] for p in probabilities]) == value
+    with pytest.raises(ValueError, match="y options"):
+        summarize([dict(rows[0], y_code="2"), rows[1]], probabilities)
+    areas["b"]["area"] = "B"
+    with pytest.raises(ValueError, match="language_area options"):
+        summarize(rows, probabilities)
 
 
 def test_inclusion_rejects_nonbinary_states_before_integer_conversion():
@@ -402,3 +407,20 @@ def test_predictive_distance_includes_grafts_by_saved_kind_without_prefix_infere
     assert check.support["eligible_language_count"] == 2
     assert check.support["borrowed_language_count"] == 1
     assert check.support["grafted_language_count"] == 1
+
+
+def test_phylogenetic_distance_requires_one_finite_basis_row_per_language():
+    import numpy as np
+    from scipy.sparse import csr_matrix
+
+    rows = [dict(r, phylogeny_reference_kind="exact_leaf") for r in request().contributions]
+    for constructor in (np.array, csr_matrix):
+        for values in ([[np.nan], [np.nan], [1]], [[0], [1], [1]]):
+            with pytest.raises(ValueError, match="basis"):
+                request(contributions=rows, phylogeny_basis=constructor(values))
+
+
+def test_language_only_observation_has_no_society_key():
+    rows = [dict(r) for r in request().contributions]
+    del rows[-1]["society_object_key"]
+    assert request(contributions=rows).groups[0].society_object_keys == ("s1", "s2")

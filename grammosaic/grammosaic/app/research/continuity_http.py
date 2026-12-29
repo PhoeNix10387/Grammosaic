@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import Depends
 
-from grammosaic.app.research.contracts.continuity import ContinuityOut, SaveContinuity
+from grammosaic.research.workbench.continuity import ContinuityOut, SaveContinuity
 
 
 def install_routes(app, continuity, user):

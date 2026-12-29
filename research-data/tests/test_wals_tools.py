@@ -78,15 +78,23 @@ def test_format_and_locked_source_cannot_contradict_each_other(database):
                 db.execute("INSERT INTO metadata VALUES (?,?)", (key, json.dumps(value)))
 
     update("format", None)
-    with pytest.raises(ValueError, match="Unidentified"):
+    with pytest.raises(ValueError, match="Missing prepared source format"):
         open_database("wals", path=database)
+    with pytest.raises(ValueError, match="Missing prepared source format"):
+        prepared_digest(database)
     lock = pinned_sources()["wals"]
     update("source", {"provenance": lock, "snapshot_commit": lock["commit"]})
+    with pytest.raises(ValueError, match="Missing prepared source format"):
+        open_database("wals", path=database)
+    with pytest.raises(ValueError, match="Missing prepared source format"):
+        prepared_digest(database)
+    update("format", "wals-prepared-v0")
+    with pytest.raises(ValueError, match="Unsupported prepared source format"):
+        open_database("wals", path=database)
+    update("format", SOURCE_FORMATS["wals"])
     with open_database("wals", path=database) as reader:
         assert reader.database == "wals"
-    digest = prepared_digest(database)
-    update("format", SOURCE_FORMATS["wals"])
-    assert prepared_digest(database) == digest
+    assert prepared_digest(database)
     update("format", SOURCE_FORMATS["grambank"])
     with pytest.raises(ValueError, match="conflicts"):
         open_database("grambank", path=database)
@@ -175,11 +183,24 @@ def test_raw_language_directory_declares_its_mixed_units_even_under_projection(d
     kind = directory["summary"]["record_kind"]
     assert kind["column"] == "record_kind"
     assert "family-" in kind["derived_from"]
+    assert "record_kind=language" in kind["language_rows"]
+    assert "parent classification" in kind["parent_id"] and "roots" in kind["parent_id"]
+    catalog = invoke(database, "data_catalog", kind="tables", query="languages")
+    entry = next(item for item in catalog["items"] if item["table"] == "languages")
+    description = invoke(database, "data_describe", kind="table", identifier="languages")["data"]
+    assert entry["record_kind"] == description["record_kind"] == kind
+    assert kind["derived_from"] == description["derived_columns"]["record_kind"]["description"]
+    assert invoke(database, "data_catalog", kind="tables", query="roots")["items"] == []
     assert len(directory["rows"]) == 6
     assert all(list(row) == ["language_id"] for row in directory["rows"])
     languages = invoke(database, "data_read", filters={"record_kind": "language"}, **query)
     assert [row["language_id"] for row in languages["rows"]] == ["eng", "abc", "fio"]
     assert languages["summary"]["record_kind"] == kind
+    raw = invoke(database, "data_read", form="table", table="languages", raw=True, mode="full")
+    assert [row["language_id"] for row in raw["rows"] if not row["parent_id"]] == ["family-1"]
+    assert {row["language_id"] for row in raw["rows"] if row["parent_id"] == "genus-1"} == {
+        row["language_id"] for row in languages["rows"]
+    }
     assert "record_kind" not in invoke(
         database, "data_read", form="table", table="observations", mode="full"
     )["summary"]

@@ -8,7 +8,6 @@ from grammosaic.assistant.tools.types import Tool
 def register_tools(self):
     from grammosaic.assistant.tools.handlers import knowledge, member_lists, pages
     from grammosaic.assistant.tools.handlers.files import ResearchFilesRead, research_files
-    from grammosaic.assistant.workflows.research_guidance import MISSINGNESS_SCOPE
     from grammosaic.research.code_environment import ARTIFACT_LIMIT_BYTES, FILE_LIMIT_BYTES
 
     knowledge.register(self)
@@ -124,8 +123,9 @@ def register_tools(self):
         "Choose kind by the evidence needed. Results expose total and next_offset. "
         "objects looks up exact source_id, name, glottocode or ISO. glottolog_iso639_3 "
         "uses direct Glottolog assignments. iso639_3 includes other sources. "
-        "object_features takes one canonical ID in object_ids and optional measurement_ids "
-        "from that source. Omit usable_only to see absent, multiple and recorded missing values. "
+        "object_features takes one canonical ID in object_ids. Add same-source measurement_ids "
+        "for raw records and cited works (bibliography only). Omit usable_only to see absent, "
+        "repeated and missing observations. "
         "For coverage use public measurement_ids from variables.read or search and omit source. "
         "It returns observations and usable keys. Two or more measurements can also "
         "return a joint sample_ref. "
@@ -174,6 +174,14 @@ def register_tools(self):
 
         independent_tools = tool_specs(self)
 
+    run_script = ("code.execute", "Run the script by filename with code.execute.workspace_entry.")
+    script_actions = {
+        "code.read": (
+            ("code.workspace", "Use workspace_import to copy the script with its inputs."),
+        ),
+        "code.workspace": (("code.edit", "Use code.edit to change a script."), run_script),
+        "code.edit": (run_script,),
+    }
     for name, discovery_summary, description, inp, handler, effect in (
         (
             "workspace.activity.read",
@@ -429,7 +437,7 @@ def register_tools(self):
             "mount to its output. Explain important groupings in rationale. Use source_rows_column "
             "for contributing rows, including name=outputs/<detail.csv> for same-run tables. "
             "Reusing a mount alone does not establish use. "
-            "For masked validation, materials/validation "
+            "For isolated prediction, materials/assessment-code "
             "describes prediction_frame and assessment. "
             "Missing declarations do not establish that scientific choices have been reviewed. "
             "For a reusable external pairing, materials/data "
@@ -471,13 +479,13 @@ def register_tools(self):
             "society_collection_id from installed data. Current foundation files expose matches "
             "and both endpoint populations. Join observations[].object_key to "
             "matches[].language_object_id or society_object_id; object_id alone is source-local. "
-            "analysis_id continues an exact saved analysis; null creates "
-            "one for this work. Use the same ID for related methods, code and views; never "
-            "infer ownership from the currently open page, titles or recency. "
+            "Use analysis_id to continue a saved analysis. Without it workspace_entry "
+            "continues its sole bound analysis. Choose explicitly for multiple bindings. "
+            "Never infer ownership from the current page, titles or recency. "
             "/work/files.json is a JSON list: in Python by_name = "
             "{f['name']: f for f in json.load(open('/work/files.json'))}. "
-            "Each run starts with fresh mounts. To reuse an input unchanged, "
-            "pass its run_input mount from the previous receipt. Each file "
+            "workspace_entry inherits its bound run's inputs unless overridden. Use fresh_inputs "
+            "to skip inherited data or run_input for one specific saved file. Each file "
             "declares path, format, layout, read_examples and provenance; "
             "use the declared format even when a path has no extension. No paging or full-table "
             "model read is needed. "
@@ -500,10 +508,8 @@ def register_tools(self):
             "large numerical outputs in code, not by copying them into chat. Missing packages are "
             "implementation limits, not grounds to change the estimand. "
             "A saved small CSV returns its original columns and rows with the successful run. "
-            "For execution design or recovery beyond this contract, consult analysis/computation. "
             "For native workbench charts (*.view.json referencing actual CSV columns), read "
-            "workbench/chart-format. Saved execution feedback is not scientific approval. "
-            f"{MISSINGNESS_SCOPE}",
+            "workbench/chart-format. Saved execution feedback is not scientific approval.",
             code.CodeExecute,
             self.code_execute,
             "workspace_write",
@@ -519,11 +525,10 @@ def register_tools(self):
             "numbers. Follow next_search for more matches or set read_match's start_line to a "
             "chosen line number. Use diff to compare with the parent or specify from_name and "
             "from_revision. Use separate folders for independent working copies. Create a file "
-            "with name and text. Use code.edit to change it. "
+            "with name and text. "
             "Fork a saved run's entry with name and from_run_id. "
             "Fork an existing workspace "
-            "file with name and from_name, and optionally from_revision. "
-            "Use the returned filename as code.execute.workspace_entry to run it.",
+            "file with name and from_name, and optionally from_revision.",
             code.CodeWorkspace,
             self.code_workspace,
             "workspace_write",
@@ -535,8 +540,7 @@ def register_tools(self):
             "A receipt from an earlier turn can be used directly if it contains the needed source. "
             "With base_revision null, the host uses the last revision read or saved in this task. "
             "Replacements apply in order and save as one revision. If the head has "
-            "changed, read the current source before retrying. Use the returned filename as "
-            "code.execute.workspace_entry to run it separately.",
+            "changed, read the current source before retrying.",
             code.CodeEdit,
             self.code_edit,
             "workspace_write",
@@ -556,9 +560,9 @@ def register_tools(self):
             "code.read",
             "Read a saved code run, generating code, artifacts and exact input provenance.",
             "Read run status, declared scientific scope and artifact identities/counts. "
-            "Use text_reads to page through saved source or logs by line. Use workspace_import "
-            "to make an editable copy with its original inputs. Use preview_read for each frozen "
-            "file and detail references for inline values and provenance. Each matching input "
+            "Use text_reads to page through saved source or logs by line. "
+            "Use preview_read for each frozen file and detail references for inline values "
+            "and provenance. Each matching input "
             "provides a source-scoped assignment_read. Use matching_file for the frozen assignment "
             "counts by assignment state, qualification and selection reason. Use counts to check "
             "whether examples exist, and example_ids to "
@@ -596,7 +600,7 @@ def register_tools(self):
             "and state why the replacement corrects or supersedes the original. "
             "For a JSON summary include json_fields to receive the actual adopted values used "
             "in delivery. The original remains exactly readable. The directory and new reports "
-            "use the adopted artifact. Coordinator only.",
+            "use the adopted artifact.",
             code.AdoptCodeArtifact,
             self.code_artifact_replace,
             "workspace_write",
@@ -654,6 +658,7 @@ def register_tools(self):
             handler,
             effect,
             discovery_summary=discovery_summary,
+            next_actions=script_actions.get(name, ()),
         )
 
     for name, discovery_summary, description, inp, handler, effect in (
@@ -708,12 +713,6 @@ def register_tools(self):
             handler,
             effect,
             discovery_summary=discovery_summary,
-            next_actions=(
-                ("code.edit", "Use code.workspace to fork a script and code.edit to revise it."),
-                ("workspace.read", "Find existing analysis IDs with workspace.read."),
-                ("code.stop", "Use code.stop to cancel an owned run."),
-                ("chart.save", "Create or revise a workbench chart from a CSV with chart.save."),
-            ) if name == "code.execute" else (),
         )
 
     for name, discovery_summary, description, inp, handler in (
@@ -1093,13 +1092,14 @@ def register_tools(self):
         (
             "exploration.sensitivity",
             "Compare a fixed mean, category share or group difference across samples, "
-            "pairings, weights or supported strata.",
+            "pairings, weights or supported strata. Check paired language bootstrap support.",
             "Choose a frozen sample or saved pairing scenario "
             "for each named choice. Hold the target meaning "
             "and optional comparison groups fixed. Copy a use's selection into baseline to "
             "inherit the outcome, contrast and weighting. Use within.by to trace support changes. "
             "Alternatives compare both replacement orders on shared members and check paired "
-            "language bootstrap support. See materials/sample-validation for benchmarks and draws.",
+            "language bootstrap support. See materials/sample-sensitivity for benchmarks "
+            "and draws.",
             SensitivityRequest,
             lambda ctx, args: {
                 "value": sensitivity(self.service, ctx.owner, ctx.research_id, args)
@@ -1131,7 +1131,8 @@ def register_tools(self):
             "mixed-type nearest-neighbor prediction on the same "
             "scorable units. Returns support and held-out scores "
             "with fold and original-unit evidence on demand. "
-            "See materials/validation for isolated assessment or materials/auxiliary-prediction "
+            "See materials/assessment-code for isolated assessment or "
+            "materials/auxiliary-prediction "
             "for nested donor comparisons with bibliography isolation and fallback.",
             MaskingRequest,
             lambda ctx, args: {
@@ -1152,7 +1153,10 @@ def register_tools(self):
             "separate absent endpoints from unavailable "
             "values. Reuse the exact pattern, group or "
             "condition_state to select, or invert within that base. "
-            "Use by, contrast and outcome for distinct observations on each side. "
+            "In view=groups, units/base_units counts selected/reference rows, including "
+            "zero selections. With outcome, observed counts distinct original observations "
+            "and observed_rows counts their contributions. "
+            "Use contrast to check reuse across sides. "
             "view=works requires audit.contrast. A repeated work may be on one side only. "
             "Match its members to arms in view=members to check reuse across sides. "
             "Condition compares an explicit proxy with "
@@ -1203,7 +1207,9 @@ def register_tools(self):
             "view=formation with a returned stage and "
             "its column_id, if present, pages original members and exclusion reasons. "
             "Observations reads one object_key, its scope and cited works, or searches "
-            "original coding comments by note_terms. Use view=relationships for a tree and site "
+            "notes across fields before joint filtering by note_terms ([] for all). "
+            "See records_by_note_field for comment vs source_comment. "
+            "Use view=relationships for a tree and site "
             "mount, adding object_key for area ties and lineage. See analysis/regression "
             "for spatial mesh diagnostics. Members gives identities, "
             "values and weights; levels gives one column_id’s frozen codes, labels, "
@@ -1269,7 +1275,7 @@ def register_tools(self):
             "publication, source value domain and interpretations "
             "of a saved material. The default is its current saved scope and codes. "
             "Use adoption_digest to reopen a specific version used in a question or result. "
-            "A trial can borrow an interpretation without saving its own selection. "
+            "A processing draft can borrow an interpretation without saving its own selection. "
             "Use variables.read for public source definitions and candidate readings. "
             "Does not read all observations or approve model use.",
             workspace.MeasurementReadingRequest,

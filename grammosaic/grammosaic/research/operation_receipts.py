@@ -3,8 +3,8 @@
 import hashlib
 import json
 
-from grammosaic.app.storage import ReceiptRecord
 from grammosaic.errors import ConflictError
+from grammosaic.storage.workspace import ReceiptRecord
 
 
 def request_digest(action, research_id, object_id, body):

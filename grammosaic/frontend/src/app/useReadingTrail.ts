@@ -155,7 +155,7 @@ export function useReadingTrail(state: ReadingState) {
       refresh((n) => n + 1);
     }
     if (previous && trail.visit(previous, place)) refresh((n) => n + 1);
-    trail.pages.set(place.id, place);
+    trail.remember(place);
     if (trail.closed.some((x) => x.id === place.id)) {
       trail.opened(place.id);
       if (undo?.id === place.id) setUndo(undefined);
@@ -208,6 +208,7 @@ export function useReadingTrail(state: ReadingState) {
     whileCurrent,
     unchanged,
     close,
+    afterClose: trail.afterClose.bind(trail),
     discard,
     reopen,
     cursors,

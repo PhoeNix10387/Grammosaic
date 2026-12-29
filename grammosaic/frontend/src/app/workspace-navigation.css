@@ -260,6 +260,11 @@
   overflow: hidden;
   text-wrap: balance;
 }
+.directory-label.page-suffix {
+  flex: none;
+  max-width: 50%;
+  white-space: nowrap;
+}
 .directory-scroll svg, .directory-running svg { flex: none; }
 .directory-number {
   width: 16px;
@@ -327,12 +332,22 @@
   padding-inline: 0;
   justify-content: center;
 }
-.study-directory[data-expanded="false"] .directory-close {
-  right: 0;
-  width: 21px;
-  background: transparent;
+.study-directory[data-expanded="false"] .directory-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22px;
+  align-items: center;
+}
+.study-directory[data-expanded="false"] .directory-page .directory-close {
+  position: static;
+  width: 100%;
+  transform: none;
+}
+.study-directory[data-expanded="false"] .directory-report .sidebar-button svg {
+  margin-inline-end: 16px;
 }
 .study-directory[data-expanded="false"] .directory-report .directory-close {
+  right: 0;
+  width: 21px;
   top: 3px;
   transform: none;
 }

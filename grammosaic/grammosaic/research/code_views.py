@@ -357,9 +357,9 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
 
     from sqlalchemy import text
 
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.code import CodeArtifact, _root, _row, read_run
     from grammosaic.research.code_record_links import index_marks
-    from grammosaic.research.workspace import now
 
     run = read_run(service, owner, research_id, run_id)
     view = CodeView.model_validate(command.model_dump(exclude={"operation_id"}))
@@ -416,7 +416,7 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
                 view.model_dump(exclude={"selections", "key_comparisons", "comparison_refs"})
             ),
             origin="authored_view",
-            created_at=now(),
+            created_at=utc_now_iso(),
         )
         row.payload = {
             **row.payload,
@@ -427,7 +427,7 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
             },
         }
         session.add_all(index_marks(run_id, name, resolved))
-        record.updated_at = now()
+        record.updated_at = utc_now_iso()
         session.commit()
     return artifact
 
@@ -577,11 +577,11 @@ def read_findings(service, owner, research_id, run_id, artifact_name=None, *, an
     """Read exact run findings or findings within the run's owning analysis."""
     from sqlalchemy import select
 
-    from grammosaic.app.storage import CodeRunRow
     from grammosaic.research.analyses import get, owner_of
     from grammosaic.research.code import _row
     from grammosaic.research.record_views import project_findings
     from grammosaic.research.records import read_records
+    from grammosaic.storage.workspace import CodeRunRow
 
     with service.database.session() as session:
         research = service.owned(session, owner, research_id)

@@ -10,7 +10,7 @@ from grammosaic.research.library_readings import library_reading, library_receip
 from .analysis_evidence import evidence_read
 from .code_feedback import log_reader
 from .literature_feedback import literature_reading
-from .object_facts import common_sample_locator, connection_facts
+from .object_facts import common_sample_locator, connection_facts, matching_summary
 
 
 def attachment_kind(result):
@@ -51,11 +51,7 @@ def _exploration_evidence_reading(result):
     if collection is not None:
         scope["society_collection_id"] = collection
     if matching:
-        scope["matching"] = {
-            key: matching[key]
-            for key in ("language_source", "society_collection_id", "population_id", "matching_id")
-            if key in matching
-        }
+        scope["matching"] = matching_summary(matching)
     reading = {
         "reading_kind": "exploration_overview",
         "answers": "Common sample counts, scope, overall availability and composition.",

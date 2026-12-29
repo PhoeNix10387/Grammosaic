@@ -5,11 +5,11 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks.store import StartTask, TaskOut, TaskStore, TaskSummary
 from grammosaic.errors import NotFoundError
 from grammosaic.research.activities import SaveActivity, save
+from grammosaic.research.workbench.state import CreateResearch
+from grammosaic.storage.workspace import TaskRow
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
@@ -70,10 +70,10 @@ def test_summary_keeps_delivery_and_reference_identity_without_execution_snapsho
 
 
 def test_deliveries_follow_the_actual_background_turn_and_latest_activity(tools):
-    from grammosaic.app.storage import CodeRunRow, ReportRow
     from grammosaic.assistant.tasks.session import initialize_turn, new_turn
     from grammosaic.research.activities import SaveActivity, read, record_operation_sources, save
     from grammosaic.research.activity_organization import update
+    from grammosaic.storage.workspace import CodeRunRow, ReportRow
 
     store = TaskStore(tools.service, tools.config)
     study = tools.service.command("alice", "create", CreateResearch(operation_id=uuid4().hex))
@@ -178,8 +178,8 @@ def test_deliveries_follow_the_actual_background_turn_and_latest_activity(tools)
     ],
 )
 def test_delivery_reflects_committed_changes_in_this_generation(tools, updates, discussion_only):
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.assistant.tasks.session import new_turn
+    from grammosaic.storage.workspace import ResearchRecord
 
     store = TaskStore(tools.service, tools.config)
     study = tools.service.command("alice", "create", CreateResearch(operation_id=uuid4().hex))

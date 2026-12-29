@@ -77,7 +77,6 @@ export function useAssistant(
         destinationKey?: string;
         question: string;
         references: ResearchObjectReference[];
-        taskId?: string;
         recommendationIndex?: number;
       }
     | undefined
@@ -91,8 +90,7 @@ export function useAssistant(
       if (
         !message ||
         ownerScope.current !== id ||
-        task.research_id !== id ||
-        (message.taskId && message.taskId !== task.id)
+        task.research_id !== id
       )
         return;
       const received = events.some(
@@ -110,13 +108,6 @@ export function useAssistant(
         pending.current = null;
         book?.write("delivery",id,undefined);
         setUnconfirmed(undefined);
-      }
-      for (const [key, body] of commands.current) {
-        if (
-          (body as { operation_id: string }).operation_id ===
-          message.operationId
-        )
-          commands.current.delete(key);
       }
       if (errorOperation.current === message.operationId) setError("");
       setAcceptedMessage({ ...message, taskId: task.id });
@@ -305,25 +296,13 @@ export function useAssistant(
   useEffect(() => {
     if (running) wakePolling.current?.();
   }, [running, id]);
-  const command = async (
-    task: Task,
-    action: "stop" | "continue" | "reply",
-    reply = "",
-    references: ResearchObjectReference[] = [],
-    viewing?: ResearchObjectReference,
-  ) => {
-    const key = JSON.stringify([
-      id, task.id, task.generation, action, reply, references,
-    ]);
+  const command = async (task: Task, action: "stop" | "continue") => {
+    const key = JSON.stringify([id, task.id, task.generation, action]);
     const alreadyResumed = (current: Task) =>
-      action === "continue" && !reply && current.research_id === id &&
+      action === "continue" && current.research_id === id &&
       current.id === task.id && current.generation === task.generation + 1 &&
       current.question === task.question && ["queued", "running", "succeeded"].includes(current.status);
     if (!commands.current.has(key)) {
-      if (action === "reply") {
-        await beforeSend?.(references);
-        await study.flush();
-      }
       const current = await request<Task>(`/researches/${id}/tasks/${task.id}`);
       if (action === "stop" && !activeTask(current)) return current;
       if (alreadyResumed(current)) return current;
@@ -332,40 +311,25 @@ export function useAssistant(
         (action === "continue" && current.status !== task.status)
       )
         throw new Error("原讨论已变化，请核对最新状态后重试。");
-      if (action === "reply" && current.status !== "waiting_for_input")
-        throw new Error("原讨论已变化，请核对后重新发送。");
       commands.current.set(key, {
         operation_id: operationId(),
         expected_version: current.version,
-        reply,
-        ...(action === "reply" ? { references, viewing } : {}),
       });
     }
     try {
       operationInFlight.current = (
         commands.current.get(key) as { operation_id: string }
       ).operation_id;
-      if (action === "reply") {
-        const body = commands.current.get(key) as { operation_id: string };
-        sending.current = {
-          operationId: body.operation_id,
-          question: reply,
-          references,
-          taskId: task.id,
-        };
-      }
       const value = await request<Task>(
         `/researches/${id}/tasks/${task.id}/${action}`,
         { method: "POST", body: JSON.stringify(commands.current.get(key)) },
       );
       commands.current.delete(key);
-      if (action === "reply") sending.current = undefined;
       acceptTask(value);
       return value;
     } catch (e) {
       if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408) {
         commands.current.delete(key);
-        if (action === "reply") sending.current = undefined;
         if (action === "continue" && e.status === 409) {
           const current = await request<Task>(`/researches/${id}/tasks/${task.id}`);
           if (alreadyResumed(current)) return current;
@@ -626,17 +590,8 @@ export function useAssistant(
     send,
     replaceMessage,
     stopAll,
-    command: (
-      task: Task,
-      action: "stop" | "continue" | "reply",
-      reply = "",
-      references: ResearchObjectReference[] = [],
-      viewing?: ResearchObjectReference,
-    ) =>
-      perform(
-        () => command(task, action, reply, references, viewing),
-        action === "reply",
-      ),
+    command: (task: Task, action: "stop" | "continue") =>
+      perform(() => command(task, action)),
   };
 }
 

@@ -269,7 +269,7 @@
 | 1 | [样本形成](../../grammosaic/assistant/skills/packages/materials/sample-formation.md)、[上传数据](../../grammosaic/assistant/skills/packages/materials/uploads.md) | [共同样本的成员与权重](../../tests/app/test_common_samples.py)、[样本形成及输入冻结](../../tests/app/test_sample_design.py)、[上传原件](../../tests/app/test_research_files.py) |
 | 2 | [配对审查](../../grammosaic/assistant/skills/packages/materials/pairing.md) | [配对纠正与跨轮回读](../../tests/assistant/test_pairing_workflow.py) |
 | 3 | [缺失诊断](../../grammosaic/assistant/skills/packages/materials/missingness.md) | [从缺失图选区回到成员、重叠原因和分组分母](../../tests/assistant/test_missing_selection_workflow.py) |
-| 4 | [敏感性与预测检验](../../grammosaic/assistant/skills/packages/materials/sample-validation.md) | [固定问题比较配对和权重，回读留出地区的预测](../../tests/assistant/test_sample_validation_workflow.py) |
+| 4 | [敏感性](../../grammosaic/assistant/skills/packages/materials/sample-sensitivity.md)与[预测检验](../../grammosaic/assistant/skills/packages/materials/prediction-checks.md) | [固定问题比较配对和权重，回读留出地区的预测](../../tests/assistant/test_sample_validation_workflow.py) |
 | 5 | [辅助变量与多重插补](../../grammosaic/assistant/skills/packages/materials/imputation.md) | [沿原始单位核对辅助覆盖](../../tests/app/test_imputation_population.py)、[复算每次插补估计并核对训练折](../../tests/assistant/test_imputation_workflow.py) |
 
 ## 验收边界

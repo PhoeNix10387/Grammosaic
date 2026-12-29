@@ -6,8 +6,7 @@ from hashlib import sha256
 from research_literature.reading.chunks import navigation_kind
 
 from grammosaic.research.evidence_readings import reading_target
-
-_SEARCHES = {"literature.keyword", "literature.hybrid"}
+from grammosaic.research.passages import SEARCHES
 
 
 class SearchOverlap:
@@ -29,7 +28,7 @@ class SearchOverlap:
         if result.get("status") != "ok" or not result.get("result_ref"):
             return
         tool, data = result.get("tool"), result.get("data") or {}
-        if tool not in _SEARCHES:
+        if tool not in SEARCHES:
             return
         for index, row in enumerate(data.get("items") or []):
             field = "excerpt"
@@ -156,9 +155,11 @@ class SearchOverlap:
         self.known, self.pending = {}, {}
         self.passage_hits.clear()
         self.passage_reads.clear()
+        readers = SEARCHES | {"evidence.result", "literature.read"}
         search_calls = {
             item["call_id"] for item in exchanges
-            if item.get("type") == "function_call" and item.get("name", "").replace("__", ".") in (_SEARCHES | {"evidence.result", "literature.read"})
+            if item.get("type") == "function_call"
+            and item.get("name", "").replace("__", ".") in readers
         }
         if not search_calls:
             return exchanges
@@ -178,7 +179,7 @@ class SearchOverlap:
             ):
                 rebuilt.append(message)
                 continue
-            if result.get("tool") not in _SEARCHES:
+            if result.get("tool") not in SEARCHES:
                 self._remember_read(result)
                 rebuilt.append(message)
                 continue

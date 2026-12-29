@@ -3,11 +3,11 @@
 import pytest
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.assistant.tasks.code_continuation import after_turn, completed_run_reads, install
 from grammosaic.assistant.tasks.replacement import replace_message
 from grammosaic.assistant.tasks.store import ReplaceUserMessage, TaskCommand
 from grammosaic.research import code
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.assistant.actions import (
     action_lab,  # noqa: F401
     choose,

@@ -5,7 +5,6 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import CodeRunRow, TaskRow
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand
 from grammosaic.assistant.tasks.worker_continuation import after_turn
 from grammosaic.assistant.tasks.workers import read, start
@@ -13,6 +12,7 @@ from grammosaic.assistant.tools.handlers.workers import WorkerRead, WorkerStart
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.research.background_work import pending_for_task, status_for_task, stop_for_task
 from grammosaic.research.delegations import StartResearchDelegation, start_research
+from grammosaic.storage.workspace import CodeRunRow, TaskRow
 from tests.fixtures.workspace import clients, create
 
 pytestmark = pytest.mark.usefixtures("archived_multi_agent")

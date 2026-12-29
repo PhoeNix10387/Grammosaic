@@ -51,6 +51,7 @@ function Attachments({
   const [open, setOpen] = useState(false);
   const snapshots = references.filter((ref): ref is ReferenceSnapshot => {
     const data = record(ref);
+    if (data.kind === "processing_draft") return !!record(data.request).draft;
     return !!data.kind && !!data.request && !!data.value;
   });
   if (!snapshots.length) return <p className="history-source-meta">附有 {references.length} 项研究对象</p>;

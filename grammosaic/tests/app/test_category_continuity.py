@@ -5,10 +5,10 @@ from copy import deepcopy
 
 import pytest
 
-from grammosaic.app.storage import MemoryRow
 from grammosaic.assistant.tasks.context import worker_context
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.dispatcher import ResearchTools
+from grammosaic.storage.workspace import MemoryRow
 from tests.fixtures.data.code_foundation import code_foundation
 from tests.fixtures.research_journey import journey
 from tests.fixtures.workspace import clients, op
@@ -67,7 +67,12 @@ def test_current_categories_and_saved_discussion_choices_remain_independent(
         ),
     )
     snapshot = deepcopy(task["references"][0])
-    pinned = snapshot["value"] if attachment_kind == "material" else snapshot["materials"][0]
+    pinned = (
+        snapshot["value"] if attachment_kind == "material"
+        else snapshot["read_query"]["input_materials"][0]
+    )
+    assert pinned["id"] == selected["id"]
+    assert pinned["adoption"] == selected["adoption"]
     assert pinned["included_codes"] == ["Y1-1"]
 
     correction = op(
@@ -104,10 +109,7 @@ def test_current_categories_and_saved_discussion_choices_remain_independent(
     assert (
         next(m for m in current["materials"] if m["id"] == original["id"])["included_codes"] is None
     )
-    if attachment_kind == "exploration":
-        # The registered retained material owns its adoption; snapshot content
-        # records the source adoption used when the discussion was sent.
-        pinned = next(m for m in current["materials"] if m["id"] == pinned["id"])
+    assert {item["id"] for item in current["materials"]} == {original["id"], selected["id"]}
 
     def count(material, retained=False):
         query = {"variables": [material["id"]]}
@@ -119,18 +121,12 @@ def test_current_categories_and_saved_discussion_choices_remain_independent(
     assert count(original) == 4
     assert count(pinned, retained=True) == 2
 
-    # Material attachments preserve their shelf identity, so a stale explicit
-    # input must not overwrite the newer current adoption.
-    if attachment_kind == "material":
-        stale = f.a.post(
-            f.root + "/materials/categories",
-            json=op(
-                material_id=pinned["id"],
-                input_material=pinned,
-                included_codes=None,
-            ),
-        )
-        assert stale.status_code == 409, stale.text
+    # Neither attachment can overwrite the latest adoption from its older version.
+    stale = f.a.post(
+        f.root + "/materials/categories",
+        json=op(material_id=pinned["id"], input_material=pinned, included_codes=None),
+    )
+    assert stale.status_code == 409, stale.text
     recovered = ok(
         f.a.post(
             f.root + "/materials/categories",
@@ -156,11 +152,63 @@ def test_current_categories_and_saved_discussion_choices_remain_independent(
         assert correction["operation_basis"]["reason"] in str(reason.payload)
 
 
-def test_trial_discussion_retains_unsaved_category_override_as_distinct_adoption(journey):
-    from grammosaic.app.research.discussion_contracts import TrialReference
-    from grammosaic.app.research.discussions import freeze_reference, register_discussion_references
-    from grammosaic.app.storage import ResearchRecord
-    from grammosaic.research.measurement_interpretations import store_for
+def test_draft_without_an_adoption_cannot_inherit_a_live_reading_by_id(journey):
+    from grammosaic.app.research.discussions import check_discussion_references, freeze_reference
+    from grammosaic.research.discussion_contracts import ProcessingDraftReference
+    from grammosaic.storage.workspace import ResearchRecord
+
+    f = journey
+    variable = {"id": "grambank:Y1", "sha256": f.variables.cards["grambank:Y1"]["sha256"]}
+    original = ok(f.a.post(f.root + "/bag", json={"variables": [variable]}))["materials"][0]
+    assert original["adoption"]
+    draft = {**original, "adoption": None}
+    request = ProcessingDraftReference(
+        draft={"variables": [draft], "focus": {"variable_ids": [draft["id"]]}}
+    )
+    snapshot = freeze_reference(f.service, f.owner, f.research["id"], request)
+    assert snapshot["request"]["draft"]["variables"][0]["adoption"] is None
+    assert not snapshot["measurement_readings"]
+    assert snapshot["read_query"] is None
+    with f.service.database.session() as session:
+        record = session.get(ResearchRecord, f.research["id"])
+        before = deepcopy(record.payload)
+        check_discussion_references(record, [snapshot])
+        assert record.payload == before
+
+
+def test_draft_query_depends_on_the_full_sample_but_not_other_draft_columns(journey):
+    from grammosaic.app.research.discussions import check_discussion_references, freeze_reference
+    from grammosaic.research.discussion_contracts import ProcessingDraftReference
+    from grammosaic.storage.workspace import ResearchRecord
+
+    f = journey
+    variable = {"id": "grambank:Y1", "sha256": f.variables.cards["grambank:Y1"]["sha256"]}
+    original = ok(f.a.post(f.root + "/bag", json={"variables": [variable]}))["materials"][0]
+    unresolved = {**original, "id": "draft:second", "adoption": None}
+    visible = [original["id"]]
+    for sample in ([*visible, unresolved["id"]], None):
+        request = ProcessingDraftReference(draft={
+            "variables": [original, unresolved],
+            "focus": {"variable_ids": visible, "sample_variables": sample},
+        })
+        snapshot = freeze_reference(f.service, f.owner, f.research["id"], request)
+        assert len(snapshot["request"]["draft"]["variables"]) == 2
+        assert set(snapshot["measurement_readings"]) == set(visible)
+        with f.service.database.session() as session:
+            record = session.get(ResearchRecord, f.research["id"])
+            check_discussion_references(record, [snapshot])
+            session.commit()
+        if sample:
+            assert snapshot["read_query"] is None
+        else:
+            reading = ok(f.a.post(f.root + "/exploration/read", json=snapshot["read_query"]))
+            assert reading["descriptive"]["common_units"] == 4
+
+
+def test_processing_discussion_preserves_overrides_without_adopting_them(journey):
+    from grammosaic.app.research.discussions import check_discussion_references, freeze_reference
+    from grammosaic.research.discussion_contracts import ProcessingDraftReference
+    from grammosaic.storage.workspace import ResearchRecord
 
     f = journey
     research = f.service
@@ -177,27 +225,21 @@ def test_trial_discussion_retains_unsaved_category_override_as_distinct_adoption
     snapshots = []
     for codes in (["Y1-1"], [], None):
         working = {**original, "included_codes": codes}
-        request = TrialReference(
+        request = ProcessingDraftReference(
             draft={"variables": [working], "focus": {"variable_ids": [original["id"]]}}
         )
         snapshot = freeze_reference(research, f.owner, f.research["id"], request)
         snapshots.append(snapshot)
         with research.database.session() as session:
             record = session.get(ResearchRecord, f.research["id"])
-            register_discussion_references(record, [snapshot])
-            retained = next(
-                m for m in record.payload["materials"] if m["id"] == snapshot["materials"][0]["id"]
-            )
-            from grammosaic.data.measurements.models import ContentReference
-
-            adoption = store_for(session).adoption_content(
-                record.id, ContentReference.model_validate(retained["adoption"])
-            )
-            assert retained["included_codes"] == codes
-            assert adoption.included_codes == codes
+            before = deepcopy(record.payload)
+            check_discussion_references(record, [snapshot])
+            assert record.payload == before
             session.commit()
-    assert len({s["materials"][0]["id"] for s in snapshots}) == 3
-    assert research.get(f.owner, f.research["id"])["bag"] == [original["id"]]
+        assert snapshot["read_query"]["input_materials"] == [working]
+    state = research.get(f.owner, f.research["id"])
+    assert state["materials"] == [original]
+    assert state["bag"] == [original["id"]]
     for snapshot, expected in zip(snapshots, (2, 0, 4), strict=True):
         query = snapshot["read_query"]
         assert (

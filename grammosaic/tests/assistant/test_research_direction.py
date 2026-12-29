@@ -8,8 +8,6 @@ from sqlalchemy import select
 
 from grammosaic.app.research.action_contracts import ActionContext, UserChoice
 from grammosaic.app.research.actions import ResearchActionService
-from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.app.storage import EventRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.context import research_content
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand
@@ -18,6 +16,8 @@ from grammosaic.assistant.workflows.delivery import Report
 from grammosaic.errors import ConflictError
 from grammosaic.research.choices import SaveRequirement
 from grammosaic.research.objects import SaveResearchGoal
+from grammosaic.research.workbench.state import CreateResearch
+from grammosaic.storage.workspace import EventRow, ResearchRecord, TaskRow
 from tests.fixtures.assistant.native import current_frame
 from tests.fixtures.assistant.native import response as native_response
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
@@ -446,7 +446,11 @@ def test_local_followup_and_normal_answer_keep_original_delegation(tools, monkey
         assert final["request"] == delegation["request"]
         assert final["status"] == "active"
         assert "plan" not in final
-        frame = current_frame(client.calls[-1]["input"])
-        assert frame["delegation"]["id"] == delegation["id"]
+        for call in (client.calls[0], client.calls[-1]):
+            frame = current_frame(call["input"])
+            assert frame["delegation"]["id"] == delegation["id"]
+            assert [(s["id"], s["part"]) for s in frame["active_skills"]] == [
+                ("research", "delegation")
+            ]
     finally:
         runtime.close()

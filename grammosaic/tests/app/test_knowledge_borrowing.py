@@ -6,12 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.storage import CodeExitRow, CodeRunRow
 from grammosaic.assistant.tools.handlers.code import CodeExecute, CodeTools
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import InvalidInputError
 from grammosaic.research import code
 from grammosaic.research.knowledge.borrowing import binding
+from grammosaic.storage.workspace import CodeExitRow, CodeRunRow
 from tests.fixtures.analysis_runs import wait_for_code
 from tests.fixtures.knowledge import coding, new_study, ok, read, run, save
 from tests.fixtures.knowledge import study as study
@@ -311,8 +311,8 @@ def test_stopped_recovery_discards_only_verified_files(study, monkeypatch, misma
 def test_reply_during_input_freeze_keeps_exact_loan_and_checks_revocation(study, monkeypatch):
     from sqlalchemy import select, text
 
-    from grammosaic.app.storage import KnowledgeUseRow, TaskRow
     from grammosaic.research import background_work
+    from grammosaic.storage.workspace import KnowledgeUseRow, TaskRow
     from tests.fixtures.assistant.report_author import writing_task
 
     original, _ = lend(study)

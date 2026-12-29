@@ -6,9 +6,8 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
+from grammosaic import policy
 from grammosaic.app import reports
-from grammosaic.app.report_narrative import ReportCodeArtifact, ReportDraft, ReportFinding
-from grammosaic.app.storage import MemoryRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tasks.execution import DurableTools
 from grammosaic.assistant.tasks.memory import snapshot
@@ -20,6 +19,8 @@ from grammosaic.research import delegations
 from grammosaic.research.claims import Claim
 from grammosaic.research.objects import Operation
 from grammosaic.research.records import SaveResearchRecord, save
+from grammosaic.research.report_content import ReportCodeArtifact, ReportDraft, ReportFinding
+from grammosaic.storage.workspace import MemoryRow, ResearchRecord, TaskRow
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
@@ -201,6 +202,8 @@ def save_closure(delivery, *, outcome="evidence_limited", related_record_ids=(),
         task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
     )
     ctx.fixture_closure_ids.add(entry.id)
+    if not policy.MULTI_AGENT_ENABLED:
+        return entry
     runtime = host.service.actions.runtime
     review_ctx = Invocation(
         ctx.owner,
@@ -532,7 +535,7 @@ def test_all_narrative_claims_retain_evidence_and_original_saved_report(delivery
 def test_invalid_evidence_in_any_section_prevents_the_entire_delivery(delivery, section):
     f, host, ctx, _ = delivery
     draft = ReportDraft(title="No partial delivery", answer=finding())
-    from grammosaic.app.report_narrative import ReportClaim
+    from grammosaic.research.report_content import ReportClaim
 
     invalid = ReportClaim.model_validate(finding("unknown#/data/value"))
     if section == "findings":
@@ -612,6 +615,50 @@ def test_interim_draft_can_bind_its_review_without_inventing_text_edits(delivery
     assert args["closure_record_id"] == closure.id
     assert args["report_id"] == updated["body_read"]["arguments"]["report_id"]
     assert stored(delivery)[1]["status"] != "completed"
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_sole_author_recovers_and_checks_mandated_draft_without_review_workers(
+    delivery, monkeypatch, changed,
+):
+    import sys
+
+    from grammosaic.research.report_delivery import confirmed_handover, saved_draft_id
+
+    _, host, ctx, _ = delivery
+    host.runtime = runtime = host.service.actions.runtime
+    monkeypatch.setattr(policy, "MULTI_AGENT_ENABLED", False)
+    monkeypatch.setitem(sys.modules, "grammosaic.assistant.tasks.reviewers", None)
+    closure = save_closure(delivery)
+    saved = host.workspace_generate_report(
+        ctx, ReportGenerate(closure_record_id=closure.id, report=draft(finding()))
+    )
+    identity = saved["value"]["id"]
+    publish = ReportGenerate(complete=True, report_id=identity, closure_record_id=closure.id)
+    with host.service.database.session() as session:
+        task = session.get(TaskRow, ctx.task_id)
+        assert saved_draft_id(session, task) == identity
+        assert confirmed_handover(session, task) is None
+    with pytest.raises(ToolFailure, match="Read the rendered body"):
+        host.workspace_generate_report(ctx, publish)
+    read_delivery(
+        runtime, ctx, runtime.store.get(ctx.owner, ctx.research_id, ctx.task_id),
+        "workspace.report.read", report_id=identity, reading="body",
+    )
+    if changed:
+        with host.service.database.session() as session:
+            row = session.get(MemoryRow, closure.id)
+            row.payload = {**row.payload, "content": "The stopping assessment has changed."}
+            session.commit()
+        with pytest.raises(InvalidInputError, match="scientific basis changed"):
+            host.workspace_generate_report(ctx, publish)
+        assert stored(delivery)[1]["status"] != "completed"
+        return
+    host.workspace_generate_report(ctx, publish)
+    with host.service.database.session() as session:
+        task = session.get(TaskRow, ctx.task_id)
+        assert saved_draft_id(session, task) is None
+        assert confirmed_handover(session, task) == identity
 
 
 @pytest.mark.parametrize("outcome", ["supported", "evidence_limited"])
@@ -759,25 +806,18 @@ def test_report_bibliography_survives_evidence_reader_wrappers(reader_tool):
     from grammosaic.research.evidence_readings import resolve
 
     source = dict(work_id="actual-work", title="Actual source", authors=["Actual author"])
-    original = dict(
-        tool=reader_tool,
-        status="ok",
-        data=dict(
-            value=dict(
-                items=[
-                    dict(
-                        source=source,
-                        content=dict(page_label="17", text="Large selected source body"),
-                    ),
-                    dict(
-                        source=dict(work_id="other", title="Unselected source"),
-                        content=dict(page_label="99", text="Other source body"),
-                    ),
-                ]
-            )
-        ),
-    )
-    selected = "literature#/data/value/items/0/content/text"
+    hit = {"page": 17, "text": "Large selected source body"}
+    other = {"page": 99, "text": "Other source body"}
+    if reader_tool == "literature.keyword":
+        item = {"source": source, "context": {"hit": hit}}
+        sibling = {"source": {"work_id": "other", "title": "Unselected source"},
+                   "context": {"hit": other}}
+        data, root, path = {"items": [item, sibling]}, "/data/items/0", "/context/hit/text"
+    else:
+        item = {"source": source, "content": {"hit": hit, "related_units": [other]}}
+        data, root, path = {"value": item}, "/data/value", "/content/hit/text"
+    original = {"tool": reader_tool, "status": "ok", "data": data}
+    selected = "literature#" + root + path
     first = dict(
         tool="evidence.result",
         status="ok",
@@ -787,8 +827,8 @@ def test_report_bibliography_survives_evidence_reader_wrappers(reader_tool):
     second = dict(
         tool="evidence.result",
         status="ok",
-        input=dict(result_ref="first#/data/value/data/value/items/0"),
-        data=dict(value=original["data"]["value"]["items"][0]),
+        input=dict(result_ref="first#/data/value" + root),
+        data=dict(value=item),
     )
     scalar = dict(
         tool="evidence.result",
@@ -804,8 +844,8 @@ def test_report_bibliography_survives_evidence_reader_wrappers(reader_tool):
     host = Host()
     direct = host._report_evidence(ctx, selected)
     for reference in (
-        "first#/data/value/data/value/items/0/content/text",
-        "second#/data/value/content/text",
+        "first#/data/value" + root + path,
+        "second#/data/value" + path,
         "scalar#/data/value",
         "scalar",
     ):
@@ -814,7 +854,7 @@ def test_report_bibliography_survives_evidence_reader_wrappers(reader_tool):
         assert projected.tool == reader_tool
         assert projected.value == direct.value
         assert projected.value["source"] == source
-        assert projected.value["location"] == dict(page_label="17")
+        assert projected.value["location"] == dict(page=17)
         assert "source body" not in str(projected.value)
         assert "Unselected source" not in str(projected.value)
         assert resolve(ctx.results, reference) is not None
@@ -855,7 +895,7 @@ def test_saved_report_cites_reread_literature_without_retaining_source_body(deli
         data=dict(
             value=dict(
                 source=dict(work_id="paper", title="Actual paper", authors=["Source author"]),
-                content=dict(page_label="17", text="Source-body sentinel"),
+                content=dict(page=17, text="Source-body sentinel"),
             )
         ),
     )

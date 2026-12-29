@@ -23,6 +23,8 @@ stopifnot(rank_error %in% c('fixed_information_ill_conditioned','fixed_design_ra
 extreme <- tryCatch(local_ess(X,c(0,.5,.5,.5),diag(4),list(target)),
   ess_unavailable=function(e)e$code)
 stopifnot(extreme=='extreme_probability')
+bad_shape <- tryCatch(local_ess(X,p,rep(1,4),list(target)),ess_unavailable=function(e)e$code)
+stopifnot(bad_shape=='matrix_dimension_mismatch')
 invalid <- tryCatch(local_ess(X,p,-diag(4),list(target)),ess_unavailable=function(e)e$code)
 stopifnot(invalid=='invalid_latent_covariance')
 zero <- local_ess(X,p,diag(4),list(c(0,0)))$estimates[[1]]

@@ -25,20 +25,48 @@ export function JointCoverageFigure({
       </figcaption>
       <div className="coverage-line coverage-head">
         <span>测量组合</span>
-        <span>共同可用的语言</span>
+        <span>可用语言条目</span>
         <span>社会</span>
-        <span>{figure.rows.some(r => r.actual_pairs != null) ? "可用 / 实际配对" : "可用配对"}</span>
+        <span>可用 / 实际配对</span>
       </div>
       {Array.from(groups, ([collection, rows]) => (
         <section key={collection}>
           <h3>{collection.replace(/^dplace-dataset-/, "").toUpperCase()}</h3>
           {rows.map((row) => {
             const recommended = row.result_ref === figure.recommended_ref;
-            const label = row.measurement_ids
-              .map((id) => id.split(":").pop())
-              .join(" × ");
-            const content = (
-              <>
+            const pairing = row.query.pairing_from;
+            const label = [
+              row.measurement_ids.map((id) => id.split(":").pop()).join(" × "),
+              row.member_list_title,
+              pairing && (pairing.scenario_ref ? "调整后配对" : "沿用原配对"),
+            ]
+              .filter(Boolean)
+              .join("，");
+            return (
+              <button
+                type="button"
+                key={row.result_ref}
+                className="coverage-line"
+                title={row.query.input_materials
+                  ?.map((m) => m.name)
+                  .join(" × ")}
+                aria-label={[
+                  `查看 ${label} 的样本`,
+                  `${row.languages} 个语言条目`,
+                  `${row.societies} 个社会`,
+                  `${row.actual_pairs} 个配对中 ${row.contributions} 个可用`,
+                  recommended && "建议先看",
+                ]
+                  .filter(Boolean)
+                  .join("，")}
+                onClick={() =>
+                  onOpen({
+                    kind: "exploration",
+                    query: row.query,
+                    reading: { view: "missing" },
+                  })
+                }
+              >
                 <span className="coverage-measures">
                   {label}
                   {recommended && <small>建议先看</small>}
@@ -48,34 +76,14 @@ export function JointCoverageFigure({
                   <b>{row.languages}</b>
                 </span>
                 <span>{row.societies}</span>
-                <span>{row.contributions}{row.actual_pairs != null && (
-                  <span className="coverage-pair-base"> / {row.actual_pairs}</span>
-                )}</span>
-              </>
-            );
-            return row.query ? (
-              <button
-                type="button"
-                key={row.result_ref}
-                className="coverage-line"
-                title={row.query.input_materials
-                  ?.map((m) => m.name)
-                  .join(" × ")}
-                aria-label={`查看 ${label} 的样本，${row.languages} 种语言`}
-                onClick={() =>
-                  onOpen({
-                    kind: "exploration",
-                    query: row.query!,
-                    reading: { view: "missing" },
-                  })
-                }
-              >
-                {content}
+                <span>
+                  {row.contributions}
+                  <span className="coverage-pair-base">
+                    {" "}
+                    / {row.actual_pairs}
+                  </span>
+                </span>
               </button>
-            ) : (
-              <div key={row.result_ref} className="coverage-line">
-                {content}
-              </div>
             );
           })}
         </section>

@@ -4,10 +4,10 @@ import hashlib
 
 import pytest
 
-from grammosaic.app.storage import CodeRunRow
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.code import CodeArtifact, CodeRun, _root
 from grammosaic.research.code_views import SaveChart
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.workspace import create
 
 
@@ -37,7 +37,7 @@ def saved_csv(clients, request):
         language="python",
         code="# saved fixture",
         status="succeeded",
-        created_at=now(),
+        created_at=utc_now_iso(),
         artifacts=[
             CodeArtifact(
                 name="data.csv",

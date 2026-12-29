@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import text
 
-from grammosaic.app.storage import ResearchRecord
 from grammosaic.research import delegations as d
+from grammosaic.storage.workspace import ResearchRecord
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.actions import clients as clients
 from tests.fixtures.workspace import op
@@ -95,7 +95,7 @@ def test_delegation_controls_require_research_owner(outstanding, operation):
 def test_resume_does_not_replace_delivery_waiting_for_user_answer(outstanding):
     from sqlalchemy import select
 
-    from grammosaic.app.storage import TaskRow
+    from grammosaic.storage.workspace import TaskRow
 
     f, actions, value, submitted = outstanding
     task = submitted[0]

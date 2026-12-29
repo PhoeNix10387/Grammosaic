@@ -8,7 +8,6 @@ from pydantic import Field, ValidationError
 from research_data.source_catalog import MEASUREMENT_SOURCES
 
 from grammosaic import policy
-from grammosaic.app.research.contracts import Model
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.assistant.tasks.interjections import InterruptionDisposition
 from grammosaic.assistant.tools import contracts as c
@@ -43,6 +42,7 @@ from grammosaic.assistant.workflows.tool_feedback import (
     evidence_reading,
     review_feedback,
 )
+from grammosaic.platform.contracts import Model
 from grammosaic.research.activity_organization import ActivityUpdate
 from grammosaic.research.delegations import DeliveryChange
 from grammosaic.research.discussion import DirectionReceipt, DiscussionUpdate
@@ -108,7 +108,9 @@ class ToolsStep(Model):
 class SkillStep(Model):
     kind: Literal["skill"]
     name: SkillID
-    part: str = Field(default="entry", description="Section within the named guide; entry lists the sections.")
+    part: str = Field(
+        default="entry", description="Use entry to list sections, or name one directly."
+    )
 
 
 class StageRevision(Model):
@@ -152,29 +154,24 @@ class FinishStep(Model):
     next_steps: list[NextStepDraft] = Field(
         default_factory=list,
         description=(
-            "Editable suggestions beside your reply. Distinguish questions by what their "
-            "evidence can establish. A different method alone need not make another direction. "
-            "Use sketch for distinct directions and mark any preference in place. "
-            "These suggestions do not authorize work. "
-            "Use [] when no choice is useful, work continues, or an answer is required "
-            "from the researcher. Ask a required question in the reply."
+            "Editable options, distinguished by what each could establish. Use sketch for "
+            "different directions and mark any preference in place. Use [] while work continues, "
+            "when no choice helps or when the reply needs a required question."
         ),
     )
     text: DeliveryText = Field(
         default=None,
         description=(
-            "Answer the question in prose. With choices, explain the central distinction "
-            "or why you recommend a direction. Leave the enumeration to next_steps. "
-            "Refer to a choice by its exact title so it is identifiable in any layout. "
-            "For a published report give its main answer and point to the report for detail."
+            "Answer in prose. Explain recommendations by exact title without repeating the "
+            "option list. For a published report give its main answer and link to the detail."
         ),
     )
     report: Report | None = None
     sample_coverage: CoverageChoice | None = Field(default=None, description="For a request to show joint language–society coverage, publish the selected exploration reads as one workbench comparison. The host draws the figure. Use null for unrelated work.")
     direction: DiscussionUpdate | None = Field(
         default=None, description=(
-            "Open the first question. Focus to extend it or branch for a related new one. "
-            "Include the analysis uses and findings that answer it. " + c.QUESTION_SCOPE
+            "Open the first question, focus to extend it or branch for a related one. "
+            + c.QUESTION_SCOPE
         ),
     )
     activity_update: ActivityUpdate | None = Field(
@@ -251,6 +248,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         self._opened_controls = set()
         self._tool_profiles = {}
         self._execution_profile = None
+        self._defer_upload_execution = False
         self._writing_links = {}
         self._writing_literature = []
         self.requirements = requirements or TaskRequirements()
@@ -323,6 +321,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             self.tools, "report_review_resume", False
         ):
             self.tools.research_delegation = True
+            self.activate("research", "delegation")
             self.brief_delivery = False
             self.requirements.discoverable_tools = sorted(
                 set(self.requirements.discoverable_tools) | (RESEARCH_ONLY & set(self.tools.tools))
@@ -345,9 +344,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             return set()
         focused = bool(self.reference_kinds) and self.requirements.allowed_tools is not None
         visible = set(self._opened_controls)
-        # A normal research reply can link findings as it answers. Opening a
-        # menu first would add another round even when the evidence is in view.
-        if self._can_set_direction() and "workspace.judgment.save" in self.permitted_routes():
+        if self._can_link_findings() and self._has_direction_target():
             visible.add("finish.direction")
         if self.requirements.background_delivery:
             visible.discard("search_variables")
@@ -362,11 +359,33 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             or "workspace.inquiry.save" in self.requirements.discoverable_tools
         )
 
+    def _can_link_findings(self):
+        return self._can_set_direction() and "workspace.judgment.save" in self.permitted_routes()
+
+    def _has_direction_target(self):
+        """Offer links in the same reply as the reading, independent of the user's wording."""
+        if self._stage_tools & {
+            "workspace.inquiry.save", "workspace.judgment.save", "research.record.save",
+        }:
+            return True
+        if (self.reference_kinds | self.discussion_objects | self._stage_objects) & {
+            "analysis", "chart", "visualization", "code", "exploration", "common_sample",
+        }:
+            return True
+        return any(
+            item.get("status") == "ok" and item.get("tool") in {
+                "code.artifact", "exploration.read", "workspace.analysis.save", "chart.save",
+                "research.record.save", "workspace.inquiry.save", "workspace.judgment.save",
+            }
+            for item in self.ctx.results.values()
+        )
+
     def native_surface(self, *, hosted=False):
         """Registered tool contracts become native functions without a decision union."""
         from grammosaic.assistant.tools.native_schema import (
             control_parameters,
             function_parameters,
+            opening_question,
             tool_instructions,
         )
 
@@ -413,18 +432,18 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             add("tools", parameters, {"kind": "tools"})
         skill = control_parameters(SkillStep)
         if hosted:
-            # Show exact section addresses once. Contents and references travel together on read.
+            # Derive the menu from the same role-filtered registry as the reader.
             sections = " | ".join(
                 item["id"] + ": " + ", ".join(item["parts"][1:])
                 for item in self.skills.catalogue() if len(item["parts"]) > 1
             )
             skill["properties"]["part"]["description"] = (
-                "Choose entry or a section of the named guide. " + sections
+                "Optional sections by guide. " + sections
             )
         add(
             "skill", skill, {"kind": "skill"},
-            "Read guidance for a research decision. Use part=entry for the guide and its "
-            "section index, or request a known section directly. Can accompany other calls.",
+            "Read a guide or a specific section directly, alongside other calls if useful. "
+            "The default entry lists its sections.",
         )
         controls = self.optional_controls()
         if "search_variables" in controls:
@@ -440,7 +459,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         if not self._stage_delivered or self.ctx.worker_scope is not None:
             parameters["properties"].pop("stage_revision")
             parameters.get("$defs", {}).pop("StageRevision", None)
-        agreement = self.current_delegation() or self.interrupted_delegation()
+        mandate = self.current_delegation()
+        agreement = mandate or self.interrupted_delegation()
         if not agreement or not getattr(self, "user_event_id", None) or (
             agreement.get("message_event_id") == self.user_event_id
         ):
@@ -474,11 +494,9 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 key: report["properties"][key] for key in ("claims", "gaps")
             }
             attachment = (
-                "Optional cited claims and gaps for this reply. To attach structured assessments, "
-                "literature syntheses or proposals, open tools(names=['finish.report'])."
+                "Cited findings and gaps. Open finish.report for assessments, "
+                "literature syntheses or proposals."
             )
-            if "workspace.report.generate" in permitted:
-                attachment += " A saved document uses workspace.report.generate."
             parameters["properties"]["report"]["description"] = attachment
         if self.ctx.worker_scope is None:
             report["properties"].pop("worker_output", None)
@@ -497,15 +515,11 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 key for key in parameters.get("required", []) if key not in {"activity_update", "next_steps"}
             ]
         parameters["properties"]["disposition"]["description"] = (
-            "continue delivers a completed stage with work still authorized in this request. "
-            "answer completes the local discussion; deliver submits the agreed work. "
-            "For a mandate, link requested tables and figures to the saved originals. Only an "
-            "agreed report needs publication. "
-            "An editable next suggestion alone calls for answer or deliver. Use wait_background "
-            "when only submitted work remains: the workbench resumes on completion "
-            "without polling. "
-            "wait_researcher requires a pending blocking research.ask in this discussion. "
-            "Use blocked for an obstacle without a pending question."
+            "answer completes this discussion. deliver submits agreed work. Use continue for "
+            "an answer ready now with further authorized work outstanding, never just for "
+            "progress or suggestions. wait_background resumes submitted work without polling. "
+            "wait_researcher needs a pending blocking research.ask here. "
+            "blocked names another obstacle."
         )
         if self.ctx.worker_scope is not None:
             parameters["properties"]["disposition"]["description"] = (
@@ -513,22 +527,21 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 "Return the actual reading and findings in report.worker_output."
             )
         description = (
-            "Return the results of the request with their scope and sources. "
-            "Ordinary answers can be plain text. Use finish for an explicit outcome or "
-            "to offer choices in next_steps with your explanation in text."
+            "Use finish with an explicit disposition for this ongoing mandate. "
+            "Link requested tables and figures to their saved originals."
+            if mandate else
+            "Plain text suffices for ordinary answers. Use finish for an explicit outcome, "
+            "editable options or linked research records."
         )
         if "workspace.report.generate" in permitted:
             description += (
-                " For a standalone document publish via workspace.report.generate "
-                "and give a brief handoff here."
+                " Publish a requested document via workspace.report.generate."
             )
         if "direction" in parameters["properties"] and (
             not (hosted and self.brief_delivery) or "finish.direction" in controls
         ):
             description += (
-                " When pursuing a scientific question, use finish.direction with this answer. "
-                "Link exact readings in analysis and apply saved findings or report.claims "
-                "by claim:1, claim:2, etc. in judgments."
+                " Use finish.direction to link exact readings and findings to a research question."
             )
         if self.ctx.worker_scope is not None:
             description = (
@@ -538,12 +551,18 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             if "finish.direction" not in controls:
                 if "finish.report" not in controls:
                     parameters["properties"].pop("report")
-                if parameters["properties"].pop("direction", None):
+                if self._can_link_findings():
+                    opening_question(parameters)
+                    description += (
+                        " For other question actions, analysis links or cited findings, "
+                        "open finish.direction with tools alongside your reads."
+                    )
+                elif parameters["properties"].pop("direction", None):
                     description += (
                         " To open or revise a question, link an analysis or keep cited findings, "
                         "open finish.direction with tools alongside your reads."
                     )
-            if "finish.report" not in controls:
+            if "finish.report" not in controls and "report" not in parameters["properties"]:
                 description += " Open finish.report only for structured attachments."
             if "finish.activity" not in controls:
                 description += " Open finish.activity to update an activity."
@@ -899,7 +918,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         return result
 
     def report_generation_feedback(self, receipt, args, draft_fallback):
-        from grammosaic.app.report_publication import REPORT_BODY_REQUIRED
+        from grammosaic.assistant.tasks.report_publication import REPORT_BODY_REQUIRED
 
         value = (receipt.get("data") or {}).get("value") or {}
         report_id = value.get("report_id") or args.get("report_id")
@@ -990,6 +1009,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         receipt = compact(
             result,
             candidate_read=True,
+            code_writes=self.code_writes,
             result_lookup=lambda root: self.tools.saved_result(self.ctx, root),
         )
         if result.get("status") == "ok" and "evidence.page" in self.permitted_routes():
@@ -1050,10 +1070,28 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
 
         named = {native_names.get(name, name) for name in explicit}
         current = self.requirements.allowed_tools
+        # Limit the general group to known inputs only when no existing analysis
+        # or script is in play. Missing inventories do not establish an empty study.
+        inputs = set()
+        if (
+            "code.execute" in requested
+            and not requested.intersection({"code.workspace", "code.edit"})
+            and self.ctx.research.get("analyses") == []
+            and "code" not in self.reference_kinds | self.discussion_objects
+            and "code.workspace" not in (current or ())
+        ):
+            if self._defer_upload_execution:
+                inputs.add("upload")
+            if "data.source_schema" in requested and (
+                self._defer_upload_execution or self.ctx.research.get("files") == []
+            ):
+                inputs.add("source_table")
         expanded = set()
         for name in requested:
             visible = current is None or name in current
-            mode = None if name in named else group_projection(name, groups)
+            mode = None if name in named else group_projection(
+                name, groups, inputs=inputs,
+            )
             if name == "code.execute":
                 previous = self._execution_profile
                 if visible and previous is None:
@@ -1065,7 +1103,14 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 self._execution_profile = mode
             else:
                 previous = self._tool_profiles.get(name)
-                if visible:
+                if visible and name == "workspace.read":
+                    # An issued evidence address must remain callable after an overview.
+                    # Never shrink a wider form when the next receipt offers less.
+                    if not previous or not mode:
+                        mode = None
+                    elif "table" in (previous, mode):
+                        mode = "table"
+                elif visible:
                     mode = previous if not discovery or previous == mode else None
                 if mode:
                     self._tool_profiles[name] = mode
@@ -1080,11 +1125,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 names.update({"data.source_schema"} & permitted)
         if "code.edit" in names:
             names.update({"code.workspace"} & permitted)
-        if (
-            "code.workspace" in names
-            and not self.requirements.background_delivery
-            and self.ctx.worker_scope is None
-        ):
+        if "code.workspace" in names and not self.workspace_read_only:
             names.update({"code.edit"} & permitted)
         receipt = {"requested_tools": requested, "expanded": expanded}
         if rejected:
@@ -1152,6 +1193,25 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 feedback["observation_targets"] = targets
         self.open_tools(["knowledge.save"], groups=[SOURCE_NOTE], stage_only=True)
 
+    def offer_opening_inputs(self, frame):
+        """An ordinary whole-table question can start with a read or a joint read and run."""
+        bindings = set()
+        for receipt in frame.get("requested_reads", ()):
+            bindings.update(receipt_inputs(receipt))
+        for reading in frame.get("object_readings", ()):
+            bindings.update(computation_inputs(reading))
+        allowed = self.requirements.allowed_tools
+        requests = (ref.get("request") or ref for ref in self.ctx.references)
+        self._defer_upload_execution = (
+            self.brief_delivery and bindings == {"upload"} and self.reference_kinds == {"upload"}
+            and self.ctx.research.get("analyses") == []
+            and allowed is not None and "code.execute" not in allowed
+            and "code.execute" in self.permitted_routes()
+            and not any(r.get("row_indices") or r.get("sheet") is not None for r in requests)
+        )
+        if not self._defer_upload_execution:
+            self.offer_execution(*bindings)
+
     def offer_execution(self, *bindings):
         """Offer the next operation on a known input, without replacing a wider selection."""
         allowed = self.requirements.allowed_tools
@@ -1174,6 +1234,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         self._opened_controls.clear()
         self._tool_profiles.clear()
         self._execution_profile = None
+        self._defer_upload_execution = False
         if expired:
             self.requirements.allowed_tools = [
                 name for name in self.requirements.allowed_tools if name not in expired
@@ -1370,10 +1431,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 self.open_tools({"evidence.page"})
                 if any("read_text" in x for x in locations["locations"]):
                     self.open_tools({"research.files"} & self.permitted_routes())
-            for receipt in surface.frame.get("requested_reads", ()):
-                self.offer_execution(*receipt_inputs(receipt))
-            for reading in surface.frame.get("object_readings", ()):
-                self.offer_execution(*computation_inputs(reading))
+            self.offer_opening_inputs(surface.frame)
 
         def refresh_research():
             current = self.tools.read_current(self.ctx)
@@ -1426,7 +1484,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 surface.frame["expert_guidance"] = self.handles.encode(
                     current_requirements(self.ctx.research.get("requirements", []))
                 )
-                from grammosaic.app.research.user_messages import research_user_inputs_since
+                from grammosaic.research.user_messages import research_user_inputs_since
 
                 with self.tools.service.database.session() as session:
                     inputs = research_user_inputs_since(
@@ -1606,6 +1664,10 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
 
                 self.open_tools(["knowledge.find"], groups=[SOURCE_LOOKUP])
             if subject := surface.frame.get("inquiry"):
+                if self._can_link_findings() and (
+                    subject.get("focus") or subject.get("questions") or subject.get("findings")
+                ):
+                    self._opened_controls.add("finish.direction")
                 direct.update(direct_readers(
                     self.permitted_routes(), subject, subject.get("questions")
                 ))
@@ -1632,14 +1694,16 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             native_tools, schema, dispatch = self.native_surface(hosted=conversation.hosted)
             permitted, unavailable = self.permitted_routes(), self.tool_availability()
             controls = optional_routes(self)
-            if capability_key != (permitted, unavailable, controls):
+            if capability_key != (permitted, unavailable, controls, self._defer_upload_execution):
                 discovery.reset()
-                surface.frame["tool_discovery"] = discovery_instructions(permitted, controls)
+                surface.frame["tool_discovery"] = discovery_instructions(
+                    permitted, controls, upload=self._defer_upload_execution,
+                )
                 surface.frame["capabilities"] = capability_navigation(
                     self.tools.tools, permitted, native_tools, unavailable=unavailable,
                     controls=controls,
                 )
-                capability_key = permitted, unavailable, controls
+                capability_key = permitted, unavailable, controls, self._defer_upload_execution
             surface.frame.pop("tools", None)
             adopted_sources = {
                 self.handles.decode(source["reference"])
@@ -2273,13 +2337,16 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                             ))):
                         self.offer_execution("script")
                     if conversation.hosted and isinstance(step, CallStep):
-                        self.offer_execution(*receipt_inputs(feedback))
+                        self.offer_execution(*receipt_inputs(
+                            feedback, defer_upload=self._defer_upload_execution,
+                        ))
                         self.offer_source_note(feedback)
-                    readers = direct_readers(permitted, feedback)
+                    reader_groups = []
+                    readers = direct_readers(permitted, feedback, selected=reader_groups)
                     if "exploration.sample" in readers:
                         self._stage_objects.add("common_sample")
                     if readers:
-                        self.open_tools(readers)
+                        self.open_tools(readers, groups=reader_groups)
                 surface.append_output(
                     call_id, feedback,
                     submitted=attempts[call_id]["arguments"] if step.kind == "tool" else None,

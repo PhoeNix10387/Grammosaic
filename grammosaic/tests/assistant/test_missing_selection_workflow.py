@@ -4,9 +4,12 @@ import pytest
 
 from grammosaic.app.research.discussions import freeze_reference
 from grammosaic.assistant.tasks.actions import read_discussion
+from grammosaic.assistant.tasks.context import reference_directory
 from grammosaic.assistant.tasks.object_readings import object_readings
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.tools.native_bindings import direct_readers
+from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+from grammosaic.assistant.workflows.hosted_prompt import HostedPrompt
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.objects import ExplorationReference, ResearchExplorationQuery
 from grammosaic.research.visualizations import CreateVisualization, create
@@ -64,7 +67,7 @@ def test_saved_view_reader_retains_the_displayed_area_denominator_and_exact_site
     )
     focus = {"kind": "visualization", "visualization_id": view.id}
     screen = {
-        **focus, "missing_pattern": {b: "no_observation"},
+        **focus, "reading": "missing", "missing_pattern": {b: "no_observation"},
         "missing_scope": {
             "base": "column", "column_id": a,
             "group": {"dimension": "wals.languages.macroarea", "key": "Australia"},
@@ -74,6 +77,7 @@ def test_saved_view_reader_retains_the_displayed_area_denominator_and_exact_site
     try:
         ctx = tools.begin(owner, rid)
         [reading] = object_readings(service, ctx, screen)
+        assert reading["reading"] == "missing"
         assert reading["selected_objects"] == 46
         reader = reading["read"]
         result = tools.call(ctx, reader["tool"], reader["arguments"])
@@ -101,6 +105,57 @@ def test_saved_view_reader_retains_the_displayed_area_denominator_and_exact_site
             stats["full"]["matrix"]["total_weight"] - 1
             == stats["remainder"]["matrix"]["total_weight"]
         )
+    finally:
+        tools.close()
+
+
+def test_large_selection_keeps_two_views_and_reopens_the_exact_requests(study):
+    service, rid, owner, columns = study
+    source = ExplorationReference(
+        query=ResearchExplorationQuery(variables=columns),
+        missing_pattern=dict.fromkeys(columns, "unknown"),
+    )
+    original = freeze_reference(service, owner, rid, source)
+    keys = original["members"]["object_keys"][::-1]
+    captures = [
+        freeze_reference(service, owner, rid, ExplorationReference(
+            query=source.query, missing_pattern=source.missing_pattern,
+            object_keys=keys, reading={"view": view},
+        ))
+        for view in ("missing", "map")
+    ]
+    tools = ResearchTools(service, service.config)
+    try:
+        ctx = tools.begin(owner, rid)
+        ctx.references = captures
+        receipts = read_discussion(tools, ctx)
+        handles = EvidenceHandles()
+        for receipt in receipts:
+            handles.register(receipt)
+        directory = reference_directory(captures, receipts)
+        frame = handles.encode({
+            "references": directory, "requested_reads": [compact(r) for r in receipts],
+            "delegated_request": {"references": directory},
+        })
+        prompt = HostedPrompt({}, [], None, {}, handles)
+        messages = prompt.render(dict(frame), "guidance", "这两个选区一样吗？", None)
+        context = messages[1]["content"]["research_context"]
+        assert context["references"] == context["delegated_request"]["references"]
+        for index, view in enumerate(("missing", "map")):
+            ref = context["references"][index]
+            summary = context["requested_reads"][index]["data"]
+            assert summary["reading"]["view"] == ref["selection"]["reading"]["view"] == view
+            assert summary["selected_objects"] == len(keys)
+            assert keys[-1] not in str(ref)
+            read = ref["request_read"]
+            result = tools.call(ctx, read["tool"], handles.decode_inputs(read["arguments"]))
+            assert result.status == "ok", result.error
+            assert result.data["value"] == captures[index]["request"]
+            assert frame["references"][index]["request"]["object_keys"] == keys
+        # Without a delivered receipt the selection has to remain self-contained.
+        other = HostedPrompt({}, [], None, {}, handles)
+        raw = other.render({"references": directory}, "guidance", "请核对", None)
+        assert raw[1]["content"]["research_context"]["references"] == directory
     finally:
         tools.close()
 

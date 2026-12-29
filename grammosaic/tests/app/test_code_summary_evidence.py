@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.storage import ArtifactRow, CodeRunRow, TaskRow
 from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.research.records import SaveResearchRecord, read_records, save
+from grammosaic.storage.workspace import ArtifactRow, CodeRunRow, TaskRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 

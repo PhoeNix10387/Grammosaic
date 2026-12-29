@@ -8,15 +8,15 @@ import pytest
 from grammosaic.app.accounts.initialization import initialize_accounts
 from grammosaic.app.accounts.service import AuthService
 from grammosaic.app.assets import DataAssets
-from grammosaic.app.research.contracts import CreateResearch, EditResearch
-from grammosaic.app.storage import TABLES
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.config import ResourceConfig
 from grammosaic.data.sources.foundation import FoundationData
 from grammosaic.data.variables.catalog import FoundationCatalog
 from grammosaic.platform.database import Base, Database
+from grammosaic.research.workbench.state import CreateResearch, EditResearch
 from grammosaic.research.workspace import ResearchService
+from grammosaic.storage.workspace import TABLES
 
 
 @cache

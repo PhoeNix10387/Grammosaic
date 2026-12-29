@@ -6,12 +6,12 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from grammosaic.app.storage import MemoryRow
 from grammosaic.assistant.tasks.memory import directory
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.memory_contracts import MemoryEntry
 from grammosaic.research.records import SaveResearchRecord
+from grammosaic.storage.workspace import MemoryRow
 from tests.fixtures.assistant.tools import begin, call
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

@@ -6,7 +6,8 @@ import sqlite3
 
 import pymupdf
 
-from research_literature.catalog.source_store import initialize_sources, register_representation
+from research_literature.catalog.source_store import register_representation
+from research_literature.commands.empty_library import create_catalog
 
 
 def fixture(root):
@@ -46,20 +47,7 @@ def fixture(root):
     }
     with sqlite3.connect(root / "catalog.sqlite") as db:
         db.execute("PRAGMA foreign_keys=ON")
-        db.executescript(
-            """
-            CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            INSERT INTO metadata VALUES ('schema_version', '4');
-            CREATE TABLE documents (
-                sha256 TEXT PRIMARY KEY, document_id TEXT NOT NULL UNIQUE,
-                work_id TEXT NOT NULL, canonical_document_id TEXT NOT NULL,
-                status TEXT NOT NULL, title TEXT NOT NULL, authors TEXT NOT NULL,
-                year INTEGER, doi TEXT, venue TEXT, document_type TEXT NOT NULL,
-                page_count INTEGER, source_path TEXT NOT NULL, parsed_path TEXT,
-                metadata_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-            );
-            """
-        )
+        create_catalog(db)
         db.execute(
             "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
@@ -82,8 +70,9 @@ def fixture(root):
                 "2026-01-01",
             ),
         )
-        initialize_sources(db)
         db.execute("INSERT INTO works VALUES (?,?)", ("work", "{}"))
+        db.execute("INSERT INTO version_selection_batches VALUES ('selection','{}','{}')")
+        db.execute("INSERT INTO work_selections VALUES ('work','work','doc','active','selection')")
         rep = register_representation(db, doc, bundle, "parsed/source.json", "test-v1")
         db.execute(
             "INSERT INTO document_state VALUES (?,?,?,?,?,?,?)",

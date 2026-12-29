@@ -4,7 +4,7 @@
 
 ## 当前可消费资料
 
-通过 `library/current.json` 指定的相对路径和 SHA-256 读取 `releases/<版本>/manifest.json`。选择不取决于目录时间或文件名排序。版本目录绑定书目、原始文件身份、逐篇阅读和向量，以及整库检索索引。
+下表中的 `library/` 代表[所选馆藏根目录](../README.md#安装与读取)，可以独立于项目源码安装。通过 `library/current.json` 指定的相对路径和 SHA-256 读取 `releases/<版本>/manifest.json`。选择不取决于目录时间或文件名排序。版本目录绑定书目、原始文件身份、逐篇阅读和向量，以及整库检索索引。
 
 | 位置 | 保存内容和身份 |
 |---|---|
@@ -15,7 +15,7 @@
 | `library/releases/<版本>/search.sqlite` 和 `vectors.npy` | 正文和结构检索、段落章节归属及整库向量矩阵，空库无需建立 |
 | `../model-assets/` 和 `.venvs/mineru/` | 模型权重及独立解析环境，不随文献资产分发 |
 
-`research-data/databases/wals/original/` 保存 CLDF 快照和原始章节文件。构建时校对章节内容与测量关系，文献库保存生成的 HTML 和输入摘要，无需维护第二套快照。`research-data` 不依赖文献服务，`research-literature` 也能脱离数据库独立阅读与检索。
+公开资料根目录下的 `databases/wals/original/` 保存 CLDF 快照和原始章节文件。构建时校对章节内容与测量关系，文献库保存生成的 HTML 和输入摘要，无需维护第二套快照。`research-data` 不依赖文献服务，`research-literature` 也能脱离数据库独立阅读与检索。
 
 ## 生产与验证记录
 

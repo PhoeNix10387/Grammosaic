@@ -77,6 +77,24 @@ def request_archive():
     return db
 
 
+@pytest.mark.parametrize(("usage", "expected"), [
+    ({"input_tokens_details": {"cached_tokens": 95}}, 5),
+    ({"prompt_cache_hit_tokens": 95, "prompt_cache_miss_tokens": 5}, 5),
+    ({"input_tokens_details": {"cached_tokens": 95}, "prompt_cache_hit_tokens": 90}, None),
+    ({"prompt_cache_miss_tokens": 101}, None),
+])
+def test_archived_cache_counts(usage, expected):
+    db = request_archive()
+    data = {"response": {"usage": {"input_tokens": 100, **usage}}}
+    db.execute(
+        "INSERT INTO workspace_task_events VALUES ('t',1,1,?)",
+        (json.dumps({"kind": "model_completed", "data": data}),),
+    )
+    task = read_tasks(db, [])["t/1"]
+    db.close()
+    assert task.get("cache_miss_tokens") == expected
+
+
 def test_codex_steps_attribute_input_deltas_and_keep_journal_spans_separate():
     db = request_archive()
 

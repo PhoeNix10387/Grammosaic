@@ -103,8 +103,11 @@ it("searches a private PDF and reads a located passage with an original page lin
     })
     .mockResolvedValueOnce({
       status: "ready",
-      total: 1,
-      items: [passage],
+      total: 2,
+      items: [
+        passage,
+        { ...passage, passage_id: "p4-b1", page: 4, page_label: "4", text: "Another definition." },
+      ],
     })
     .mockResolvedValueOnce({
       status: "ready",
@@ -123,9 +126,8 @@ it("searches a private PDF and reads a located passage with an original page lin
   expect(
     (await screen.findByText(/Observed definition/)).textContent?.length,
   ).toBeLessThan(160);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "读取第 iv 页段落" }),
-  );
+  expect(screen.getByRole("button", { name: "读取文件第 4 页段落" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "读取文件第 3 页段落（页标 iv）" }));
   expect(
     await screen.findByRole("link", { name: "打开原文件第 3 页" }),
   ).toHaveProperty("hash", "#page=3");

@@ -6,11 +6,11 @@ from urllib.parse import quote
 from pydantic import Field
 from sqlalchemy import func, select, true
 
-from grammosaic.app import storage as s
 from grammosaic.platform.contracts import Model
 from grammosaic.research.activities import HistorySource
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.path import PathTarget
+from grammosaic.storage import workspace as s
 
 
 class HistoryUse(Model):
@@ -52,7 +52,6 @@ class TurnLink(HistoryOriginal):
 
 _SAVES = {
     "materials_added": "保存材料",
-    "working_materials_saved": "保存材料",
     "transform_materials": "保存衍生测量",
     "save_code_measurement": "保存代码测量",
     "select_material_reduction_components": "保存降维分量",

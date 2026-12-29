@@ -1,18 +1,16 @@
-# Analysis and calculation
+# Choosing and interpreting an analysis
 
-Select an analysis from the question, estimand, actual observation units, definitions and support. Use expert corrections and the researcher's current authorization. State which part of the question the evidence addresses and what might change that assessment. Seek source evidence when the scientific interpretation depends on an unresolved definition or an external claim.
+What comparison would answer the question, and which observations can supply it? A saved estimate or a description of a specified sample may suffice. For a wider claim, consider which groups supply independent comparisons and what assumptions connect this sample to the intended population.
 
-Reuse original readings and saved inputs. For a new calculation, choose suitable package functions, research_methods components or custom code. The shared language regression handles binary, numeric and ordered responses. For other estimators, use the same input bindings, save the actual membership and estimates, and link the evidence to the question.
+For an authorized calculation, choose the method for the measurement, observation process and quantity of interest. Use a workbench comparison, an appropriate library or custom Python/R. Preserve the actual units, weights, inputs and estimates. Each guide's method references identify the steps its sources support.
 
-Use only the guidance relevant to this decision. Cite method references for the steps they support. A method citation does not establish an empirical result.
+## Guides by question
 
-## Further reading
-
-- Read analysis/design to define the contrast, unit, support and dependence assumptions.
-- Read analysis/computation to continue scripts, attach inputs, group variants, connect diagnostics, report progress or save results.
-- Read analysis/methods to combine statistical components or check how support, disputed readings and shared coding rules affect a result.
-- Read analysis/regression for language regression, geographic and tree evidence, and spatial mesh diagnostics.
-- Read analysis/interpretation for conditional responses, profiles, heterogeneity and joint contrasts.
-- Read analysis/diagnostics to test a model against earlier findings, check precision or evaluate prediction on unseen units and groups.
-- Read analysis/inclusion to study who entered the comparison.
-- Read analysis/review to assess scientific limits and whether the evidence answers the question.
+- `analysis/interpretation` explains saved quantities, conditional responses, heterogeneity and joint contrasts.
+- `analysis/design` distinguishes observation units, exposures, alternative links and dependence.
+- `analysis/inclusion` examines who entered the comparison and why.
+- `analysis/methods` gives Python calls for weighted summaries, clustered uncertainty and paired prediction scores, and checks changes in support or coding.
+- `analysis/regression` covers binary, numeric and ordered language outcomes, tree references, geography and spatial mesh checks.
+- `analysis/diagnostics` examines precision, reproduction of earlier findings and prediction on unseen units or groups.
+- `analysis/review` assesses alternative explanations and which checks could change a conclusion.
+- `analysis/computation` covers scripts, input bindings, variants, background work, recovery and reusable results.

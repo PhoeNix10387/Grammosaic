@@ -1,6 +1,6 @@
 # 运行维护入口
 
-在四项目仓库根目录执行 `source grammosaic/scripts/dev/env.sh`，再执行 `cd grammosaic`。使用 `python -m scripts.ops.inspect_state` 只读查看所选数据库的表名、账户与会话数量。该命令不返回任务状态，不创建应用或加载检索模型，也不输出私有记录与环境变量值。
+在四项目仓库根目录执行 `source grammosaic/scripts/dev/env.sh || exit 1`，再执行 `cd grammosaic`。使用 `python -m scripts.ops.inspect_state` 只读查看所选数据库的表名、账户与会话数量。该命令不返回任务状态，不创建应用或加载检索模型，也不输出私有记录与环境变量值。核对资料来源与检索索引使用 [inventory_resources](../../docs/operations/operations.md#核对资料和检索)，可指定已发布版本的配置。
 
 初始化研究存储使用 `python -m scripts.ops.initialize_workspace`，开发时先按[开发命令](../../docs/operations/commands.md#隔离开发环境)设置独立数据库与只读资料指针。初始化、重置、制作私有快照和从当前安装恢复前，先停止对应的服务和后台进程。命令按运行目录和实际数据库路径核对占用情况。
 

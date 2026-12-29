@@ -20,11 +20,13 @@
 
 ## 导出和分类
 
-目录数据库是作品、文件、分类及处理资格的权威来源。`manage export` 导出项目引用及原 edition mapping；它不是全库分类清单。`curation export` 导出当前 classifications 与 parsing plans。对已发布版本使用只读命令。写入分类和元数据时，使用独立的生产工作目录及待发布的书目快照。以下命令从项目根目录执行。
+新馆藏由 `empty_library` 在新目录直接建立第 7 版目录库。书目与分类维护只接受第 7 版，不会升级旧库或自动补表。`metadata_batch audit` 只读检查书目，`metadata_batch validate` 在临时 SQLite 副本上试用提案并检查完整性。分类校订按 `work_selections` 中已选定的活动文件生成解析队列，未选文件仍随 `curation export` 导出。
+
+目录数据库是作品、文件、分类及处理资格的权威来源。`manage export` 导出项目引用及原 edition mapping；它不是全库分类清单。`curation export` 导出当前 classifications 与 parsing plans。对已发布版本使用只读命令。写入分类和元数据时，使用独立的生产工作目录及待发布的书目快照。先按[安装与读取](../README.md#安装与读取)选择馆藏，再从文献项目根目录执行。
 
 ```bash
-python -m research_literature.commands.manage export library runtime/previews/literature-next/references.json
-python -m research_literature.commands.curation export library runtime/previews/literature-next/classifications.json
+python -m research_literature.commands.manage export "$RESEARCH_LITERATURE_LIBRARY" runtime/previews/literature-next/references.json
+python -m research_literature.commands.curation export "$RESEARCH_LITERATURE_LIBRARY" runtime/previews/literature-next/classifications.json
 ```
 
 分类采用[当前标准](classification-standard.md)与[共同背景](classification-context.md)。类别、priority、reason 和 basis 保存在专用表，导出文件不手工充当第二权威。旧 topic 标签与当前分类分开；未解决内容判断不自动阻止解析。
@@ -32,9 +34,9 @@ python -m research_literature.commands.curation export library runtime/previews/
 `classification_batch.py prepare` 冻结只读目录事实、standard/context、`evidence.sqlite`、缺项和 work-ID 批次；目的目录须不存在。工具可比较两份编码输出并校验显式裁决，不自行分类、联网、调用 Agent 或采纳结果。
 
 ```bash
-CATALOG=$(python -c 'from pathlib import Path
+CATALOG=$(python -c 'from research_literature.commands.paths import default_library
 from research_literature.releases import catalog_path
-print(catalog_path(Path("library")))')
+print(catalog_path(default_library()))')
 python -m research_literature.commands.classification_batch prepare \
   "$CATALOG" runtime/evaluations/classification-next \
   docs/classification-standard.md \

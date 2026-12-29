@@ -33,10 +33,12 @@ Translate 的数字 token 是来源叶身份，文本保存；叶标签包括 Gl
 
 ## Python 读取
 
-```python
-from research_data.edge import EdgeReader
+按[安装与读取](../README.md#安装与读取)指定数据根后，可从任意目录读取。
 
-with EdgeReader('databases/edge/prepared/data.sqlite') as db:
+```python
+from research_data.access import open_database
+
+with open_database('edge') as db:
     catalog = db.trees()
     original_text = db.rawtree()
     full = db.tree('STATE_1')
@@ -44,7 +46,7 @@ with EdgeReader('databases/edge/prepared/data.sqlite') as db:
     tips = list(db.languages(['1', '87']))
 ```
 
-`tree()` 返回 `tree` 来源目录记录、`nodes`、`edges`、`leaves` 和 `source`。传入叶 token 后，保留每个所选叶至原全局根的完整路径，包括只剩一个后代的内部节点。枝长与节点属性原样返回，不剪去根路径、不合并边、不生成枝长。`tree` 中计数始终是来源完整树的计数，子集规模由返回列表长度取得。未知树名或叶 token 抛出 `KeyError`，显式空选择抛出 `ValueError`。
+`tree()` 返回 `tree` 来源目录记录、`nodes`、`edges`、`leaves` 和 `source`。传入叶 token 后，保留每个所选叶至原全局根的完整路径，包括只剩一个后代的内部节点。枝长与节点属性原样返回，不剪去根路径、不合并边、不生成枝长。`tree` 中计数始终是来源完整树的计数，子集规模由返回列表长度取得。未知树名、节点或叶 token 抛出 `KeyError`。`language_ids=[]` 和同时指定两种选择均抛出 `ValueError`。`node_ids=[]` 返回空拓扑。
 
 ## 生成与验证
 

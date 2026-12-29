@@ -1,10 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  memoryApi,
-  pendingImpactText,
-  reviewReasonText,
-  type MemoryEntry,
-} from "../../shared/api/memory";
+import { memoryApi, type MemoryEntry } from "../../shared/api/memory";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import { ResearchRecordContent } from "../../shared/ResearchRecordContent";
 
@@ -91,6 +86,12 @@ function RecordDetail({
       comparisonOriginal.superseded_by === entry.id)
       ? comparisonOriginal
       : undefined;
+  function openRecord(id: string) {
+    setComparisonOriginal(undefined);
+    setCompareRequested(false);
+    setCompareError("");
+    setReadingId(id);
+  }
   const currentInterpretation =
     entry?.status === "active" && entry.action !== "retire";
   return (
@@ -197,16 +198,12 @@ function RecordDetail({
                     {comparedOriginal.title}
                   </h4>
                 )}
-                <ResearchRecordContent entry={comparedOriginal} />
+                <ResearchRecordContent entry={comparedOriginal} onRecord={openRecord} />
                 {renderOriginals?.(comparedOriginal)}
-                {comparedOriginal.review_reasons?.length ||
-                comparedOriginal.qualification ||
+                {comparedOriginal.qualification ||
                 comparedOriginal.limitations?.length ? (
                   <details className="research-record-detail-notes">
                     <summary>原判断的适用条件与限制</summary>
-                    {comparedOriginal.review_reasons?.map((reason) => (
-                      <p key={reason}>{reviewReasonText(reason)}</p>
-                    ))}
                     {comparedOriginal.qualification && (
                       <MarkdownReading
                         text={comparedOriginal.qualification}
@@ -253,7 +250,7 @@ function RecordDetail({
               {(comparedOriginal || readingId !== id) && entry.title && (
                 <h4 className="research-record-title">{entry.title}</h4>
               )}
-              <ResearchRecordContent entry={entry} />
+              <ResearchRecordContent entry={entry} onRecord={openRecord} />
               {renderOriginals?.(entry)}
               {!!entry.related_record_ids?.length && (
                 <section
@@ -264,12 +261,7 @@ function RecordDetail({
                   {entry.related_record_ids.map((recordId, index) => (
                     <button
                       key={recordId}
-                      onClick={() => {
-                        setComparisonOriginal(undefined);
-                        setCompareRequested(false);
-                        setCompareError("");
-                        setReadingId(recordId);
-                      }}
+                      onClick={() => openRecord(recordId)}
                     >
                       读取相关记录 {index + 1}
                     </button>
@@ -285,32 +277,11 @@ function RecordDetail({
                   {entry.challenges_record_ids.map((recordId, index) => (
                     <button
                       key={recordId}
-                      onClick={() => {
-                        setComparisonOriginal(undefined);
-                        setCompareRequested(false);
-                        setCompareError("");
-                        setReadingId(recordId);
-                      }}
+                      onClick={() => openRecord(recordId)}
                     >
                       读取判断 {index + 1}
                     </button>
                   ))}
-                </section>
-              )}
-              {!entry.question_uses?.length && entry.status === "needs_review" && (
-                <section aria-label="待核实原因">
-                  {(entry.review_reasons?.length
-                    ? [...new Set(entry.review_reasons.map(reviewReasonText))]
-                    : ["原判断或所依赖的依据需要重新检查。"]
-                  )
-                    .filter(
-                      (reason) =>
-                        !entry.pending_impacts?.length ||
-                        reason !== pendingImpactText,
-                    )
-                    .map((reason) => (
-                      <p key={reason}>{reason}</p>
-                    ))}
                 </section>
               )}
               {entry.qualification && (

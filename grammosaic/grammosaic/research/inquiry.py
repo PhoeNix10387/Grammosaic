@@ -4,10 +4,9 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import Field, StringConstraints, model_validator
-from sqlalchemy import func, select, text, true
+from sqlalchemy import func, select, text, true, tuple_
 from sqlalchemy.orm import aliased
 
-from grammosaic.app import storage as s
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
@@ -24,6 +23,7 @@ from grammosaic.research.question_evidence import QuestionEvidence, validate_evi
 from grammosaic.research.question_materials import QuestionMaterial, check_links
 from grammosaic.research.report_editions import ReportEditionRef
 from grammosaic.research.report_evidence import evidence_updates, report_origin, visible_report
+from grammosaic.storage import workspace as s
 
 Statement = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -215,7 +215,7 @@ class InquiryReport(Model):
 
 def delivered_links(session, research_id, *, work=None):
     """Each edition has one address. Only sealed links establish a use of a finding."""
-    from grammosaic.app.report_judgments import DeliveredCitations
+    from grammosaic.research.report_judgments import DeliveredCitations
     row, task = s.ReportRow, s.TaskRow
     query = (
         select(
@@ -243,7 +243,7 @@ def delivered_links(session, research_id, *, work=None):
 
 
 def published_reports(session, research_id, entries):
-    from grammosaic.app.report_judgments import affected_passages, judgment_updates
+    from grammosaic.research.report_judgments import affected_passages, judgment_updates
     direct = evidence_updates(session, research_id)
     for identity, title, task_id, edition, citations in delivered_links(session, research_id):
         uses = dict.fromkeys((c.record_id, c.question_id, c.use) for c in citations)
@@ -277,7 +277,7 @@ class InquiryOverview(Model):
 
 
 def initial_interest(session, research_id):
-    from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, request_event_id
+    from grammosaic.research.user_messages import USER_INPUT_SOURCES, request_event_id
 
     # A retry may have no new input, and a later supplement has its own
     # input. Read only messages bound to a live turn or one of its attempts.
@@ -394,11 +394,32 @@ def versions(service, owner, research_id, subject_id):
 def measurement_options(session, record):
     """Use exact definitions on the shelf or frozen with samples. Never read member pages."""
     options = {}
-    readings = record.payload.get("measurement_readings", {})
-    for material in record.payload.get("materials", []):
-        ref = readings.get(material["id"], {}).get("measurement")
-        if ref:
-            options[ref["id"], ref["digest"]] = material.get("name") or ref["id"]
+    # Resolve only the versions in use. A second material may use another revision
+    # of the same definition, and earlier adoptions are not current choices.
+    selected = {
+        (item["id"], ref["digest"]): item
+        for item in record.payload.get("materials", [])
+        if (ref := item.get("adoption")) and ref["id"] == item["id"]
+    }
+    if selected:
+        row = s.MeasurementAdoptionContentRow
+        definitions = {
+            (item_id, digest): (identity, version)
+            for item_id, digest, identity, version in session.execute(
+                select(
+                    row.material_id,
+                    row.digest,
+                    func.json_extract(row.payload, "$.measurement.id"),
+                    func.json_extract(row.payload, "$.measurement.digest"),
+                ).where(
+                    row.research_id == record.id,
+                    tuple_(row.material_id, row.digest).in_(list(selected)),
+                )
+            )
+        }
+        for ref, item in selected.items():
+            if (key := definitions.get(ref)) and key[0] == item["measurement"]["id"]:
+                options[key] = item.get("name") or key[0]
     sample = s.CommonSampleRow
     column = func.json_each(sample.basis, "$.columns").table_valued("value")
     for identity, digest, label in session.execute(
@@ -579,7 +600,7 @@ def check_analysis_links(session, record, uses, prior, service):
 
 def append_revision(session, record, command: SaveInquiry, origin: ChoiceOrigin, *, service):
     """Append in the caller's owned write transaction, including a reply's atomic delivery."""
-    from grammosaic.research.workspace import now
+    from grammosaic.platform.time import utc_now_iso
 
     content = command.content
     key = command.subject_id
@@ -621,7 +642,7 @@ def append_revision(session, record, command: SaveInquiry, origin: ChoiceOrigin,
         content=content,
         clarification=command.clarification,
         origin=origin,
-        updated_at=now(),
+        updated_at=utc_now_iso(),
     )
     result = item.model_dump(mode="json")
     session.add(

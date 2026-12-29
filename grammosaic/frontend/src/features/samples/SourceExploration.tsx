@@ -34,7 +34,7 @@ import { availabilityLabel } from "./sampleReasons";
 import { selectedSampleReading } from "./spatialOverview";
 import { CommonSampleDialog } from "./CommonSampleDialog";
 import { ExplorationDescription, matrixOrientation } from "./ExplorationDescription";
-import type { GroupCoverageSelection } from "./GroupCoverageView";
+import { coverageAmount, coverageSelectionLabel, selectedBucket, type GroupCoverageSelection } from "./coverageSelection";
 import { selectedCoverageSites, spatialOverview } from "./spatialOverview";
 import { ExplorationTopology } from "./ExplorationTopology";
 import { CorrespondenceLens } from "./CorrespondenceLens";
@@ -130,26 +130,6 @@ export function SourceExploration({
   onScope?: () => void;
 }) {
   const materialQuery = observationQuery(reference.query);
-  const focusIdentity = JSON.stringify([
-    study.server.id,
-    materialQuery.variables,
-    materialQuery.sample_variables ?? null,
-    materialQuery.society_collection_id ?? null,
-    materialQuery.matching_language_source ?? null,
-    materialQuery.pairing_from ?? null,
-    materialQuery.member_list_ref ?? null,
-    materialQuery.input_materials ?? null,
-  ]);
-  const currentFocus = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    currentFocus.current = readingActive ? focusIdentity : null;
-    return () => {
-      currentFocus.current = null;
-    };
-  }, [readingActive, focusIdentity]);
-  const publish = (next: ExplorationReference) => {
-    if (readingActive) onReferenceChange(next);
-  };
   const pinnedMaterials = materialQuery.input_materials ?? [];
   const materials = [
     ...pinnedMaterials,
@@ -167,14 +147,41 @@ export function SourceExploration({
     const material = materials.find((item) => item.id === id);
     return material ? [material] : [];
   });
+  const focusIdentity = JSON.stringify([
+    study.server.id,
+    materialQuery.variables,
+    materialQuery.sample_variables ?? null,
+    materialQuery.society_collection_id ?? null,
+    materialQuery.matching_language_source ?? null,
+    materialQuery.pairing_from ?? null,
+    materialQuery.member_list_ref ?? null,
+    selectedMaterials.map(m => [m.id, m.measurement.sha256, m.adoption?.digest, m.scope, m.included_codes]),
+  ]);
+  const currentFocus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    currentFocus.current = readingActive ? focusIdentity : null;
+    return () => {
+      currentFocus.current = null;
+    };
+  }, [readingActive, focusIdentity]);
+  const publish = (next: ExplorationReference) => {
+    if (currentFocus.current === focusIdentity) onReferenceChange(next);
+  };
+  // Resolve a live page on each research revision. Once a selection is made,
+  // retain precisely the inputs read, including columns used only by the sample.
+  const inputs = materialQuery.input_materials ?? selectedMaterials;
+  const selectionQuery = { ...reference.query, input_materials: inputs };
+  const publishSelection = (next: ExplorationReference) => {
+    const selected = next.object_keys?.length || next.coverage || next.missing_pattern || next.missing_scope;
+    publish(selected ? { ...next, query: selectionQuery } : next);
+  };
   const materialFor = (id: string) =>
     selectedMaterials.find((item) => item.id === id) ??
     selectedMaterials.find((item) => item.measurement.id === id);
   const [sampleDialog, setSampleDialog] = useState<{ ref: string; axes?: string[]; paired: boolean; formation: boolean; focus?: ReturnType<typeof selectedSampleReading> }>();
   // The record list and the matrix can unmount while the map is open. Only
   // resume them for the same set of measurements and adopted interpretations.
-  const materialKey = readerPlaceKey(focusIdentity,
-    selectedMaterials.map(m => [m.measurement.sha256, m.adoption?.digest, m.scope, m.included_codes]));
+  const materialKey = readerPlaceKey(focusIdentity);
   const recordsId = materialKey + ":" + materialQuery.offset;
   const [{ offset, matrixBase, recordSearch, selectedOnly }, updateTable] = useReaderControls(
     "records:" + recordsId,
@@ -246,7 +253,7 @@ export function SourceExploration({
   >(null);
   const limit = mode === "table" ? recordPageSize : materialQuery.limit;
   const query = materialQuery.variables.length
-    ? { ...materialQuery, offset: Math.floor(offset / limit) * limit, limit }
+    ? { ...materialQuery, input_materials: inputs, offset: Math.floor(offset / limit) * limit, limit }
     : null;
   const name = (id: string) =>
     id === "__common__"
@@ -259,22 +266,13 @@ export function SourceExploration({
         )?.name ??
         cards.find((card) => card.id === id)?.name ??
         id);
-  const adoptedReadings = [
-    ...(query?.variables ?? []),
-    ...(query?.sample_variables ?? []),
-  ].map((id) => [
-    materials.find((item) => item.id === id),
-    pinnedMaterials.some((item) => item.id === id)
-      ? null
-      : (study.server.measurement_readings?.[id] ?? null),
-  ]);
   const scopeQuery = query ? { ...query, offset: 0, limit: 1000 } : null;
   // Both endpoints use the same adopted materials and sample. A first page
   // containing every row already supports inspection, mapping and selection.
   // Table scrolling changes local offsets only, never the identity of this page.
   const firstPage = query ? {...query, offset: materialQuery.offset, limit: materialQuery.limit} : null;
   const scope = useObjectRead<ExplorationResult>(
-    readingActive && scopeQuery ? JSON.stringify([study.server.id, scopeQuery, adoptedReadings]) : null,
+    readingActive && scopeQuery ? JSON.stringify([study.server.id, scopeQuery]) : null,
     (signal): Promise<ExplorationResult> => read.value && completeTable(read.value)
       ? Promise.resolve(read.value)
       : readExplorationMap(study.server.id, scopeQuery!, signal),
@@ -282,7 +280,7 @@ export function SourceExploration({
     { enabled: fullReading, reuseCompleted: true },
   );
   const read = useObjectRead<ExplorationResult>(
-    readingActive && firstPage ? JSON.stringify([study.server.id, firstPage, adoptedReadings]) : null,
+    readingActive && firstPage ? JSON.stringify([study.server.id, firstPage]) : null,
     (signal) => workspaceApi.explore(study.server.id, firstPage!, signal),
     undefined,
     { enabled: !fullReading && !scope.value, reuseCompleted: true },
@@ -309,7 +307,7 @@ export function SourceExploration({
     site_indices: reference.site_indices,
   } : null;
   const comparison = useObjectRead(
-    comparisonBody && readingActive ? JSON.stringify([study.server.id, comparisonBody, adoptedReadings]) : null,
+    comparisonBody && readingActive ? JSON.stringify([study.server.id, comparisonBody]) : null,
     signal => readExplorationSelection(study.server.id, comparisonBody!, signal),
     undefined, { reuseCompleted: true },
   );
@@ -424,7 +422,7 @@ export function SourceExploration({
   const auditRef = reference.common_sample_ref ?? overview?.descriptive?.sample_ref;
   const hiddenRows = useObjectRead(
     readingActive && audit && auditQuery
-      ? JSON.stringify([study.server.id, auditQuery, adoptedReadings, auditRef]) : null,
+      ? JSON.stringify([study.server.id, auditQuery, auditRef]) : null,
     async signal => {
       const data = await readExplorationMap(study.server.id, auditQuery!, signal);
       if (!auditRef || data.descriptive.sample_ref !== auditRef)
@@ -583,7 +581,7 @@ export function SourceExploration({
     const indices = exactIndices ?? (overview && (pattern || coverageSelection)
       ? selectedSampleReading(overview, pattern, coverageSelection).audit.site_indices : undefined);
     const exact = d?.sample_ref && indices?.length && next.length ? indices : null;
-    publish({
+    publishSelection({
       ...readingReference,
       object_keys: next.length ? next : null,
       ...(selectionMode ? {selection_mode: null} : {}),
@@ -595,7 +593,7 @@ export function SourceExploration({
       ...(pattern || readingReference.missing_pattern ? { missing_pattern: pattern ?? null } : {}),
       coverage: coverageSelection ?? null,
       selection_label: pattern != null ? missingPatternLabel(overview!.descriptive, pattern) : coverageSelection
-        ? `${overview?.descriptive?.grouped_coverage?.find((d) => d.dimension === coverageSelection.dimension)?.rows.find((r) => r.key === coverageSelection.group_key)?.label ?? "所选组别"} · ${(coverageSelection.column_id ?? coverageSelection.variable_id) ? name((coverageSelection.column_id ?? coverageSelection.variable_id)!) : "共同样本"}`
+        ? coverageSelectionLabel(d, coverageSelection, name)
         : explorationSelectionLabel(
             next,
             objects,
@@ -626,10 +624,9 @@ export function SourceExploration({
     if (keys?.length) selectObjects(keys, "replace");
     else setError("无法核对原记录与该读数的对应关系，请重新读取。");
   }, [lookup, fullMap.value, members, readingActive]);
-  const needSpatialProjection = map || (mode === "missing" && (selectedObjects.length > 0 || !!selectedCoverage || selectedPattern != null));
   const spatialProjection = useMemo(
     () =>
-      needSpatialProjection && overview
+      map && overview
         ? spatialOverview(
             overview,
             groupCoverage ? null : (displayedVariable ?? null),
@@ -642,7 +639,7 @@ export function SourceExploration({
             selectionMode === "selected" ? sides[0]?.objects : undefined,
           )
         : undefined,
-    [needSpatialProjection, overview, reference.site_indices, selectionMode, sides, groupCoverage, displayedVariable, colorMode, selectedObjects, usableOnly, selectedPattern, selectedCoverage, missingScope],
+    [map, overview, reference.site_indices, selectionMode, sides, groupCoverage, displayedVariable, colorMode, selectedObjects, usableOnly, selectedPattern, selectedCoverage, missingScope],
   );
   const points = spatialProjection?.points ?? [];
   const mapObjectKeys = (keys: string[]) => [
@@ -668,6 +665,8 @@ export function SourceExploration({
   const shortCodes = new Map(displayedColumns.map((id, i) => [
     id, codes.indexOf(codes[i]) === codes.lastIndexOf(codes[i]) ? codes[i] : undefined,
   ]));
+  const observationGroup = mode === "table" && restrictRows && selectedCoverage
+    ? selectedBucket(overview?.descriptive, selectedCoverage) : undefined;
   const records = mode === "table" && overview && (
     <section className="exploration-observations" aria-label="原观察表" data-restricted={restrictRows || undefined}>
       <div className="observation-heading">
@@ -711,6 +710,9 @@ export function SourceExploration({
           </button>
         </div>
       </div>
+      {observationGroup && <span className="observation-unit-note">
+        已选 {coverageAmount(observationGroup)}。不同变量和重复观察分行列出，“无原观察”也占一行。
+      </span>}
       <div className="observation-table-scroll" ref={recordScroll}
         onScroll={event => {
           if (readingActive && allMapRows) saveScroll({
@@ -813,7 +815,7 @@ export function SourceExploration({
           label={
             readingReference.selection_label ??
             (selectedCoverage
-              ? `${overview.descriptive?.grouped_coverage?.find((d) => d.dimension === selectedCoverage.dimension)?.rows.find((r) => r.key === selectedCoverage.group_key)?.label ?? "所选组别"} · ${(selectedCoverage.column_id ?? selectedCoverage.variable_id) ? name((selectedCoverage.column_id ?? selectedCoverage.variable_id)!) : "共同样本"}`
+              ? coverageSelectionLabel(overview.descriptive, selectedCoverage, name)
               : explorationSelectionLabel(
                   selectedObjects,
                   objects,
@@ -835,14 +837,15 @@ export function SourceExploration({
         </button>
         {!!selectedObjects.length && overview.descriptive?.sample_ref && <>
           <div className="view-segment exploration-statistics" aria-label="临时统计范围">
-            {([["", "仅高亮"], ["selected", "只看选区"], ["compare", "与其余比较"]] as const).map(([value, label]) =>
-              <button key={label} aria-pressed={(selectionMode ?? "") === value} onClick={() =>
+            {([["", "统计全体"], ["selected", "只看选区"], ["compare", "与其余比较"]] as const).map(([value, label]) =>
+              <button key={label} title={!value ? "只高亮所选对象，统计范围保持不变" : undefined}
+                aria-pressed={(selectionMode ?? "") === value} onClick={() =>
                 publish({...readingReference, selection_mode: value || null,
                   common_sample_ref: reference.common_sample_ref ?? overview.descriptive.sample_ref})}>{label}</button>)}
           </div>
           <KeepMembers source={{...readingReference, common_sample_ref: reference.common_sample_ref ?? overview.descriptive.sample_ref}} count={selectedObjects.length} />
         </>}
-        {!!selectedObjects.length && !selectionMode && (mode === "distribution" || mode === "missing") &&
+        {!!selectedObjects.length && !overview.descriptive?.sample_ref && !selectionMode && (mode === "distribution" || mode === "missing") &&
           <small>统计全体</small>}
         <div className="exploration-spatial-links">
           <CiteSelection researchId={study.server.id} reference={selectionMode ? readingReference : selectedSample ?? readingReference} />
@@ -853,9 +856,6 @@ export function SourceExploration({
               turnPage(0);
               setMode("table");
             }}>核对所选原行</button>
-          )}
-          {mode === "missing" && (usableOnly || points.length > 0 || overview.topology.languages.length > 0) && (
-            <button className="text-button" onClick={() => showSpatial("split")}>查看空间分布</button>
           )}
         </div>
         {fullReading &&
@@ -903,7 +903,7 @@ export function SourceExploration({
             change: (pattern, scope, keys, label) => {
               if (side) { inspect(keys); return; }
               linkSelection([]);
-              publish({
+              publishSelection({
                 ...readingReference, missing_scope: scope, missing_pattern: pattern,
                 object_keys: keys.length ? keys : null, selection_label: label ?? null,
                 common_sample_ref: (keys.length || pattern) ? data.descriptive.sample_ref : null,
@@ -1065,7 +1065,7 @@ export function SourceExploration({
                 coverage={coverage}
                 highlightedLanguageIds={overview.topology.languages
                   .filter((language) =>
-                    selectedObjects.includes(language.object_key),
+                    selectedKeys.has(language.object_key),
                   )
                   .map((language) => language.language_id)}
                 selectedLanguage={
@@ -1140,7 +1140,13 @@ export function SourceExploration({
                 }
               }}
             />}
-          selection={selectionBar}
+          selection={selectionBar || (
+            <span className="spatial-population">
+              {formatNumber(points.length)} 个地图点
+              {!!overview.topology.languages.length &&
+                `，谱系中有 ${formatNumber(spatialProjection?.mappedRecords ?? 0)} 条来源记录`}
+            </span>
+          )}
           controls={
             <div className="spatial-canvas-controls">
               {spatialProjection?.scopeLabel && <small>{spatialProjection.scopeLabel}</small>}
@@ -1189,7 +1195,9 @@ export function SourceExploration({
             </div>}
           legend={overview.descriptive && (
               <SpatialReadingLegend
-              usableOnly={usableOnly}
+                usableOnly={usableOnly}
+                hasTree={!!overview.topology.languages.length}
+                unlocatedSites={spatialProjection?.unlocatedSites}
                 data={spatialData!}
                 variableId={groupCoverage ? null : displayedVariable}
                 mode={groupCoverage ? "availability" : colorMode}
@@ -1225,7 +1233,7 @@ export function SourceExploration({
           <button
             aria-label="地图与谱系"
             aria-pressed={mode === "map"}
-            onClick={() => mode === "missing" && selectedPattern != null
+            onClick={() => mode === "missing" && (selectedPattern != null || selectedCoverage || selectedObjects.length)
               ? showSpatial("split")
               : setMode("map")}
           >
@@ -1275,7 +1283,7 @@ export function SourceExploration({
               },
               object_keys: null,
               selection_mode: null, common_sample_ref: null, site_indices: null,
-              missing_pattern: null,
+              missing_pattern: null, missing_scope: null, selection_label: null,
               coverage: null,
             });
           }}
@@ -1453,7 +1461,7 @@ export function SourceExploration({
                       key={JSON.stringify([
                         study.server.id,
                         materialFor(explorationColumnId(variable)),
-                        adoptedReadings,
+                        selectedMaterials,
                       ])}
                       onSaved={() => {
                         pageRead.retry();
@@ -1481,6 +1489,7 @@ export function SourceExploration({
             className="research-detail-window"
             discussionReference={{
               ...readingReference,
+              query: selectionQuery,
               object_keys: selectedObjects.length
                 ? selectedObjects
                 : [inspectedLanguage],
@@ -1490,6 +1499,7 @@ export function SourceExploration({
               researchId={study.server.id}
               reference={{
                 ...readingReference,
+                query: selectionQuery,
                 object_keys: selectedObjects.length
                   ? selectedObjects
                   : [inspectedLanguage],
@@ -1613,8 +1623,8 @@ export function SourceExploration({
         <Modal
           discussionReference={{
             ...withoutMatrix,
-            ...(auditQuery && auditQuery.variables.includes(explorationColumnId(detailRow))
-              ? {query: auditQuery} : {}),
+            query: auditQuery && auditQuery.variables.includes(explorationColumnId(detailRow))
+              ? auditQuery : selectionQuery,
             object_keys: [detailRow.object_key],
             selection_mode: null, site_indices: null, common_sample_ref: overview?.descriptive?.sample_ref, missing_scope: null,
             missing_pattern: null,

@@ -7,8 +7,8 @@ import json
 from html import escape
 from io import StringIO
 
-from grammosaic.app.report_narrative import ReportContentError
 from grammosaic.research.code import artifact_replacements, calculation_input, read_run
+from grammosaic.research.report_content import ReportContentError
 
 FIGURE_MEDIA_TYPES = frozenset(
     {

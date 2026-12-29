@@ -6,10 +6,10 @@ from uuid import uuid4
 from pydantic import Field
 from sqlalchemy import select, text
 
-from grammosaic.app.storage import ReportRow, ResearchActionRow
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.report_evidence import visible_report
+from grammosaic.storage.workspace import ReportRow, ResearchActionRow
 
 
 class RevisionNotice(Model):

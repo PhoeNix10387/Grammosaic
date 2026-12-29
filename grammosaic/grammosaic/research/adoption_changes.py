@@ -4,10 +4,10 @@ from uuid import uuid4
 
 from sqlalchemy.orm import object_session
 
-from grammosaic.app.storage import MemoryRow
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.data.measurements.semantics import code_key
 from grammosaic.research.memory_contracts import MemoryEntry
+from grammosaic.storage.workspace import MemoryRow
 
 
 def scientific_aspects(store, adoption):
@@ -32,7 +32,7 @@ def scientific_aspects(store, adoption):
 
 def change_readings(session, research_id, operation):
     """Load exact before/after meanings only when this change is explicitly opened."""
-    from grammosaic.research.measurement_interpretations import store_for
+    from grammosaic.research.material_versions import store_for
 
     store = store_for(session)
     readings = {}
@@ -54,7 +54,7 @@ def category_change_receipt(session, research_id, before_material, after_materia
     """Describe exact saved adoption differences without loading the record directory."""
     from sqlalchemy import select
 
-    from grammosaic.research.measurement_interpretations import store_for
+    from grammosaic.research.material_versions import store_for
 
     store = store_for(session)
     before_ref, after_ref = before_material["adoption"], after_material["adoption"]
@@ -102,9 +102,9 @@ def record_change(record, material, previous, *, origin=None):
     if not previous or previous == reference:
         return
     session = object_session(record)
-    from grammosaic.research.measurement_interpretations import store_for
+    from grammosaic.platform.time import utc_now_iso
+    from grammosaic.research.material_versions import store_for
     from grammosaic.research.records import revision
-    from grammosaic.research.workspace import now
 
     store = store_for(session)
     before = store.adoption_content(record.id, ContentReference.model_validate(previous))
@@ -134,7 +134,7 @@ def record_change(record, material, previous, *, origin=None):
         text=summary,
         basis="program_fact",
         origin=origin,
-        created_at=now(),
+        created_at=utc_now_iso(),
         targets=[{"kind": "material", "id": material["id"]}],
         operation={
             "name": "material_adoption_changed",

@@ -68,6 +68,39 @@ def test_unrecorded_alternative_has_evidence_without_adoption(root):
         read_pairing_evidence(root, PROFILE, SOCIETY, language_object_ids=["wals:eng"])
 
 
+def test_only_unrecorded_alternatives_use_the_store_radius(tmp_path, monkeypatch):
+    from research_data.linking import open_language_society
+
+    from tests.fixtures.data.code_foundation import make_sources
+
+    assets, _ = make_sources(tmp_path)
+    ids = ["grambank:l4", "grambank:l1"]
+
+    def read():
+        return read_pairing_evidence(
+            assets.root, "grambank:sample", "dplace:sample:s2", language_object_ids=ids
+        )
+
+    original = read()
+
+    def with_radius(*, root):
+        reader = open_language_society(root=root)
+        reader.metadata["earth_radius_km"] *= 2
+        return reader
+
+    monkeypatch.setattr("grammosaic.research.pairing_evidence.open_language_society", with_radius)
+    result = read()
+    alternative, recorded = result["candidates"]
+    assert [row["language"]["object_id"] for row in result["candidates"]] == ids
+    assert result["fixed_assignment"] == original["fixed_assignment"]
+    assert recorded["fixed_adoption"] and recorded == original["candidates"][1]
+    assert recorded["geography"]["distance_km"] > 0
+    assert alternative["recorded_candidate"] is None
+    baseline = original["candidates"][0]["geography"]["distance_km"]
+    assert baseline > 0
+    assert alternative["geography"]["distance_km"] == 2 * baseline
+
+
 def test_missing_supplemental_sources_leave_time_and_classification_unknown(root, tmp_path):
     store = tmp_path / STORE
     store.parent.mkdir(parents=True)

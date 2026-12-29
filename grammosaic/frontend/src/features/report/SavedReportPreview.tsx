@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ProgressReport } from "../../shared/api/report";
 import { isStudyUploadLink } from "../../shared/api/files";
-import { linkReportOriginals, reportOriginal } from "./reportOriginals";
+import { linkReportOriginals, originalAt } from "./reportOriginals";
 import { reportMargins } from "./reportMargins";
 import { PassageNavigator } from "./PassageNavigator";
 import { InlineNotes } from "./InlineNotes";
@@ -482,7 +482,7 @@ export function SavedReportPreview({
               kind: "evidence",
               target: { kind: "record", id: judgment.unresolved ? judgment.record_id : judgment.current_id },
             }
-          : reportOriginal(report, index);
+          : originalAt(preview.addresses[index]);
       } catch {
         setError("这份报告中的原件位置已无法打开。可继续阅读已保存的报告。");
         return;

@@ -14,9 +14,9 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.responses import PlainTextResponse
 
-from grammosaic.app.http import create_app
+from grammosaic.app.http import PublishedRequests, create_app
 from grammosaic.config import ResourceConfig
-from grammosaic.platform.handover import PublishedRequests, pause_writes, publishing
+from grammosaic.platform.handover import pause_writes, publishing
 from grammosaic.research.privacy import journal_path, read_decisions, write_decisions
 from scripts.ops import inspect_state, maintain_privacy, restore_workspace
 from scripts.ops.initialize_workspace import initialize, initialize_schema

@@ -152,3 +152,28 @@ def test_namespaced_members_remain_distinct_with_shared_or_missing_code(saved_ta
     assert sample.macroarea_by_row == {0: "Africa", 1: "Africa", 2: "Africa"}
     assert sample.catalog_coordinate_rows == [0, 1, 2]
     assert sample.language_sources == {"wals": "snapshot"}
+
+
+def test_only_the_selected_identifier_has_to_be_unambiguous(saved_table):
+    service, table = saved_table
+    table.write_text("glottocode,glottocode,anchor\naaaa1234,bbbb1234,aaaa1234\n")
+    args = (service, "owner", "study", "run", table.name)
+    with pytest.raises(InvalidInputError, match="glottocode"):
+        table_distribution(*args)
+    selected = table_distribution(*args, glottocode_column="anchor")
+    assert selected.source_rows_by_language == {"aaaa1234": [0]}
+
+
+def test_projection_rejects_ambiguous_geography_only_when_used(saved_table):
+    service, table = saved_table
+    table.write_text("glottocode,latitude,latitude,longitude\naaaa1234,20,10,15\n")
+    args = (service, "owner", "study", "run", table.name)
+    with pytest.raises(InvalidInputError, match="latitude"):
+        table_distribution(*args)
+    projected = table_distribution(*args, glottolog_only=True)
+    assert projected.table_coordinate_rows == projected.catalog_coordinate_rows == []
+    (point,) = projected.points
+    assert (point.latitude, point.longitude) == (5, 6)
+    table.write_text("glottocode,macroarea,macroarea\naaaa1234,Africa,Eurasia\n")
+    with pytest.raises(InvalidInputError, match="macroarea"):
+        table_distribution(*args)

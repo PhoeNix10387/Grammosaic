@@ -6,14 +6,14 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.app.research.discussion_contracts import CodeReference
 from grammosaic.app.research.discussions import freeze_reference
-from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tasks.execution import DurableTools
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.discussion_contracts import CodeReference
+from grammosaic.storage.workspace import TaskRow
 from tests.fixtures.assistant.actions import finish_review as finish
 from tests.fixtures.workspace import clients, create, op
 
@@ -436,9 +436,9 @@ Path('outputs/records.view.json').write_text(json.dumps(inputs['manifest']))
 
 def test_native_view_resolves_original_table_and_static_report(visual):
     from grammosaic.app.code_reports import collect_artifacts, render_saved_artifact
-    from grammosaic.app.report_narrative import ReportDraft
     from grammosaic.research.code_figures import render_view_svg
     from grammosaic.research.code_views import read_view
+    from grammosaic.research.report_content import ReportDraft
 
     client, _, research, service, owner, _, _, run, _, _, _ = visual
     endpoint = f"/api/researches/{research['id']}/code-runs/{run['id']}/views/records.view.json"
@@ -572,7 +572,7 @@ def test_native_chart_rejects_invalid_declarations(visual, mutation):
 
 @pytest.mark.usefixtures("archived_multi_agent")
 def test_graph_correction_continues_original_research_and_can_deliver_report(visual, monkeypatch):
-    from grammosaic.app.storage import ResearchRecord
+    from grammosaic.storage.workspace import ResearchRecord
 
     client, _, research, service, owner, _, _, run, ref, _, _ = visual
     runtime = client.app.state.assistant
@@ -685,7 +685,7 @@ def test_graph_correction_continues_original_research_and_can_deliver_report(vis
 
 @pytest.mark.parametrize("boundary", ["new_discussion", "stopped", "completed", "old_parent"])
 def test_unrelated_or_ended_conversation_does_not_inherit_research(visual, monkeypatch, boundary):
-    from grammosaic.app.storage import ResearchRecord
+    from grammosaic.storage.workspace import ResearchRecord
 
     client, _, research, service, _, _, _, _, ref, _, _ = visual
     monkeypatch.setattr(client.app.state.assistant, "submit", lambda *args: None)
@@ -724,10 +724,10 @@ def test_category_scatter_preserves_codes_jitter_and_exact_rows_in_report(visual
     from xml.etree import ElementTree as ET
 
     from grammosaic.app.code_reports import collect_artifacts
-    from grammosaic.app.report_narrative import ReportDraft
     from grammosaic.errors import InvalidInputError
     from grammosaic.research.code_figures import render_view_svg
     from grammosaic.research.code_views import SaveChart, read_view, save_chart
+    from grammosaic.research.report_content import ReportDraft
 
     client, _, research, service, owner, _, _, run, _, _, _ = visual
     research_id = research["id"]

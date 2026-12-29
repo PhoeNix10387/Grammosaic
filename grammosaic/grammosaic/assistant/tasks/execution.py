@@ -19,7 +19,7 @@ def web_allowed(database, owner, research_id, row):
     """A new request may grant web access. A retry or a host handoff cannot."""
     from sqlalchemy import select
 
-    from grammosaic.app.storage import AttemptRow, ResearchRecord, RevisionRecord, TaskRow
+    from grammosaic.storage.workspace import AttemptRow, ResearchRecord, RevisionRecord, TaskRow
 
     snapshot = row["input"]
     if snapshot.get("web_search_enabled") is not True:

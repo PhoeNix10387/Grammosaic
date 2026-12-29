@@ -9,6 +9,7 @@ from collections import defaultdict
 from unicodedata import normalize
 
 from research_data.observation_context import observation_context
+from research_literature.catalog.bibliography import doi
 
 from grammosaic.data.sources.foundation import DATABASES, VARIABLE_DATABASES, snapshot_version
 from grammosaic.errors import AssetUnavailableError, ConflictError, InvalidInputError, NotFoundError
@@ -302,14 +303,16 @@ def _works(source):
     if address["type"] == "publication":
         if address.get("work_id"):
             yield "literature:" + address["work_id"]
-        if address.get("doi"):
-            yield "doi:" + _label(address["doi"]).removeprefix("https://doi.org/")
+        if identifier := doi(address.get("doi")):
+            yield "doi:" + identifier
     if address["type"] == "public":
         for work in address.get("works", []):
             yield ":".join([address["source"], address["version"], work])
     for item in source.get("context", {}).get("works", []):
-        key = _label(item).removeprefix("https://doi.org/").removeprefix("doi:")
-        yield ("doi:" if re.match(r"10\.\d+/", key) else "identified:") + key
+        if identifier := doi(item):
+            yield "doi:" + identifier
+        else:
+            yield "identified:" + _label(item)
 
 
 def compare_sources(left, right):

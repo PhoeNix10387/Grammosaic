@@ -57,6 +57,41 @@ def test_formation_page_returns_addressable_rows_and_preserves_the_stage_denomin
     assert read["data"]["value"] == rows[7]
 
 
+def test_diagnostic_preview_and_reopening_distinguish_observations_from_rows():
+    from grammosaic.assistant.workflows.object_facts import diagnosis_locator
+    from grammosaic.research.cited_objects import cited_objects
+
+    rows = [
+        {"group": [str(i)], "base_units": 15, "units": 15, "observed": 1,
+         "observed_rows": 15, "variation": "single_observation"}
+        for i in range(8)
+    ]
+    rows.insert(1, {"group": ["none"], "base_units": 7, "units": 0, "observed": 0,
+                    "observed_rows": 0, "variation": "unknown"})
+    audit = {"base": "joint", "by": ["language_key"], "outcome": "grambank:GB043"}
+    value = {
+        "sample_ref": "sample:diagnosis", "audit": audit, "view": "groups", "rows": rows,
+        "group_count": 8, "base_group_count": 9, "group_sources": {"language_key": "source"},
+        "outcome": {"observed_rows": 120, "observed": 8},
+    }
+    original = receipt("exploration.diagnose", value)
+    view = compact(original)["data"]["value"]
+    assert_bounded(view)
+    assert len(view["rows"]["preview"]) >= 2
+    for expected, preview in zip(rows, view["rows"]["preview"], strict=False):
+        assert all(preview[k] == v for k, v in expected.items())
+    location = diagnosis_locator(view)
+    assert location["records"]["arguments"]["audit"] == audit
+    assert "rows" not in location
+    for key in ("base_group_count", "group_count", "group_sources", "outcome"):
+        assert location[key] == value[key]
+        target, = cited_objects(original, f"/data/value/{key}")
+        assert target.kind == "common_sample"
+        assert target.sample_reading.audit.by == ["language_key"]
+    row, = cited_objects(original, "/data/value/rows/1")
+    assert row.kind == "observation"
+
+
 def test_bulk_connections_keep_saved_matching_rule_examples_and_code_rows():
     rows = [
         {
@@ -165,3 +200,53 @@ def test_connections_keep_large_subtrees_browsable(kind, field):
     assert directory["count"] == 1000
     _, row = select(original, f"/data/value/value/{field}/900")
     assert row["data"]["value"] == rows[900]
+
+
+@pytest.mark.parametrize("field", ["works", "matches", "observations"])
+def test_source_evidence_and_its_rereads_do_not_inline_large_pages(field):
+    rows = [{"key": str(i), "raw_code": str(i), "text": "long" * 500} for i in range(80)]
+    evidence = {"offset": 17, field: rows}
+    original = receipt("exploration.sample", {"observation_evidence": evidence})
+    prefix = "/data/value/observation_evidence"
+    directory = compact(original)["data"]["value"]["observation_evidence"][field]
+    assert_bounded(directory)
+    assert directory["offset"] == (0 if field == "works" else 17)
+    assert code_selection(directory, {original["result_ref"]: original}) == rows
+    assert select(original, prefix)[1]["data"]["value"][field] == directory
+    assert select(original, prefix + "/" + field)[1]["data"]["value"] == directory
+    assert select(original, prefix + "/" + field + "/71")[1]["data"]["value"] == rows[71]
+
+
+def test_citations_are_visible_on_small_reads_and_addressable_for_large_pages():
+    book = {"key": "K", "title": "A grammar", "status": "bibliographic_record"}
+    value = {"kind": "object_features", "items": [], "offset": 4, "works": [book]}
+    original = receipt("data.connections", value)
+    assert compact(original)["data"]["value"]["works"] == [book]
+    value["works"] = [dict(book, key=str(i), title="long" * 300) for i in range(100)]
+    directory = compact(original)["data"]["value"]["works"]
+    assert_bounded(directory)
+    assert directory["offset"] == 0
+    assert select(original, "/data/value/works")[1]["data"]["value"] == directory
+    assert select(original, "/data/value/works/13")[1]["data"]["value"] == value["works"][13]
+
+
+@pytest.mark.parametrize("measures", [1, 8])
+def test_one_measure_can_hold_many_original_records(measures):
+    observations = [
+        {"observation_id": f"ob-{i}", "raw_record": {"comment": str(i) * 2000}}
+        for i in range(46)
+    ]
+    items = [{"measurement_id": str(i), "observations": observations} for i in range(measures)]
+    original = receipt("data.connections", {"kind": "object_features", "items": items})
+    visible = compact(original)["data"]["value"]
+    assert_bounded(visible)
+    location = "/data/value/items/0"
+    directory = select(original, location + "/observations")[1]["data"]["value"]
+    assert directory["count"] == 46
+    assert directory == select(original, location)[1]["data"]["value"]["observations"]
+    if measures == 1:
+        assert directory == visible["items"][0]["observations"]
+        page = select(original, "/data/value/items")[1]["data"]["value"]
+        assert directory == page[0]["observations"]
+    assert code_selection(directory, {original["result_ref"]: original}) == observations
+    assert select(original, location + "/observations/45")[1]["data"]["value"] == observations[45]

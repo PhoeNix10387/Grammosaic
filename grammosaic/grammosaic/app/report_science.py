@@ -4,38 +4,16 @@ import re
 from collections import defaultdict
 from html import escape
 
-from pydantic import Field, JsonValue
-
-from grammosaic.platform.contracts import Model
-from grammosaic.research.code_results import SUFFIX, ReadingIssue, ScientificItem, read_results
-from grammosaic.research.knowledge.report import EditionUse, freeze
+from grammosaic.research.code_results import SUFFIX, read_results
+from grammosaic.research.knowledge.report import freeze
 from grammosaic.research.objects import RecordTarget
+from grammosaic.research.report_content import (
+    ReportCalculation,
+    ReportContentError,
+    ReportedItem,
+    ReportScience,
+)
 from grammosaic.research.source_locations import web_source
-
-
-class ReportedItem(Model):
-    manifest: str
-    run_id: str
-    item: ScientificItem
-    uses: list[str]
-
-
-class ReportCalculation(Model):
-    run_id: str
-    title: str
-    language: str
-    script_sha256: str
-    scripts: dict[str, str]
-    environment: dict[str, JsonValue]
-    inputs: list[dict[str, JsonValue]]
-    artifacts: dict[str, str]
-    unassigned: list[ReadingIssue] = Field(default_factory=list)
-
-
-class ReportScience(Model):
-    results: list[ReportedItem]
-    calculations: list[ReportCalculation]
-    editions: list[EditionUse] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
 def _calculation(ctx, identity, cited):
@@ -72,7 +50,6 @@ def _calculation(ctx, identity, cited):
 
 def collect(service, owner, study, draft, materials):
     """No text matching. A reference to the whole run never selects all its estimates."""
-    from grammosaic.app.report_narrative import ReportContentError
 
     ctx = service, owner, study
     evidence = {e.reference: e for e in materials.evidence}

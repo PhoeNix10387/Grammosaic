@@ -6,7 +6,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
-from grammosaic.app.storage import (
+from grammosaic.assistant.tasks.session import initialize_turn, new_turn
+from grammosaic.assistant.tasks.store import StartTask
+from grammosaic.storage.workspace import (
     ActivitySourceRow,
     EventRow,
     ReceiptRecord,
@@ -14,8 +16,6 @@ from grammosaic.app.storage import (
     ResearchRecord,
     TaskRow,
 )
-from grammosaic.assistant.tasks.session import initialize_turn, new_turn
-from grammosaic.assistant.tasks.store import StartTask
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -339,8 +339,8 @@ def test_source_page_rejects_invalid_pagination(clients, offset, limit):
 
 
 def test_review_changes_the_original_activity_only_after_replacement(clients):
-    from grammosaic.app.storage import MemoryRow
     from grammosaic.research.activities import activity_readings
+    from grammosaic.storage.workspace import MemoryRow
 
     client, _, _ = clients
     rid = create(client)["id"]
@@ -379,8 +379,8 @@ def test_review_changes_the_original_activity_only_after_replacement(clients):
                 )
 
 def test_author_correction_appears_on_original_branch_without_reviewer(clients):
-    from grammosaic.app.storage import MemoryRow
     from grammosaic.research.activities import activity_readings
+    from grammosaic.storage.workspace import MemoryRow
 
     client, _, _ = clients
     rid = create(client)["id"]

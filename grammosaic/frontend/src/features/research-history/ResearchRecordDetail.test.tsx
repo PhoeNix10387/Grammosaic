@@ -106,19 +106,65 @@ it("labels an active retired record as withdrawn", async () => {
   expect(screen.getByText(/已撤回/)).toBeTruthy();
 });
 
-it("keeps an original quantitative finding usable for one question when another requires review",async()=>{
- const judgment={record_id:"record",scope_basis:"frozen" as const,decision_id:"choice",decision:"adopt",researcher_confirmed:true,origin:{actor:"user" as const},reason:"原始样本不变"};
- vi.spyOn(memoryApi,"record").mockResolvedValue({
-   ...record("原判断仍然保留"),
-   question_uses:[
-   {...judgment,question_id:"one",question:"原始样本怎样分布？",scope_limit:"仅限原表有效语言",status:"current"},
-   {...judgment,question_id:"two",question:"新选区怎样分布？",status:"pending"}]
- });
- render(<ResearchRecordDetail research="research" id="record" revision={1}/>);
- await screen.findByText("原判断仍然保留");
- expect(screen.getByText("原始样本怎样分布？").parentElement?.textContent).toContain("仍可沿用");
- expect(screen.getByText("新选区怎样分布？").parentElement?.textContent).toContain("需复核");
- expect(screen.getByText(/仅限原表有效语言/)).toBeTruthy();
+it("keeps an original quantitative finding usable for one question when another requires review", async () => {
+  const judgment = {
+    record_id: "record",
+    scope_basis: "frozen" as const,
+    decision_id: "choice",
+    decision: "adopt",
+    researcher_confirmed: true,
+    origin: { actor: "user" as const },
+    reason: "原始样本不变",
+  };
+  vi.spyOn(memoryApi, "record").mockResolvedValue({
+    ...record("原判断仍然保留"),
+    status: "needs_review",
+    judgment_checks: [
+      {
+        record_id: "draft-check",
+        judgment_review: {
+          reviewed_record_id: "record",
+          trigger_record_ids: ["material-change"],
+          outcome: "pending",
+          reason: "新选区尚未核对分母。",
+        },
+      },
+    ],
+    question_uses: [
+      {
+        ...judgment,
+        question_id: "one",
+        question: "原始样本怎样分布？",
+        scope_limit: "仅限原表有效语言",
+        status: "current",
+      },
+      {
+        ...judgment,
+        question_id: "two",
+        question: "新选区怎样分布？",
+        status: "pending",
+        causes: [
+          {
+            id: "draft-check",
+            kind: "support",
+            reason: "新选区尚未核对分母。",
+          },
+        ],
+      },
+    ],
+  });
+  render(<ResearchRecordDetail research="research" id="record" revision={1} />);
+  await screen.findByText("原判断仍然保留");
+  expect(
+    screen.getByText("原始样本怎样分布？").parentElement?.textContent,
+  ).toContain("仍可沿用");
+  expect(
+    screen.getByText("新选区怎样分布？").parentElement?.textContent,
+  ).toContain("需复核");
+  expect(screen.getByText(/仅限原表有效语言/)).toBeTruthy();
+  expect(screen.getAllByText("新选区尚未核对分母。")).toHaveLength(1);
+  expect(screen.getAllByText("原始样本不变")).toHaveLength(1);
+  expect(screen.queryByLabelText("待核实原因")).toBeNull();
 });
 
 it("shows concrete review reasons without technical binding names", async () => {
@@ -126,7 +172,7 @@ it("shows concrete review reasons without technical binding names", async () => 
     ...record("待核实的原解释"),
     status: "needs_review",
     review_reasons: [
-      "Original frozen scope unknown: analysis_input_id.",
+      "原判断的依据或适用条件记录不完整，需要核实。",
       "原文中尚未解决的特定问题",
     ],
   });
@@ -537,48 +583,55 @@ it("points discussion at the selected comparison column without navigating away"
   expect(screen.getByLabelText("修订前的判断")).toBeTruthy();
 });
 
-it("explains pending checks and unreadable adopted records without leaking private references or repeating impacts", async () => {
-  vi.spyOn(memoryApi, "record").mockResolvedValue({
-    ...record("当前有限判断"),
-    status: "needs_review",
-    pending_impacts: [
-      {
-        trigger_record_id: "private-material-change",
-        kind: "material_adoption",
-        reason: "raw technical adoption reason",
-      },
-    ],
-    review_reasons: [
-      "Changed basis requires judgment check: private-material-change",
-      "Judgment check pending for record private-guidance-v2.",
-      "Frozen adopted dependencies could not be read: private-file-path",
-    ],
-  });
+it("shows independent reasons, changed inputs and open checks once, with their sources", async () => {
+  const read = vi
+    .spyOn(memoryApi, "record")
+    .mockResolvedValueOnce({
+      ...record("当前有限判断"),
+      status: "needs_review",
+      pending_impacts: [
+        {
+          trigger_record_id: "private-material-change",
+          kind: "material_adoption",
+          reason: "类别含义有变，需要重读原例句。",
+        },
+      ],
+      judgment_checks: [
+        {
+          record_id: "private-check",
+          judgment_review: {
+            reviewed_record_id: "record",
+            outcome: "pending",
+            trigger_record_ids: ["private-material-change"],
+            reason: "两个语系的编码是否一致？",
+          },
+        },
+      ],
+      review_reasons: ["原材料无法读取。", "原材料无法读取。"],
+    })
+    .mockResolvedValueOnce({ ...record("原检查的资料"), id: "private-check" });
   render(<ResearchRecordDetail research="research" id="record" revision={1} />);
   await screen.findByText("当前有限判断");
-  expect(
-    screen.getAllByText("有关依据已发生变化，对这一判断的影响仍待核对。"),
-  ).toHaveLength(1);
-  expect(
-    screen.getByText("已有检查仍待完成，当前判断尚有未解决的问题。"),
-  ).toBeTruthy();
-  expect(
-    screen.getByText("原判断采用的材料记录无法读取，需要核实其依据。"),
-  ).toBeTruthy();
-  expect(document.body.textContent).not.toMatch(
-    /private-material|private-guidance|private-file|Changed basis|Judgment check pending|Frozen adopted|raw technical/,
-  );
+  for (const text of [
+    "类别含义有变，需要重读原例句。",
+    "两个语系的编码是否一致？",
+    "原材料无法读取。",
+  ]) {
+    expect(screen.getAllByText(text)).toHaveLength(1);
+  }
+  expect(document.body.textContent).not.toMatch(/private-/);
+  fireEvent.click(screen.getAllByText("阅读检查依据")[1]);
+  await screen.findByText("原检查的资料");
+  expect(read.mock.calls[1][1]).toEqual("private-check");
 });
 
-it("explains a changed basis even when its detailed impact projection is unavailable", async () => {
+it("does not invent a reason when a review has no further detail", async () => {
   vi.spyOn(memoryApi, "record").mockResolvedValue({
     ...record("仍需核对的判断"),
     status: "needs_review",
-    review_reasons: ["Changed basis requires judgment check: private-change"],
   });
   render(<ResearchRecordDetail research="research" id="record" revision={1} />);
   await screen.findByText("仍需核对的判断");
-  expect(
-    screen.getByText("有关依据已发生变化，对这一判断的影响仍待核对。"),
-  ).toBeTruthy();
+  expect(screen.getByText(/助手整理.*待核实/)).toBeTruthy();
+  expect(screen.queryByLabelText("待核实原因")).toBeNull();
 });

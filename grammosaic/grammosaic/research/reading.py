@@ -11,7 +11,7 @@ def product_meanings(service, research_id, identities):
 
     from sqlalchemy import func, select
 
-    from grammosaic.app.storage import TransformRow
+    from grammosaic.storage.workspace import TransformRow
 
     fields = {
         "definition": "$.definition",
@@ -71,7 +71,7 @@ def research_overview(service, owner, research_id, research):
     if products:
         from sqlalchemy import select
 
-        from grammosaic.app.storage import TransformRow
+        from grammosaic.storage.workspace import TransformRow
 
         with service.database.session() as session:
             inputs = session.scalars(
@@ -138,7 +138,6 @@ def research_overview(service, owner, research_id, research):
     ]
     result["bag"] = research.get("bag", [])
     shelf_ids = set(result["bag"])
-    result["measurement_readings"] = research.get("measurement_readings", {})
     result["materials"] = [
         {
             **{key: item[key] for key in ("id", "name", "measurement", "scope")},
@@ -171,19 +170,6 @@ def research_overview(service, owner, research_id, research):
         }
         for item in research.get("reductions", [])
     ]
-    trial = research.get("trial")
-    result["trial"] = (
-        {
-            **{key: trial[key] for key in ("id", "version", "focus")},
-            "transform_draft": trial.get("transform_draft"),
-            "variables": [
-                {**item, "measurement": variable(item["measurement"])}
-                for item in trial["variables"]
-            ],
-        }
-        if trial
-        else None
-    )
     result["delegations"] = [
         {
             **{key: item[key] for key in ("id", "request", "status")},

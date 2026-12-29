@@ -5,7 +5,6 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.assistant.tasks.execution import DurableTools
 from grammosaic.assistant.tools.native_bindings import direct_readers
 from grammosaic.assistant.tools.native_schema import function_parameters
@@ -13,6 +12,7 @@ from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.code import CodeRun
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.assistant.tools import begin, call
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -169,7 +169,7 @@ def test_code_edit_rejects_stale_source_until_the_current_source_is_read(tools):
 def test_explicit_prior_revision_survives_new_turn_and_checks_active_branch(tools):
     from sqlalchemy import update
 
-    from grammosaic.app.storage import CodeFileRevisionRow
+    from grammosaic.storage.workspace import CodeFileRevisionRow
 
     first_turn = begin(tools)
     initial = _script_call(
@@ -344,7 +344,9 @@ def test_read_only_delivery_searches_pinned_script_from_attached_run(tools):
         assert "code.edit" not in agent.open_tools(["code.workspace"])["available_tools"]
         schema = agent.tool_schema("code.workspace")
         assert schema["properties"]["action"]["enum"] == ["list", "read", "search", "diff"]
-        past = compact(delivery.call(ctx, "code.read", {"run_id": run_id}).model_dump())
+        original = delivery.call(ctx, "code.read", {"run_id": run_id}).model_dump()
+        past = agent.compact_tool_result(original)
+        assert "workspace_import" not in past["data"]["value"]
         address = past["data"]["value"]["workspace_source_reads"][0]["arguments"]
         assert address == {"action": "read", "name": "calc.py", "revision": revision}
         assert delivery.call(ctx, "code.workspace", address).data["value"]["text"] == saved_run.code
@@ -359,10 +361,22 @@ def test_read_only_delivery_searches_pinned_script_from_attached_run(tools):
         assert second.data["value"]["line_numbers"] == [3]
         assert "next_search" not in second.data["value"]
         source = delivery.call(ctx, "code.workspace", first["read_match"]["arguments"])
-        assert compact(source.model_dump())["data"]["value"]["text"].startswith("def calc():")
+        script = agent.compact_tool_result(source.model_dump())["data"]["value"]
+        assert script["text"].startswith("def calc():")
+        assert "execute" not in script
         assert source.object_ref
-        assert len(events) == 6
+        difference = delivery.call(ctx, "code.workspace", {
+            "action": "diff", "name": "calc.py", "from_name": "calc.py", "from_revision": revision,
+        }).data["value"]
+        assert difference["changed"] and "def renamed" in difference["diff"]
+        assert len(events) == 7
         assert all("workspace_changed" not in event for event in events)
+        ordinary = ResearchAgent(tools, ctx)
+        action = ordinary.compact_tool_result(original)["data"]["value"]["workspace_import"]
+        fork = {**action["arguments"], "name": "copy.py"}
+        with pytest.raises(ToolFailure) as rejection:
+            delivery.call(ctx, action["tool"], fork)
+        assert rejection.value.code == "invalid_authorization"
         with pytest.raises(ToolFailure) as rejection:
             delivery.call(ctx, "code.workspace", {
                 "action": "create", "name": "unwanted.py", "text": "pass",
@@ -375,6 +389,141 @@ def test_read_only_delivery_searches_pinned_script_from_attached_run(tools):
         assert rejection.value.code == "invalid_authorization"
     finally:
         delivery.close()
+    copy = _script_call(tools, ctx, action["tool"], **fork).data["value"]
+    assert copy["text"] == saved_run.code
+    updated = _script_call(
+        tools, ctx, "code.edit", name=copy["name"], base_revision=copy["revision"],
+        edits=[{"old_text": "pass", "new_text": "return 1"}],
+    ).data["value"]
+    assert updated["parent_revision"] == copy["revision"]
+    assert updated["execute"]["arguments"]["inherit_inputs_from_run_id"] == run_id
+
+
+def test_read_only_evidence_reopens_a_failed_run_without_repair_actions():
+    from copy import deepcopy
+
+    from tests.fixtures.assistant.advice import driver
+
+    agent = driver()
+    agent.requirements.background_delivery = True
+    agent.requirements.allowed_tools = ["code.workspace", "code.read", "evidence.result"]
+    run = {
+        "id": "failed-run", "status": "failed",
+        "workspace_snapshot": {"entry": "calc.py", "files": {"calc.py": "revision"}},
+        "stderr": '  File "/work/scripts/calc.py", line 2\nValueError: missing column',
+        "case_results": [{"key": "one", "status": "failed"}],
+        "environment": {"runtime_sha256": "frozen"},
+        "recovery_files": [{"name": "incomplete.csv", "size": 10}],
+    }
+    original = {
+        "tool": "code.read", "status": "ok", "result_ref": "saved", "data": {"value": run},
+    }
+    before = deepcopy(original)
+    agent.tools.saved_result = lambda ctx, root: original
+    for pointer, body in (("", original), ("#/data", original["data"]), ("#/data/value", run)):
+        receipt = agent.compact_tool_result({
+            "tool": "evidence.result", "status": "ok", "result_ref": "new",
+            "object_ref": "saved" + pointer, "data": {"value": body},
+        })
+        reopened = receipt["data"]["value"]
+        if not pointer:
+            reopened = reopened["data"]
+        if pointer != "#/data/value":
+            reopened = reopened["value"]
+        assert "workspace_import" not in reopened
+        assert "repeat_incomplete_cases" not in reopened
+        assert "code.execute" not in reopened["recovery"]["use"]
+        failure = reopened["failure"]
+        assert failure["locations"][0]["context_read"]["arguments"]["revision"] == "revision"
+        assert "retry" not in failure and "code.edit" not in failure["instruction"]
+    assert original == before
+
+
+def test_pending_execution_confirmation_still_permits_copying_and_editing_source():
+    from tests.fixtures.assistant.advice import driver
+
+    agent = driver()
+    agent.requirements.allowed_tools = ["code.workspace", "code.read", "code.edit"]
+    surface = {f["name"]: f["description"] for f in agent.native_surface(hosted=True)[0]}
+    assert "workspace_import" in surface["code__read"]
+    assert "code.edit" in surface["code__workspace"]
+    assert "code.execute" not in surface["code__workspace"] + surface["code__edit"]
+    receipt = agent.compact_tool_result({
+        "tool": "code.read", "status": "ok", "result_ref": "file",
+        "data": {"value": {
+            "id": "saved", "status": "succeeded", "artifacts": [{"name": "counts.csv"}],
+        }},
+    })
+    assert receipt["data"]["value"]["workspace_import"]["arguments"]["action"] == "fork"
+    assert receipt["artifact_reads"][0]["arguments"] == {"run_id": "saved", "name": "counts.csv"}
+
+
+@pytest.mark.parametrize("background", [True, False])
+def test_table_attachment_screen_and_evidence_share_workspace_actions(background):
+    from grammosaic.assistant.tasks.context import worker_context
+    from grammosaic.assistant.tasks.object_readings import object_readings
+    from tests.fixtures.assistant.advice import driver
+
+    agent = driver()
+    agent.requirements.background_delivery = background
+    agent.requirements.allowed_tools = ["code.workspace", "code.read", "code.artifact"]
+    request = {"kind": "code", "run_id": "past", "artifact_name": "data.csv", "row_indices": [3]}
+    captured = {
+        "kind": "code", "request": request,
+        "value": {"id": "past", "artifacts": [{"name": "data.csv"}]},
+    }
+    original = {
+        "tool": "workspace.reference", "result_ref": "attachment", "status": "ok",
+        "data": {"value": captured},
+    }
+    frame = worker_context(
+        agent.ctx, {"references": [captured]}, "Inspect", None, {}, [original],
+        code_writes=agent.code_writes,
+    )
+    screen, = object_readings(None, agent.ctx, request, code_writes=agent.code_writes)
+    trace = agent.compact_tool_result({
+        "tool": "workspace.read", "result_ref": "trace", "status": "ok",
+        "data": {"evidence": {"target": {
+            "kind": "code", "id": "past", "artifact_name": "data.csv", "row_indices": [3],
+        }, "original": {}}},
+    })
+    for reading in (
+        frame["requested_reads"][0]["data"]["value"], screen, trace["data"]["evidence"]["original"],
+    ):
+        assert ("workspace_import" in reading) == (not background)
+        assert reading["run_read"]["arguments"] == {"run_id": "past"}
+        assert reading["read"]["arguments"]["row_indices"] == [3]
+        assert reading["selected_file"]["row_indices"] == [3]
+
+
+def test_computing_worker_can_run_existing_scripts_without_editing_them(archived_multi_agent):
+    from grammosaic.assistant.tools.native_bindings import computation_inputs
+    from tests.fixtures.assistant.advice import context, tools
+
+    ctx = context()
+    names = ["code.workspace", "code.execute", "code.read", "code.artifact"]
+    ctx.worker_scope = {"allow_computation": True, "allowed_tools": names}
+    agent = ResearchAgent(tools(), ctx, TaskRequirements(allowed_tools=names))
+    assert agent.code_writes == {"code.execute"}
+    surface = {f["name"]: f["description"] for f in agent.native_surface(hosted=True)[0]}
+    assert "code.execute" in surface["code__workspace"]
+    assert "code.edit" not in surface["code__workspace"]
+    receipt = agent.compact_tool_result({
+        "tool": "workspace.reference", "result_ref": "file", "status": "ok",
+        "data": {"value": {
+            "kind": "code", "request": {"run_id": "past", "artifact_name": "input.csv"},
+            "value": {"id": "past", "artifacts": [{"name": "input.csv"}]},
+        }},
+    })
+    reading = receipt["data"]["value"]
+    assert "workspace_import" not in reading
+    assert computation_inputs(reading) == {"artifact", "script"}
+    execute = {"tool": "code.execute", "arguments": {"workspace_entry": "calc.py"}}
+    script = agent.compact_tool_result({
+        "tool": "code.workspace", "result_ref": "script", "status": "ok",
+        "data": {"value": {"name": "calc.py", "execute": execute}},
+    })
+    assert script["data"]["value"]["execute"] == execute
 
 
 def test_large_arrays_round_trip_in_another_run_using_only_the_index_receipt(tools):
@@ -435,6 +584,19 @@ print('unrelated stdout')
     assert small["columns"] == ["name", "value"] and small["rows"] == [["A,B", "0"], ["Missing", ""]]
     assert small["sha256"] == next(a["sha256"] for a in value["artifacts"] if a["name"] == "rows.csv")
     assert {r["arguments"]["name"] for r in receipt["artifact_reads"]} == {"rows.csv", "many.csv", "long.csv"}
+    saved = next(m for m in receipt["table_mounts"] if m["artifact_name"] == "rows.csv")
+    reuse = _script_call(
+        tools, ctx, "code.execute", title="Reuse table", language="python", files=[saved],
+        code="""import csv, json
+from pathlib import Path
+mount, = json.loads(Path('/work/files.json').read_text())
+with open(mount['path'], encoding='utf-8-sig') as stream:
+    first, second = list(csv.reader(stream))[1:]
+assert first == ['A,B', '0'] and second == ['Missing', '']
+""",
+    )
+    run = reuse.data["value"]
+    assert run["status"] == "succeeded", run.get("stderr")
 
 
 def test_small_results_keep_scalar_values_and_link_their_embedded_detail_cells(tools):

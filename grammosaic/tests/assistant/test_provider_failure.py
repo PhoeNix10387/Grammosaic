@@ -5,11 +5,11 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.assistant.tasks.execution import LoggedClient
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.platform.model_requests import ModelResponseError
+from grammosaic.research.workbench.state import CreateResearch
 from tests.fixtures.assistant.native import response
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

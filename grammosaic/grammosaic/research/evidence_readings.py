@@ -7,6 +7,7 @@ from research_literature.reading.chunks import navigation_kind
 
 from grammosaic.research.library_readings import library_reading, library_receipt
 from grammosaic.research.passages import (
+    SEARCHES,
     returned_passages,
     selected_text,
     source_units,
@@ -21,7 +22,7 @@ def read_evidence_roots(service, owner, research_id, roots):
     """Resolve a set of immutable receipt identities in one owner-scoped read."""
     from sqlalchemy import select
 
-    from grammosaic.app.storage import ArtifactRow, TaskRow
+    from grammosaic.storage.workspace import ArtifactRow, TaskRow
 
     with service.database.session() as session:
         service.require_owner(session, owner, research_id)
@@ -145,6 +146,17 @@ def web_scope_purpose(scope):
     return "web_source", "Text actually returned by the page reader, at its recorded scope."
 
 
+_WEB_PASSAGE = re.compile(r"/data/value/content/passages/(0|[1-9][0-9]*)")
+
+
+def _web_scope(scope, location):
+    if location.get("heading"):
+        return "title_only"
+    if scope == "page_read" and location.get("part") == "abstract":
+        return "abstract_only"
+    return scope
+
+
 def public_document_reading(artifact, pointer):
     """Project the selected passage of one saved public document."""
     if artifact.get("status") != "ok" or artifact["tool"] != "web.fetch":
@@ -193,13 +205,15 @@ def public_document_reading(artifact, pointer):
         reading["location"] = {"passage_index": index}
         if row.get("locations"):
             reading["location"].update(row["locations"][index])
-            if reading["location"].get("heading"):
-                scope = "title_only"
+            scope = _web_scope(scope, reading["location"])
+            if scope == "title_only":
                 content = {}
-            elif scope == "page_read" and reading["location"].get("part") == "abstract":
-                scope = "abstract_only"
         if span:
             reading["location"].update(span_location(artifact, pointer, span))
+    elif content and row.get("locations"):
+        # Reuse the original positions in memory only. The saved alias retains
+        # its source address and restores this content from the original receipt.
+        content["locations"] = row["locations"]
     value = {
         "source": address,
         "reading": {"scope": scope, **reading},
@@ -366,14 +380,38 @@ def selected_public_definition(artifact, pointer):
     return None
 
 
+def catalogue_source(artifact, pointer):
+    """An addressed catalogue record identifies a work, never a passage or a reading."""
+    match = re.fullmatch(r"/data/items/(0|[1-9][0-9]*)(?:/metadata(?:/.*)?)?", pointer)
+    if artifact["tool"] != "literature.catalogue" or not match:
+        return None
+    try:
+        resolve({"catalogue": artifact}, "catalogue#" + pointer)
+    except (KeyError, IndexError, ValueError, TypeError):
+        return None
+    item = artifact["data"]["items"][int(match[1])]
+    if not item.get("metadata") or not item.get("work_id"):
+        return None
+    return {
+        **item["metadata"],
+        **{k: item[k] for k in ("work_id", "canonical_work_id", "doi_conflict") if k in item},
+    }
+
+
 def selected_source_observation(artifact, pointer):
     """Describe the text actually selected from a saved source, independent of its author."""
     tool = artifact["tool"]
     base, span = split_span(pointer)
     if span:
-        if not span_location(artifact, base, span):
+        position = span_location(artifact, base, span)
+        if not position:
             return None
-        return selected_source_observation(artifact, base)
+        observation = selected_source_observation(artifact, base)
+        if observation and "location" in observation:
+            observation["location"].update(position)
+        return observation
+    if tool == "literature.catalogue":
+        return {"scope": "catalogue"} if catalogue_source(artifact, pointer) else None
     if tool == "variables.read":
         if selected_public_definition(artifact, pointer):
             return {"scope": "measurement_definition"}
@@ -386,7 +424,7 @@ def selected_source_observation(artifact, pointer):
             return web_observation(value)
         return None
     if library_receipt(artifact):
-        if tool in {"literature.keyword", "literature.hybrid"} and pointer in {
+        if tool in SEARCHES and pointer in {
             "",
             "/data",
             "/data/items",
@@ -433,6 +471,13 @@ def selected_source_observation(artifact, pointer):
         if key:
             value = {**value, "content": {key: piece}}
         observation = web_observation(value)
+        if key == "passages" and (hit := _WEB_PASSAGE.fullmatch(pointer)):
+            index = int(hit[1])
+            entry = artifact["data"]["value"]
+            places = entry["content"].get("locations") or []
+            place = places[index] if places else entry.get("reading", {}).get("location", {})
+            observation["scope"] = _web_scope(observation["scope"], place)
+            observation["location"] = {"passage_index": index, **place}
         if key and observation.get("text_origins"):
             observation["text_origins"] = {
                 k: origin for k, origin in observation["text_origins"].items() if k == key
@@ -478,7 +523,16 @@ def saved_literature_context(service, owner, research_id, reference):
             if pointer in {"", "/data", "/data/value"}:
                 reference = artifact.get("object_ref") or artifact["input"]["source_ref"]
                 continue
-            if not library_receipt(artifact):
+            if _WEB_PASSAGE.fullmatch(split_span(pointer)[0]):
+                source, address = citation_location(
+                    artifact,
+                    lambda key: read_saved_evidence(service, owner, research_id, key),
+                    reference,
+                )
+                if source and source["tool"] == "web.fetch":
+                    artifact, reference = source, address
+                    pointer = address.partition("#")[2]
+            if artifact["tool"] != "web.fetch" and not library_receipt(artifact):
                 raise ValueError("Select the source reading; use evidence.result for a fragment")
         if artifact["tool"] == "web.fetch":
             value = public_document_reading(artifact, pointer)
@@ -654,15 +708,30 @@ def passage_location(result, lookup, reference):
 def citation_location(result, lookup, reference):
     """A citation of a reread uses the acquired position, not the reader's rendering."""
     artifact, address = passage_location(result, lookup, reference)
-    if (
-        artifact
-        and artifact.get("tool") == "literature.read"
-        and (artifact.get("input") or {}).get("source_ref")
-        and address.partition("#")[2] in {"", "/data", "/data/value"}
-    ):
-        origin = artifact.get("object_ref") or artifact["input"]["source_ref"]
-        return original_evidence_location(lookup(origin.partition("#")[0]), lookup, origin)
-    return artifact, address
+    if not artifact or artifact.get("tool") != "literature.read":
+        return artifact, address
+    original = (artifact.get("input") or {}).get("source_ref")
+    pointer = address.partition("#")[2]
+    base, span = split_span(pointer)
+    hit = _WEB_PASSAGE.fullmatch(base)
+    if not original or (not hit and pointer not in {"", "/data", "/data/value"}):
+        return artifact, address
+    origin = artifact.get("object_ref") or original
+    source, origin = original_evidence_location(lookup(origin.partition("#")[0]), lookup, origin)
+    if not hit:
+        return source, origin
+    if not source or source["tool"] != "web.fetch":
+        return artifact, address
+    index = int(hit[1])
+    value = artifact["data"].get("value") or {}
+    passages = (value.get("content") or {}).get("passages") or []
+    if index >= len(passages):
+        raise ValueError("Selected passage is outside the saved reading")
+    if origin.partition("#")[2] in {"", "/data/value", "/data/value/passages"}:
+        origin = source["result_ref"] + f"#/data/value/passages/{index}"
+    elif index != 0:
+        raise ValueError("A single selected passage cannot denote a second block")
+    return source, narrow_passage(source, origin, passages[index], span)
 
 
 def original_read(reference, value, lookup):

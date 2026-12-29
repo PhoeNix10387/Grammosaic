@@ -59,9 +59,9 @@ def test_transform_reference_is_local_to_its_study(journey):
     assert saved["observations"]
     import pytest
 
-    from grammosaic.app.research.discussion_contracts import VariableReference
     from grammosaic.app.research.discussions import freeze_reference
     from grammosaic.errors import ConflictError
+    from grammosaic.research.discussion_contracts import VariableReference
 
     reference = VariableReference(measurement=derived)
     frozen = freeze_reference(f.service, f.owner, f.research["id"], reference)

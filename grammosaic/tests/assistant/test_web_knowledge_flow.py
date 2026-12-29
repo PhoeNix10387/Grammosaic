@@ -7,11 +7,11 @@ import pytest
 from sqlalchemy import select
 
 from grammosaic.app import reports
-from grammosaic.app.storage import EventRow, MemoryRow
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskStore
 from grammosaic.assistant.tasks.web_sources import web_artifacts
 from grammosaic.assistant.tools.types import Invocation, ToolFailure
 from grammosaic.errors import NotFoundError
+from grammosaic.storage.workspace import EventRow, MemoryRow
 from tests.fixtures.assistant.tools import begin, call
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -163,9 +163,9 @@ def test_cli_receipts_remain_readable_without_a_live_connection(tools):
 def test_retry_uses_current_web_permission_even_with_the_original_research_input(tools):
     import json
 
-    from grammosaic.app.research.contracts import EditResearch
     from grammosaic.assistant.tasks.runtime import AssistantRuntime
     from grammosaic.platform.codex_cli import CodexClient
+    from grammosaic.research.workbench.state import EditResearch
     from tests.fixtures.assistant.native import current_frame
 
     observed = []

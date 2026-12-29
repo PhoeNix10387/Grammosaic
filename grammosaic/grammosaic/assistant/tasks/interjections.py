@@ -6,9 +6,15 @@ from pydantic import Field
 from sqlalchemy import func, select, text
 
 from grammosaic.app.research.action_contracts import ActionContext
-from grammosaic.app.storage import EventRow, ResearchRecord, TaskRow, TaskThreadRow, TurnChangeRow
 from grammosaic.platform.contracts import Model
 from grammosaic.research.task_admission import work_ended
+from grammosaic.storage.workspace import (
+    EventRow,
+    ResearchRecord,
+    TaskRow,
+    TaskThreadRow,
+    TurnChangeRow,
+)
 
 InterruptionDisposition = Literal["continue", "fulfilled", "superseded", "stopped"]
 
@@ -113,10 +119,10 @@ def remaining_work(session, research_id, link):
 
 def resolve(store, session, question, disposition):
     """Apply a saved follow-up decision once, under the writer lock."""
-    from grammosaic.app.research.user_messages import bound_user_message, preserve_user_request
+    from grammosaic.platform.time import utc_now_iso
     from grammosaic.research import background_work
     from grammosaic.research.delegations import complete_reply, find, put, revised_request
-    from grammosaic.research.workspace import now
+    from grammosaic.research.user_messages import bound_user_message, preserve_user_request
 
     link = question.payload.get("interrupted_work")
     if not link:
@@ -198,7 +204,7 @@ def resolve(store, session, question, disposition):
     event_kind = "remaining_work_ended"
     original.payload = {
         **original.payload,
-        "updated_at": now(),
+        "updated_at": utc_now_iso(),
         "work_resolution": WorkResolution(
             generation=link["generation"], disposition=disposition,
             by=ActionContext(task_id=question.id, generation=question.generation),

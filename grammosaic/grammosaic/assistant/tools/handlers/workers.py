@@ -4,9 +4,9 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from grammosaic.app.research.discussion_contracts import ResearchObjectReference
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.platform.contracts import Model
+from grammosaic.research.discussion_contracts import ResearchObjectReference
 from grammosaic.research.objects import Operation
 
 

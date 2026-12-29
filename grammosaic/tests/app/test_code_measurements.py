@@ -68,7 +68,7 @@ def test_code_save_reopen_select_and_mount_frozen_input(journey):
     assert (preview["usable_count"], preview["missing_count"]) == (3, 2), preview["error"]
     assert preview["error"] is None and preview["material_id"] is None
     state = ok(f.a.post(endpoint, json={"name": "twice.measurement.json"}))
-    assert "plans" not in state and state["trial"] is None
+    assert "plans" not in state
     material = next(m for m in state["materials"] if m["name"] == "Twice X1")
     derived = material["measurement"]
     assert derived["id"].startswith("derived:")
@@ -189,8 +189,14 @@ def test_code_save_reopen_select_and_mount_frozen_input(journey):
 
 
 def test_saved_code_measurement_exports_as_exact_adopted_material(journey):
+    from copy import deepcopy
+
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from grammosaic.storage.workspace import TransformRow
+
     f = journey
-    run, _ = emit(f)
+    run, _ = emit(f, "declaration['fixed_parameters'] = {'factor': 2, 'offset': 0}")
     state = ok(
         f.a.post(
             f.root + "/code-runs/" + run["id"] + "/measurements",
@@ -214,12 +220,46 @@ assert values == {'s1': 25.0, 's2': None, 's3': None, 's4': 8.0, 's5': 10.0}
 variable_id=population['variables'][0]['variable_id']
 assert {row['variable_id'] for row in population['observations']} == {variable_id}
 assert variable_id.startswith('derived:')
+declaration=dict(inputs=[dict(file='derived.json', variable_ids=[variable_id])],
+                 anchor=dict(file='derived.json', variable_id=variable_id),
+                 name='Twice plus one',description='Apply one offset to saved scores',
+                 declared_type='continuous',unit='synthetic units',
+                 values=[dict(object_key=r['object_key'],value=r['value']+1)
+                         if r['value'] is not None else
+                         dict(object_key=r['object_key'],value=None,reason='No saved score')
+                         for r in population['observations']])
+Path('outputs/offset.measurement.json').write_text(json.dumps(declaration))
 """,
             ),
         )
     )
     assert exported["status"] == "succeeded", (exported["error"], exported["stderr"])
     assert exported["resolved_files"][0]["provenance"]["reading"] == "adopted_materials"
+    children = f.root + "/code-runs/" + exported["id"] + "/measurements"
+    # The saved parent must match the attached definition even when Python
+    # considers the two parameter values equal (0 and False).
+    parent_id = material["measurement"]["id"]
+    with f.service.database.session() as session:
+        row = session.get(TransformRow, parent_id)
+        saved = row.payload
+        changed = deepcopy(saved)
+        facts = changed["definition"]["derivation"]["parameters"]["science_facts"]
+        facts["fixed_parameters"]["offset"] = False
+        row.payload = changed
+        flag_modified(row, "payload")
+        session.commit()
+    rejected = f.a.post(children, json={"name": "offset.measurement.json"})
+    assert rejected.status_code == 409 and "测量定义不符" in rejected.text
+    with f.service.database.session() as session:
+        row = session.get(TransformRow, parent_id)
+        row.payload = saved
+        flag_modified(row, "payload")
+        session.commit()
+    child = ok(f.a.post(children, json={"name": "offset.measurement.json"}))
+    output = next(m for m in child["materials"] if m["name"] == "Twice plus one")
+    product = ok(f.a.get(f.root + "/transforms/" + output["measurement"]["id"]))
+    assert product["input_variable_ids"] == [material["measurement"]["id"]]
+    assert product["source_variable_ids"] == ["dplace:X1"]
 
 
 @pytest.mark.parametrize(
@@ -362,9 +402,9 @@ def test_valid_measurement_can_be_saved_with_a_malformed_view(journey):
 def test_stopped_assistant_cannot_adopt_finished_code_output(journey):
     from uuid import uuid4
 
-    from grammosaic.app.storage import TaskRow
     from grammosaic.errors import ConflictError
     from grammosaic.research import code_measurements
+    from grammosaic.storage.workspace import TaskRow
 
     f = journey
     run, state = emit(f)
@@ -692,8 +732,8 @@ def test_code_product_uuid_material_reopens_and_repeated_save_reuses_identity(
 
 @pytest.mark.parametrize("codes", [["low"], [], None], ids=["subset", "empty", "discussion"])
 def test_code_output_does_not_reuse_a_category_selection_or_a_discussion_copy(journey, codes):
-    from grammosaic.app.research.discussion_contracts import TrialReference
-    from grammosaic.app.research.discussions import freeze_reference, register_discussion_references
+    from grammosaic.app.research.discussions import check_discussion_references, freeze_reference
+    from grammosaic.research.discussion_contracts import ProcessingDraftReference
 
     f = journey
     run, _ = emit(
@@ -717,11 +757,13 @@ for row in values:
             f.service,
             f.owner,
             f.research["id"],
-            TrialReference(draft={"variables": [original], "focus": {"variable_ids": [mid]}}),
+            ProcessingDraftReference(
+                draft={"variables": [original], "focus": {"variable_ids": [mid]}}
+            ),
         )
         with f.service.database.session() as session:
             record = f.service.owned(session, f.owner, f.research["id"])
-            register_discussion_references(record, [snapshot])
+            check_discussion_references(record, [snapshot])
             session.commit()
         url = f.root + "/materials/" + mid + "/interpretation"
         reading = ok(f.a.get(url))
@@ -744,7 +786,9 @@ for row in values:
         )
     before = ok(f.a.get(f.root))["materials"]
     if codes is None:
-        assert before[-1]["reference_only"] and before[-1]["included_codes"] is None
+        assert len(before) == len(saved["materials"])
+        assert before[-1]["adoption"] != original["adoption"]
+        assert snapshot["read_query"]["input_materials"][0]["adoption"] == original["adoption"]
     preview = ok(f.a.get(endpoint))[0]
     assert preview["material_id"] is None and not preview["in_bag"], preview
     after = ok(f.a.post(endpoint, json=body))
@@ -815,11 +859,11 @@ def test_code_preview_and_publish_choose_the_same_available_copy(journey):
 
 
 def test_delegation_shelf_uses_exact_derivation_and_expert_revision(journey):
-    from grammosaic.app.research.user_messages import record_user_message
-    from grammosaic.app.storage import ResearchRecord, TaskRow
     from grammosaic.errors import InvalidInputError
     from grammosaic.research.autoresearch import finalize
     from grammosaic.research.delegations import find
+    from grammosaic.research.user_messages import record_user_message
+    from grammosaic.storage.workspace import ResearchRecord, TaskRow
 
     f = journey
     run, state = emit(f)
@@ -899,7 +943,7 @@ def test_delegation_shelf_uses_exact_derivation_and_expert_revision(journey):
         session.rollback()
 
     # A missing original, a changed version or an explicit exclusion is substantive.
-    for change in ("removed", "changed", "excluded", "reference_only"):
+    for change in ("removed", "changed", "excluded"):
         with (
             service.database.session() as session,
             pytest.raises(InvalidInputError, match="Twice X1"),
@@ -910,9 +954,6 @@ def test_delegation_shelf_uses_exact_derivation_and_expert_revision(journey):
                 record.payload["materials"] = [
                     m for m in record.payload["materials"] if m["id"] != identity
                 ]
-            elif change == "reference_only":
-                selected = next(m for m in record.payload["materials"] if m["id"] == identity)
-                selected["reference_only"] = True
             elif change == "changed":
                 selected = next(m for m in record.payload["materials"] if m["id"] == identity)
                 selected["adoption"] = source["adoption"]

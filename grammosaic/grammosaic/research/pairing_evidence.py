@@ -1,12 +1,15 @@
 """Read source evidence alongside a fixed language–society assignment."""
 
 from contextlib import ExitStack
-from math import asin, cos, dist, radians, sin
 from pathlib import Path
 
 from research_data.access import open_database
-from research_data.linking.geographic_areas import open_geographic_areas
-from research_data.linking.language_society import EARTH_RADIUS_KM, open_language_society
+from research_data.linking import open_geographic_areas, open_language_society
+from research_data.linking.language_society import (
+    EARTH_RADIUS_KM,
+    pairing_distance_km,
+    pairing_point,
+)
 from research_data.observation_context import society_context
 from research_data.tool_response import json_safe, next_offset, validate_page
 
@@ -22,31 +25,6 @@ def _matching_source(stack, root, inputs, source):
     if reader.metadata["source"] == expected:
         return reader
     return None
-
-
-def _point(obj):
-    try:
-        latitude, longitude = (float(obj[field]) for field in ("latitude", "longitude"))
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if (
-        abs(latitude) <= 90
-        and abs(longitude) <= 180
-        and not any(isinstance(obj[field], bool) for field in ("latitude", "longitude"))
-    ):
-        return obj["latitude"], obj["longitude"]
-    return None
-
-
-def _point_distance(first, second, earth_radius_km):
-    if first is None or second is None:
-        return None
-
-    def sphere(point):
-        lat, lon = map(radians, map(float, point))
-        return cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat)
-
-    return 2 * earth_radius_km * asin(min(1, dist(sphere(first), sphere(second)) / 2))
 
 
 def _lineage(node):
@@ -108,7 +86,7 @@ def _area_assignments(stack, root, inputs, keys):
 
 
 def _endpoint(obj, node, areas, *, time_value=None, time_field=None):
-    point = _point(obj)
+    has_point = pairing_point(obj) is not None
     return {
         **obj,
         "classification": {
@@ -119,9 +97,9 @@ def _endpoint(obj, node, areas, *, time_value=None, time_field=None):
         },
         "place": {
             "authority": obj["source"],
-            "status": "published_point" if point else "unknown",
-            "latitude": point[0] if point else None,
-            "longitude": point[1] if point else None,
+            "status": "published_point" if has_point else "unknown",
+            "latitude": obj["latitude"] if has_point else None,
+            "longitude": obj["longitude"] if has_point else None,
         },
         "area_assignment": areas.get(obj["object_id"]),
         "time": {
@@ -233,10 +211,10 @@ def read_pairing_evidence(
             distance = (
                 candidate["distance_km"]
                 if candidate
-                else _point_distance(
-                    _point(society),
-                    _point(language),
-                    data.metadata.get("earth_radius_km", EARTH_RADIUS_KM),
+                else pairing_distance_km(
+                    language,
+                    society,
+                    earth_radius_km=data.metadata.get("earth_radius_km", EARTH_RADIUS_KM),
                 )
             )
             candidates.append(

@@ -103,9 +103,7 @@ def test_unavailable_screen_never_substitutes_another_sample_or_changes_write_sc
     ]
     assert object_readings(svc, ctx, screen) == []
     ctx.research["materials"].append({"id": "other"})
-    [selected] = object_readings(svc, ctx, screen)
-    assert selected["source"] == "attachment" and selected["kind"] == "material"
-    assert selected["current_distribution_read"]["arguments"] == {"query": {"variables": ["other"]}}
+    assert object_readings(svc, ctx, screen) == []
 
 
 @pytest.mark.parametrize("visible", [False, True])

@@ -385,7 +385,7 @@ export function ClassificationCrowns({
             >
               {grid ? (
                 <text x={x} y={y + grid.radius + 14} style={{ fontSize: grid.font }}>
-                  <title>{name} · {count} 种语言</title>
+                  <title>{name} · {count} 个语言侧对象</title>
                   {crownLines(name, grid.limit).map((line, i) =>
                     <tspan key={i} x={x} dy={i ? 13 : 0}>{line}</tspan>
                   )}
@@ -397,6 +397,7 @@ export function ClassificationCrowns({
                   : name}
               </text>
               <text x={x} y={y + r - 5}>
+                <title>{name} · {count} {sampleOverview ? "个语言侧对象" : "条来源记录"}</title>
                 {count}
               </text>
               </>}

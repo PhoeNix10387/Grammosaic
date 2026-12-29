@@ -2,8 +2,8 @@
 
 from uuid import uuid4
 
-from grammosaic.app.storage import CodeRunRow, CommonSampleRow
 from grammosaic.research.sample_uses import SampleLinks, sample_uses
+from grammosaic.storage.workspace import CodeRunRow, CommonSampleRow
 from tests.fixtures.foundation import foundation_app as foundation_app
 from tests.fixtures.foundation import setup_study
 from tests.fixtures.inquiry import ok, save, seed

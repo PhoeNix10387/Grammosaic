@@ -17,8 +17,12 @@ export function SpatialReadingLegend({
   variableId,
   mode,
   usableOnly = false,
+  unlocatedSites = 0,
+  hasTree = false,
 }: {
   usableOnly?: boolean;
+  unlocatedSites?: number;
+  hasTree?: boolean;
   data: Data;
   variableId: string | null | undefined;
   mode: "value" | "availability";
@@ -92,6 +96,10 @@ export function SpatialReadingLegend({
           </li>
         ))}
       </ul>
+      {hasTree && <span>谱系按来源记录计数。</span>}
+      {unlocatedSites > 0 && (
+        <span>选区内 {formatNumber(unlocatedSites)} 个位置缺少有效坐标。</span>
+      )}
     </div>
   );
 }

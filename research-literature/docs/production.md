@@ -48,12 +48,12 @@ python -m research_literature.commands.lock_knowledge_base \
 
 ## 原生HTML书籍与增量入库
 
-WALS 的 CLDF 快照和原始章节由 `research-data` 保存。先在数据项目准备测量发现索引并导出[出版关系](../../research-data/docs/measurement-discovery.md#出版关系导出)。`CLDF` 指向与该索引同一版本的 `upstream/cldf`，`RELATIONS` 为新文件，`IMPORT_DIR` 为新的独立工作目录。以下命令在包含两个子项目的开发根目录执行。
+WALS 的 CLDF 快照和原始章节由 `research-data` 保存。将 `RESEARCH_DATA_ROOT` 指向含原件和测量发现索引的公开资料安装，从中导出[出版关系](../../research-data/docs/measurement-discovery.md#出版关系导出)。`CLDF` 指向与该索引同一版本的 `upstream/cldf`，`RELATIONS` 为新文件，`IMPORT_DIR` 为新的独立工作目录。安装数据包和文献包的 `documents` 依赖后即可执行。
 
 ```bash
-(cd research-data && python -m research_data.publication --root "$PWD" --output "$RELATIONS")
-(cd research-literature && python -m research_literature.commands.import_wals \
-  --cldf "$CLDF" --relations "$RELATIONS" --output "$IMPORT_DIR")
+python -m research_data.publication --root "$RESEARCH_DATA_ROOT" --output "$RELATIONS"
+python -m research_literature.commands.import_wals \
+  --cldf "$CLDF" --relations "$RELATIONS" --output "$IMPORT_DIR"
 ```
 
 导出只含测量、章节、分节、适用范围、版本及输入摘要。导入核对 152 份章节、地图编号、编码和观测表的来源，生成可独立阅读的 HTML 整书、阅读表示、分块与导入记录。章节保留贡献者、标题、出版网址和原锚点，表格及例句取自原生结构。无需解析 PDF 或调用语言模型，原始 CLDF 文件不复制到正式馆藏。

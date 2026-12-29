@@ -2,7 +2,7 @@
 
 import pytest
 
-from grammosaic.app.storage import ResearchRecord, TaskRow
+from grammosaic.storage.workspace import ResearchRecord, TaskRow
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.actions import context
 from tests.fixtures.assistant.actions import start as task

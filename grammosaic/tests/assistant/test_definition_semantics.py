@@ -92,7 +92,7 @@ def test_measurement_source_route_reads_normalized_details():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from grammosaic.research.http import install_routes
+    from grammosaic.app.research.workspace_http import install_routes
 
     details = {
         "source": {"database": "dplace", "version": "2"},

@@ -11,6 +11,7 @@ from . import discovery_tools, pairing_tools
 from .access import DuplicateObservationError, open_database
 from .read_response import read_response
 from .selection import MAX_SOURCE_ROW
+from .source_catalog import table_row_metadata
 from .source_rows import source_rows
 from .source_tools import (
     ASSOCIATIONS,
@@ -123,10 +124,16 @@ def data_catalog(
             ]
         total = len(items)
         following_offset = next_offset(offset, limit, total)
+        page = items[offset : offset + limit]
+        if kind == "tables":
+            # Keep explanatory text out of source table search and pagination.
+            for item in page:
+                table = item["table"]
+                item.update(table_row_metadata(database, table, data.metadata["tables"][table]))
         return json_safe(
             {
                 "ok": True,
-                "items": items[offset : offset + limit],
+                "items": page,
                 "total": total,
                 "next_offset": following_offset,
                 "query": request,

@@ -2,8 +2,8 @@
 
 from sqlalchemy import func, select
 
-from grammosaic.app.storage import CommonSampleRow
 from grammosaic.research import sample_design
+from grammosaic.storage.workspace import CommonSampleRow
 from tests.fixtures.foundation import foundation_app as foundation_app
 from tests.fixtures.foundation import setup_study
 from tests.fixtures.inquiry import ok, save
@@ -54,8 +54,8 @@ def test_two_questions_reuse_an_exact_adoption_and_can_diverge(foundation_app):
     assert not summaries[0]["included_labels"]
     assert len(summaries[1]["included_labels"]) == 1 and summaries[1]["included_labels"][0]
     assert all(s["source_declaration"] for s in summaries)
-    from grammosaic.app.research.discussion_contracts import MaterialReference
-    from grammosaic.app.research.discussions import freeze_reference, register_discussion_references
+    from grammosaic.app.research.discussions import check_discussion_references, freeze_reference
+    from grammosaic.research.discussion_contracts import MaterialReference
 
     attachment = freeze_reference(
         service,
@@ -66,7 +66,7 @@ def test_two_questions_reuse_an_exact_adoption_and_can_diverge(foundation_app):
     assert attachment["value"]["adoption"] == original["adoption"]
     assert attachment["value"].get("included_codes") is None
     with service.database.session() as session:
-        register_discussion_references(service.owned(session, owner, rid), [attachment])
+        check_discussion_references(service.owned(session, owner, rid), [attachment])
     assert all("measurement_ref" not in s and "interpretations" not in s for s in summaries)
     assert (
         client.post(

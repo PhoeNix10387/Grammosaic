@@ -1,10 +1,8 @@
 # 语言—社会配对
 
-2026-11-13 · 独立核心、真实关联资产、Python 与 Agent／CLI 读取均已完成。Grammosaic 已接入新关联。
-
 ## 1. 配对单位与 dataset 的关系
 
-配对以原社会记录为单位，为指定语言来源中的每个社会选择一个语言对象。同一语言可以对应多个社会；社会集用于组织目录和查询，dataset 决定哪些变量在这些社会上有观察。
+配对以原社会记录为单位，从指定语言来源为每个社会选择至多一个语言对象，保留未配原因。同一语言可以对应多个社会；社会集用于组织目录和查询，dataset 决定哪些变量在这些社会上有观察。
 
 同一社会记录的对应可供多个测量 dataset 复用。Jenkins 的 BirdRichness 在 EA、SCCS、Binford、WNAI 社会上有观察；它直接复用这些社会的配对，无需建立生态 dataset 专用对应。研究 EA066 与 BirdRichness 时，按社会记录连接两项观察，共同记录自然位于 EA 中。配对本身不读取变量值，也不生成共同样本或模型权重。
 
@@ -66,7 +64,7 @@ Grambank 原目录 2,467 个对象，参与配对 2,463 个；WALS 原语言目�
 
 ## 5. Python 与 Agent 取用
 
-实现位于 `research_data/linking/language_society.py`。
+按[安装与读取](../README.md#安装与读取)指定数据根。实现见[配对读取器](../research_data/linking/language_society.py)。
 
 | 接口 | 用途 |
 |---|---|
@@ -83,7 +81,7 @@ Grambank 原目录 2,467 个对象，参与配对 2,463 个；WALS 原语言目�
 ```python
 from research_data.linking.language_society import open_language_society
 
-with open_language_society(root="/path/to/research-data") as data:
+with open_language_society() as data:
     pairs = data.matches("grambank:dplace-dataset-ea", state="matched")
     detail = data.assignment(
         "grambank:dplace-dataset-sccs", "dplace:dplace-dataset-sccs:SCCS1"
@@ -94,11 +92,7 @@ Agent／CLI 复用 `data_catalog`、`data_describe`、`data_read`，资源名为
 
 ## 6. 验证与接合边界
 
-新增 21 项测试验证选择方向、资格优先、最近点、固定并列、缺坐标、多社会同语言、原身份、来源保护、目录分页与工具／CLI／导出。相关回归共 107 项通过、2 项跳过；跳过的是需显式指定源目录的 D-PLACE／Grambank 完整快照核验。新模块和测试 Ruff 通过，共享工具／CLI 的引用与导入检查通过。
-
-真实核对覆盖全部 14 组 Python 与工具的配对读取、候选引用、单社会明细，以及 SCCS 对象／配对／候选的 JSONL 和 CSV 导出。生成前后六份准备源的大小和修改时间不变。没有调用研究模型、重新拟合或启动服务。
-
-配对规则与来源读取的可执行检查见[语言与社会配对测试](../tests/test_language_society.py)和[配对工具测试](../tests/test_pairing_tools.py)。
+[语言与社会配对测试](../tests/test_language_society.py)核对选择方向、资格优先、最近点、固定并列、缺坐标和多社会同语言。[配对工具测试](../tests/test_pairing_tools.py)核对原身份、来源保护、目录分页与导出。研究中还需核对哪些配对两端均有适用的观察，见[共同样本示例](consumption.md#连接身份)。
 
 ### 对应依据与观测范围
 

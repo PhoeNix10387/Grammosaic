@@ -1,7 +1,7 @@
 import type { components } from "../../shared/api/generated";
 import { explorationColumnId } from "./explorationColumns";
 import { matchesPattern } from "./explorationMap";
-import { sampleReason } from "./sampleReasons";
+import { languageCountUnit, sampleReason } from "./sampleReasons";
 
 export type MissingScope = components["schemas"]["MissingScope"];
 type Summary = components["schemas"]["DescriptiveSummary"];
@@ -188,6 +188,6 @@ export function patternFocus(
       "　" +
       n(sites.length) +
       (inside(pattern, ids, scope) ? " / " + n(denominator) : "（参照外）") +
-      (summary.candidate_unit === "original_language" ? " 种语言" : " 个社会"),
+      (summary.candidate_unit === "original_language" ? " " + languageCountUnit : " 个社会"),
   };
 }

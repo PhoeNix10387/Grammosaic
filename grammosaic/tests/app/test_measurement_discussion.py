@@ -1,187 +1,97 @@
-"""Discussion references retain exact adopted meanings across later material edits."""
+"""A saved interpretation can be corrected without rewriting a prior message."""
 
 import pytest
 
-from grammosaic.app.research.discussions import freeze_reference, register_discussion_references
-from grammosaic.app.storage import ResearchRecord
-from grammosaic.data.measurements.models import (
-    Adoption,
-    Category,
-    CategoryInterpretation,
-    Interpretation,
-    MeasurementDefinition,
-    SourceBinding,
-    SourceIdentity,
-    ValueDomain,
-)
-from grammosaic.data.measurements.store import content_reference
+from grammosaic.app.research.discussions import check_discussion_references, freeze_reference
 from grammosaic.errors import ConflictError
-from grammosaic.research.measurement_interpretations import exploration_readings, store_for
+from grammosaic.research.discussion_contracts import MaterialReference, ProcessingDraftReference
+from grammosaic.research.exploration_inputs import exploration_inputs
 from grammosaic.research.objects import ExplorationReference, ResearchExplorationQuery
+from tests.fixtures.measurements import adopt_materials
 from tests.fixtures.workspace import clients as clients
-from tests.fixtures.workspace import create, seed_trial, trial_item
+from tests.fixtures.workspace import create
 
 
-def adopt(session, record, material_id, semantic):
-    definition = MeasurementDefinition(
-        id="grambank:synthetic",
-        name="Synthetic contrast",
-        definition="Published contrast",
-        object_kind="language",
-        observation_unit="original_language_record",
-        value_domain=ValueDomain(categories=[Category(code="a", label="Present")]),
-        bindings=[
-            SourceBinding(
-                source=SourceIdentity(source="grambank", version="synthetic"),
-                table="values",
-                object_fields=["language"],
-                object_table="languages",
-                object_key_fields=["ID"],
-                value_path=["Value"],
-                code_path=["Code"],
-            )
-        ],
-    )
-    interpretation = Interpretation(
-        id="local-reading",
-        measurement=content_reference(definition),
-        research_id=record.id,
-        author="synthetic-expert",
-        statement="Explicit local interpretation",
-        basis="Source evidence",
-        category_rules=[
-            CategoryInterpretation(
-                code="a",
-                semantic=semantic,
-                support="project_interpreted",
-                basis="Expert judgment",
-            )
-        ],
-    )
-    store = store_for(session)
-    definition_ref = store.save_definition(definition)
-    interpretation_ref = store.save_interpretation(interpretation)
-    adoption = store.adopt(
-        Adoption(
-            research_id=record.id,
-            material_id=material_id,
-            measurement=definition_ref,
-            interpretations=[interpretation_ref],
-            scope={"kind": "language"},
-        )
-    )
-    reading = {
-        "measurement": definition_ref.model_dump(mode="json"),
-        "interpretations": [interpretation_ref.model_dump(mode="json")],
-    }
-    record.payload = {
-        **record.payload,
-        "measurement_readings": {
-            **record.payload.get("measurement_readings", {}),
-            material_id: reading,
-        },
-    }
-    for item in record.payload["materials"]:
-        if item["id"] == material_id:
-            item["adoption"] = adoption.model_dump(mode="json")
-    trial = record.payload.get("trial")
-    if trial:
-        for item in trial["variables"]:
-            if item["id"] == material_id:
-                item["adoption"] = adoption.model_dump(mode="json")
-    record.payload = dict(record.payload)
-    return reading
-
-
-@pytest.mark.parametrize("attachment_kind", ["exploration", "trial", "material"])
-def test_adopted_trial_discussion_retains_meaning_after_original_changes(
-    clients,
-    monkeypatch,
-    attachment_kind,
-):
+@pytest.mark.parametrize("kind", ["exploration", "processing_draft", "material"])
+def test_attachment_keeps_the_expert_reading_after_a_correction(clients, monkeypatch, kind):
     client, _, _ = clients
-    study = create(client)
+    study = create(client)["id"]
     service = client.app.state.research
-    monkeypatch.setattr(service, "validate_measurements", lambda *args: None)
-    trial = seed_trial(
-        client,
-        f"/api/researches/{study['id']}",
-        focus={"variable_ids": ["trial-original"]},
-        variables=[
-            trial_item(
-                {"id": "grambank:synthetic", "sha256": "same"},
-                identity="trial-original",
-            )
-        ],
-    )
-    with service.database.session() as session:
-        record = session.get(ResearchRecord, study["id"])
-        owner = record.owner_id
-        if attachment_kind == "material":
-            record.payload = {
-                **record.payload,
-                "materials": [
-                    {
-                        key: value
-                        for key, value in trial["variables"][0].items()
-                        if key in {"id", "measurement", "name", "scope", "adoption"}
-                    }
+    owner = client.get("/api/auth/me").json()["id"]
+    root = "/api/researches/" + study
+    measurement = {"id": "grambank:synthetic", "sha256": "same"}
+    (source,) = adopt_materials(client, root, monkeypatch, [measurement])
+    mid = source["id"]
+    url = root + "/materials/" + mid + "/interpretation"
+
+    def interpret(semantic):
+        current = client.get(url).json()
+        response = client.put(
+            url,
+            json={
+                "measurement": current["measurement_ref"],
+                "expected_interpretations": current["interpretation_refs"],
+                "statement": "Explicit local interpretation",
+                "basis": "Source evidence",
+                "category_rules": [
+                    {"code": "a", "semantic": semantic, "support": "project_interpreted",
+                     "basis": "Expert judgment"}
                 ],
-            }
-        original_reading = adopt(session, record, "trial-original", "substantive")
-        session.commit()
-    if attachment_kind == "trial":
-        from grammosaic.app.research.discussion_contracts import TrialReference
-
-        request = TrialReference(
-            draft={key: value for key, value in trial.items() if key not in {"id", "version"}}
+            },
         )
-    elif attachment_kind == "material":
-        from grammosaic.app.research.discussion_contracts import MaterialReference
+        response.raise_for_status()
+        return client.get(root).json()["materials"][0]
 
-        request = MaterialReference(material_id="trial-original")
-    else:
-        request = ExplorationReference(query=ResearchExplorationQuery(variables=["trial-original"]))
-    snapshot = freeze_reference(service, owner, study["id"], request)
-    retained_id = (
-        snapshot["value"]["id"]
-        if attachment_kind == "material"
-        else snapshot["read_query"]["variables"][0]
-    )
-    if attachment_kind == "material":
-        assert retained_id == "trial-original"
-        assert snapshot["measurement_reading"] == original_reading
-    else:
-        assert retained_id != "trial-original"
-        assert snapshot["measurement_readings"] == {retained_id: original_reading}
+    def request(item):
+        if kind == "processing_draft":
+            return ProcessingDraftReference(
+                draft={"variables": [item], "focus": {"variable_ids": [mid]}}
+            )
+        if kind == "material":
+            return MaterialReference(material_id=mid)
+        return ExplorationReference(query={"variables": [mid]})
+
+    def reading(snapshot):
+        if kind == "material":
+            return snapshot["measurement_reading"], snapshot["value"]
+        return snapshot["measurement_readings"][mid], snapshot["read_query"]["input_materials"][0]
+
+    original = interpret("substantive")
+    snapshot = freeze_reference(service, owner, study, request(original))
+    old_reading, pinned = reading(snapshot)
+    assert pinned == original
     with service.database.session() as session:
-        record = service.owned(session, owner, study["id"])
-        register_discussion_references(record, [snapshot])
+        record = service.owned(session, owner, study)
+        check_discussion_references(record, [snapshot])
         session.commit()
+
+    current = interpret("unknown")
+    assert current["id"] == original["id"]
+    assert current["adoption"] != original["adoption"]
+    changed = freeze_reference(service, owner, study, request(current))
+    new_reading, next_input = reading(changed)
+    assert next_input == current
+    assert new_reading["measurement"] == old_reading["measurement"]
+    assert new_reading["interpretations"] != old_reading["interpretations"]
+    if kind == "processing_draft":
+        assert freeze_reference(service, owner, study, request(original)) == snapshot
+
     with service.database.session() as session:
-        record = service.owned(session, owner, study["id"])
-        adopt(session, record, "trial-original", "unknown")
-        session.commit()
-    changed = freeze_reference(service, owner, study["id"], request)
-    changed_id = (
-        changed["value"]["id"]
-        if attachment_kind == "material"
-        else changed["read_query"]["variables"][0]
-    )
-    assert (changed_id == retained_id) == (attachment_kind == "material")
-    with service.database.session() as session:
-        record = service.owned(session, owner, study["id"])
-        _, readings = exploration_readings(
-            session,
-            study["id"],
-            record.payload,
-            ResearchExplorationQuery(
-                variables=[retained_id],
-                input_materials=[snapshot["value"]] if attachment_kind == "material" else None,
-            ),
-        )
-        assert readings["grambank:synthetic"][0].category_rules[0].semantic == "substantive"
-        if attachment_kind != "material":
-            assert record.payload["measurement_readings"][retained_id] == original_reading
+        record = service.owned(session, owner, study)
+        assert record.payload["materials"] == [current]
+        for material, expected in ((pinned, "substantive"), (current, "unknown")):
+            (_, selected), = exploration_inputs(
+                session, study, record.payload,
+                ResearchExplorationQuery(variables=[mid], input_materials=[material]),
+            )
+            assert selected.measurement.id == measurement["id"]
+            assert selected.interpretations[-1].category_rules[0].semantic == expected
+        # A draft cites a specific version. Implicit current selections must be
+        # checked again between preview and send.
+        if kind == "processing_draft":
+            check_discussion_references(record, [snapshot])
+            inconsistent = {**snapshot, "request": changed["request"]}
+        else:
+            inconsistent = snapshot
         with pytest.raises(ConflictError):
-            register_discussion_references(record, [snapshot])
+            check_discussion_references(record, [inconsistent])

@@ -165,7 +165,7 @@ def summarize_predictive_review(
                             {
                                 rows[i]["society_object_key"]
                                 for i in indices
-                                if rows[i]["society_object_key"] is not None
+                                if rows[i].get("society_object_key") is not None
                             }
                         )
                     ),

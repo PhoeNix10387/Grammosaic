@@ -104,11 +104,10 @@ class _TableReader:
                 raise ValueError(
                     f"Expected {self.database} prepared source, found {actual!r} at {self.path}"
                 )
-            self.metadata["format"] = actual
-            self._tables = self.metadata["tables"]
+            self._tables = {}
             self._decoding = {}
             inherited_keys = ("datatype", "null", "separator")
-            for name, schema in self._tables.items():
+            for name, schema in self.metadata["tables"].items():
                 defaults = {}
                 for level in (
                     self.metadata["source"].get("metadata", {}),
@@ -118,12 +117,17 @@ class _TableReader:
                     defaults.update(
                         {key: level[key] for key in inherited_keys if key in level}
                     )
+                effective = dict(schema)
+                for group in ("columns", "derived_columns"):
+                    if group in schema:
+                        effective[group] = {
+                            field: {**defaults, **column}
+                            for field, column in schema[group].items()
+                        }
+                self._tables[name] = effective
                 self._decoding[name] = {
-                    field: {**defaults, **column}
-                    for field, column in {
-                        **schema["columns"],
-                        **schema.get("derived_columns", {}),
-                    }.items()
+                    **effective["columns"],
+                    **effective.get("derived_columns", {}),
                 }
         except Exception:
             self.connection.close()
@@ -139,6 +143,7 @@ class _TableReader:
         self.close()
 
     def schema(self, name: str) -> dict[str, Any]:
+        """Return effective column declarations. Original declarations remain in metadata."""
         if name not in self._tables:
             raise ValueError(
                 f"Unknown table {name!r}; choose from {', '.join(self._tables)}"

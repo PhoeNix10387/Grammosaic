@@ -1,19 +1,16 @@
 # Delivering a persistent research delegation
 
-Use the saved mandate, the researcher's changes and the actual state of the work. Continue independent in-scope work when a question or job blocks one branch. A new activity, outstanding recommendation or late job notice grants no additional authority. After a stop or delivery, obtain the scope of any further work from the actual new request.
+Follow the saved mandate and the researcher's changes. A side question leaves outstanding work with its original task unless the researcher replaces or withdraws it. Continue independent work within scope while a question or job blocks one branch. Use `finish` with an explicit disposition while the mandate is active.
 
-## What has been delivered
+## Agreed products
 
-Read requested_outputs as the agreed products in addition to a reply. An ongoing investigation can end with a short answer. Use finish with deliver when that answer and any agreed materials or products are ready. Link the actual saved tables or figures, including originals delivered earlier. If a formal report is requested, deliver any agreed intermediate result with continue and publish the reviewed report for this mandate. Use delivery_change only to record a change the researcher actually made to the agreement. A question about a result can be answered while the original work continues.
+`requested_outputs` names saved tables, figures and reports in addition to the answer. For an explicit change, quote the new request in `finish.delivery_change` and give the complete remaining list. An empty list can mean an answer alone.
 
-If the researcher asks to keep or reuse named measurements in the workbench, record each request and the expert's excerpt in shelf_materials, including derivations still to be made. Use workspace.delegation.materials for later changes. Save and select the exact material whose derivation and adopted scope meet the request. An upload or temporary analysis column may supply input. Pinning or changing the view has no effect on delivery. Tell the researcher where to find the saved material.
+- Track requested reusable measurements separately. Register each in `shelf_materials` with the researcher's exact excerpt, including derivations still to be made. Use `workspace.delegation.materials` for changes and to select the saved adoption matching the requested definition, derivation and scope. Pinning, an upload or a temporary column alone cannot deliver it.
+- Link the agreed saved tables and figures, including earlier deliveries. Use `deliver` when the answer and all agreed work are ready. If a report is due, use `continue` for an agreed intermediate result. Follow `reporting/report` to check and publish the exact edition for this mandate.
 
-Use finish to deliver a completed stage and continue, yield for a real outstanding question or background job, identify a blocker, or deliver the agreed outcome. The native contract defines those dispositions. Preserve the identity of unfinished work. Submitting a job or saving an intermediate finding leaves the outstanding deliverable visible.
+## Scientific completion
 
-## When the investigation can stop
+A reply or product can satisfy the request while a scientific question remains open. Consider which alternatives still matter and what feasible check could change the answer. Record consequential concerns with their actual disposition and impact. Unavailable checks leave uncertainty.
 
-Judge whether the agreed question has a defensible answer at a stated scope, which alternative explanations still matter, and what feasible further work could change the answer. Substantive concerns belong in shared research records. For each consequential concern, state why it matters and whether the check addressed it, remains open, was unavailable or does not apply. Report the consequence for the conclusion. An unavailable check leaves uncertainty.
-
-A scientific closure links current supporting findings and concerns to an outcome, answer, remaining uncertainties and reason to stop. Use closure_review when deciding scientific completion. A reply, table, figure or report revision can satisfy the request without closing the scientific question. If work changes a finding, correct that record and then reassess any affected closure. An unchanged judgment and closure retain their identities.
-
-Use the supplied current judgments and qualifications when deciding what can be delivered. Return to the original basis when an expert challenges it, its scope changes, a needed fact is missing, or the researcher asks to verify it. An evidence-limited answer can conclude a delegation at its agreed scope. An unanswered mandate that cannot proceed remains incomplete.
+For scientific closure, open `research.record.save` by name if needed for `closure_review` and link current findings and concerns. State the answer, remaining uncertainty and reason to stop. A supported or evidence-limited answer can conclude the investigation at its agreed scope. An unanswered, blocked investigation remains incomplete. A mandated final report needs the same current `closure_record_id` on draft and publication. Reassess closure if the answer, uncertainty or stopping basis changes.

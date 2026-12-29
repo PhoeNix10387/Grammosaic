@@ -5,16 +5,8 @@ from typing import Literal
 
 from pydantic import Field
 
-from grammosaic.app.report_narrative import (
-    ReportClaim,
-    ReportContentError,
-    ReportDraft,
-    ReportJudgmentUse,
-    SourceUse,
-    report_evidence,
-    report_source_issues,
-)
-from grammosaic.app.research.discussion_contracts import ResearchPathReference
+from grammosaic import policy
+from grammosaic.app.report_narrative import report_evidence, report_source_issues
 from grammosaic.assistant.tasks.context import (
     backend_research,
     model_research_state,
@@ -33,6 +25,7 @@ from grammosaic.research.choices import (
 )
 from grammosaic.research.claims import ClaimBasis
 from grammosaic.research.delegations import StartResearchDelegation
+from grammosaic.research.discussion_contracts import ResearchPathReference
 from grammosaic.research.inquiry import QuestionReading
 from grammosaic.research.inquiry import SaveInquiry as SaveInquiry
 from grammosaic.research.judgment_state import DecideJudgment
@@ -49,6 +42,13 @@ from grammosaic.research.objects import (
     ResearchExplorationQuery,
     SaveResearchGoal,
     SelectionReading,
+)
+from grammosaic.research.report_content import (
+    ReportClaim,
+    ReportContentError,
+    ReportDraft,
+    ReportJudgmentUse,
+    SourceUse,
 )
 from grammosaic.research.shelf_delivery import ShelfDeliveryUpdate
 from grammosaic.research.visualizations import CreateVisualization, VisualizationView
@@ -381,8 +381,8 @@ class WorkspaceTools:
         }
 
     def exploration_missing_records(self, ctx, args: MissingRecordsRead):
-        from grammosaic.app.research.discussion_contracts import ExplorationSelection
         from grammosaic.data.exploration.missing_records import read_missing_records
+        from grammosaic.research.discussion_contracts import ExplorationSelection
 
         members = self._resolve_reference(ctx, args.selection_ref)
         if not isinstance(members, dict) or not members.get("missing_diagnosis"):
@@ -453,9 +453,9 @@ class WorkspaceTools:
         return {"value": page.model_dump(mode="json")}
 
     def workspace_visualization_read(self, ctx, args: VisualizationRead):
-        from grammosaic.app.research.discussion_contracts import VisualizationReference
         from grammosaic.app.research.discussions import freeze_reference
         from grammosaic.research.analyses import analysis_for_object
+        from grammosaic.research.discussion_contracts import VisualizationReference
 
         reference = args.model_dump(exclude={"deliver", "missing_pattern"})
         if args.missing_pattern is not None:
@@ -933,7 +933,10 @@ class WorkspaceTools:
                     delegation = find(research, identity)
         else:
             delegation = current(self, ctx, False)
-        if args.complete and delegation is not None and getattr(self, "runtime", None) is not None:
+        if (
+            policy.MULTI_AGENT_ENABLED and args.complete and delegation is not None
+            and getattr(self, "runtime", None) is not None
+        ):
             from grammosaic.assistant.tasks.reviewers import require_handled
 
             require_handled(self.runtime, ctx)
@@ -1083,7 +1086,7 @@ class WorkspaceTools:
                 item.judgment_id for item in evidence.values() if item.judgment_id
             )
             if cited_record_ids:
-                from grammosaic.app.report_judgments import same_original
+                from grammosaic.research.report_judgments import same_original
 
                 with self.service.database.session() as session:
                     research = self.service.owned(session, ctx.owner, ctx.research_id)
@@ -1296,7 +1299,7 @@ class WorkspaceTools:
         if (
             isinstance(value, dict)
             and value.get("id") == ctx.research_id
-            and any(key in value for key in ("materials", "bag", "trial"))
+            and any(key in value for key in ("materials", "bag"))
         ):
             return self._research_receipt(ctx, value)
         ctx.research = self.service.assistant_state(ctx.owner, ctx.research_id)

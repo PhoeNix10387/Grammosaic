@@ -5,12 +5,8 @@ from uuid import uuid4
 
 from sqlalchemy import func, select, text, tuple_
 
-from grammosaic.app.storage import (
-    PersonalKnowledgeRow,
-    ReceiptRecord,
-    StudyKnowledgeRow,
-)
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.knowledge.models import (
     FindReadings,
     Reading,
@@ -22,7 +18,11 @@ from grammosaic.research.knowledge.models import (
 from grammosaic.research.knowledge.sources import locate
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import (
+    PersonalKnowledgeRow,
+    ReceiptRecord,
+    StudyKnowledgeRow,
+)
 
 
 def normalized(value):
@@ -332,7 +332,7 @@ def insert(session, ctx, task, draft, resolved, *, changed):
         revision=revision,
         kind=draft.kind,
         title=draft.title,
-        created_at=now(),
+        created_at=utc_now_iso(),
         search_text=index_text(draft.title, payload),
         payload=payload,
     )

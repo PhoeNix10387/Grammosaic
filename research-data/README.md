@@ -13,15 +13,24 @@
 | [Glottolog](docs/glottolog.md) | 完整节点属性、分类边、祖先和子树 | 27,275 个节点、26,847 条边 |
 | [EDGE](docs/edge.md) | 两棵来源汇总树、叶标签、注释、精确枝长和根路径 | 每棵 6,636 叶、13,271 节点 |
 
-来源快照位于各数据库的 `original/`，预处理库位于 `prepared/`。表中规模对应各自固定的发布快照。
-
 [语言—社会配对](docs/language-society.md)提供 Grambank、WALS 与七个社会集的 14 组对应。[地理 Area](docs/geographic-areas.md)保留来源坐标及最近参照点的赋值依据。[谱系参照](docs/language-references.md)分别提供 Glottolog 分类和 EDGE 建模参照，支持回读候选及补充树。如何将三种资料用于同一组观察，见[消费指南](docs/consumption.md)。
+
+## 安装与读取
+
+Python 3.12 及以上可用 `python -m pip install /path/to/research-data` 安装。软件包包含读取器和预处理程序，公开资料单独安装。已有完整资料时，在任意工作目录运行以下命令。没有资料时先按[新环境重建](#新环境重建)准备。
+
+```bash
+export RESEARCH_DATA_ROOT=/path/to/public-data
+research-data --database wals read --form coverage --variables 81A --mode full
+```
+
+数据根下的 `databases/<来源>/original/` 保存原始快照，`prepared/` 保存读取库。关联库位于 `associations/<关联>/prepared/`。Python 的 `open_database("wals")` 和关联读取器默认使用上述环境变量。可用 `root=` 或命令行的 `--root` 指定另一份安装。与 Grammosaic 联合使用时，将工作台的 `GRAMMOSAIC_RESEARCH_DATA_ROOT` 指向同一安装。
 
 ## 目录
 
 | 位置 | 职责 |
 |---|---|
-| `databases/` | 各数据库的使用说明、原始资料与预处理产物 |
+| `databases/` | 各数据库的使用说明，原件和生成物见数据根下的同名目录 |
 | `associations/` | 对象谱系参照、语言—社会对应与地理 Area 补充资料 |
 | `research_data/preprocessing/` | 各数据库的预处理程序 |
 | `research_data/linking/` | 跨来源关联与补充程序 |
@@ -38,8 +47,6 @@
 
 关系入口：[对象谱系参照](associations/language-references/README.md)、[语言—社会](associations/language-society/README.md)、[地理 Area](associations/geographic-areas/README.md)。
 
-项目发行名为 `research-data`，Python 导入名为 `research_data`。
-
 工作台按[预处理清单](docs/design.md#预处理清单与核对)逐一核对六个公开数据库与三类关联。打开时先核对库内来源身份。计算科学摘要时，实体表和公开 SQL 视图的字段、行定位、按行读取的值都参与核对，包括缺失、重复和二进制资料。安装路径、固定归档的下载时点和 SQLite 索引布局不改变内容身份。重新安装后需同时核对来源与关联，单独恢复某张表不能证明研究输入一致。
 
 ## 开发验证
@@ -55,16 +62,14 @@ RESEARCH_DATA_ROOT=/path/to/public-data python -m pytest -ra tests
 
 Agent 工具注册、完整导出和命令行使用见[接口说明](docs/agent-interface.md)。
 
-完整真实验证可另外指定 `RESEARCH_DATA_GLOTTOLOG_SOURCE` 为其 upstream 目录；其测试会逐一核对全部 INI 原文及祖先关系。AUTOTYP／EDGE 测试在本地固定来源存在时同时核对真实资料。
-
 ## 变量发现资料
 
-[适用于变量发现的结构化资料](docs/measurement-discovery.md)已接通 D-PLACE、Grambank、WALS 的3,728项测量、17,691条编码及8,941个正文分节。新 `prepared/discovery.sqlite` 仅保存位置、分节与关联，定义、编码和正文直接复用原库。原有三个 Agent 工具及 CLI 支持简短目录、按需正文和完整导出。
+[适用于变量发现的结构化资料](docs/measurement-discovery.md)提供 D-PLACE、Grambank、WALS 的 3,728 项测量、17,691 条编码及 8,941 个正文分节。`prepared/discovery.sqlite` 仅保存位置、分节与关联，定义、编码和正文直接复用原库。三个 Agent 工具及 CLI 支持简短目录、按需正文和完整导出。
 
 编码、分片、向量与排序由消费者维护。Grammosaic 的选择见[变量检索设计](../grammosaic/docs/implementation/variable-retrieval.md)。数据包的取数与关联规则见[设计](docs/design.md)。
 
 ## 新环境重建
 
-安装本包后运行 `python -m research_data.preprocessing.prepare_public_data /path/to/new-data`。输入版本、下载地址和 SHA-256 在同目录的 public_sources.json 中。程序依次下载并校验归档，生成六个准备库、三个发现索引及三类跨库关联。选择新的目标目录，生成后由消费者配置数据根。
+安装本包后运行 `python -m research_data.preprocessing.prepare_public_data /path/to/new-data`。目标目录必须尚不存在。输入版本、下载地址和 SHA-256 见[公开来源清单](research_data/preprocessing/public_sources.json)。程序依次下载并校验归档，生成六个准备库、三个发现索引及三类跨库关联。生成后将 `RESEARCH_DATA_ROOT` 指向新安装。
 
 已有完整的固定来源安装时，可在新目录[独立重建地理关联](docs/geographic-areas.md#独立重建地理关联)。核对通过后再为数据包和工作台选择同一数据根。

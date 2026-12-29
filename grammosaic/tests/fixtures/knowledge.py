@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import ArtifactRow, TaskRow
 from grammosaic.research import code
+from grammosaic.storage.workspace import ArtifactRow, TaskRow
 from tests.fixtures.inquiry import save as add_question
 from tests.fixtures.workspace import create, op, study_clients
 

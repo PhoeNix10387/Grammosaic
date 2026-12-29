@@ -58,6 +58,7 @@ class ResearchFinding(Model):
     reconsider_when: str | None = None
     judgment_checks: list[JudgmentCheck] = Field(default_factory=list)
     pending_impacts: list[JudgmentImpact] = Field(default_factory=list)
+    review_reasons: list[str] = Field(default_factory=list, exclude_if=lambda reasons: not reasons)
 
 
 def project_findings(records, matches, target_kind):
@@ -145,6 +146,7 @@ def project_findings(records, matches, target_kind):
                 reconsider_when=entry.reconsider_when,
                 judgment_checks=entry.judgment_checks,
                 pending_impacts=entry.pending_impacts,
+                review_reasons=entry.review_reasons,
             )
         )
     return sorted(findings, key=lambda finding: (finding.created_at, finding.id))

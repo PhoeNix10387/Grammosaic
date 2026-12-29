@@ -4,14 +4,14 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field, TypeAdapter, ValidationError
 
-from grammosaic.app.research.contracts import Model
-from grammosaic.app.research.discussion_contracts import ResearchObjectReference
 from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.contracts import NextStepRecommendation, NextStepText
 from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.platform.contracts import Model
 from grammosaic.research.cited_objects import cited_objects
 from grammosaic.research.claims import ReplyClaim
+from grammosaic.research.discussion_contracts import ResearchObjectReference
 from grammosaic.research.evidence_readings import original_evidence_location
 
 
@@ -363,7 +363,7 @@ class ResearchDelivery:
         )
 
     def next_step_recommendation(self, draft):
-        from grammosaic.research.delivery import reply_citations
+        from grammosaic.platform.prose import reply_citations
 
         # Cards and editable questions are plain text. An issued inline link
         # contributes its caption here and its original to the removable attachments.
@@ -499,7 +499,7 @@ class ResearchDelivery:
             and disposition in {"answer", "deliver"}
             and not dropping_report
         ):
-            from grammosaic.app.storage import ReportRow
+            from grammosaic.storage.workspace import ReportRow
 
             with self.tools.service.database.session() as session:
                 saved = session.get(ReportRow, self.draft_delivery)

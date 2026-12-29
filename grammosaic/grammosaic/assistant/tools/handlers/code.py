@@ -141,9 +141,9 @@ class CodeExecute(Model):
     code: str | None = Field(
         default=None,
         min_length=1,
-        description="The script runs in /work. Write files to keep directly under /work/outputs/ "
-        "(relative outputs/); other working files are temporary. The receipt lists saved "
-        "artifacts.",
+        description="Run in /work. Files directly under /work/outputs/ (outputs/) are saved "
+        "and reusable by run ID and filename. Other files are temporary. For named scientific "
+        "readings, optionally index the originals in *.science.json (analysis/computation).",
     )
     workspace_entry: str | None = Field(
         default=None,
@@ -191,7 +191,7 @@ class CodeExecute(Model):
     )
     assessment: PredictionStudy | None = Field(
         default=None,
-        description="Optional fold isolation. Use materials/validation for the design and "
+        description="Optional fold isolation. Use materials/assessment-code for the design and "
         "fit/predict contract. Exactly one original-unit file stays with the scorer.",
     )
     science_choices: CodeScienceChoices | None = Field(
@@ -234,7 +234,7 @@ class CodeWorkspace(Model):
     )
     from_name: str | None = Field(
         default=None, min_length=1,
-        description="Workspace filename when forking a revision. Use in place of from_run_id.",
+        description="Workspace filename of the source revision.",
     )
     from_revision: str | None = Field(default=None, min_length=1)
 

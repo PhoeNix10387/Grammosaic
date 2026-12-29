@@ -2,10 +2,10 @@
 
 from uuid import uuid4
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.assistant.tasks.discussion_scope import operation_targets
 from grammosaic.assistant.tools.native_bindings import has_upload_source
 from grammosaic.research.objects import RecordTarget
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.discussion import Discussion, context, reading
 from tests.fixtures.inquiry import comparison_analysis, decide, ok, save, seed

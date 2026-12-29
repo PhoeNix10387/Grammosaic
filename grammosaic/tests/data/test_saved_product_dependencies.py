@@ -4,11 +4,12 @@ import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
-from grammosaic.app.storage import TransformRow
 from grammosaic.data.exploration.reader import read_observations
 from grammosaic.data.exploration.transforms import execute_transform
 from grammosaic.data.measurements.derived import product_dependencies
+from grammosaic.research.measurement_interpretations import product_reading
 from grammosaic.research.transforms import saved_products
+from grammosaic.storage.workspace import TransformRow
 from tests.fixtures.data.exploration import exploration as exploration
 
 
@@ -46,7 +47,11 @@ def test_selected_chain_loads_exact_local_closure(exploration, tmp_path, foreign
         session.add(TransformRow(variable_id="derived:unrelated", research_id="study", payload={}))
         session.commit()
         queries.clear()
-        selected = saved_products(session, "study", ["derived:c"])
+        original, = read_observations(assets, catalog, {"variables": ["dplace:X1"]}).variables
+        assert saved_products(session, "study", [({"id": "material:x"}, original)]) == {}
+        assert not queries
+        root = product_reading(products["derived:c"])
+        selected = saved_products(session, "study", [({"id": "material:c"}, root)])
         assert set(selected) == {"derived:b", "derived:c"} | (
             set() if foreign_parent else {"derived:a"}
         )

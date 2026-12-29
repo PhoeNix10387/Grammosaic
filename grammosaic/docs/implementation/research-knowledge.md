@@ -16,7 +16,7 @@
 
 ## 2　读写边界
 
-[HTTP 入口](../../grammosaic/research/knowledge/http.py)相对于 `/api/researches/{research_id}/knowledge`。服务先核对当前研究的所有者，访问个人版本还须核对本人身份。持有版本地址不会获得额外权限。工作台的「研究笔记」、材料检索和答复链接使用同一批地址。
+[HTTP 入口](../../grammosaic/app/research/knowledge_http.py)相对于 `/api/researches/{research_id}/knowledge`。服务先核对当前研究的所有者，访问个人版本还须核对本人身份。持有版本地址不会获得额外权限。工作台的「研究笔记」、材料检索和答复链接使用同一批地址。
 
 | 工作 | HTTP 操作 | 助手可以使用的工具 |
 |---|---|---|

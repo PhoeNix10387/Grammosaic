@@ -446,9 +446,6 @@ def object_ids(frame):
     for sample in [*samples, *_current_sample_readings(frame)]:
         identities.add(sample["sample_ref"])
         identities.update(sample.get("column_ids", []))
-    trial = (request.get("original_message") or {}).get("trial_focus") or {}
-    if trial:
-        identities.update(focus_ids([{"query": trial["read_query"]}]))
     identities.update(frame.get("current_measurements", []))
     # A chart can be built from a table on another run. Keep that source in scope.
     for reading in frame.get("object_readings", []):
@@ -469,10 +466,16 @@ def object_ids(frame):
 def study_counts(state):
     if "study_counts" in state:
         return state["study_counts"]
-    return {
-        key: len(state[key]) for key in ("materials", "bag", "files")
+    counts = {
+        key: len(state[key]) for key in ("materials", "bag")
         if isinstance(state.get(key), list)
     }
+    if isinstance(files := state.get("files"), list):
+        # The opening directory groups ZIP members. Follow-ups see individual files.
+        counts["files"] = sum(
+            item["count"] if item.get("kind") == "zip_import" else 1 for item in files
+        )
+    return counts
 
 
 def applicable_requirements(requirements, identities, requested):
@@ -508,6 +511,11 @@ def scoped_state(state, identities, requested=(), *, previous_subject=None):
         if reader["tool"] == "measurement.read"
         and (args := reader["arguments"]).get("adoption_digest")
     }
+    for reader in (previous_subject or {}).get("readers", []):
+        if reader["tool"] == "exploration.read":
+            for item in reader["arguments"]["query"].get("input_materials") or ():
+                if adoption := item.get("adoption"):
+                    pinned[item["id"]] = adoption["digest"]
     if pinned:
         changed = {
             m["id"]: m for m in materials if m["id"] in pinned and m.get("adoption")

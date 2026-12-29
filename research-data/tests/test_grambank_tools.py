@@ -40,6 +40,19 @@ def read(path, **arguments):
     return result
 
 
+def test_language_table_preserves_published_levels(tool_store):
+    _, path = tool_store
+    catalog = invoke(path, "data_catalog", kind="tables")
+    entry = next(item for item in catalog["items"] if item["table"] == "languages")
+    assert "record_kind" not in entry
+    result = read(path, form="table", table="languages", mode="full")
+    population = result["summary"]["population"]
+    assert entry["population"] == population
+    assert "language_level_id" in population
+    assert {row["level"] for row in result["rows"]} == {"language", "dialect", "family"}
+    assert all(row["level"] in population for row in result["rows"])
+
+
 def test_schemas_discovery_and_definitions(tool_store):
     _, path = tool_store
     definitions = {tool["name"]: tool for tool in tools.TOOL_DEFINITIONS}

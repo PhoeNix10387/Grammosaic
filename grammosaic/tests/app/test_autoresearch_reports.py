@@ -5,12 +5,6 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.app import reports
-from grammosaic.app.report_narrative import ReportDraft
-from grammosaic.app.storage import (
-    ArtifactRow,
-    ResearchRecord,
-    TaskRow,
-)
 from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import ConflictError
@@ -18,6 +12,12 @@ from grammosaic.research import delegations
 from grammosaic.research.claims import Claim
 from grammosaic.research.objects import Operation
 from grammosaic.research.records import SaveResearchRecord, save
+from grammosaic.research.report_content import ReportDraft
+from grammosaic.storage.workspace import (
+    ArtifactRow,
+    ResearchRecord,
+    TaskRow,
+)
 from tests.fixtures.assistant.actions import finish_review as finish
 from tests.fixtures.autoresearch import ordinary as ordinary  # noqa: F401
 from tests.fixtures.autoresearch import read_reviewed_report
@@ -197,7 +197,7 @@ def test_authored_interim_report_saves_without_completing_delegation(ordinary):
 
 def test_interim_report_preserves_unfinished_background_work(ordinary):
     f, service, value = ordinary
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.storage.workspace import CodeRunRow
 
     with service.database.session() as session:
         record = session.get(ResearchRecord, f.research["id"])
@@ -237,8 +237,8 @@ def test_interim_report_preserves_unfinished_background_work(ordinary):
 def test_final_report_waits_only_for_current_delegation_background_code(
     ordinary, status, scope, blocks
 ):
-    from grammosaic.app.research.contracts import CreateResearch
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.research.workbench.state import CreateResearch
+    from grammosaic.storage.workspace import CodeRunRow
 
     f, service, value = ordinary
     research_id = f.research["id"]
@@ -299,7 +299,7 @@ def test_final_report_waits_only_for_current_delegation_background_code(
 
 
 def test_background_code_started_during_render_blocks_final_storage(ordinary, monkeypatch):
-    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.storage.workspace import CodeRunRow
 
     f, service, value = ordinary
     original = reports.render_report

@@ -4,10 +4,10 @@
 import pytest
 from sqlalchemy import select, text
 
-from grammosaic.app.storage import ResearchActivityRow, TaskRow
 from grammosaic.assistant.tasks.replacement import replace_message
 from grammosaic.assistant.tasks.store import ReplaceUserMessage
 from grammosaic.errors import ConflictError
+from grammosaic.storage.workspace import ResearchActivityRow, TaskRow
 from tests.fixtures.assistant.actions import action_lab, clients, start  # noqa: F401
 from tests.fixtures.workspace import op
 
@@ -99,8 +99,8 @@ def test_restore_changed_activity_and_preserve_other_manual_work(action_lab):
 
 
 def test_http_replaces_initial_question_and_omits_withdrawn_context(action_lab):
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.assistant.tasks.session import recent_history
+    from grammosaic.storage.workspace import ResearchRecord
 
     lab = action_lab
     store = lab.runtime.store
@@ -135,7 +135,7 @@ def test_http_replaces_initial_question_and_omits_withdrawn_context(action_lab):
 
 
 def test_untracked_older_messages_are_not_editable(action_lab):
-    from grammosaic.app.storage import EventRow
+    from grammosaic.storage.workspace import EventRow
 
     lab = action_lab
     store = lab.runtime.store
@@ -207,7 +207,7 @@ def test_replacement_cancels_host_continuation_and_hides_its_reply(action_lab):
 
 
 def test_manual_revision_of_turn_figure_is_withdrawn_with_original(action_lab):
-    from grammosaic.app.storage import VisualizationRow
+    from grammosaic.storage.workspace import VisualizationRow
 
     lab = action_lab
     store = lab.runtime.store
@@ -267,8 +267,8 @@ def test_manual_revision_of_turn_figure_is_withdrawn_with_original(action_lab):
 def test_manual_retitle_of_chart_on_older_code_run_is_withdrawn(action_lab):
     from hashlib import sha256
 
-    from grammosaic.app.storage import CodeRunRow
     from grammosaic.research.code import CodeArtifact, CodeRun
+    from grammosaic.storage.workspace import CodeRunRow
 
     lab = action_lab
     store = lab.runtime.store
@@ -543,8 +543,8 @@ def test_edit_withdraws_its_question_revision_without_rewriting_another_question
 def test_replaced_question_with_same_script_discards_its_working_inputs(
     action_lab, delete_before_worker_returns
 ):
-    from grammosaic.app.storage import CodeRunRow
     from grammosaic.research import code, code_workspace
+    from grammosaic.storage.workspace import CodeRunRow
     from tests.fixtures.workspace import ManualExecutor
 
     lab = action_lab

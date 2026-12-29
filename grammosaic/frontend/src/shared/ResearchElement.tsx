@@ -9,7 +9,16 @@ export type ShowReference = (reference: ResearchObjectReference | null, caption?
 
 /** Wire snapshots include null optional fields that UI-created references may omit. */
 export function researchReferenceKey(reference: ResearchObjectReference | components["schemas"]["RecordTarget"]) {
-  return JSON.stringify(reference, (name, value) => {
+  const location = reference.kind === "exploration" ||
+    (reference.kind === "visualization" && "visualization_id" in reference)
+    ? {
+        ...reference,
+        selection_label: undefined,
+        object_keys: reference.object_keys?.slice().sort(),
+        site_indices: reference.site_indices?.slice().sort((a, b) => a - b),
+      }
+    : reference;
+  return JSON.stringify(location, (name, value) => {
     // Match EvidencePart.location_key across uploads, sources and saved outputs.
     // Sort copies for comparison, leaving the displayed order intact.
     if (Array.isArray(value)) {
@@ -212,7 +221,7 @@ export function isResearchReference(value: unknown): value is ResearchObjectRefe
           (Number.isInteger(value.component_index) &&
             Number(value.component_index) > 0))
       );
-    case "trial":
+    case "processing_draft":
       return (
         record(value.draft) &&
         Array.isArray(value.draft.variables) &&

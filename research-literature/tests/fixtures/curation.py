@@ -1,11 +1,9 @@
-from research_literature.catalog.bibliography import initialize_bibliography
 from tests.fixtures.sources import fixture
 
 
 def inputs(tmp_path):
     root = tmp_path / "library"
     doc, _ = fixture(root)
-    initialize_bibliography(root)
     labels = {
         "records": [
             {

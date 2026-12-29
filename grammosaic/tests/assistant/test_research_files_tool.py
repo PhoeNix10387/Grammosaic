@@ -6,7 +6,12 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.assistant.tasks.context import model_research_state, research_content
+from grammosaic.assistant.tasks.context import (
+    _upload_directory,
+    model_research_state,
+    research_content,
+)
+from grammosaic.assistant.tasks.followup import scoped_state, study_counts
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.tools.handlers.files import ResearchFilesRead, research_files
 from grammosaic.assistant.tools.native_bindings import opening_tools
@@ -374,6 +379,20 @@ def test_report_citation_recovers_upload_through_saved_evidence_wrapper():
     assert "Original passage" not in str(item.value)
 
 
+def test_public_zip_and_standalone_file_counts_survive_focused_followup():
+    source = {"url": "https://example.org/data.zip", "archive_file_id": "download"}
+    archive = {"id": "batch", "filename": "data.zip", "skipped_count": 2}
+    files = [{"id": "single"}] + [
+        {"id": name, "archive": {**archive, "path": name}, "public_source": source}
+        for name in ("a.csv", "b.csv")
+    ]
+    directory = _upload_directory(files, "study")
+    assert len(directory) == 2
+    focused = scoped_state({"files": files}, {"a.csv"})
+    assert focused["files"] == [files[1]]
+    assert study_counts({"files": directory}) == focused["study_counts"] == {"files": 3}
+
+
 def test_zip_directory_is_one_reader_and_exact_member_is_a_script_input(clients):
     client, _, config = clients
     rid = create(client)["id"]
@@ -387,6 +406,7 @@ def test_zip_directory_is_one_reader_and_exact_member_is_a_script_input(clients)
     study = client.get(f"/api/researches/{rid}").json()
     state = model_research_state(host.service, owner, rid, study)
     assert len(state["files"]) == 2
+    assert study_counts(state)["files"] == len(study["files"]) == 3
     first = state["files"][0]
     assert first["count"] == 2 and first["kind"] == "zip_import"
     assert first["read"] == {"tool": "research.files", "archive_id": origin["id"]}
@@ -417,10 +437,10 @@ def test_zip_directory_is_one_reader_and_exact_member_is_a_script_input(clients)
 
 
 def test_attachment_reads_only_the_selected_owned_version_of_a_named_file(clients):
-    from grammosaic.app.research.discussion_contracts import UploadReference
     from grammosaic.app.research.discussions import freeze_reference
     from grammosaic.assistant.tasks.object_readings import object_readings
     from grammosaic.research.code_inputs import UploadInput
+    from grammosaic.research.discussion_contracts import UploadReference
 
     client, other, config = clients
     rid = create(client)["id"]

@@ -41,6 +41,13 @@ def adoption_reference(adoption: Adoption) -> ContentReference:
     )
 
 
+def _checked_interpretation(payload, reference, research_id):
+    value = Interpretation.model_validate_json(payload)
+    if content_reference(value) != reference or value.research_id != research_id:
+        raise ValueError("Saved interpretation disagrees with its reference or scope")
+    return value
+
+
 class MeasurementStore:
     def __init__(self, connection: sqlite3.Connection):
         self.db = connection
@@ -118,15 +125,12 @@ class MeasurementStore:
 
     def interpretation(self, reference: ContentReference) -> Interpretation:
         row = self.db.execute(
-            "SELECT payload FROM measurement_interpretations WHERE id=? AND digest=?",
+            "SELECT payload, research_id FROM measurement_interpretations WHERE id=? AND digest=?",
             (reference.id, reference.digest),
         ).fetchone()
         if row is None:
             raise KeyError(f"Interpretation content not found: {reference.id}/{reference.digest}")
-        value = Interpretation.model_validate_json(row[0])
-        if content_reference(value) != reference:
-            raise ValueError("Saved interpretation disagrees with its reference")
-        return value
+        return _checked_interpretation(row[0], reference, row[1])
 
     def latest_interpretation(
         self, identity: str, *, research_id: str | None = None
@@ -139,35 +143,41 @@ class MeasurementStore:
         ).fetchone()
         if row is None:
             raise KeyError(f"Interpretation not found in requested scope: {identity}")
-        value = Interpretation.model_validate_json(row[1])
-        if (
-            content_reference(value) != ContentReference(id=identity, digest=row[0])
-            or value.research_id != research_id
-        ):
-            raise ValueError("Saved interpretation disagrees with its reference or scope")
-        return value
+        reference = ContentReference(id=identity, digest=row[0])
+        return _checked_interpretation(row[1], reference, research_id)
 
     def interpretations_for(
         self, measurement: ContentReference, *, research_id: str | None = None
     ) -> list[Interpretation]:
         """Latest content of each identity in exactly the requested definition and scope.
 
-        Research callers explicitly combine shared and local selections; this lookup
-        does not replace the references already saved in an adoption.
+        An unregistered definition has no available interpretations. An explicit
+        adoption always resolves its saved references via interpretation().
         """
-        self._definition_for(measurement, research_id)
+        try:
+            self._definition_for(measurement, research_id)
+        except KeyError:
+            return []
+        # Preserve first-seen identity order while reading just its latest content.
         rows = self.db.execute(
-            "SELECT id, digest FROM measurement_interpretations "
-            "WHERE research_id IS ? AND json_extract(payload, '$.measurement.id') = ? "
-            "AND json_extract(payload, '$.measurement.digest') = ? ORDER BY rowid",
+            """SELECT i.id, i.digest, i.payload
+               FROM measurement_interpretations AS i
+               JOIN (
+                   SELECT MIN(rowid) AS first_seen, MAX(rowid) AS latest
+                   FROM measurement_interpretations
+                   WHERE research_id IS ? AND json_extract(payload, '$.measurement.id') = ?
+                     AND json_extract(payload, '$.measurement.digest') = ?
+                   GROUP BY id
+               ) AS versions ON i.rowid = versions.latest
+               ORDER BY versions.first_seen""",
             (research_id, measurement.id, measurement.digest),
-        ).fetchall()
-        latest = {}
-        for identity, digest in rows:
-            value = self.interpretation(ContentReference(id=identity, digest=digest))
-            if value.measurement == measurement:
-                latest[identity] = value
-        return list(latest.values())
+        )
+        return [
+            _checked_interpretation(
+                payload, ContentReference(id=identity, digest=digest), research_id
+            )
+            for identity, digest, payload in rows
+        ]
 
     def adopt(self, adoption: Adoption) -> ContentReference:
         """Persist an explicit selection. This does not run a transformation or analysis."""

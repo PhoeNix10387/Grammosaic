@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.research.memory_contracts import MemoryEntry
 from grammosaic.research.path import read
 from grammosaic.research.records import read_records
+from grammosaic.storage.workspace import CodeRunRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create
 
@@ -241,8 +241,8 @@ def test_suggested_work_and_unexecuted_analysis_never_manufacture_a_work_node(re
 def test_saved_record_and_mid_turn_replacement_are_the_shared_graph_source(
     record_path, monkeypatch
 ):
-    from grammosaic.app.storage import TaskRow
     from grammosaic.research.records import SaveResearchRecord, save
+    from grammosaic.storage.workspace import TaskRow
     from tests.fixtures.workspace import op
 
     lab = record_path
@@ -359,7 +359,7 @@ def test_explicit_objection_is_not_support_or_automatic_revision(record_path):
 
 
 def test_only_saved_review_treatment_with_real_records_enters_path(record_path):
-    from grammosaic.app.storage import TaskRow
+    from grammosaic.storage.workspace import TaskRow
 
     lab = record_path
     lab.entries.extend(
@@ -454,8 +454,8 @@ def test_only_saved_review_treatment_with_real_records_enters_path(record_path):
 
 
 def test_reports_keep_exact_targets_and_group_only_by_explicit_work(record_path):
-    from grammosaic.app.storage import ReportRow
     from grammosaic.research.inquiry import published_reports
+    from grammosaic.storage.workspace import ReportRow
 
     lab = record_path
     lab.entries.extend([entry("a"), entry("b")])

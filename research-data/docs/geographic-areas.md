@@ -43,12 +43,12 @@ AUTOTYP 已有的原标签仍保持原值，原资料中的同坐标不同标签
 
 `object_id` 与语言参照资源一致，例如 `grambank:aghu1254`、`wals:abe`、`dplace:dplace-dataset-sccs:SCCS1`。相同 Glottocode 不意味着相同地点或社会。
 
-Python 接口：
+按[安装与读取](../README.md#安装与读取)指定数据根后，可直接读取关联库。
 
 ```python
 from research_data.linking.geographic_areas import open_geographic_areas
 
-with open_geographic_areas(root='/path/to/research-data') as data:
+with open_geographic_areas() as data:
     overview = data.summary()
     societies = list(data.objects(source='dplace', collection_ids=['dplace-dataset-sccs']))
     detail = data.assignment('dplace:dplace-dataset-sccs:SCCS1')

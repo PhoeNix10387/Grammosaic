@@ -10,10 +10,10 @@ import pytest
 from fastapi import BackgroundTasks
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeRunRow, ReceiptRecord, ReportRow, ResearchDeletion
 from grammosaic.errors import NotFoundError
 from grammosaic.platform.codex_cli import ContinuousCodexClient
 from grammosaic.research import code, code_environment, directory, files, privacy
+from grammosaic.storage.workspace import CodeRunRow, ReceiptRecord, ReportRow, ResearchDeletion
 from scripts.ops.maintain_privacy import maintain
 from tests.fixtures.research_archives import packed, send
 from tests.fixtures.workspace import clients as clients

@@ -1,6 +1,6 @@
 # 从来源观察到分析资料
 
-2026-11-13 · 已用两条真实资料链完成端到端读取与组装。
+以下示例使用[固定快照](../README.md#安装与读取)。先将 `RESEARCH_DATA_ROOT` 指向完整的公开资料安装。
 
 ## 取用顺序
 
@@ -25,23 +25,40 @@
 
 使用来源 ID 连接实际观察，Glottocode 用于分类和对应。同码来源对象仍是不同记录，不能用 Glottocode 替代原观察对象的连接键。已有配对目录同时提供 `object_id` 与 `source_id`，消费者也可直接使用该映射。
 
-```python
-# y_rows、x_rows 来自各来源的 long 读取。
-# 组装前检查同一对象／变量是否存在多条观察；若存在，先明确取用方式。
-y_by_object = {f"grambank:{row['language_id']}": row for row in y_rows}
-x_by_object_variable = {
-    (f"dplace:{row['society_collection_id']}:{row['society_id']}", row['variable_id']): row
-    for row in x_rows
-}
+在 [语言与社会配对读取器](../research_data/linking/language_society.py)中，用 `profiles()` 浏览可用组合。已知语言来源及社会集时，`profile_for(language_source, collection_id)` 返回唯一对应的配置，找不到或不唯一时抛出 `ValueError`。读取既有候选时直接取 `distance_km`。核对其它地点时，`pairing_point` 按纬度、经度顺序读取角度值，`pairing_distance_km` 使用配对库的地球半径计算球面距离，单位为千米。缺少有效坐标时返回 `None`。两个地点相距近并不自动产生新的配对。
 
-for pair in pairs:
-    society_id = pair['society_object_id']
-    language_id = pair['language_object_id']
-    y = y_by_object.get(language_id)
-    x = x_by_object_variable.get((society_id, 'EA066'))
-    # 保留 pair 的状态；x/y 为 None 表示没有这项观察。
-    # 有观察但 source_missing=1 则是来源声明的缺失。
+下面按 GB059 和 EA066 各读一个变量。只在每个来源对象至多有一条观察时按对象建索引。遇到重复先回到长表查看时期、子群和观察 ID，避免后读的记录覆盖前一条。
+
+```python
+from research_data.access import open_database
+from research_data.linking.language_society import open_language_society
+
+def by_object(rows, key):
+    result = {}
+    for row in rows:
+        identity = key(row)
+        if identity in result:
+            raise ValueError(f"请先核对 {identity} 的多条观察")
+        result[identity] = row
+    return result
+
+ea = "dplace-dataset-ea"
+with open_database("grambank") as gb, open_database("dplace") as dp:
+    y = by_object(gb.observations(variable_ids=["GB059"]),
+                  lambda r: "grambank:" + r["language_id"])
+    x = by_object(dp.observations(variable_ids=["EA066"], collection_ids=[ea]),
+                  lambda r: f"dplace:{ea}:" + r["society_id"])
+with open_language_society() as links:
+    pairs = links.matches(links.profile_for("grambank", ea)["profile_id"])
+
+joined = [(p, y.get(p["language_object_id"]), x.get(p["society_object_id"])) for p in pairs]
+complete = [(p, a, b) for p, a, b in joined
+            if a is not None and b is not None and not a["source_missing"] and not b["source_missing"]]
+print(len(joined), sum(p["state"] == "matched" for p in pairs))
+print(len(complete), len({a["observation_id"] for _, a, _ in complete}))
 ```
+
+这里保留 1,291 条社会决定，其中 802 条获配。两项都有来源非缺失值的 611 个配对只用到 507 条不同的 GB059 观察。按配对等权时，同一语言观察会随社会重复贡献。若目标是语言分布，应另行确定每个语言对象的贡献。缩小材料范围时保留原配对指向，范围外的对象不因此进入所选总体。
 
 ## 缺失、地理和谱系的读法
 

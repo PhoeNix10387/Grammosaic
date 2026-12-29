@@ -2,9 +2,9 @@
 
 import pytest
 
-from grammosaic.app.storage import ArtifactRow, CodeRunRow, MemoryRow, TaskRow
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.research.records import task_citation_index
+from grammosaic.storage.workspace import ArtifactRow, CodeRunRow, MemoryRow, TaskRow
 from tests.fixtures.assistant.actions import action_lab as action_lab  # noqa: F401
 from tests.fixtures.assistant.actions import clients as clients
 
@@ -102,8 +102,8 @@ def test_findings_do_not_rebuild_unsealed_citations_from_tool_receipts(findings)
 
 
 def test_analysis_findings_keep_exact_figure_targets_across_runs(findings):
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.research.analyses import register
+    from grammosaic.storage.workspace import ResearchRecord
 
     o = findings
     first = {"kind": "code", "id": "old-run", "artifact_name": "same.html"}
@@ -572,7 +572,7 @@ def test_finding_links_preserve_origin_and_unresolved_challenges_across_correcti
 
 @pytest.mark.parametrize("target_kind", ["code", "visualization"])
 def test_domain_findings_require_owned_actual_exact_target(findings, target_kind):
-    from grammosaic.app.storage import VisualizationRow
+    from grammosaic.storage.workspace import VisualizationRow
 
     o = findings
     target_id = "old-run" if target_kind == "code" else "domain-view"

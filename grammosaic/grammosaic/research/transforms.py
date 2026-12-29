@@ -6,7 +6,6 @@ from uuid import uuid4
 
 from sqlalchemy import func, select, text
 
-from grammosaic.app.storage import ReceiptRecord, ReductionRow, TransformRow
 from grammosaic.data.exploration.types import (
     ExplorationQuery,
     ReductionFit,
@@ -16,33 +15,33 @@ from grammosaic.data.exploration.types import (
 )
 from grammosaic.data.measurements.derived import product_sha256
 from grammosaic.errors import NotFoundError
+from grammosaic.platform.time import utc_now_iso
+from grammosaic.research.exploration_inputs import transform_inputs
 from grammosaic.research.materials import (
     derive_scope,
-    execution_materials,
     material_for,
     publish_materials,
 )
 from grammosaic.research.measurement_interpretations import (
-    exploration_readings,
     product_reading,
     register_product,
+    saved_product_readings,
 )
-from grammosaic.research.objects import ReductionSummary, ResearchExplorationQuery, TransformSummary
+from grammosaic.research.objects import ReductionSummary, TransformSummary
 from grammosaic.research.operation_basis import record_operation, resolve_basis
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import ReceiptRecord, ReductionRow, TransformRow
 
 
-def saved_products(session, research_id, variable_ids=None):
-    """Read selected products and their saved derived inputs without recomputing them."""
+def saved_products(session, research_id, columns):
+    """Load only selected derived columns and their frozen observation dependencies."""
+    pending = {
+        reading.measurement.id
+        for _, reading in columns
+        if reading.measurement.derivation is not None
+    }
     query = select(TransformRow).where(TransformRow.research_id == research_id)
-    if variable_ids is None:
-        return {
-            row.variable_id: TransformProduct.model_validate(row.payload)
-            for row in session.scalars(query)
-        }
     products, visited = {}, set()
-    pending = set(variable_ids)
     while pending:
         requested = pending - visited
         if not requested:
@@ -194,23 +193,14 @@ def execute(service, owner, research_id, command, *, task_context=None):
         record = service.owned(session, owner, research_id)
         source_task = service.check_task(session, research_id, task_context)
         basis = resolve_basis(session, record, command.operation_basis)
-        inputs = execution_materials(
+        columns = transform_inputs(
             session, record, command.input_variable_ids, command.input_materials
         )
-        request = TransformRequest.model_validate(
-            command.model_dump(exclude={"operation_id", "input_materials", "operation_basis"})
-        )
+        inputs = [material for material, _ in columns]
         service.validate_measurements(record, [item["measurement"] for item in inputs])
-        products = saved_products(session, research_id)
-        definitions, interpretations = exploration_readings(
-            session,
-            research_id,
-            record.payload,
-            ResearchExplorationQuery(
-                variables=command.input_variable_ids,
-                input_materials=inputs if command.input_materials is not None else None,
-            ),
-        )
+        products = saved_products(session, research_id, columns)
+    definitions = {reading.measurement.id: reading.measurement for _, reading in columns}
+    interpretations = {reading.measurement.id: reading.interpretations for _, reading in columns}
     input_materials = [
         {
             key: deepcopy(item.get(key))
@@ -218,21 +208,19 @@ def execute(service, owner, research_id, command, *, task_context=None):
         }
         for item in inputs
     ]
-    input_ids = [item["measurement"]["id"] for item in inputs]
+    input_ids = list(definitions)
     category_selections = {
         item["measurement"]["id"]: item["included_codes"]
         for item in inputs
         if item.get("included_codes") is not None
     }
     material_scope = derive_scope(inputs)
-    request = TransformRequest.model_validate(
-        {
-            **request.model_dump(mode="json"),
-            "input_variable_ids": input_ids,
-            "scope": ExplorationQuery(
-                variables=input_ids, **material_scope.model_dump(exclude_none=True)
-            ),
-        }
+    request = TransformRequest(
+        input_variable_ids=input_ids,
+        method=command.method,
+        estimation_basis=command.estimation_basis,
+        name=command.name,
+        scope=ExplorationQuery(variables=input_ids, **material_scope.model_dump(exclude_none=True)),
     )
     product_scope = deepcopy(inputs[0]["scope"])
     if request.method.kind == "reduction":
@@ -301,7 +289,7 @@ def execute(service, owner, research_id, command, *, task_context=None):
                 **record.payload,
                 "products": [*record.payload.get("products", []), summary],
             }
-        record.updated_at = now()
+        record.updated_at = utc_now_iso()
         result = (
             {"reduction": summary}
             if request.method.kind == "reduction"
@@ -386,34 +374,15 @@ def select_components(service, owner, research_id, calculation_id, command, *, t
         all_products = list(record.payload.get("products", []))
         existing = {item["measurement"]["id"]: item for item in all_products}
         selected = []
-        readings = {}
+        readings = saved_product_readings(
+            session,
+            research_id,
+            {outputs[index]["id"] for index in command.components if index in outputs},
+        )
         for index in command.components:
             if index in outputs:
                 identity = outputs[index]["id"]
                 selected.append(existing[identity])
-                from grammosaic.data.measurements.models import (
-                    Interpretation,
-                    MeasurementDefinition,
-                )
-                from grammosaic.data.measurements.store import content_reference
-                from grammosaic.research.measurement_interpretations import SourceMeasurementReading
-
-                definition, interpretation = session.execute(
-                    select(
-                        TransformRow.payload["definition"], TransformRow.payload["interpretation"]
-                    ).where(
-                        TransformRow.research_id == research_id,
-                        TransformRow.variable_id == identity,
-                    )
-                ).one()
-                definition = MeasurementDefinition.model_validate(definition)
-                interpretation = Interpretation.model_validate(interpretation)
-                readings[identity] = SourceMeasurementReading(
-                    measurement=definition,
-                    measurement_ref=content_reference(definition),
-                    interpretations=[interpretation],
-                    interpretation_refs=[content_reference(interpretation)],
-                )
             else:
                 product = register_product(session, record, candidates[index])
                 readings[product.variable_id] = product_reading(product)
@@ -437,7 +406,7 @@ def select_components(service, owner, research_id, calculation_id, command, *, t
         ]
         publish_materials(record, materials, readings=readings)
         record.payload = {**record.payload, "products": all_products, "reductions": reductions}
-        record.updated_at = now()
+        record.updated_at = utc_now_iso()
         result = {"reduction_id": calculation_id, "products": selected, "materials": materials}
         record_operation(
             session,

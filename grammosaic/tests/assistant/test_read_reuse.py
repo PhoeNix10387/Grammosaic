@@ -11,7 +11,6 @@ import pytest
 
 from grammosaic.app.accounts.initialization import initialize_accounts
 from grammosaic.app.accounts.service import AuthService
-from grammosaic.app.storage import TABLES
 from grammosaic.assistant.tasks.retrieval import Retrieval
 from grammosaic.assistant.tasks.runtime import AssistantRuntime, DurableTools
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand
@@ -23,6 +22,7 @@ from grammosaic.data.variables.catalog import FoundationCatalog
 from grammosaic.platform.database import Base, Database
 from grammosaic.research.choices import SaveRequirement
 from grammosaic.research.workspace import ResearchService
+from grammosaic.storage.workspace import TABLES
 from tests.fixtures.assistant.tools import begin, call, source_read_assets
 
 
@@ -611,7 +611,7 @@ def test_one_reader_compares_cards_and_normalizes_repeated_ids(tools):
 def test_attempts_have_separate_outcomes_and_one_saved_reading(durable):
     from sqlalchemy import select
 
-    from grammosaic.app.storage import ArtifactRow, EventRow
+    from grammosaic.storage.workspace import ArtifactRow, EventRow
 
     worker, ctx, _ = durable
     root = "result:table"

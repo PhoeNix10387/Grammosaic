@@ -21,10 +21,12 @@ function targets({call,note}:Slot,addresses:string[]){
   // Figures belong to their finding, never to other uses of the source table.
   if(finding && finding.querySelector(".report-claim")===call.closest(".report-claim")){
     for(const figure of finding.querySelectorAll<HTMLElement>(":scope > .report-figure")){
-      const link=figure.nextElementSibling;
-      if (link?.matches("a[data-basis]")) {
-        links.push(link as HTMLAnchorElement);
-        figureLinks.set(link as HTMLAnchorElement, figure.querySelector(".figure-number")?.textContent||"原图");
+      const link = figure.querySelector<HTMLAnchorElement>(
+        ":scope > .figure-reading > .figure-tools > a[data-basis]",
+      );
+      if (link) {
+        links.push(link);
+        figureLinks.set(link, figure.querySelector(".figure-number")?.textContent||"原图");
       }
     }
   }

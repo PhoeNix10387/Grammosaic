@@ -806,6 +806,7 @@ button.text-button.assistant-sample-read {
 }
 .assistant-activity li[data-state="failed"],
 .assistant-activity li[data-state="execution_failed"],
+.assistant-activity li[data-state="execution_timed_out"],
 .assistant-activity-error {
   color: var(--color-danger);
 }

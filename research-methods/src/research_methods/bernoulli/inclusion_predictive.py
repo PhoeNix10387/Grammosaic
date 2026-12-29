@@ -6,6 +6,7 @@ from typing import Literal
 import numpy as np
 from pydantic import Field, model_validator
 
+from ..diagnostics import _moran_distribution
 from ..models.bayesian_regression.terms import ScientificModel
 from .predictive import predictive_distribution
 from .predictive_types import PredictiveDistribution, ProbabilityHistogram
@@ -97,39 +98,17 @@ def _spatial_check(rows, replicated):
             observed=None,
             unavailable_reason="至少需要两个语言位置；不将不可计算记为零。",
         )
-    lat = np.radians([float(r["latitude"]) for r in rows])
-    lon = np.radians([float(r["longitude"]) for r in rows])
-    unit = np.column_stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)))
-    neighbors = []
-    for start in range(0, n, 256):
-        # Cosine order equals great-circle distance order; rows are sorted by original key.
-        distance = -(unit[start : start + 256] @ unit.T)
-        distance[np.arange(len(distance)), np.arange(start, start + len(distance))] = np.inf
-        neighbors.append(np.argsort(distance, axis=1, kind="stable")[:, :k])
-    neighbors = np.vstack(neighbors)
-
-    def moran(values):
-        centered = values - values.mean(axis=1, keepdims=True)
-        variance = np.sum(centered**2, axis=1)
-        defined = variance > 0
-        means = sum(centered[:, neighbors[:, j]] for j in range(k)) / k
-        scores = np.sum(centered * means, axis=1)[defined] / variance[defined]
-        return scores, int(np.sum(~defined))
-
-    observed, _ = moran(np.array([[int(r["included"]) for r in rows]]))
-    values, undefined = moran(replicated)
-    actual = float(observed[0]) if len(observed) else None
+    coords = np.asarray([[r["latitude"], r["longitude"]] for r in rows], dtype=float)
+    data = np.vstack([[r["included"] for r in rows], replicated]).astype(float)
+    summary = _moran_distribution(data, coords, k)
     return InclusionSpatialCheck(
         neighbors=k,
-        distribution=predictive_distribution(values, actual) if len(values) else None,
-        defined_draws=len(values),
-        undefined_draws=undefined,
-        observed=actual,
+        **summary,
         unavailable_reason=(
             "全部模拟状态相同或语言数不足，Moran I 的分母为零。"
-            if not len(values)
+            if not summary["defined_draws"]
             else "实际纳入状态无变异，观察 Moran I 不可计算。"
-            if actual is None
+            if summary["observed"] is None
             else None
         ),
     )
@@ -222,6 +201,8 @@ def summarize_inclusion_predictive(
             [*area_options, *([None] if any(m.language_area is None for m in members) else [])],
         ),
     ):
+        if len(set(options)) != len(options) or not set(values).issubset(options):
+            raise ValueError(f"Distinct {dimension} options must cover every language")
         for option in options:
             group(dimension, option, [i for i, value in enumerate(values) if value == option])
     edges = np.linspace(0, 1, 11)

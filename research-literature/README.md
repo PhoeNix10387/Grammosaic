@@ -12,7 +12,6 @@ research-literature/
     search/         目录入口、BM25、向量融合及可选重排
     preparation/    解析整理、分块与检索生产
     commands/       显式维护命令
-  library/          原件、阅读资产、逐篇向量和整库版本（不进入 Git）
   .venvs/mineru/    本机独立解析环境（不进入Git）
   docs/             分类、读取及维护说明
   tests/            独立回归及隔离fixture
@@ -35,20 +34,21 @@ WALS Online 的 152 个章节中，144 章与 192 个测量有明确关系，15 
 Python 3.12及以上。普通目录／全文／关键词读取只需安装核心依赖：
 
 ```bash
-python -m pip install -e /path/to/research-literature
+python -m pip install /path/to/research-literature
+export RESEARCH_LITERATURE_LIBRARY=/path/to/library
 ```
 
 `.[documents]` 提供 PDF、网页和结构化资料的读取依赖。`.[preparation]` 在此基础上加入联网整理所需的客户端，`.[parsing]` 提供解析任务的资源监测。`.[test]` 包含文档读取、资源监测和测试工具，在空馆藏中也可运行。向量计算另需 `.[encoding]` 和本地模型权重。MinerU 解析环境独立安装。
 
-可编辑安装时，命令默认定位项目内`library`及相邻`model-assets`。若安装wheel或将软件放在其他目录，应明确设置`RESEARCH_LITERATURE_LIBRARY`、`RESEARCH_LITERATURE_MODEL_CACHE`，或传入相应路径参数。读取库本身也接受显式根目录；Grammosaic发布配置已保存这些绝对路径。
+馆藏独立于 Python 包。`RESEARCH_LITERATURE_LIBRARY` 指向含 `current.json` 的目录。示例用 `default_library()` 读取此设置，再把路径传给阅读器。与工作台共用时，将 `GRAMMOSAIC_LITERATURE_ROOT` 设为同一目录。只有本地编码与重排需要另外指定模型缓存，见[配置边界](docs/commands.md#配置边界)。
 
-构建wheel使用`uv build --wheel`，由构建隔离安装已声明的setuptools；有本机缓存时可加`--offline`。不要求主应用环境预装构建后端。wheel包含解析策略JSON，文献原件、软件环境和模型权重保持外置。
+在本目录执行 `uv build` 时，uv 在隔离环境中安装 Hatchling，构建源码包并由它生成 wheel。只需 wheel 时加 `--wheel`。已缓存构建依赖时可加 `--offline`。wheel 包含 Python 模块、编目建表脚本和解析策略。源码包还包含说明与测试。馆藏、解析环境和模型权重独立安装。
 
 ```python
-from pathlib import Path
+from research_literature.commands.paths import default_library
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
-with LiteratureKnowledgeBase(Path('/path/to/research-literature/library')) as library:
+with LiteratureKnowledgeBase(default_library()) as library:
     works = library.catalogue("D-PLACE")
     hits = library.lexical("kinship", limit=5, group_by="work")
     link = library.measurement_source("wals", "81A")
@@ -60,7 +60,7 @@ with LiteratureKnowledgeBase(Path('/path/to/research-literature/library')) as li
 
 已知数据库版本时用 `version=` 限定版本。没有明确关系时返回 `None`。代码含义和观测数值由数据库提供，测量与章节的关联仅用于定位。`contents` 浏览章节，`read` 回读段落、表格及例句，`quote` 校核逐字引文。模型可用时可调用 `hybrid` 检索，按需注入查询向量或无参编码函数，`rerank` 另行执行。精确地址和词法查询无需启动向量模型。
 
-`library/current.json` 是唯一的正式选择入口。阅读器按操作打开相应组件，校验范围、聚合方式及缺组件行为见[读取与引用](docs/reading.md)。
+馆藏根目录的 `current.json` 是唯一的正式选择入口。阅读器按操作打开相应组件，校验范围、聚合方式及缺组件行为见[读取与引用](docs/reading.md)。
 
 ## 显式维护
 
@@ -70,7 +70,7 @@ python -m research_literature.commands.verify_knowledge_base --help
 python -m research_literature.commands.import_wals --help
 ```
 
-`manage` 依次接收操作名、馆藏目录和输出文件。`verify_knowledge_base` 和 `query_search_index` 用 `--root` 指定馆藏，省略时读取 `RESEARCH_LITERATURE_LIBRARY`，未配置时使用本项目的 `library`。导入 WALS 需要显式指定 CLDF、出版关系和新目录，见[维护命令](docs/commands.md)。模型缓存默认使用相邻的 `model-assets/huggingface/hub`，可用 `--cache` 或 `RESEARCH_LITERATURE_MODEL_CACHE` 覆盖。MinerU 权重在 `model-assets/mineru/`，软件环境由本项目维护。解析、分块和索引均写入新目录。
+`manage` 依次接收操作名、馆藏目录和输出文件。`verify_knowledge_base` 和 `query_search_index` 用 `--root` 指定馆藏，省略时读取 `RESEARCH_LITERATURE_LIBRARY`，未配置时使用本项目的 `library`。导入 WALS 需要显式指定 CLDF、出版关系和新目录，见[维护命令](docs/commands.md)。解析、分块和索引均写入新目录。
 
 付费后处理需显式设置`RESEARCH_LITERATURE_MODEL`、`RESEARCH_LITERATURE_API_KEY`，可另设`RESEARCH_LITERATURE_BASE_URL`。其客户端使用Responses strict schema及关闭思考配置；不读取Grammosaic密钥或模型选择。只读命令、`--help`和回归测试不调用模型。
 

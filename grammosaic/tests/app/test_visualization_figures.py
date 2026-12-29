@@ -9,8 +9,8 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from grammosaic.app.code_reports import collect_artifacts, render_saved_artifact
-from grammosaic.app.report_narrative import ReportDraft
 from grammosaic.errors import InvalidInputError
+from grammosaic.research.report_content import ReportDraft
 from grammosaic.research.visual_style import AVAILABILITY, category_color, sequential_color
 from grammosaic.research.visualization_figures import render_visualization_svg
 from tests.fixtures.data.exploration import exploration as exploration  # noqa: F401

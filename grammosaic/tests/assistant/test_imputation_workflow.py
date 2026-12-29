@@ -344,6 +344,11 @@ def test_coding_notes_and_definition_reads_preserve_both_directions(tools):
     for code in ("EA017", "EA019", "EA021"):
         assert code in str(definitions)
     notes = value["coding_notes_read"]
+    first_page = read(notes)["value"]["observation_evidence"]
+    assert isinstance(first_page["matches"], list)
+    assert first_page["matches"][0]["notes"]
+    assert len(first_page["matches"]) < first_page["total"]
+    assert first_page["next_offset"] == len(first_page["matches"])
     page = read(notes, note_terms=["inferred from", "INHERITANCE AND SUCCESSION"], limit=1)
     hits = {}
     while True:

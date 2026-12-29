@@ -39,7 +39,7 @@ def fitted(f):
     result = ok(f.a.post(path, json=request))
     assert ok(f.a.post(path, json=request)) == result
     state = ok(f.a.get(f.root))
-    assert state["trial"] is None and state["products"] == [first["product"]]
+    assert state["products"] == [first["product"]]
     assert "plans" not in state and state["reductions"] == [result["reduction"]]
     summary = result["reduction"]
     fit = ok(f.a.get(f.root + "/reductions/" + summary["id"]))

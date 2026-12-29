@@ -1,4 +1,4 @@
-"""Transform discussions retain saved selected facts without changing trial state."""
+"""Transform discussions retain saved selected facts without changing research state."""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -6,14 +6,14 @@ from types import SimpleNamespace
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from grammosaic.app.research.discussion_contracts import (
+from grammosaic.app.research.discussions import freeze_reference
+from grammosaic.data.exploration.types import TransformComparison
+from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.discussion_contracts import (
     ResearchObjectReference,
     ResearchObjectSnapshot,
     TransformReference,
 )
-from grammosaic.app.research.discussions import freeze_reference
-from grammosaic.data.exploration.types import TransformComparison
-from grammosaic.errors import ConflictError, NotFoundError
 
 
 @pytest.fixture
@@ -69,7 +69,6 @@ def comparison_service(monkeypatch):
     )
     service = SimpleNamespace(
         payload={
-            "trial": {"focus": "unrelated", "transform_draft": {"method": "draft"}},
             "materials": [],
         }
     )
@@ -86,7 +85,7 @@ def comparison_service(monkeypatch):
     return service, value, calls
 
 
-def test_selected_saved_before_after_is_frozen_without_changing_trial(comparison_service):
+def test_selected_saved_before_after_is_frozen_without_changing_research(comparison_service):
     service, comparison, calls = comparison_service
     before = deepcopy(service.payload)
     request = TransformReference(

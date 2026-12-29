@@ -8,10 +8,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
-from grammosaic.app.storage import MemoryRow, ResearchActivityRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.session import initialize_turn, new_turn
-from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.errors import NotFoundError, StaleVersionError
 from grammosaic.research.activities import ActivitySourceRef
 from grammosaic.research.activities import read as history
@@ -23,6 +22,7 @@ from grammosaic.research.activity_organization import (
     read,
     update,
 )
+from grammosaic.storage.workspace import MemoryRow, ResearchActivityRow, ResearchRecord, TaskRow
 from tests.fixtures.assistant.tools import begin, call
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -249,8 +249,8 @@ def test_finish_can_organize_and_deliver_in_one_response_without_scientific_writ
 
 
 def test_actual_task_result_is_a_readable_assistant_delivery(tools):
-    from grammosaic.app.storage import EventRow
     from grammosaic.assistant.tasks.store import TaskStore
+    from grammosaic.storage.workspace import EventRow
 
     ctx = begin(tools)
     task = actual_turn(tools, ctx)

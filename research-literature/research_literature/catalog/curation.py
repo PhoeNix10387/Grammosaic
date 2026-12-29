@@ -21,23 +21,6 @@ CATEGORIES = {
     "visual-analysis-interaction",
 }
 PRIORITIES = {"P1", "P2", "P3", "U"}
-DDL = (
-    "CREATE TABLE curation_batches (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, "
-    "created_at TEXT NOT NULL, payload TEXT NOT NULL)",
-    "CREATE TABLE work_classifications (work_id TEXT PRIMARY KEY REFERENCES works, "
-    "batch_id TEXT NOT NULL REFERENCES curation_batches, priority TEXT NOT NULL "
-    "CHECK(priority IN ('P1','P2','P3','U')), record TEXT NOT NULL)",
-    "CREATE TABLE work_classification_categories (work_id TEXT NOT NULL REFERENCES "
-    "work_classifications ON DELETE CASCADE, category TEXT NOT NULL, "
-    "PRIMARY KEY(work_id,category))",
-    "CREATE INDEX classification_category ON work_classification_categories(category,work_id)",
-    "CREATE INDEX classification_priority ON work_classifications(priority,work_id)",
-    "CREATE TABLE document_parsing_plans (document_id TEXT PRIMARY KEY "
-    "REFERENCES documents(document_id), "
-    "batch_id TEXT NOT NULL REFERENCES curation_batches, file_sha256 TEXT NOT NULL, "
-    "eligibility TEXT NOT NULL CHECK(eligibility IN ('eligible','hold')), recommended_tier TEXT "
-    "NOT NULL CHECK(recommended_tier IN ('standard','advanced')), payload TEXT NOT NULL)",
-)
 
 
 def parsing_plan(row, priority, policy):
@@ -82,28 +65,10 @@ def parsing_plan(row, priority, policy):
     }
 
 
-def _initialize(db):
-    version = db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone()[0]
-    if version in {"6", "7"}:
-        for table in (
-            "curation_batches",
-            "work_classifications",
-            "work_classification_categories",
-            "document_parsing_plans",
-        ):
-            db.execute(f"SELECT 1 FROM {table} LIMIT 0")
-        return
-    if version != "5":
-        raise ValueError("Curation requires bibliography schema 5 or curation schema 6/7")
-    for statement in DDL:
-        db.execute(statement)
-    db.execute("UPDATE metadata SET value='6' WHERE key='schema_version'")
-
-
 def apply_curation(
     root, batch_id, classifications, documents, policy, provenance, *, expected_batch=None
 ):
-    """Validate a complete release, then migrate/publish atomically. No PDF or index processing."""
+    """Validate a complete release, then publish atomically. No PDF or index processing."""
     records = classifications["records"]
     by_id = {r["work_id"]: r for r in records}
     if len(by_id) != len(records):
@@ -146,7 +111,6 @@ def apply_curation(
                 raise ValueError("Stale file identity")
             if states[row["document_id"]] != (row["parse_status"], bool(row["search_allowed"])):
                 raise ValueError("Stale document state")
-        _initialize(db)
         current = db.execute(
             "SELECT value FROM metadata WHERE key='active_curation_batch'"
         ).fetchone()
@@ -182,28 +146,19 @@ def apply_curation(
                 "INSERT INTO work_classification_categories VALUES (?,?)",
                 [(r["work_id"], c) for c in r["categories"]],
             )
-        selected_ids = None
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='work_selections'").fetchone():
-            selected_ids = {
-                r[0]
-                for r in db.execute(
-                    "SELECT selected_document_id FROM work_selections WHERE status='active'"
-                )
-            }
+        selected_ids = {
+            r[0]
+            for r in db.execute(
+                "SELECT selected_document_id FROM work_selections WHERE status='active'"
+            )
+        }
         for row in documents:
-            plan = parsing_plan(row, by_id[row["work_id"]]["priority"], policy)
-            if selected_ids is not None:
-                selected = row["document_id"] in selected_ids
-                plan["selection_status"] = "active" if selected else "suppressed"
-                plan["execution_status"] = (
-                    ("hold" if plan["eligibility"] == "hold" else "queued")
-                    if selected
-                    else "suppressed"
-                )
+            status = "active" if row["document_id"] in selected_ids else "suppressed"
+            plan = parsing_plan(row | {"status": status}, by_id[row["work_id"]]["priority"], policy)
             db.execute(
                 "INSERT INTO document_parsing_plans "
                 "(document_id,batch_id,file_sha256,eligibility,"
-                "recommended_tier,payload) VALUES (?,?,?,?,?,?)",
+                "recommended_tier,payload,selection_status) VALUES (?,?,?,?,?,?,?)",
                 (
                     row["document_id"],
                     batch_id,
@@ -211,23 +166,14 @@ def apply_curation(
                     plan["eligibility"],
                     plan["recommended_tier"],
                     encoded(plan),
+                    status,
                 ),
             )
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='work_selections'").fetchone():
-            db.execute(
-                "UPDATE document_parsing_plans SET selection_status=CASE WHEN "
-                "EXISTS(SELECT 1 FROM work_selections w WHERE w.selected_document_id="
-                "document_parsing_plans.document_id AND w.status='active') "
-                "THEN 'active' ELSE 'suppressed' END"
-            )
-        for key, value in {
-            "active_curation_batch": batch_id,
-        }.items():
-            db.execute(
-                "INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) "
-                "DO UPDATE SET value=excluded.value",
-                (key, value),
-            )
+        db.execute(
+            "INSERT INTO metadata VALUES ('active_curation_batch',?) ON CONFLICT(key) "
+            "DO UPDATE SET value=excluded.value",
+            (batch_id,),
+        )
     return {
         "batch_id": batch_id,
         "changed": True,
@@ -237,16 +183,12 @@ def apply_curation(
 
 
 def classifications(root, *, category=None, priority=None, work_id=None):
-    """Read/filter current catalogue assignments; old catalogues return no assignments."""
+    """Read/filter current catalogue assignments."""
     if category is not None and category not in CATEGORIES:
         raise ValueError("Unknown category")
     if priority is not None and priority not in PRIORITIES:
         raise ValueError("Unknown priority")
     with _connect(root) as db:
-        if not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='work_classifications'"
-        ).fetchone():
-            return []
         rows = db.execute(
             "SELECT w.record,w.batch_id FROM work_classifications w WHERE "
             "(? IS NULL OR w.priority=?) AND (? IS NULL OR w.work_id=?) AND "
@@ -259,10 +201,9 @@ def classifications(root, *, category=None, priority=None, work_id=None):
 
 def parsing_plans(root, *, include_suppressed=False):
     with _connect(root) as db:
-        rows = [
-            json.loads(r[0])
-            for r in db.execute("SELECT payload FROM document_parsing_plans ORDER BY document_id")
-        ]
-        return [
-            r for r in rows if include_suppressed or r.get("selection_status", "active") == "active"
-        ]
+        rows = db.execute(
+            "SELECT payload FROM document_parsing_plans "
+            "WHERE ? OR selection_status='active' ORDER BY document_id",
+            (include_suppressed,),
+        )
+        return [json.loads(row[0]) for row in rows]

@@ -38,6 +38,16 @@ it("keeps all category colors in the same compact key", () => {
   expect(within(key).queryByRole("button")).toBeNull();
 });
 
+it("explains the tree denominator and drops coordinate warnings after clearing a selection", () => {
+  const { rerender } = render(
+    <SpatialReadingLegend data={data} variableId={null} mode="availability" hasTree unlocatedSites={4} />,
+  );
+  expect(screen.getByText("谱系按来源记录计数。")).toBeTruthy();
+  expect(screen.getByText("选区内 4 个位置缺少有效坐标。")).toBeTruthy();
+  rerender(<SpatialReadingLegend data={data} variableId={null} mode="availability" />);
+  expect(screen.queryByText(/谱系按|缺少有效坐标/)).toBeNull();
+});
+
 it("switches the visible key from category values to availability without retaining stale labels", () => {
   const { rerender } = render(
     <SpatialReadingLegend data={data} variableId="X" mode="value" />,

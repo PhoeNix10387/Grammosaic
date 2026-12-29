@@ -8,12 +8,12 @@ from uuid import uuid4
 from pydantic import Field
 from sqlalchemy import func, select
 
-from grammosaic.app import storage as s
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import Operation
 from grammosaic.research.report_editions import ReportEditionRef
 from grammosaic.research.report_evidence import visible_report
+from grammosaic.storage import workspace as s
 
 SourceKind = Literal[
     "task",
@@ -184,7 +184,7 @@ def _link(
     details=None,
     explicit=False,
 ):
-    from grammosaic.research.workspace import now
+    from grammosaic.platform.time import utc_now_iso
 
     if activity_id is not None:
         _activity(session, record.id, activity_id)
@@ -209,7 +209,7 @@ def _link(
             explicit=explicit,
             task_id=task_id,
             payload=details or {},
-            created_at=now(),
+            created_at=utc_now_iso(),
         )
         session.add(row)
     else:
@@ -398,7 +398,7 @@ def record_operation_sources(
 
 def write_activity(session, record, command):
     """Shared activity mutation inside the caller's organization transaction."""
-    from grammosaic.research.workspace import now
+    from grammosaic.platform.time import utc_now_iso
 
     if not command.title.strip():
         raise InvalidInputError("活动标题不能为空。")
@@ -416,7 +416,7 @@ def write_activity(session, record, command):
             raise InvalidInputError("活动归组不能形成循环。")
         seen.add(parent)
         parent = _activity(session, record.id, parent).parent_id
-    stamp = now()
+    stamp = utc_now_iso()
     value = Activity(
         id=identity,
         parent_id=parent_id,

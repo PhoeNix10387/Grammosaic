@@ -3,6 +3,7 @@
 import csv
 import io
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -46,6 +47,36 @@ def delimited_start(data: bytes, fmt: str) -> tuple[list[str], bool]:
                     return first, True
                 width = len(row) if any(field.strip() for field in row) else 0
         return first, False
+
+
+@contextmanager
+def worksheet_rows(data: bytes, sheet: str | None):
+    """Stream actual cells even when the workbook cached a smaller used range."""
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=False)
+    try:
+        names = [ws.title for ws in workbook.worksheets]
+        if not names or (sheet is not None and sheet not in names):
+            raise ValueError("Selected XLSX sheet does not exist")
+        selected = workbook[sheet or names[0]]
+        selected.reset_dimensions()
+        yield names, selected.title, _worksheet_records(selected.iter_rows(values_only=True))
+    finally:
+        workbook.close()
+
+
+def _worksheet_records(rows):
+    header = next(rows, ())
+    yield header
+    for row in rows:
+        # Excel omits trailing nulls. Never truncate extra cells or renumber gaps.
+        # With dimensions reset, openpyxl yields [] for a gap and () for a
+        # stored empty row. Only the latter represents an actual observation.
+        if row == []:
+            yield ()
+        else:
+            yield row + (None,) * (len(header) - len(row))
 
 
 def _unique_fields(pairs):
@@ -93,16 +124,8 @@ def record_table(data: bytes, fmt: str, sheet: str | None = None) -> RecordTable
     if fmt in {"csv", "tsv"}:
         records = _records(delimited_rows(data, fmt), "Delimited input")
     elif fmt == "xlsx":
-        from openpyxl import load_workbook
-
-        workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=False)
-        try:
-            sheet = sheet or workbook.sheetnames[0]
-            if sheet not in workbook.sheetnames:
-                raise ValueError("Selected XLSX sheet does not exist")
-            records = _records(workbook[sheet].iter_rows(values_only=True), "XLSX")
-        finally:
-            workbook.close()
+        with worksheet_rows(data, sheet) as (_, sheet, rows):
+            records = _records(rows, "XLSX")
     elif fmt == "json":
         values = read_record_json(data)
         if not isinstance(values, list) or any(not isinstance(r, dict) for r in values):

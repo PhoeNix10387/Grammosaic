@@ -3,10 +3,10 @@
 
 import pytest
 
-from grammosaic.app.research.user_messages import record_user_message
-from grammosaic.app.storage import ResearchRecord, TaskRow
 from grammosaic.errors import ConflictError
 from grammosaic.research.choices import ProposeMeasurements, SaveRequirement
+from grammosaic.research.user_messages import record_user_message
+from grammosaic.storage.workspace import ResearchRecord, TaskRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -223,6 +223,8 @@ def test_graphical_expert_guidance_keeps_original_selection_across_revision(choi
                     {
                         "kind": reference["kind"],
                         "request": reference,
+                        **({"read_query": {**reference["query"], "limit": 7}}
+                           if reference["kind"] == "exploration" else {}),
                         "value": {"large": "omitted"},
                     },
                 ],
@@ -250,6 +252,8 @@ def test_graphical_expert_guidance_keeps_original_selection_across_revision(choi
     selector = ResearchRequirement.model_validate(first).model_dump(mode="json")["references"][0]
     assert selector["kind"] == reference["kind"]
     assert "value" not in selector
+    if reference["kind"] == "exploration":
+        assert selector["query"]["limit"] == 7
     for key, value in reference.items():
         if key not in {"query", "reading"}:
             assert selector[key] == value

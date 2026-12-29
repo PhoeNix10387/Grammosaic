@@ -4,11 +4,11 @@ import json
 
 from sqlalchemy import func, select
 
-from grammosaic.app.storage import CodeRunRow
 from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.research import code_basis
 from grammosaic.research.code_environment import freeze_invocation
 from grammosaic.research.code_inputs import resolve_files
+from grammosaic.storage.workspace import CodeRunRow
 
 
 def statuses(session, research_id, identities):

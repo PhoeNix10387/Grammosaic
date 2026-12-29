@@ -119,7 +119,7 @@ it("defers the second reader, keeps original row numbers for references, and dis
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attachment, {
     once: true,
   });
-  fireEvent.click(pane.getByText("引用这些记录"));
+  fireEvent.click(pane.getByText("引用这 2 条"));
   expect(attachment.mock.calls[0][0].detail.references).toEqual([subset]);
   view.rerender(<Reader target={null} />);
   expect(screen.queryByRole("complementary")).toBeNull();
@@ -243,7 +243,7 @@ it("never offers an unavailable set of rows as an attachment", async () => {
   fireEvent.click(screen.getByRole("button", { name: "固定表中 2 行" }));
   view.rerender(<Reader target={result} />);
   expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(screen.queryByText("引用这些记录")).toBeNull();
+  expect(screen.queryByText(/引用这 .* 条/)).toBeNull();
   expect(screen.queryByText("整表加入讨论")).toBeNull();
 });
 

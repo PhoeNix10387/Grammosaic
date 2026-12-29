@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 import pytest
+from bs4 import BeautifulSoup
 
 from grammosaic.app import reports
 from grammosaic.app.report_narrative import literature_sources, report_source_reading
@@ -201,9 +202,17 @@ def test_native_url_joins_library_and_uploaded_copies_but_does_not_create_page_t
     document = reports.read_report(
         host.service, ctx.owner, ctx.research_id, report.data["value"]["id"]
     )
-    assert "印刷页：93" in document.html and "A. Different" in document.html
-    assert "仅书目信息" in document.html and "来源引用待核对" not in document.html
-    assert 'id="report-source-2"' in document.html and 'id="report-source-3"' not in document.html
+    doc = BeautifulSoup(document.html, "html.parser")
+    first, second = doc.select("#research-sources > ol > li")
+    assert "A. Different" in second.get_text() and "A. Different" not in first.get_text()
+    assert "仅书目信息" in doc.select_one('[data-report-target="report-source-1"]').get_text()
+    assert "来源引用待核对" not in document.html
+    # Only the library and upload have passages. The printed page belongs to the upload.
+    book, table = first.select(".source-position")
+    assert book.strong.get_text() == "文件第 1 页"
+    assert table.strong.get_text() == "印刷页 93 表格"
+    assert "表：2" in table.get_text() and "文件页：4" in table.get_text()
+    assert "印刷页" not in second.get_text()
 
 
 def test_replacement_restores_prior_attribution_and_leaves_unrelated_changes(study):
@@ -443,8 +452,8 @@ def test_branch_access_history_only_sees_its_own_lineage(study, event_kind):
 def test_withdrawing_part_of_a_generation_keeps_shared_web_artifact(study, earlier, later):
     from sqlalchemy import select
 
-    from grammosaic.app.storage import ArtifactRow, EventRow
     from grammosaic.assistant.tasks.replacement import _retire_events
+    from grammosaic.storage.workspace import ArtifactRow, EventRow
 
     host, ctx, store = study
     seen = {
@@ -636,7 +645,9 @@ def test_reader_index_only_actual_words_in_this_branch_and_owned_trace(study):
         receipt = call(host, ctx, "evidence.find_passages", result_ref=root, text=word,
                        include_text=include)
         keep(ctx, store, receipt.model_dump(mode="json"))
-    assert store.write(ctx.task_id, ctx.task_generation, "result", {"text": "Done."}, status="succeeded")
+    assert store.write(
+        ctx.task_id, ctx.task_generation, "result", {"text": "Done."}, status="succeeded"
+    )
     follow = host.begin(ctx.owner, ctx.research_id)
     task(host, follow, store, ctx.task_id)
     args = host.service, ctx.owner, ctx.research_id
@@ -665,7 +676,9 @@ def test_reader_index_only_actual_words_in_this_branch_and_owned_trace(study):
     assert expanded["web_excerpt"]["after"] == "next\nSame page"
     assert "Previous page" not in str(expanded)
     assert "Other page" not in str(expanded)
-    assert store.write(follow.task_id, follow.task_generation, "result", {"text": "Done."}, status="succeeded")
+    assert store.write(
+        follow.task_id, follow.task_generation, "result", {"text": "Done."}, status="succeeded"
+    )
     other = host.begin(ctx.owner, ctx.research_id)
     task(host, other, store)
     assert web_documents(*args, other.task_id) == []

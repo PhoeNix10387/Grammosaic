@@ -1,4 +1,5 @@
-import { isMessageCitation } from "../../shared/ResearchElement";
+import { isMessageCitation, researchReferenceKey } from "../../shared/ResearchElement";
+import { viewLabel } from "../samples/readingLabels";
 import { quoteCaption } from "../../shared/MessageDiscussion";
 import { locatedSampleTitle } from "../samples/sampleReadings";
 import { memberFocusLabel } from "../code/chartMemberTables";
@@ -109,7 +110,7 @@ function SingleDiscussionContext({
         <>
           讨论时所看资料　{" "}
           {value.kind === "visualization"
-            ? value.selection_label || "原领域视图"
+            ? viewLabel(value, {title: snapshot.kind === "visualization" ? snapshot.value.title : undefined})
             : `${visual?.title ?? value.artifact_name ?? "原计算结果"}${visual?.items.length === 1 ? ` · ${visual.items[0].label}` : value.selection_ids?.length ? ` · 所选 ${value.selection_ids.length} 个对象` : ""}${value.row_indices?.length ? ` · 所选 ${value.row_indices.length} 条记录` : ""}`}
         </>
       }
@@ -133,7 +134,7 @@ function SingleDiscussionContext({
                 {navigation
                   ? "返回中…"
                   : value.kind === "visualization"
-                    ? "回到讨论时的分布图"
+                    ? "回到讨论时的视图"
                     : "回到讨论时的图表与数表"}
               </button>
               <ContinuityControls
@@ -174,31 +175,17 @@ export function hasDiscussionReference(request: ResearchObjectReference) {
   );
 }
 
-export function hasObjectDetail(request: ResearchObjectReference) {
-  if (!hasDiscussionReference(request)) return false;
-  if (request.kind === "exploration")
-    return (
-      !!request.object_keys?.length ||
-      !!request.coverage ||
-      !!Object.keys(request.missing_pattern ?? {}).length
-    );
-  return true;
-}
-
-function firstDiscussionTarget(
-  refs: { request: ResearchObjectReference }[],
-  index: number,
-) {
-  const request = refs[index].request;
-  return (
-    request.kind !== "variable" &&
-    hasObjectDetail(request) &&
-    !refs
-      .slice(0, index)
-      .some(
-        (prior) => JSON.stringify(prior.request) === JSON.stringify(request),
-      )
-  );
+function discussionTargets<T extends { request: ResearchObjectReference }>(refs: T[]) {
+  const seen = new Set<string>();
+  // Keep the original index so a summary opens the same captured reference.
+  return refs.flatMap((item, index) => {
+    const ref = item.request;
+    if (ref.kind === "variable" || !hasDiscussionReference(ref)) return [];
+    const key = researchReferenceKey(ref);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{ item, index }];
+  });
 }
 
 function selectedLabel(ref: Extract<ResearchObjectReference, {kind:"code"}>) {
@@ -207,11 +194,9 @@ function selectedLabel(ref: Extract<ResearchObjectReference, {kind:"code"}>) {
   return memberFocusLabel(f, (ref.selection_ids?.length ?? 0) > 1);
 }
 
-function originalFigureLabel(ref: ResearchObjectReference) {
+function originalFigureLabel(ref: ResearchObjectReference, title?: string) {
   if (ref.kind === "visualization")
-    return ref.selection_label
-      ? "回到原图，" + ref.selection_label
-      : "回到原分布图";
+    return "回到原图，" + viewLabel(ref, { title });
   if (ref.kind === "code" && ref.selection_ids?.length)
     return "提问时的选区，" + selectedLabel(ref);
   if (ref.kind === "code" && ref.artifact_name?.endsWith(".view.json"))
@@ -222,11 +207,13 @@ function OriginalFigureLink({
   research,
   reference,
   snapshot,
+  title,
   onResume,
 }: {
   research: string;
   reference: ResearchObjectReference;
   snapshot?: Snapshot;
+  title?: string;
   onResume: (position: ReadingPosition) => void;
 }) {
   const [error, setError] = useState("");
@@ -265,7 +252,8 @@ function OriginalFigureLink({
           }
         }}
       >
-        {originalFigureLabel(reference)} <span aria-hidden="true">↗</span>
+        {originalFigureLabel(reference, snapshot?.kind === "visualization" ? snapshot.value.title : title)}
+        <span aria-hidden="true">↗</span>
       </button>
       {error && <span role="alert">{error}</span>}
     </div>
@@ -293,11 +281,8 @@ function FullDiscussionContext({
 }) {
   return (
     <>
-      {task?.references.map((snapshot, index) =>
-        !firstDiscussionTarget(
-          task.references,
-          index,
-        ) ? null : snapshot.kind === "common_sample" ? (
+      {task && discussionTargets(task.references).map(({ item: snapshot, index }) =>
+        snapshot.kind === "common_sample" ? (
           <SampleHistory
             key={index}
             study={task.research_id}
@@ -321,7 +306,7 @@ function FullDiscussionContext({
           snapshot.kind === "transform" ||
           snapshot.kind === "material" ||
           snapshot.kind === "literature" ||
-          snapshot.kind === "trial" ||
+          snapshot.kind === "processing_draft" ||
           snapshot.kind === "exploration" ? (
           <AssistantDetail
             key={index}
@@ -352,12 +337,9 @@ function FullDiscussionContext({
                             ? snapshot.value.name
                             : snapshot.kind === "literature"
                               ? snapshot.value.title
-                              : snapshot.kind === "trial"
-                                ? "试验材料与加工草稿"
-                                : snapshot.request.selection_label ||
-                                  (snapshot.request.object_keys?.length
-                                    ? `所选探索对象 · ${snapshot.request.object_keys.length} 个`
-                                    : "探索变量与范围")}{" "}
+                              : snapshot.kind === "processing_draft"
+                                ? "加工草稿与输入材料"
+                                : viewLabel(snapshot.request)}{" "}
               </>
             }
           >
@@ -413,17 +395,23 @@ export function DiscussionContext(props: DiscussionProps) {
   const { task } = props;
   const reading = task.viewing;
   const originalReading = () => {
-    if (!reading || !hasObjectDetail(reading) || !task.references.every(ref => isMessageCitation(ref.request))) return null;
+    if (!reading || !hasDiscussionReference(reading) || !task.references.every(ref => isMessageCitation(ref.request))) return null;
     if (reading.kind === "common_sample")
       return <SampleHistory study={task.research_id} reference={reading} />;
     if (props.onResume && originalFigureLabel(reading))
       return <OriginalFigureLink research={task.research_id} reference={reading} onResume={props.onResume} />;
     return (
-      <AssistantDetail title={`提问时的${discussionLabel(reading.kind)}`}
+      <AssistantDetail title={`提问时的${reading.kind === "exploration" || reading.kind === "visualization"
+        ? viewLabel(reading) : discussionLabel(reading.kind)}`}
         className="discussion-context" discussionReference={reading}>
-        <PendingReferenceReading research={task.research_id} reference={reading}
-          variableNames={props.variableNames} openCard={props.openCard}
-          openSource={props.openSource} onExplore={props.onExplore} />
+        {(close) => (
+          <PendingReferenceReading retained research={task.research_id} reference={reading}
+            variableNames={props.variableNames} openCard={props.openCard}
+            openSource={props.openSource} onExplore={props.onExplore && (reference => {
+              close();
+              props.onExplore?.(reference);
+            })} />
+        )}
       </AssistantDetail>
     );
   };
@@ -453,7 +441,7 @@ function discussionLabel(kind: string) {
     transform: "加工前后",
     material: "研究材料",
     literature: "文献",
-    trial: "试验材料",
+    processing_draft: "加工草稿",
     exploration: "变量探索",
     common_sample: "共同样本",
     code: "计算结果",
@@ -482,9 +470,8 @@ function LazyDiscussionContext({
     );
   return (
     <>
-      {task.references.map((reference, index) =>
-        !firstDiscussionTarget(task.references, index) ? null : reference
-            .request.kind === "common_sample" ? (
+      {discussionTargets(task.references).map(({ item: reference, index }) =>
+        reference.request.kind === "common_sample" ? (
           <SampleHistory
             key={index}
             study={task.research_id}
@@ -497,6 +484,7 @@ function LazyDiscussionContext({
             key={index}
             research={task.research_id}
             reference={reference.request}
+            title={reference.label}
             onResume={props.onResume}
           />
         ) : (
@@ -535,7 +523,9 @@ function LazyDiscussionContext({
             >
               {reference.request.kind === "code" && reference.request.artifact_name?.endsWith(".science.json") &&
                 "查看讨论时的逐项结果　"}
-              {(reference.request.kind === "upload" && uploadLabel(reference.request, props.study))
+              {reference.request.kind === "exploration" || reference.request.kind === "visualization"
+                ? viewLabel(reference.request, { title: reference.label })
+                : (reference.request.kind === "upload" && uploadLabel(reference.request, props.study))
                 || quoteLabel(reference.request, reference.label) || reference.label || discussionLabel(reference.request.kind)}
               {reference.request.kind === "code" &&
                 !!reference.request.selection_ids?.length &&
@@ -596,7 +586,9 @@ export function AssistantDetail({
       {open &&
         createPortal(
           <Modal
-            title={heading}
+            title={discussionReference && discussionReference !== "inherit"
+              && discussionReference.kind === "exploration" && discussionReference.selection_label
+              ? "核对探索选区" : heading}
             layout="reading"
             discussionReference={discussionReference}
             close={() => setOpen(false)}

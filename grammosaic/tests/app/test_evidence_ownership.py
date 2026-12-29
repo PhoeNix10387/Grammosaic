@@ -7,7 +7,6 @@ from pathlib import Path
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from grammosaic.app.storage import ReportRow, TaskRow
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.report_evidence import (
     cited_passages,
@@ -16,6 +15,7 @@ from grammosaic.research.report_evidence import (
     report_origin,
     visible_report,
 )
+from grammosaic.storage.workspace import ReportRow, TaskRow
 
 
 def test_saved_passage_and_its_citation_are_readable_offline_without_an_assistant():

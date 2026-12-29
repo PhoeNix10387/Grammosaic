@@ -83,44 +83,6 @@ class ReadingManifest(BaseModel):
         return self
 
 
-SCHEMA = """
-CREATE TABLE works(work_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-CREATE TABLE aliases(alias TEXT PRIMARY KEY, work_id TEXT NOT NULL REFERENCES works,
- payload TEXT NOT NULL);
-CREATE TABLE document_state(document_id TEXT PRIMARY KEY REFERENCES documents(document_id),
- file_available INTEGER NOT NULL, parse_status TEXT NOT NULL, search_allowed INTEGER NOT NULL,
- hybrid_indexed INTEGER NOT NULL, active_representation TEXT, reading_status TEXT NOT NULL);
-CREATE TABLE representations(id TEXT PRIMARY KEY,
- document_id TEXT NOT NULL REFERENCES documents(document_id),
- file_sha256 TEXT NOT NULL, parser TEXT NOT NULL, path TEXT NOT NULL,
- status TEXT NOT NULL, details TEXT NOT NULL);
-CREATE TABLE source_passages(id TEXT PRIMARY KEY, original_id TEXT NOT NULL,
- representation_id TEXT NOT NULL REFERENCES representations, document_id TEXT NOT NULL,
- work_id TEXT NOT NULL, payload TEXT NOT NULL, text_sha256 TEXT NOT NULL);
-CREATE INDEX source_original ON source_passages(original_id);
-CREATE INDEX source_document ON source_passages(document_id);
-CREATE TABLE collections(id TEXT PRIMARY KEY, description TEXT NOT NULL);
-CREATE TABLE collection_members(collection_id TEXT NOT NULL REFERENCES collections,
- source_json TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY(collection_id,source_json));
-CREATE TABLE topics(id TEXT PRIMARY KEY, description TEXT NOT NULL);
-CREATE TABLE work_topics(work_id TEXT NOT NULL REFERENCES works,
- topic_id TEXT NOT NULL REFERENCES topics,
- PRIMARY KEY(work_id,topic_id));
-CREATE TABLE public_bindings(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
-CREATE TABLE identity_candidates(left_work TEXT NOT NULL,right_work TEXT NOT NULL,
- reason TEXT NOT NULL,
- PRIMARY KEY(left_work,right_work));
-"""
-
-
-def initialize_sources(db):
-    """Explicit migration entry only; never called by readers."""
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='representations'").fetchone():
-        raise ValueError("Source schema already installed")
-    db.executescript(SCHEMA)
-    db.execute("UPDATE metadata SET value='4' WHERE key='schema_version'")
-
-
 def register_representation(db, document, bundle, path, parser, status="complete", details=None):
     representation = identity([document["sha256"], parser, bundle])
     db.execute(

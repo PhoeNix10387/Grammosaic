@@ -4,11 +4,11 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.report_judgments import ReportCitation, check_current, judgment_updates
 from grammosaic.errors import InvalidInputError
 from grammosaic.research import code
 from grammosaic.research.pairing_scenarios import evaluate_scenario
 from grammosaic.research.records import read
+from grammosaic.research.report_judgments import ReportCitation, check_current, judgment_updates
 from tests.fixtures.foundation import foundation_app as foundation_app
 from tests.fixtures.foundation import setup_study
 from tests.fixtures.inquiry import answers, decide, ok, save, seed

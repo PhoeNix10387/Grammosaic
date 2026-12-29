@@ -3,12 +3,18 @@
 import pytest
 from sqlalchemy import select, text
 
-from grammosaic.app.research.discussion_contracts import ExplorationReference, TrialReference
-from grammosaic.app.research.discussions import freeze_reference, register_discussion_references
-from grammosaic.app.storage import MemoryRow, ReceiptRecord, ResearchRecord
+from grammosaic.app.research.discussions import check_discussion_references, freeze_reference
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.errors import InvalidInputError
-from grammosaic.research.measurement_interpretations import read, store_for
+from grammosaic.research.choices import SaveRequirement
+from grammosaic.research.discussion_contracts import (
+    ExplorationReference,
+    ProcessingDraftReference,
+)
+from grammosaic.research.material_versions import store_for
+from grammosaic.research.measurement_interpretations import read
+from grammosaic.research.user_messages import latest_editable_input, record_user_message
+from grammosaic.storage.workspace import MemoryRow, ReceiptRecord, ResearchRecord, TaskRow
 from tests.fixtures.foundation import foundation_app as foundation_app
 from tests.fixtures.foundation import setup_study
 from tests.fixtures.workspace import op
@@ -30,6 +36,56 @@ def _save(client, root, path, **options):
     response = client.post(root + "/materials/" + path, json=op(**options))
     response.raise_for_status()
     return response.json()["materials"][0]
+
+
+@pytest.mark.parametrize("author", ["user", "assistant"])
+def test_guidance_and_revision_reopen_the_same_exploration_as_the_message(foundation_app, author):
+    client, service = foundation_app
+    study, root, owner, materials = setup_study(client, service, [GB])
+    identity = materials[GB]["id"]
+    request = {"kind": "exploration", "query": {"variables": [identity], "limit": 1}}
+    snapshot = client.post(root + "/references/read", json=request).raise_for_status().json()
+    assert not snapshot["request"]["query"].get("input_materials")
+    assert snapshot["read_query"]["input_materials"][0]["adoption"] == materials[GB]["adoption"]
+    task_id = op()["operation_id"]
+    with service.database.session() as session:
+        record = service.owned(session, owner, study)
+        task = TaskRow(
+            id=task_id, research_id=study, kind="discussion", status="running",
+            version=1, generation=1, payload={"references": [snapshot]},
+        )
+        session.add(task)
+        session.flush()
+        message = record_user_message(
+            session, record, task, operation_id=task_id, text="保留全部已记录的语言。",
+        )
+        original = latest_editable_input(session, study).references[0]
+        session.commit()
+    service.save_requirement(
+        owner, study,
+        SaveRequirement(**op(
+            text="按图中的范围比较。", author=author,
+            source_message_event_id=message.event_id if author == "user" else None,
+        )),
+        task_context={"task_id": task_id, "generation": 1},
+    )
+    with service.database.session() as session:
+        session.get(TaskRow, task_id).status = "completed"
+        session.commit()
+    first = client.get(root).json()["requirements"][0]
+    _save(client, root, "categories", material_id=identity, included_codes=PRESENT)
+    revised = client.post(
+        root + "/requirements",
+        json=op(requirement_id=first["id"], expected_version=1, text="沿用原图中的范围。"),
+    ).raise_for_status().json()["requirements"][0]
+    for entry in (first, revised, revised["history"][0]):
+        assert entry["references"] == [original]
+    reopened = client.post(
+        root + "/references/read", json=revised["references"][0],
+    ).raise_for_status().json()
+    frozen = client.post(root + "/exploration/read", json=reopened["read_query"])
+    assert frozen.raise_for_status().json()["descriptive"]["common_units"] == 2031
+    assert _read(client, root, [identity])["descriptive"]["common_units"] == 961
 
 
 def test_measurement_code_cannot_create_a_material_during_a_read(foundation_app):
@@ -79,11 +135,51 @@ def test_reject_two_versions_in_either_order_and_keep_parallel_materials(foundat
     )
     ids = [mid, alternative["id"]]
     assert ids[0] != ids[1]
+    # One supplied copy must not turn a measurement code into a material ID,
+    # either in a displayed variable or in a hidden denominator.
+    for item in (current, alternative):
+        for selection in (
+            {"variables": [GB]}, {"variables": [item["id"]], "sample_variables": [GB]}
+        ):
+            response = client.post(
+                root + "/exploration/read", json={**selection, "input_materials": [item]}
+            )
+            assert response.status_code == 400, response.text
+            assert "材料编号" in response.json()["detail"] and item["id"] in response.text
     for copies in ([current, alternative], [alternative, current]):
         result = _read(client, root, ids, input_materials=copies)
         assert [v["column_id"] for v in result["variables"]] == ids
         assert [v["valid_units"] for v in result["descriptive"]["variables"]] == [961, 2031]
         assert result["descriptive"]["common_units"] == 961
+
+
+@pytest.mark.parametrize("path", ["categories", "scope"])
+def test_saving_from_a_message_preserves_a_later_rename(foundation_app, path):
+    client, service = foundation_app
+    study, root, owner, materials = setup_study(client, service, [GB])
+    mid = materials[GB]["id"]
+    snapshot = freeze_reference(
+        service, owner, study, ExplorationReference(query={"variables": [mid]})
+    )
+    original = snapshot["read_query"]["input_materials"][0]
+    client.patch(root + "/materials/" + mid, json=op(name="Renamed")).raise_for_status()
+    edit = (
+        dict(material_id=mid, input_material=original, included_codes=PRESENT)
+        if path == "categories"
+        else dict(material_ids=[mid], input_materials=[original], scope=INDO)
+    )
+    current = _save(client, root, path, **edit)
+    assert current["id"] == mid
+    assert current["name"] == "Renamed"
+    assert current["adoption"] != original["adoption"]
+
+    copy = _save(client, root, path, **edit, save_as_new=True)
+    assert copy["id"] != mid
+    assert copy["name"] == materials[GB]["name"]
+    assert copy["scope"] == current["scope"]
+    assert copy["included_codes"] == current["included_codes"]
+    assert client.get(root).json()["materials"] == [current, copy]
+    assert original == materials[GB]
 
 
 def test_preview_and_both_edit_paths_share_effective_selection(foundation_app):
@@ -227,7 +323,7 @@ def test_invalid_category_or_scope_does_not_write_any_part_of_a_save(foundation_
         assert response.status_code == 400, response.text
         for attachment in (
             ExplorationReference(query={"variables": [mid], "input_materials": [copy]}),
-            TrialReference(draft={"variables": [copy]}),
+            ProcessingDraftReference(draft={"variables": [copy]}),
         ):
             with pytest.raises(InvalidInputError):
                 freeze_reference(service, owner, study, attachment)
@@ -251,56 +347,50 @@ def test_invalid_category_or_scope_does_not_write_any_part_of_a_save(foundation_
                 assert session.get(ReceiptRecord, (owner, request["operation_id"])) is None
 
 
-def test_discussion_copy_promoted_only_by_explicit_save_and_replay_keeps_edits(foundation_app):
+def test_processing_and_exploration_discuss_same_version_without_publishing_copies(foundation_app):
     client, service = foundation_app
     study, root, owner, materials = setup_study(client, service, [GB])
     original = materials[GB]
     mid = original["id"]
-    attachment = TrialReference(draft={"variables": [original], "focus": {"variable_ids": [mid]}})
-    snapshot = freeze_reference(service, owner, study, attachment)
-    retained_id = snapshot["read_query"]["variables"][0]
+    draft = ProcessingDraftReference(
+        draft={"variables": [original], "focus": {"variable_ids": [mid]}}
+    )
+    page = ExplorationReference(query={"variables": [mid]})
+    snapshots = [freeze_reference(service, owner, study, item) for item in (draft, page)]
+    query = snapshots[0]["read_query"]
+    assert query == snapshots[1]["read_query"]
+    assert query["variables"] == [mid]
+    assert query["input_materials"] == [original]
 
-    def register():
-        with service.database.session() as session:
-            record = service.owned(session, owner, study)
-            register_discussion_references(record, [snapshot])
-            session.commit()
-        return client.get(root).json()
-
-    def retained(state):
-        return next(m for m in state["materials"] if m["id"] == retained_id)
-
-    state = register()
+    with service.database.session() as session:
+        record = service.owned(session, owner, study)
+        check_discussion_references(record, snapshots)
+        check_discussion_references(record, snapshots)
+        session.commit()
+    assert client.get(root).json()["materials"] == [original]
+    assert _read(client, root, [mid])["descriptive"]["common_units"] == 2031
+    edited = _save(client, root, "categories", material_id=mid, included_codes=PRESENT)
+    assert edited["adoption"] != original["adoption"]
+    assert _read(client, root, [mid])["descriptive"]["common_units"] == 961
+    replay = client.post(root + "/exploration/read", json=query)
+    replay.raise_for_status()
+    assert replay.json()["descriptive"]["common_units"] == 2031
+    assert replay.json()["variables"][0]["adoption"] == original["adoption"]
+    # Reattaching the earlier version never writes it back over the edited selection.
+    reopened = freeze_reference(service, owner, study, ExplorationReference(query=query))
+    assert reopened["read_query"] == query
+    with service.database.session() as session:
+        check_discussion_references(service.owned(session, owner, study), [reopened, snapshots[0]])
+        session.commit()
+    state = client.get(root).json()
+    assert state["materials"] == [edited]
     assert state["bag"] == [mid]
-    copy = retained(state)
-    assert copy["reference_only"]
-    discussed = read(service, owner, study, retained_id, include_current_material=True)
-    assert discussed.material.reference_only
-    explicit = _read(client, root, [retained_id], input_materials=[copy])
-    assert explicit["descriptive"]["common_units"] == 2031
-    _save(client, root, "categories", material_id=mid, included_codes=PRESENT)
-    # Source selection needs a reusable material even if matching content exists in a message.
-    response = client.post(root + "/bag", json={"variables": [original["measurement"]]})
-    response.raise_for_status()
-    state = response.json()
-    assert len(state["bag"]) == 2 and retained_id not in state["bag"]
-    assert retained(state) == copy
-
-    # Explicitly naming the retained ID must win over the otherwise equivalent source.
-    response = client.post(root + "/bag", json={"material_ids": [retained_id]})
-    response.raise_for_status()
-    promoted = retained(response.json())
-    assert not promoted.get("reference_only")
-    assert promoted["adoption"] == copy["adoption"]
-    assert retained_id in response.json()["bag"]
-    edited = _save(client, root, "categories", material_id=retained_id, included_codes=PRESENT)
-    assert edited["adoption"] != copy["adoption"]
-    assert retained(register()) == edited
-
-    client.post(root + "/exclusions", json=op(kind="material", id=retained_id)).raise_for_status()
-    old = read(service, owner, study, retained_id, adoption_digest=copy["adoption"]["digest"])
-    assert old.material.model_dump(mode="json") == promoted
-    assert "material" not in read(service, owner, study, retained_id).model_dump(mode="json")
+    # An explicit exclusion still blocks a new calculation on that material.
+    client.post(root + "/exclusions", json=op(kind="material", id=mid)).raise_for_status()
+    assert client.post(root + "/exploration/read", json=query).status_code == 409
+    old = read(service, owner, study, mid, adoption_digest=original["adoption"]["digest"])
+    assert old.material.model_dump(mode="json") == original
+    assert "material" not in read(service, owner, study, mid).model_dump(mode="json")
 
 
 def test_discussion_of_an_older_draft_keeps_its_own_interpretation(foundation_app):
@@ -309,7 +399,7 @@ def test_discussion_of_an_older_draft_keeps_its_own_interpretation(foundation_ap
     original = materials[GB]
     url = root + "/materials/" + original["id"] + "/interpretation"
     before = client.get(url).json()
-    request = TrialReference(draft={"variables": [original]})
+    request = ProcessingDraftReference(draft={"variables": [original]})
     snapshot = freeze_reference(service, owner, study, request)
     updated = client.put(
         url,
@@ -325,8 +415,11 @@ def test_discussion_of_an_older_draft_keeps_its_own_interpretation(foundation_ap
     assert freeze_reference(service, owner, study, request) == snapshot
     with service.database.session() as session:
         record = service.owned(session, owner, study)
-        register_discussion_references(record, [snapshot])
+        check_discussion_references(record, [snapshot])
         session.commit()
-    retained_id = snapshot["materials"][0]["id"]
-    retained = read(service, owner, study, retained_id).model_dump(mode="json")
+    pinned = snapshot["request"]["draft"]["variables"][0]
+    assert pinned == original
+    retained = read(
+        service, owner, study, pinned["id"], adoption_digest=pinned["adoption"]["digest"]
+    ).model_dump(mode="json")
     assert retained["interpretation_refs"] == before["interpretation_refs"]

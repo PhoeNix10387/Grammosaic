@@ -28,13 +28,15 @@ def test_full_matrix_reading_locates_sent_columns_and_preserves_the_screen_condi
     (location,) = object_readings(None, ctx, screen)
     assert location["matrix_base"] == "column" and location["column_ids"] == ["a", "b"]
     assert location["full_table_read"]["arguments"]["query"] == screen["query"]
-    sent = dict(variables=["frozen-a", "frozen-b"], member_list_ref="list:fixed")
-    value = {
-        "kind": "exploration",
-        "request": screen,
-        "read_query": sent,
-        "materials": [{"id": "frozen-a", "name": "Order"}, {"id": "frozen-b", "name": "Case"}],
+    sent = {
+        **screen["query"],
+        "member_list_ref": "list:fixed",
+        "input_materials": [
+            {"id": key, "name": name, "adoption": {"id": key, "digest": key * 64}}
+            for key, name in (("a", "Order"), ("b", "Case"))
+        ],
     }
+    value = {"kind": "exploration", "request": screen, "read_query": sent}
     reading = compact(
         {
             "tool": "workspace.reference",
@@ -44,7 +46,7 @@ def test_full_matrix_reading_locates_sent_columns_and_preserves_the_screen_condi
         }
     )["data"]
     assert reading["matrix_base"] == "column"
-    assert reading["columns"]["frozen-b"] == "Case"
+    assert reading["columns"]["b"] == "Case"
     assert reading["full_table_read"]["arguments"]["query"] == sent
     assert reading["original_read"]["arguments"]["result_ref"].endswith("#/data/value")
 

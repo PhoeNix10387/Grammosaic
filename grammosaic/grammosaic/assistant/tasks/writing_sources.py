@@ -2,7 +2,6 @@
 
 from sqlalchemy import func, literal_column, or_, select
 
-from grammosaic.app.storage import ArtifactRow, TaskRow
 from grammosaic.assistant.workflows.literature_feedback import literature_reading
 from grammosaic.research.bibliography import attribution, upload_position
 from grammosaic.research.evidence_readings import (
@@ -19,6 +18,7 @@ from grammosaic.research.evidence_readings import (
 )
 from grammosaic.research.library_readings import library_reading, library_receipt
 from grammosaic.research.passages import span_location, split_span, uploaded_visual_gap
+from grammosaic.storage.workspace import ArtifactRow, TaskRow
 
 _DIRECT = {
     "literature.read",

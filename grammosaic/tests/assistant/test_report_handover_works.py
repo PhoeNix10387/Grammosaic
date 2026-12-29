@@ -4,6 +4,8 @@ import pytest
 
 from grammosaic.app.reports import list_reports
 from grammosaic.assistant.tasks.store import TaskCommand
+from grammosaic.research.report_delivery import saved_draft_id
+from grammosaic.storage.workspace import TaskRow
 from tests.fixtures.assistant.report_author import draft, draft_report, publish_report, writing_task
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
@@ -59,7 +61,11 @@ def test_earlier_drafts_do_not_prevent_confirming_the_delivered_edition(clients,
     revised = _save(tools, ctx, report_id=initial, text_edits=[
         dict(claim_path="title", before="Evidence brief", after="The comparison"),
     ])
+    with store.database.session() as session:
+        assert saved_draft_id(session, session.get(TaskRow, ctx.task_id)) == revised
     publish_report(client, tools, ctx, store, revised)
+    with store.database.session() as session:
+        assert saved_draft_id(session, session.get(TaskRow, ctx.task_id)) is None
     delivered = revised
     if another_edition:
         delivered = _save(tools, ctx, report_id=revised, text_edits=[

@@ -7,7 +7,7 @@ from research_literature.reading.chunks import navigation_kind, unit_source
 from grammosaic.research.passages import SEARCHES, selected_text, span_location, split_span
 
 _ITEM = re.compile(r"/data/items/(0|[1-9][0-9]*)(/.*)?")
-_UNIT = re.compile(r"/units/(0|[1-9][0-9]*)(/text)?")
+_UNIT = re.compile(r"/units/(0|[1-9][0-9]*)(/.*)?")
 _NEIGHBOR = re.compile(r"/(adjacent_blocks|related_units|chunks)/(0|[1-9][0-9]*)(/.*)?")
 _TEXT = {"/text", "/source_text"}
 
@@ -55,7 +55,8 @@ def _location(source, unit):
     return position
 
 
-def _page(entry, overview):
+def library_page(entry, *, overview=False):
+    """Describe exactly the returned units, including gaps in physical file pages."""
     units = entry.get("units") or []
     source = entry["source"]
     if overview or not units:
@@ -65,6 +66,16 @@ def _page(entry, overview):
     body = any(_wording(u) and not navigation_kind(u) for u in units)
     scope = "selected_source_units" if body and len(chapters) == 1 else "citation_only"
     location = {"offset": entry.get("offset", 0), "count": len(units)}
+    native = source.get("chapter") or source.get("location_kind") == "chapter"
+    if chapters == {None} and not native:
+        pages = dict.fromkeys(u["page"] for u in units if u.get("page") is not None)
+        if pages:
+            location["pages"] = list(pages)
+    paths = dict.fromkeys(tuple(u["section_path"]) for u in units if u.get("section_path"))
+    if paths:
+        location["sections"] = [list(path) for path in paths]
+        if native and len(paths) == 1 and all(u.get("section_path") for u in units):
+            location["section"] = location["sections"][0][-1]
     if len(chapters) == 1 and units[0].get("chapter"):
         # Opening the first unit is a navigation convenience, not a measurement selection.
         first = units[0]
@@ -94,7 +105,7 @@ def _context_selection(context, path):
     return hit, path, False
 
 
-def library_reading(artifact, pointer):
+def library_reading(artifact, pointer, *, source_only=False):
     """One projection for saving, attribution, writing and reopening. Never borrow sibling text."""
     tool = artifact["tool"]
     data = artifact.get("data") or {}
@@ -135,9 +146,8 @@ def library_reading(artifact, pointer):
         if tool == "literature.contents" or opened_page:
             if path in {"", "/units"} and not span and entry.get("source"):
                 overview = (artifact.get("input") or {}).get("view") == "overview"
-                return _page(
-                    entry, overview or (entry.get("reading") or {}).get("scope") == "catalogue"
-                )
+                catalogued = (entry.get("reading") or {}).get("scope") == "catalogue"
+                return library_page(entry, overview=overview or catalogued)
             match = _UNIT.fullmatch(path)
             units = entry.get("units") or []
             if not match or int(match[1]) >= len(units):
@@ -158,7 +168,7 @@ def library_reading(artifact, pointer):
             scope = "located_source_text"
         else:
             return None
-    if not unit or not entry.get("source") or (path and path not in _TEXT):
+    if not unit or not entry.get("source") or (path and path not in _TEXT and not source_only):
         return None
     if span and not path:
         return None
@@ -167,6 +177,10 @@ def library_reading(artifact, pointer):
     )
     if neighbor and not unit.get("publication"):
         source.pop("publication", None)
+    if source_only:
+        # A separately resolved metadata field can credit its chapter. It
+        # cannot establish a reading of the unit or inherit its position.
+        return {"source": source, "reading": {"scope": "citation_only"}}
     prior = {} if neighbor or scope == "selected_source_unit" else entry.get("reading") or {}
     position = {**(prior.get("location") or {}), **_location(source, unit)}
     if prior.get("scope"):

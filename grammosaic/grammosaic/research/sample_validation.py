@@ -12,7 +12,8 @@ from grammosaic.data.exploration.sampling import allocate_rows
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 
-from .comparison_target import DesignUse, GroupContrast, comparison_codes, read_comparison
+from .comparison_binding import read_comparison
+from .comparison_target import DesignUse, GroupContrast, comparison_codes
 from .estimate_contract import Allocation
 from .pairing_alignment import align_sensitivity
 from .sample_validation_data import (

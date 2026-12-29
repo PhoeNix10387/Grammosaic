@@ -6,16 +6,16 @@ import re
 from sqlalchemy import func, select, text
 
 from grammosaic.app.evidence.navigation_contracts import NavigationOut
-from grammosaic.app.research.contracts.continuity import (
+from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.evidence_readings import resolve_owned
+from grammosaic.research.publication import resolve_source, source_reference
+from grammosaic.research.workbench.continuity import (
     CodePosition,
     ReferencePosition,
     SourcePosition,
     VisualizationPosition,
 )
-from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
-from grammosaic.errors import ConflictError, NotFoundError
-from grammosaic.research.evidence_readings import resolve_owned
-from grammosaic.research.publication import resolve_source, source_reference
+from grammosaic.storage.workspace import ArtifactRow, EventRow, TaskRow
 
 
 def canonical_parts(reference):
@@ -113,7 +113,7 @@ class NavigationService:
     def validate_position(self, session, owner, research_id, position):
         self.research.owned(session, owner, research_id)
         if isinstance(position, VisualizationPosition):
-            from grammosaic.app.storage import VisualizationRow
+            from grammosaic.storage.workspace import VisualizationRow
 
             row = session.get(VisualizationRow, position.visualization_id)
             if row is None or row.research_id != research_id:
@@ -196,7 +196,7 @@ class NavigationService:
             and isinstance(value, dict)
             and value.get("kind") == "visualization"
         ):
-            from grammosaic.app.research.discussion_contracts import (
+            from grammosaic.research.discussion_contracts import (
                 VisualizationReference,
                 VisualizationSnapshot,
             )

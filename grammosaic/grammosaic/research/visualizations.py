@@ -6,16 +6,16 @@ from uuid import uuid4
 from pydantic import Field, field_validator
 from sqlalchemy import JSON, func, select, text
 
-from grammosaic.app.storage import VisualizationRow
 from grammosaic.data.exploration.types import (
     ExplorationPoint,
     ExplorationResult,
 )
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.objects import Material, ResearchExplorationQuery
 from grammosaic.research.objects import VisualizationView as VisualizationView
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import VisualizationRow
 
 
 class CreateVisualization(Model):
@@ -279,7 +279,7 @@ def create(service, owner, research_id, command, *, task_context=None):
     value = Visualization(
         id="visualization:" + uuid4().hex,
         research_id=research_id,
-        created_at=now(),
+        created_at=utc_now_iso(),
         title=command.title,
         material_ids=command.material_ids,
         view=command.view,
@@ -310,6 +310,6 @@ def create(service, owner, research_id, command, *, task_context=None):
             from grammosaic.research.analyses import register
 
             register(record, "visualization_ids", value.id, command.analysis_id)
-        record.updated_at = now()
+        record.updated_at = utc_now_iso()
         session.commit()
     return value

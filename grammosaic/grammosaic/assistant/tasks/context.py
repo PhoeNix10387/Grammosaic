@@ -1,7 +1,8 @@
 """Model input projections of current shared state and actual task inputs."""
 
-from grammosaic.app.research.discussion_contracts import evidence_references, is_quotation
+from grammosaic.assistant.tools.types import CODE_WRITES
 from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.research.discussion_contracts import evidence_references, is_quotation
 
 
 def research_content(research):
@@ -16,7 +17,6 @@ def research_content(research):
             "notes",
             "bag",
             "materials",
-            "measurement_readings",
             "literature",
             "files",
             "exclusions",
@@ -24,7 +24,6 @@ def research_content(research):
             "delegations",
             "exploration",
             "analyses",
-            "trial",
             "products",
             "reductions",
             "version",
@@ -43,7 +42,7 @@ def research_content(research):
 
 def backend_research(research):
     """Freeze research facts without inferring a write target from browsing."""
-    from grammosaic.app.research.contracts.views import ViewState
+    from grammosaic.research.workbench.views import ViewState
 
     result = dict(research)
     result["view"] = ViewState().model_dump(mode="json")
@@ -275,7 +274,11 @@ def reference_directory(references, requested_reads):
     return directory
 
 
-def bounded_worker_context(ctx, row, requested_reads=()):
+def _opening_reads(reads, code_writes):
+    return [compact(read, candidate_read=True, code_writes=code_writes) for read in reads]
+
+
+def bounded_worker_context(ctx, row, requested_reads=(), *, code_writes=frozenset()):
     """Independent task inputs; no coordinator transcript or selected conclusion."""
     scope = row["worker"]
     if scope.get("purpose") == "readability":
@@ -296,7 +299,7 @@ def bounded_worker_context(ctx, row, requested_reads=()):
             "inspected; text and numerical readings do not verify visual geometry. "
             "This assesses comprehension, not statistical validity.",
             "references": [ref["request"] for ref in row.get("references", [])],
-            "requested_reads": [compact(value, candidate_read=True) for value in requested_reads],
+            "requested_reads": _opening_reads(requested_reads, code_writes),
         }
     if review := scope.get("review"):
         focus = (
@@ -336,7 +339,7 @@ def bounded_worker_context(ctx, row, requested_reads=()):
         },
         "expert_guidance": research_content(ctx.research)["requirements"],
         "references": [reference["request"] for reference in row.get("references", [])],
-        "requested_reads": [compact(value, candidate_read=True) for value in requested_reads],
+        "requested_reads": _opening_reads(requested_reads, code_writes),
     }
 
 
@@ -358,7 +361,9 @@ def _quotations(references):
     return {"quotations": quotes} if quotes else {}
 
 
-def worker_context(ctx, row, request_text, user_request, state, requested_reads):
+def worker_context(
+    ctx, row, request_text, user_request, state, requested_reads, *, code_writes=CODE_WRITES,
+):
     if row.get("worker") is not None:
         return bounded_worker_context(ctx, row, requested_reads)
     operations = cited_operations(ctx, state)
@@ -369,7 +374,7 @@ def worker_context(ctx, row, request_text, user_request, state, requested_reads)
         request_text = original_message.pop("text")  # Saved real message is authoritative.
         original_message = {
             key: original_message[key]
-            for key in ("event_id", "task_id", "generation", "trial_focus")
+            for key in ("event_id", "task_id", "generation")
             if key in original_message
         }
     delegated_request = row.get("delegated_request")
@@ -404,7 +409,7 @@ def worker_context(ctx, row, request_text, user_request, state, requested_reads)
                 },
             },
         }
-    opening_reads = [compact(read, candidate_read=True) for read in requested_reads]
+    opening_reads = _opening_reads(requested_reads, code_writes)
     current_content = research_content(ctx.research)
     selected = (row.get("session_context") or {}).get("selected_recommendation")
     source = (row.get("session_context") or {}).get("source", "host_continuation")
@@ -444,19 +449,11 @@ def worker_context(ctx, row, request_text, user_request, state, requested_reads)
         **({"previous_subject": row["session_context"]["previous_subject"]}
            if (row.get("session_context") or {}).get("previous_subject") else {}),
         **({"selected_recommendation": selected} if selected is not None else {}),
-        "activity_context_note": (
-            "Use inquiry.focus for the discussion subject, not for authorization. An edited "
-            "message controls over the original suggestion."
-        ),
         "memory_refresh_note": (
-            "Each record's status, scope and revision links determine its current use. "
-            "A current hypothesis remains a hypothesis; a pending or historical judgment "
-            "needs checking before reuse. A closure applies to its stated scope. "
-            "This view shows applicable guidance. Leaving the view does not revoke a rule. "
-            "Check other objects via research.memory(targets) when changing scope. "
-            "A linked requirement carries its expert's words; the applied change is a separate "
-            "operation. Read source evidence when its meaning is disputed. Read the full "
-            "record by ID through research.record.read."
+            "Respect each record's status, scope and revisions. Check pending or historical "
+            "judgments before reuse. A current hypothesis is still a hypothesis. Expert words "
+            "and applied changes are separate records. Read details via research.record.read. "
+            "On a scope change use research.memory(targets) for applicable guidance."
         ),
         "delegated_request": delegated_request,
         "delegation": delegation,
@@ -480,7 +477,6 @@ def worker_context(ctx, row, request_text, user_request, state, requested_reads)
                     "reductions",
                     "exclusions",
                     "exploration",
-                    "trial",
                 ),
             )
         },

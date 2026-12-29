@@ -7,17 +7,6 @@ from typing import Literal
 from pydantic import ConfigDict, Field
 from sqlalchemy import JSON, func, select, text
 
-from grammosaic.app.storage import (
-    PATH_ARTIFACT_FIELDS,
-    PATH_ARTIFACT_FILTER_SQL,
-    PATH_ARTIFACT_INDEX,
-    PATH_ARTIFACT_PROJECTION_SQL,
-    CodeRunRow,
-    ReportRow,
-    ResearchActionRow,
-    TaskRow,
-    VisualizationRow,
-)
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.activities import Activity, activity_readings
@@ -29,6 +18,17 @@ from grammosaic.research.memory_contracts import JudgmentCheck, JudgmentImpact, 
 from grammosaic.research.objects import RecordTarget, VisualizationReference
 from grammosaic.research.report_editions import ReportEditionRef
 from grammosaic.research.report_evidence import visible_report
+from grammosaic.storage.workspace import (
+    PATH_ARTIFACT_FIELDS,
+    PATH_ARTIFACT_FILTER_SQL,
+    PATH_ARTIFACT_INDEX,
+    PATH_ARTIFACT_PROJECTION_SQL,
+    CodeRunRow,
+    ReportRow,
+    ResearchActionRow,
+    TaskRow,
+    VisualizationRow,
+)
 
 # Force the compact covering index: otherwise SQLite may choose the primary key
 # and parse every large receipt even though only identity fields are projected.
@@ -495,8 +495,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
     records_by_id = {entry.id: entry for entry in entries}
     for entry in entries:
         summary = entry.summary or ""
-        # Closure records explain a delivery; they do not supply another finding,
-        # including older records stored under record_type=finding.
+        # A closure review explains the delivery even when filed with a finding.
         role = "reason" if entry.record_type == "reason" or entry.closure_review else "finding"
         status = "retired" if entry.action == "retire" else reading_status(entry)
         node(

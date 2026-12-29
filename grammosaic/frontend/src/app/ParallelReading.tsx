@@ -109,16 +109,14 @@ function originalPin(research: string, position: ParallelPosition, runs: CodeRun
   }
 }
 
-function viewAddress(reference: Extract<Target, {kind: "visualization" | "exploration"}>) {
-  const { selection_label, object_keys, ...view } = reference;
+function viewAddress(view: Extract<Target, {kind: "visualization" | "exploration"}>) {
   // Labels and pagination are presentation. The frozen input, selected objects,
   // missingness frame and coverage group all contribute to the reading.
-  const keys = object_keys?.length ? [...new Set(object_keys)].sort() : undefined;
-  if (view.kind === "visualization") return researchReferenceKey({ ...view, object_keys: keys });
+  if (view.kind === "visualization") return researchReferenceKey(view);
   // The page identity already names the versions of the input materials.
   // Ignore local names and compare the remaining choices at the same page.
   const query = { ...view.query, input_materials: undefined, offset: 0, limit: 100 };
-  return JSON.stringify([explorationIdentity(view), researchReferenceKey({ ...view, query, object_keys: keys })]);
+  return JSON.stringify([explorationIdentity(view), researchReferenceKey({ ...view, query })]);
 }
 
 // Pinning compares the particular reading, including any selected marks and

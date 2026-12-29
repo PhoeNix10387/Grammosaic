@@ -78,7 +78,7 @@ def new_item(request, text, event_id):
 def _registered_material(payload, identity):
     """A pin is presentation state. Delivery depends on the reusable adoption."""
     material = next((value for value in payload["materials"] if value["id"] == identity), None)
-    if not material or material.get("reference_only") or not material.get("adoption"):
+    if not material or not material.get("adoption"):
         return None
     if any(
         excluded(exclusion, material) for exclusion in payload.get("exclusions", [])
@@ -127,7 +127,7 @@ def _item(items, change):
 
 
 def _select(session, record, items, change):
-    from grammosaic.research.measurement_interpretations import saved_reading, store_for
+    from grammosaic.research.material_versions import saved_reading, store_for
 
     item = _item(items, change)
     if item.withdrawn:
@@ -193,9 +193,9 @@ def select_code_material(session, record, task, item, material):
 
 
 def update(service, owner, research_id, command, *, task_context):
-    from grammosaic.app.research.user_messages import bound_user_message
     from grammosaic.research.autoresearch import active_for_task
     from grammosaic.research.delegations import put
+    from grammosaic.research.user_messages import bound_user_message
 
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))

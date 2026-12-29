@@ -641,6 +641,33 @@ it.each(["click", "Escape"])("restores the composer draft and editing focus afte
   expect(replaceMessage).not.toHaveBeenCalled();
 });
 
+it.each(["viewing", "attachment"])("keeps the original %s and selection when editing a message", async source => {
+  questions = [];
+  const input = {
+    id: "material:original", name: "历史材料",
+    measurement: { id: "grambank:GB059", sha256: "original" },
+    adoption: { id: "material:original", digest: "a".repeat(64) },
+    scope: { kind: "language" as const },
+  };
+  const frozen: DiscussionRequest = {
+    kind: "exploration", object_keys: ["language:one"],
+    query: { variables: [input.id], input_materials: [input], offset: 0, limit: 100 },
+  };
+  const current = { ...frozen, query: { ...frozen.query,
+    input_materials: [{ ...input, included_codes: ["GB059-1"] }] } };
+  const editable = {
+    ...originalTask, status: "succeeded",
+    viewing: source === "viewing" ? frozen : null,
+    editable_message: { event_id: 1, text: "已发送的消息", references: source === "attachment" ? [frozen] : [] },
+  } as Task;
+  const replaceMessage = vi.fn(async () => editable);
+  render(<View tasks={[editable]} implicit={current} replaceMessage={replaceMessage} />);
+  fireEvent.click(await screen.findByRole("button", { name: "修改最近一条消息" }));
+  fireEvent.change(screen.getByLabelText("修改消息"), { target: { value: "按当时范围说明" } });
+  fireEvent.click(screen.getByRole("button", { name: "替换并重新发送" }));
+  await waitFor(() => expect(replaceMessage).toHaveBeenCalledExactlyOnceWith(1, "按当时范围说明", [frozen]));
+});
+
 it("keeps the current pending discussion as parent while inspecting an older completed one", async () => {
   questions = [];
   const finished = {

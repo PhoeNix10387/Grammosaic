@@ -2,10 +2,10 @@
 
 from sqlalchemy import func, select
 
-from grammosaic.app.storage import CommonSampleRow, PairingScenarioRow
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research import inquiry, judgment_evolution
 from grammosaic.research.judgment_state import PairingChoice
+from grammosaic.storage.workspace import CommonSampleRow, PairingScenarioRow
 
 
 def decisions(events, sample_ref, question_id=None):

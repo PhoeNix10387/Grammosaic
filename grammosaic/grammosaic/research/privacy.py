@@ -12,15 +12,15 @@ from uuid import UUID
 
 from sqlalchemy import select, text, update
 
-from grammosaic.app.storage import (
+from grammosaic.errors import diagnostic
+from grammosaic.research.deletion import deletion_records, erase_rows
+from grammosaic.research.private_files import erase_private_files
+from grammosaic.storage.workspace import (
     KnowledgeWithdrawal,
     PrivacyDomain,
     ResearchDeletion,
     ResearchRecord,
 )
-from grammosaic.errors import diagnostic
-from grammosaic.research.deletion import deletion_records, erase_rows
-from grammosaic.research.private_files import erase_private_files
 
 log = logging.getLogger(__name__)
 

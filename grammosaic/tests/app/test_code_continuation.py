@@ -5,17 +5,18 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.storage import CodeRunRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.code_continuation import (
     after_turn,
     completed_run_reads,
     install,
+    recover_deliveries,
 )
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.assistant.tools.native_bindings import direct_readers
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.code import CodeRun, read_run
 from grammosaic.research.delegations import ResearchDelegation
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import CodeRunRow, ResearchRecord, TaskRow
 from tests.fixtures.assistant.native import current_frame, response
 from tests.fixtures.workspace import ManualExecutor, clients, create
 
@@ -75,7 +76,7 @@ def continuation(clients, monkeypatch, request):
             code="pass",
             background=True,
             status=value,
-            created_at=now(),
+            created_at=utc_now_iso(),
             error="large saved failure" * 100 if value == "failed" else None,
         )
         with service.database.session() as session:
@@ -169,7 +170,7 @@ def test_multiple_ready_runs_share_one_notice_with_only_outstanding_ids(continua
     status("succeeded")
     with service.database.session() as session:
         task = session.get(TaskRow, source["id"])
-        task.payload = {**task.payload, "result": {
+        task.payload = {**task.payload, "background_delivery": True, "result": {
             "disposition": "wait_background",
             "delivery": {"status": "partial", "items": [
                 {"id": "pending:" + i, "state": "blocked"} for i in (first, second)
@@ -180,10 +181,64 @@ def test_multiple_ready_runs_share_one_notice_with_only_outstanding_ids(continua
         service.code_completed(owner, research["id"], identity, context)
     pool.drain()
     assert len(submitted) == 1
+    assert submitted[0][-1]["background_delivery"] is True
     with service.database.session() as session:
         reads = completed_run_reads(session, research["id"], submitted[0][-1]["id"])
         assert {r["run_id"] for r in reads} == {first, second}
         assert session.get(CodeRunRow, discarded).payload["continuation_task_id"] == source["id"]
+
+
+def test_duplicate_callbacks_skip_delivered_outputs_but_can_recover_a_sibling(continuation):
+    from sqlalchemy import event
+
+    runtime, service, owner, study, source, context, pool, submitted, status, run = continuation
+    rid = study["id"]
+    delivered = [run() for _ in range(6)]
+    sibling = run("running")
+    status("succeeded")
+
+    def notify(identity):
+        service.code_completed(owner, rid, identity, context)
+        pool.drain()
+
+    notify(delivered[0])
+    child = submitted[0][-1]
+    loaded = []
+
+    def record(row, _):
+        loaded.append(row.id)
+
+    event.listen(CodeRunRow, "load", record)
+    try:
+        for identity in delivered:
+            notify(identity)
+    finally:
+        event.remove(CodeRunRow, "load", record)
+    assert not loaded and len(submitted) == 1
+    with service.database.session() as session:
+        first = session.get(TaskRow, child["id"])
+        first.status = "succeeded"
+        first.payload = {**first.payload, "result": {"disposition": "answer"}}
+        row = session.get(CodeRunRow, sibling)
+        row.payload = {**row.payload, "status": "succeeded"}
+        session.commit()
+    notify(delivered[0])
+    assert len(submitted) == 2
+    with service.database.session() as session:
+        reads = completed_run_reads(session, rid, submitted[1][-1]["id"])
+        assert [item["run_id"] for item in reads] == [sibling]
+
+
+def test_disabled_worker_results_do_not_schedule_delivery_on_every_turn(continuation):
+    runtime, service, owner, study, source, context, pool, submitted, status, run = continuation
+    run()
+    status("succeeded")
+    with service.database.session() as session:
+        row = session.get(TaskRow, source["id"])
+        row.payload = {**row.payload, "worker": {"title": "Archived review"}}
+        session.commit()
+    after_turn(runtime, owner, study["id"], source["id"], source["generation"])
+    assert not pool.jobs and not submitted
 
 
 @pytest.mark.parametrize("continuation", ["user", "initial_question"], indirect=True)
@@ -402,9 +457,9 @@ def test_stop_after_local_answer_reaches_only_undelivered_sibling(continuation, 
 def test_replacing_message_after_notice_commit_does_not_submit_withdrawn_turn(
     continuation, monkeypatch
 ):
-    from grammosaic.app.research.user_messages import latest_research_user_event
     from grammosaic.assistant.tasks.replacement import replace_message
     from grammosaic.assistant.tasks.store import ReplaceUserMessage
+    from grammosaic.research.user_messages import latest_research_user_event
 
     runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
     store = runtime.store
@@ -436,10 +491,10 @@ def test_replacing_message_after_notice_commit_does_not_submit_withdrawn_turn(
 def test_replacing_inflight_user_turn_discards_old_reply_and_delivers_new_code(continuation):
     from sqlalchemy import select
 
-    from grammosaic.app.storage import EventRow
     from grammosaic.assistant.tasks.replacement import replace_message
     from grammosaic.assistant.tasks.store import ReplaceUserMessage
     from grammosaic.research.code import CodeCommand, _finish, execute
+    from grammosaic.storage.workspace import EventRow
 
     runtime, service, owner, research, source, context, pool, submitted, _, _ = continuation
     store = runtime.store
@@ -542,8 +597,8 @@ def test_each_ready_run_resumes_research_while_other_work_remains_pending(contin
             status="active",
             task_id=source["id"],
             source_task_id=source["id"],
-            created_at=now(),
-            updated_at=now(),
+            created_at=utc_now_iso(),
+            updated_at=utc_now_iso(),
         ).model_dump(mode="json")
         row.payload = {**row.payload, "delegation_id": delegation["id"]}
         record = session.get(ResearchRecord, research["id"])
@@ -648,8 +703,8 @@ def test_chained_background_completion_keeps_current_delivering_delegation(conti
             status="active",
             task_id=source["id"],
             source_task_id=source["id"],
-            created_at=now(),
-            updated_at=now(),
+            created_at=utc_now_iso(),
+            updated_at=utc_now_iso(),
         ).model_dump(mode="json")
         row.payload = {**row.payload, "delegation_id": delegation["id"]}
         record = session.get(ResearchRecord, research["id"])
@@ -671,7 +726,7 @@ def test_chained_background_completion_keeps_current_delivering_delegation(conti
             code="pass",
             background=True,
             status="succeeded",
-            created_at=now(),
+            created_at=utc_now_iso(),
         )
         session.add(
             CodeRunRow(
@@ -735,8 +790,8 @@ def research_scope(continuation):
             status="active",
             task_id=source["id"],
             source_task_id=source["id"],
-            created_at=now(),
-            updated_at=now(),
+            created_at=utc_now_iso(),
+            updated_at=utc_now_iso(),
         ).model_dump(mode="json")
         row = session.get(TaskRow, source["id"])
         row.payload = {**row.payload, "delegation_id": value["id"]}
@@ -1117,7 +1172,6 @@ def test_manual_stop_and_continue_keeps_files_without_reopening_old_notices(cont
 def test_recover_only_confirmed_saved_work_on_original_request(continuation, delegated):
     from sqlalchemy import select
 
-    from grammosaic.assistant.tasks.code_continuation import recover_notices
     from grammosaic.research import code
 
     runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
@@ -1128,8 +1182,7 @@ def test_recover_only_confirmed_saved_work_on_original_request(continuation, del
     rid = research["id"]
     for _ in range(2):
         code.recover(service)
-        recover_notices(runtime)
-        ready = runtime.store.recover()
+        ready = recover_deliveries(runtime)
         assert not pool.jobs and not submitted
         with service.database.session() as session:
             child = session.scalars(select(TaskRow).where(
@@ -1156,6 +1209,46 @@ def test_recover_only_confirmed_saved_work_on_original_request(continuation, del
     assert not submitted
 
 
+def test_restart_confirms_newer_report_then_releases_only_promised_results(continuation, clients):
+    from tests.fixtures.assistant.report_author import draft, publish_report, writing_task
+
+    runtime, service, owner, study, source, _, pool, submitted, status, run = continuation
+    client, _, config = clients
+    rid = study["id"]
+    promised = run()
+    status("succeeded")
+    intermediate = run()
+    tools, ctx, store = writing_task(
+        client, config, service.get(owner, rid), requested_output="report"
+    )
+    reading = tools.call(ctx, "workspace.read", {})
+    saved = tools.call(ctx, "workspace.report.generate", {"report": draft(reading.result_ref)})
+    assert saved.status == "ok"
+    assert store.write(ctx.task_id, ctx.task_generation, "model_started", {"call_id": "one"})
+    publish_report(client, tools, ctx, store, saved.data["value"]["report_id"])
+
+    # Checking a new notice must not retire a user request just recovered in another study.
+    other = create(client)
+    unsent = store.command(owner, other["id"], "start", StartTask(
+        operation_id=uuid4().hex, expected_version=other["version"], question="Check this table.",
+    ))
+    unrelated = (owner, other["id"], unsent["id"])
+    ready = recover_deliveries(runtime)
+    assert store.get(owner, rid, ctx.task_id)["status"] == "succeeded"
+    assert store.get(*unrelated)["status"] == "queued"
+    assert len(ready) == 2 and unrelated in ready
+    ready.remove(unrelated)
+    assert recover_deliveries(runtime) == ready
+    assert not pool.jobs and not submitted
+    history = store.events(owner, rid, ctx.task_id)
+    assert sum(item["kind"] == "publication_confirmed" for item in history) == 1
+    with service.database.session() as session:
+        notice = session.get(CodeRunRow, promised).payload["continuation_task_id"]
+        assert ready == [(owner, rid, notice)]
+        assert session.get(CodeRunRow, intermediate).payload["continuation_task_id"] == source["id"]
+        assert [r["run_id"] for r in completed_run_reads(session, rid, notice)] == [promised]
+
+
 @pytest.mark.parametrize("background", [False, True])
 def test_continue_after_crash_inside_execute_only_inspects_that_attempt(continuation, background):
     """A worker can start before the assistant has returned a background wait receipt."""
@@ -1170,7 +1263,8 @@ def test_continue_after_crash_inside_execute_only_inspects_that_attempt(continua
     with service.database.session() as session:
         running = session.get(CodeRunRow, identity)
         running.payload = {
-            **running.payload, "background": background, "queued_at": now(), "started_at": now(),
+            **running.payload, "background": background,
+            "queued_at": utc_now_iso(), "started_at": utc_now_iso(),
         }
         session.commit()
     code.recover(service)
@@ -1212,14 +1306,15 @@ def test_continue_after_crash_inside_execute_only_inspects_that_attempt(continua
     assert store.get(owner, rid, source["id"])["status"] == "succeeded"
 
 
+@pytest.mark.parametrize("outcome", ["succeeded", "failed", "timed_out"])
 @pytest.mark.parametrize("background", [False, True])
-def test_continue_recovers_saved_run_with_lost_tool_receipt(continuation, background):
+def test_continue_recovers_saved_run_with_lost_tool_receipt(continuation, background, outcome):
     from grammosaic.assistant.tasks.store import TaskCommand
 
     runtime, service, owner, research, source, _, pool, submitted, status, run = continuation
     rid, tid, store = research["id"], source["id"], runtime.store
     status("running")
-    saved, already_delivered = run(), run()
+    saved, already_delivered = run(outcome), run(outcome)
     with service.database.session() as session:
         prior = session.get(CodeRunRow, already_delivered)
         prior.payload = {**prior.payload, "continuation_task_id": "different-turn"}
@@ -1257,7 +1352,7 @@ def test_continue_recovers_saved_run_with_lost_tool_receipt(continuation, backgr
     runtime._execute(owner, rid, resume)
     pool.drain()
     assert seen[0] == [{
-        "run_id": saved, "status": "succeeded",
+        "run_id": saved, "status": outcome,
         "read": {"tool": "code.read", "arguments": {"run_id": saved}},
     }]
     assert store.get(owner, rid, tid)["status"] == "succeeded"
@@ -1277,7 +1372,7 @@ def test_only_bare_continue_inherits_unconfirmed_runs_for_the_same_message(conti
     identity = run("stopped")
     with service.database.session() as session:
         stopped = session.get(CodeRunRow, identity)
-        stopped.payload = {**stopped.payload, "interrupted_at": now()}
+        stopped.payload = {**stopped.payload, "interrupted_at": utc_now_iso()}
         session.commit()
 
     def resume(reply):

@@ -69,6 +69,11 @@ export function LayoutMenu({ placement, onPlace, onReset, hasWindows, hidden, on
             <Icon name="compare" size={17}/>{comparison.label}
           </button>
         </>}
+        <small>仅本次研究</small>
+        <button type="button" aria-pressed={detached} onClick={() => { dismiss(); onDetach(); }}>
+          <Icon name="window" size={17}/>助手独立窗口
+          {detached && <Icon name="check" size={14}/>}
+        </button>
         <small>为同类工作页记住位置</small>
         {choices.map(item => <button key={item.placement} type="button"
           aria-pressed={!detached && placement === item.placement}
@@ -76,12 +81,7 @@ export function LayoutMenu({ placement, onPlace, onReset, hasWindows, hidden, on
           <Icon name={item.icon} size={17}/>{item.title}
           {!detached && placement === item.placement && <Icon name="check" size={14}/>}
         </button>)}
-        <small>仅本次研究</small>
-        <button type="button" aria-pressed={detached} onClick={() => { dismiss(); onDetach(); }}>
-          <Icon name="window" size={17}/>助手独立窗口
-          {detached && <Icon name="check" size={14}/>}
-        </button>
-        <button onClick={() => { onReset(); dismiss(); }}><Icon name="history" size={16}/>恢复默认停靠</button>
+        <button type="button" onClick={() => { onReset(); dismiss(); }}><Icon name="history" size={16}/>恢复默认停靠</button>
       </div>}
     </div>
   </>;

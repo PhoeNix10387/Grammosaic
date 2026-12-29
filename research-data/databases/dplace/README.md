@@ -51,7 +51,7 @@ with open_database("dplace") as data:
         pass  # 在这里消费观察；迭代应在 with 块内完成
 ```
 
-也可传 `root` 指定本项目目录，或传 `path` 直接指定 `data.sqlite`。读取连接使用 SQLite 只读模式。
+也可传 `root` 指定公开资料根，或传 `path` 直接指定 `data.sqlite`。读取连接使用 SQLite 只读模式。
 
 | 方法 | 当前返回 |
 |---|---|
@@ -122,7 +122,7 @@ with open_database("dplace") as data:
     rows = result["rows"]
     definitions = result["columns"]
     issues = result["issues"]
-    original_observations = data.observations(**result["query"])
+    original_observations = list(data.observations(**result["query"]))
 ```
 
 `coverage` 区分社会总数、观察行数、被记录社会数、有非空值的社会数、只有空值的社会数、没有观察的社会数、重复观察社会数和数值解析错误行数。若同一社会既有空观察也有非空观察，它计入有非空值社会，同时仍计入重复观察社会。解析失败的非空原值仍计为来源非空，并单列数值错误数量。

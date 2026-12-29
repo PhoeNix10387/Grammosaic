@@ -228,8 +228,12 @@ it("saves direct selections and explicit clearing, without a write when restorin
   view.rerender(<NativeCodeView run={run} artifact={artifact} activeReader selectionIds={["original"]} onSelectReading={save} />);
   expect(mark.getAttribute("aria-pressed")).toBe("true");
   expect(save).toHaveBeenCalledTimes(1);
+  for (const modifier of [{ctrlKey:true}, {metaKey:true}, {shiftKey:true}])
+    fireEvent.click(mark.closest("svg")!, modifier);
+  expect(save).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", {name:"清除选择"}));
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({selection_ids:null}));
+  await waitFor(() => expect(document.activeElement === mark).toBe(true));
   view.rerender(<NativeCodeView run={run} artifact={artifact} onSelectReading={save} activeReader
     linkedSelection={{visualization_id:"domain",keys:["society:2"]}}/>);
   expect(save).toHaveBeenCalledTimes(2);
@@ -266,6 +270,18 @@ it("plots actual table rows and selects only explicitly bound source rows", asyn
     references: [{kind: "code", run_id: "run", artifact_name: artifact.name, selection_ids: ["original"]}],
   });
   expect(document.querySelector("iframe")).toBeNull();
+});
+
+it("selects the only bound series directly from a shared category", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue(value);
+  render(<NativeCodeView run={run} artifact={artifact} />);
+  const label = await screen.findByRole("button", {name: "选择 A，two　0.75"});
+  fireEvent.click(label);
+  expect(screen.queryByRole("group", {name:"选择系列"})).toBeNull();
+  const mark = screen.getByRole("button", {name: "A，two: 0.75"});
+  expect(mark.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(label, {key:"Enter", shiftKey:true});
+  expect(mark.getAttribute("aria-pressed")).toBe("false");
 });
 
 it("keeps the exact series when the shared name or coincident points require a choice", async () => {
@@ -1042,7 +1058,10 @@ it.each([false, true])("attaches the bar's own denominator once (plotted counts 
   expect(rest.references[0].member_focus).toMatchObject({role:"remainder",row_indices:[7],reference_rows:base});
   expect(rest.selectionLabel).toContain(withCounts ? "组内其余 1 条记录" : "组内其余 1 行，参照 4 行");
   fireEvent.click(screen.getByRole("button", {name:"整组 4"}));
-  expect(ask().references[0].member_focus).not.toHaveProperty("reference_rows");
+  fireEvent.click(screen.getByRole("button", {name:/^A，two: 0.75/}));
+  const entire = ask().references[0].member_focus;
+  expect(entire).toMatchObject({role:"denominator", row_indices:base});
+  expect(entire).not.toHaveProperty("reference_rows");
 });
 
 it.each([false, true])("keeps the original rows and per-group weights when switching from a union to one bar (empty %s)", async empty => {

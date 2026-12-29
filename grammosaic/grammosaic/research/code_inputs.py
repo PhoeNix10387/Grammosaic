@@ -341,6 +341,15 @@ def frozen_mount(run_id, name):
     return {"kind": "run_input", "name": name, "input_name": name, "run_id": run_id}
 
 
+def source_table_summary(provenance):
+    """Describe the frozen rows on both the run receipt and a later input read."""
+    return {
+        key: provenance[key]
+        for key in ("source", "table", "tables", "columns", "record_kind", "population")
+        if key in provenance
+    }
+
+
 def matching_input_read(run_id, name, provenance):
     return {
         "tool": "code.read",
@@ -413,9 +422,11 @@ def read_examples(path, fmt, object_name=None, *, upload=None):
         python = (
             "import openpyxl\n"
             f"book = openpyxl.load_workbook(open({quoted}, 'rb'), "
-            "read_only=True, data_only=False)"
+            "read_only=True, data_only=False)\n"
+            "for sheet in book.worksheets:\n    sheet.reset_dimensions()"
         )
-        r = f"value <- readxl::read_excel({quoted})"
+        # The maintained R runtime does not include an XLSX reader.
+        return {"python": python}
     elif fmt == "pdf":
         python = (
             f"import pymupdf\ndoc = pymupdf.open({quoted})\n"
@@ -709,8 +720,8 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             foundation = service.exploration_assets()
             connections = foundation.connections
         if item.kind in {"materials", "context", "sample"}:
+            from grammosaic.research.exploration_inputs import exploration_inputs
             from grammosaic.research.material_description import read_material_population
-            from grammosaic.research.measurement_interpretations import exploration_inputs
             from grammosaic.research.objects import ResearchExplorationQuery
             from grammosaic.research.transforms import saved_products
 
@@ -742,7 +753,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                         member_list_ref=item.member_list_ref,
                     )
                     inputs = exploration_inputs(session, research_id, record.payload, requested)
-                    products = saved_products(session, research_id)
+                    products = saved_products(session, research_id, inputs)
                 population = read_material_population(
                     foundation, service.evidence, requested, inputs, products
                 )
@@ -852,7 +863,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             fmt = "json"
         elif item.kind == "common_sample":
             from grammosaic.research.common_samples import materialize, source_categories
-            from grammosaic.research.comparison_target import resolve_selection
+            from grammosaic.research.comparison_binding import resolve_selection
             item, comparison = resolve_selection(service, owner, research_id, item)
             payload = materialize(
                 service, owner, research_id, item.sample_ref, weighting=item.weighting,
@@ -968,9 +979,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             if item.table is None:
                 provenance["tables"] = [table["table"] for table in payload["tables"]]
             else:
-                provenance["columns"] = payload["columns"]
-                if "record_kind" in payload:
-                    provenance["record_kind"] = payload["record_kind"]
+                provenance.update(source_table_summary(payload))
         elif item.kind == "attributes":
             try:
                 objects = connections.attributes(object_ids=item.object_keys)

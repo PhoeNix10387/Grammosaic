@@ -8,9 +8,10 @@ import pytest
 from research_methods.completion import Population
 from research_methods.completion_analysis import analyze
 
-from grammosaic.app.report_science import ReportedItem, ReportScience, at_use
+from grammosaic.app.report_science import at_use
 from grammosaic.research import code, code_results, imputation
 from grammosaic.research.completion_views import write_completions
+from grammosaic.research.report_content import ReportedItem, ReportScience
 from tests.fixtures.workspace import clients, create, op  # noqa: F401
 
 

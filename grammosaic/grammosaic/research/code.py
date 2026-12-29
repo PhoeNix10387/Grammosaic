@@ -27,15 +27,6 @@ from pydantic import Field, StringConstraints, model_validator
 from research_methods.blind_prediction import PredictionStudy
 from sqlalchemy import JSON, func, select, text
 
-from grammosaic.app.storage import (
-    CodeExitRow,
-    CodeRunRow,
-    CodeWorkingRunRow,
-    EventRow,
-    ReceiptRecord,
-    RevisionRecord,
-    TaskRow,
-)
 from grammosaic.errors import (
     ConflictError,
     InvalidInputError,
@@ -44,6 +35,7 @@ from grammosaic.errors import (
     diagnostic,
 )
 from grammosaic.platform.contracts import Model
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research import (
     code_basis,
     code_cases,
@@ -71,7 +63,15 @@ from grammosaic.research.knowledge import borrowing
 from grammosaic.research.objects import ChoiceOrigin, Operation
 from grammosaic.research.operation_basis import OperationBasis, record_operation, resolve_basis
 from grammosaic.research.private_files import private_directory, remove_tree, writing
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import (
+    CodeExitRow,
+    CodeRunRow,
+    CodeWorkingRunRow,
+    EventRow,
+    ReceiptRecord,
+    RevisionRecord,
+    TaskRow,
+)
 
 ChoiceText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
 
@@ -319,7 +319,7 @@ def validate_reading(
         # Saving a reading position needs only the two file identities. Exact
         # membership is checked against the saved marks when evidence is frozen.
         if upload := member_focus.get("upload"):
-            from grammosaic.app.storage import ResearchRecord
+            from grammosaic.storage.workspace import ResearchRecord
 
             files = session.get(ResearchRecord, research_id).payload.get("files", [])
             if not any(
@@ -643,7 +643,7 @@ def replace_artifact(service, owner, research_id, command, *, task_context=None)
                 result=scoped_result(research_id, result),
             )
         )
-        research.updated_at = now()
+        research.updated_at = utc_now_iso()
         session.commit()
         return result
 
@@ -660,7 +660,7 @@ def stop(service, owner, research_id, run_id):
             release_group = payload.get("background") and payload.get("task_context")
             payload["status"] = "stopped"
             payload["error"] = "Stopped by researcher"
-            payload["finished_at"] = now()
+            payload["finished_at"] = utc_now_iso()
             row.payload = payload
             _record_code_work(session, row)
         session.commit()
@@ -848,7 +848,7 @@ def _record_code_work(session, run_row):
             generation=task.generation,
             payload={
                 "kind": "code_work",
-                "at": now(),
+                "at": utc_now_iso(),
                 "data": {"run_id": run_row.id, "status": run["status"],
                          "background": bool(run.get("background")), "title": run["title"]},
             },
@@ -1006,7 +1006,7 @@ def _execute(service, owner, research_id, command, task_context):
             id=uuid4().hex,
             research_id=research_id,
             status="queued",
-            created_at=now(),
+            created_at=utc_now_iso(),
         )
         code_basis.validate_inputs(run.science_choices, run.files)
         run.dependency_ids = code_dependencies.pending(session, run)
@@ -1091,7 +1091,7 @@ def _execute(service, owner, research_id, command, task_context):
                 row.payload.get("delivery_context"),
             )
             borrowing.register(session, owner, run, task_context)
-            run.queued_at = now()
+            run.queued_at = utc_now_iso()
             _save_execution(row, run)
             _record_code_work(session, row)
             if binding_id is not None and not run.dependency_ids:
@@ -1176,8 +1176,8 @@ def _check_execution_task(service, session, research_id, context, background, as
         task = session.get(TaskRow, context["task_id"])
     identity = context.get("delegation_id") or (task.payload.get("delegation_id") if task else None)
     if identity:
-        from grammosaic.app.storage import ResearchRecord
         from grammosaic.research.delegations import find
+        from grammosaic.storage.workspace import ResearchRecord
 
         record = session.get(ResearchRecord, research_id)
         value = find(record, identity)
@@ -1274,7 +1274,7 @@ def _invoke(args, stdout, stderr, active, deadline, timing, stop=None, *, overla
 
 
 def _work(service, owner, research_id, run, args, task_context, executable):
-    run.timing.dequeued_at = now()
+    run.timing.dequeued_at = utc_now_iso()
     try:
         with writing(service, research_id, "code-runs", owner=owner):
             return _run_calculation(
@@ -1304,7 +1304,7 @@ def _record_launch_failure(service, owner, research_id, run_id, operation_id, ta
             return
         run = _output(record, row.payload)
     run.status, run.error = "failed", "计算未能启动，未自动重复执行。"
-    run.finished_at = now()
+    run.finished_at = utc_now_iso()
     _publish(service, owner, research_id, run, task_context, notify=True)
 
 
@@ -1372,7 +1372,7 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
             )
             previous = row.payload["status"]
             run.status = "running"
-            run.started_at = now()
+            run.started_at = utc_now_iso()
             if run.assessment:
                 # The first revision's random identity stays with the study. The
                 # worker must not be able to derive its row order from a mount path.
@@ -1433,7 +1433,7 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
 
 
 def _finish(service, owner, research_id, run, task_context):
-    run.finished_at = now()
+    run.finished_at = utc_now_iso()
     try:
         with run.timing.measure("collect_ms"):
             outputs = code_completion.collect(_root(service, run.research_id, run.id), run)
@@ -1535,7 +1535,7 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
                 "timing": run.timing,
             })
         else:
-            run.timing.registered_at = now()
+            run.timing.registered_at = utc_now_iso()
         _save_execution(row, run)
         if row_links and _has_publishable_result(run):
             session.add_all(row_links)
@@ -1640,7 +1640,7 @@ def recover(service, *, shutting_down=False):
                 **row.payload,
                 "status": "stopped",
                 "interrupted_at": stage,
-                "finished_at": now(),
+                "finished_at": utc_now_iso(),
                 "error": (
                     "已确认程序退出，但无法核对本次运行的原件。请检查运行记录，系统未重新执行。"
                     if row.id in unresolved else notice[stage]
@@ -1980,6 +1980,7 @@ def read_bound_input(service, run, name, *, pointer=None):
         file_preview,
         frozen_file,
         frozen_mount,
+        source_table_summary,
         upload_location,
     )
 
@@ -2002,6 +2003,8 @@ def read_bound_input(service, run, name, *, pointer=None):
         "id": run.id,
         "input_file": name,
         **({"original": upload_location(original)} if original else {}),
+        **({"source_table": source_table_summary(item.provenance)}
+           if item.kind == "source_table" else {}),
         "format": item.format,
         "size": item.size,
         "sha256": item.sha256,

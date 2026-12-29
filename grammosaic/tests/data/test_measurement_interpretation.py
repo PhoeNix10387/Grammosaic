@@ -125,6 +125,37 @@ def test_explicit_partial_information_and_exact_definition():
         interpret_observation(changed, observation(changed, "0"), interpretations=[authored])
 
 
+def test_available_interpretations_select_only_the_latest_per_identity_in_one_query():
+    store = MeasurementStore(sqlite3.connect(":memory:"))
+    store.create_tables()
+    item = definition(["99"])
+    reference = content_reference(item)
+    assert store.interpretations_for(reference) == []
+    with pytest.raises(KeyError):
+        store.definition(reference)
+    store.save_definition(item)
+    first = default_interpretation(item)
+    second = first.model_copy(update={"id": "other-reading"})
+    old = store.save_interpretation(first)
+    store.save_interpretation(second)
+    revised = first.model_copy(update={"statement": "Revised source interpretation"})
+    store.save_interpretation(revised)
+    store.save_interpretation(first.model_copy(update={"research_id": "another-study"}))
+
+    statements = []
+    store.db.set_trace_callback(statements.append)
+    assert store.interpretations_for(reference) == [revised, second]
+    store.db.set_trace_callback(None)
+    assert len([s for s in statements if "measurement_interpretations" in s]) == 1
+    assert store.interpretation(old) == first
+
+    store.db.execute(
+        "UPDATE measurement_interpretations SET research_id=NULL WHERE research_id='another-study'"
+    )
+    with pytest.raises(ValueError, match="scope"):
+        store.interpretations_for(reference)
+
+
 def test_store_scopes_revisions_and_adoptions_remain_exact():
     store = MeasurementStore(sqlite3.connect(":memory:"))
     store.create_tables()

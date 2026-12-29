@@ -131,6 +131,8 @@ function ArtifactContent({
   }, []);
   const [filter, setFilter] = useState(resume.current?.filter ?? "");
   const [search, setSearch] = useState(resume.current?.search ?? "");
+  const searchField = useRef<HTMLInputElement>(null);
+  const returnToSearch = useRef(false);
   const [order, setOrder] = useState(resume.current?.order);
   const [full, setFull] = useState(resume.current?.full ?? false);
   const digest = upload?.sha256 ?? sha256 ?? review?.artifact?.sha256;
@@ -220,6 +222,7 @@ function ArtifactContent({
     // An incoming citation has priority over a filter or order left on a
     // different reading of the same document. A checkbox echo is local.
     if (changed) {
+      returnToSearch.current = false;
       resume.current = undefined;
       setFilter("");
       setSearch("");
@@ -237,6 +240,12 @@ function ArtifactContent({
     const at = first === null ? 0 : positions ? positions.indexOf(first) : first;
     setPage(at > 0 && at < count ? Math.floor(at / pageSize) : 0);
   }, [paged ? undefined : total, selectionKey, paged ? undefined : visibleKey, pageSize, order, filter, search]);
+  useLayoutEffect(() => {
+    // A paged read replaces the controls. Never take focus back from another task.
+    if (!returnToSearch.current || (!csv && !read.error)) return;
+    returnToSearch.current = false;
+    if (document.activeElement === document.body) searchField.current?.focus({preventScroll:true});
+  }, [csv, search, page, read.error]);
   useLayoutEffect(() => {
     const frame = table.current;
     if (!frame) return;
@@ -278,7 +287,7 @@ function ArtifactContent({
   }, [remember, selectionKey, filter, search, full, order, page, !!csv]);
   // Publish the same selection the browser paints before the next input event.
   useLayoutEffect(() => {
-    if (paged && (read.error || visibleRowIndices?.length === 0)) {
+    if (paged && !csv) {
       onReference?.(null);
       return;
     }
@@ -343,6 +352,10 @@ function ArtifactContent({
       {kind:"code" as const,run_id:runId!,artifact_name:name,row_indices:chosen};
     const visibleRows = visibleIndices && new Set(visibleIndices);
     const hiddenCount = visibleRows ? chosen.filter(index => !visibleRows.has(index)).length : 0;
+    const filtered = !!(filter || search);
+    const rangeLabel = filtered ? `引用筛选的 ${count} 条` : `引用这 ${count} 条`;
+    const subset = !!chosen.length || filtered;
+    const scopeLabel = chosen.length ? `已勾选 ${chosen.length} 条记录` : filtered ? `筛选的 ${count} 条记录` : undefined;
     return (
       <>
         {renderTableActions?.(columns, rows)}
@@ -359,34 +372,32 @@ function ArtifactContent({
             {review && <CsvSourceDownload file={{name, url}} label="整表连同来源下载" />}
             {upload && visibleRowIndices && <a href={url} download={name}>下载原文件</a>}
             {upload && !visibleRowIndices && !chosen.length && count > 0 &&
-              <CiteSelection researchId={researchId!} label={visibleIndices ? "引用这些记录" : "引用整份文件"}
+              <CiteSelection researchId={researchId!} label={visibleIndices ? rangeLabel : "引用整份文件"}
                 reference={visibleIndices
                   ? uploadReference(upload, visibleIndices)
                   : {kind: "upload", file_id: upload.file_id, sha256: upload.sha256}} />}
             {digest && total > 0 && !invalidSelection && (chosen.length > 0 || count > 0) &&
               <ExportColumns researchId={researchId!} runId={runId} uploadId={upload?.file_id} name={name} sha256={digest}
-                columns={columns} selected={chosen} visible={visibleIndices} total={total} />}
+                columns={columns} selected={chosen} visible={visibleIndices} filtered={filtered} total={total} />}
             {focusColumns && <button type="button" aria-pressed={full} onClick={() => setFull(!full)}>
               {full ? "重点列" : "全部列"}
             </button>}
-            {path && !invalidSelection && visibleIndices?.length !== 0 && (
-              <button disabled={!!(filter || search) && !chosen.length}
-                title={(filter || search) && !chosen.length ? "请先勾选要探索的记录" : undefined}
-                onClick={(event) => {
-                const rows = chosen.length ? [...chosen] : visibleRowIndices;
+            {path && !invalidSelection && (chosen.length > 0 || count > 0) && (
+              <button onClick={(event) => {
+                const rows = chosen.length ? [...chosen] : visibleIndices;
                 if (onExplore) {
                   onExplore({
                     runId: runId!, name, rows, glottocodeColumn: glottocodeColumn ?? undefined, memberUnit,
                     chartReference:focusRows(chartReference,rows ?? []),languageKeyColumn,
-                    compare:chosen.length ? undefined : compare,
+                    compare:subset ? undefined : compare,
                     tableText: text,
-                    groups: chosen.length || !groups?.length ? undefined : groups,
-                    companion: chosen.length ? undefined : companion,
-                    label: chosen.length ? `已勾选 ${chosen.length} 条记录` : undefined,
+                    groups: subset || !groups?.length ? undefined : groups,
+                    companion: subset ? undefined : companion,
+                    label: scopeLabel,
                   }, event.currentTarget);
-                } else setDistribution({path, rows, subset: !!chosen.length});
+                } else setDistribution({path, rows, subset});
               }}>
-                {chosen.length || filter || search ? "探索所选分布" : visibleRows ? "探索成员分布" : "探索整表分布"}
+                {chosen.length ? "探索所选分布" : filtered ? "探索筛选结果" : visibleRows ? "探索成员分布" : "探索整表分布"}
               </button>
             )}
             {!upload && !invalidSelection && (chosen.length > 0 || visibleIndices?.length !== 0) && (
@@ -396,7 +407,7 @@ function ArtifactContent({
               <ResearchElement
                 researchId={researchId!}
                 reference={wholeTable}
-                label={visibleIndices ? "引用这些记录" : "整表加入讨论"}
+                label={visibleIndices ? rangeLabel : "整表加入讨论"}
                 onOpen={() => requestResearchAttachment(researchId!, wholeTable)}
               />
             )}
@@ -407,18 +418,17 @@ function ArtifactContent({
             )}
             <div className="table-row-actions">
               {chosen.length ? <>
-                {!invalidSelection && hiddenCount > 0 && <span className="table-selection-warning">有 {hiddenCount} 条已勾选记录在筛选范围外</span>}
                 {!invalidSelection && (
                   <CiteSelection researchId={researchId!}
                     reference={upload && !chartReference ? uploadReference(upload, chosen) : selectedRows}
                     selectionLabel={upload ? undefined : originalRowLabel(remote ? undefined : csv, chosen, name)}
-                    summary={`已勾选 ${chosen.length} 条`} />
+                    summary={`已勾选 ${chosen.length} 条` + (hiddenCount ? `，${hiddenCount} 条在筛选外` : "")} />
                 )}
                 <button type="button" onClick={() => {userSelected.current = true; setSelected([]);}}>
                   清除选择
                 </button>
               </> : !count && !invalidSelection ? (
-                <span>{total ? "当前范围内没有记录。" : "这张表没有数据行。"}</span>
+                !search && <span>{total ? "当前范围内没有记录。" : "这张表没有数据行。"}</span>
               ) : (
                 !review && <ActionHint name="数表">勾选原行后可引用所选记录</ActionHint>
               )}
@@ -426,8 +436,13 @@ function ArtifactContent({
           </div>
         )}
         {(pages > 1 || search || count > 20 || (paged && !upload)) && <nav className="code-record-pages" aria-label="数表分页">
-          <RecordSearch key={search} value={search} apply={value => {setSearch(value); setPage(0);}} />
-          <span aria-live="polite">{pages > 1 ? `第 ${start + 1}–${Math.min(count, start + pageSize)} 条，` : ""}共 {count} 条</span>
+          <RecordSearch key={search} inputRef={searchField} value={search} apply={value => {
+            returnToSearch.current = value !== search || page !== 0;
+            setSearch(value);
+            setPage(0);
+          }} />
+          <span aria-live="polite">{!count && search ? "没有匹配的记录" :
+            (pages > 1 ? `第 ${start + 1}–${Math.min(count, start + pageSize)} 条，` : "") + `共 ${count} 条`}</span>
           {pages > 1 && <>
           <button type="button" className="text-button" disabled={!start} onClick={() => setPage(page - 1)}>上一页</button>
           <label>第 <input type="number" min={1} max={pages} key={page}

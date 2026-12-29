@@ -5,9 +5,9 @@ from urllib.parse import quote
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.app.research.discussion_contracts import LiteratureReference
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.errors import ConflictError
+from grammosaic.research.discussion_contracts import LiteratureReference
 from grammosaic.research.publication import native_table, pinned_passage, publication_preview
 from grammosaic.research.source_locations import located_source
 from tests.fixtures.foundation import foundation_app as foundation_app

@@ -6,12 +6,12 @@ import json
 from sqlalchemy import select, text
 
 from grammosaic import policy
-from grammosaic.app.storage import ReceiptRecord, TaskRow
 from grammosaic.assistant.tasks.store import task_output
 from grammosaic.errors import ConflictError, StaleVersionError
+from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.operation_receipts import read_receipt, scoped_result
 from grammosaic.research.task_admission import ACTIVE_TASK_STATES
-from grammosaic.research.workspace import now
+from grammosaic.storage.workspace import ReceiptRecord, TaskRow
 
 
 def _parent(runtime, session, ctx):
@@ -110,7 +110,7 @@ def start(runtime, ctx, args, *, review=None):
             from grammosaic.assistant.tools.dispatcher import ResearchTools
 
             tools = ResearchTools(runtime.store.service, runtime.config, runtime.retrieval).tools
-        from grammosaic.app.research.user_messages import latest_research_user_event
+        from grammosaic.research.user_messages import latest_research_user_event
 
         scope = {
             "user_input_cursor": latest_research_user_event(session, ctx.research_id),
@@ -309,7 +309,7 @@ def stop(runtime, ctx, args):
             row.status = "stopped"
             row.generation += 1
             row.version += 1
-            row.payload = {**row.payload, "updated_at": now()}
+            row.payload = {**row.payload, "updated_at": utc_now_iso()}
             runtime.store.event(session, row, "stopped", {"reason": "worker_stop"})
         result = projection(task_output(row))
         session.add(

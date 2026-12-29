@@ -5,14 +5,13 @@ from uuid import uuid4
 
 import pytest
 
-
-from grammosaic.app.storage import MemoryRow, ReportRow
 from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.assistant.tools.handlers.workers import ReviewRequest
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import ConflictError
 from grammosaic.research.memory_contracts import MemoryEntry
+from grammosaic.storage.workspace import MemoryRow, ReportRow
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create
 

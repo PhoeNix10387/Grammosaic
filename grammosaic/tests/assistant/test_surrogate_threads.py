@@ -5,8 +5,6 @@ import pytest
 
 from grammosaic.app.accounts.initialization import initialize_accounts
 from grammosaic.app.accounts.service import AuthService
-from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.app.storage import TABLES, TaskRow
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskStore
 from grammosaic.assistant.tasks.surrogate_threads import (
     ResearchThreadBinding,
@@ -15,7 +13,9 @@ from grammosaic.assistant.tasks.surrogate_threads import (
 from grammosaic.config import ResourceConfig
 from grammosaic.data.variables.catalog import FoundationCatalog
 from grammosaic.platform.database import Base, Database
+from grammosaic.research.workbench.state import CreateResearch
 from grammosaic.research.workspace import ResearchService
+from grammosaic.storage.workspace import TABLES, TaskRow
 
 
 @pytest.fixture

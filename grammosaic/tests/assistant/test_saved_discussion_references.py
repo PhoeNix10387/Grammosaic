@@ -4,18 +4,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.research.discussion_contracts import (
-    ReductionReference,
-    ReportReference,
-)
 from grammosaic.app.research.discussions import freeze_reference
-from grammosaic.app.storage import ReductionRow, ReportRow
 from grammosaic.assistant.tasks.actions import read_discussion
 from grammosaic.assistant.tasks.context import worker_context
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.discussion_contracts import (
+    ReductionReference,
+    ReportReference,
+)
+from grammosaic.storage.workspace import ReductionRow, ReportRow
 from tests.fixtures.transforms import saved_reduction
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
@@ -29,7 +29,7 @@ def test_saved_objects_start_task_and_expose_original_evidence(clients):
     assert response.status_code == 200, response.text
     research = response.json()
     with service.database.session() as session:
-        from grammosaic.app.storage import ResearchRecord
+        from grammosaic.storage.workspace import ResearchRecord
 
         owner = session.get(ResearchRecord, research["id"]).owner_id
         report = dict(
@@ -75,7 +75,7 @@ def test_saved_objects_start_task_and_expose_original_evidence(clients):
     )
     row = store.get(owner, research["id"], task["id"])
     refs = row["references"]
-    from grammosaic.app.report_contracts import ReportDiscussion
+    from grammosaic.research.report_contracts import ReportDiscussion
 
     assert refs[0]["value"] == ReportDiscussion.model_validate(
         {
@@ -124,7 +124,7 @@ def test_saved_objects_start_task_and_expose_original_evidence(clients):
     }
     assert compact(wrapped)["data"]["value"] == compact(full_receipt)
     with service.database.session() as session:
-        from grammosaic.app.storage import EventRow, TaskRow
+        from grammosaic.storage.workspace import EventRow, TaskRow
 
         saved = session.get(TaskRow, task["id"])
         assert "html" not in saved.payload["references"][0]["value"]

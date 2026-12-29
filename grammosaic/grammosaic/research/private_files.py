@@ -2,7 +2,6 @@
 
 import fcntl
 import os
-import shutil
 import stat
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -10,6 +9,7 @@ from pathlib import Path
 from sqlalchemy import select, text
 
 from grammosaic.errors import NotFoundError
+from grammosaic.platform.directories import remove_directory
 
 CLI_SCOPES = ("production", "development", "test")
 PRIVATE_AREAS = (
@@ -70,8 +70,8 @@ def writing(service, research_id, *areas, owner):
     Admission is ordered with deletion. The DB lock ends before any expensive
     work. A separate maintenance process observes the same directory locks.
     """
-    from grammosaic.app.storage import ResearchRecord
     from grammosaic.research.privacy import finish_pending
+    from grammosaic.storage.workspace import ResearchRecord
 
     with ExitStack() as held:
         with service.database.session() as session:
@@ -133,16 +133,8 @@ def remove_tree(path):
     if not stat.S_ISDIR(mode):
         path.unlink(missing_ok=True)
         return
-    if not shutil.rmtree.avoids_symlink_attacks:
-        raise OSError("Private cleanup requires directory-relative operations")
     with _hold(path, fcntl.LOCK_EX):
-        try:
-            shutil.rmtree(path)
-        except PermissionError:
-            # Frozen inputs can be under read-only directories. Never chmod files or links.
-            for _, _, _, fd in os.fwalk(path, follow_symlinks=False):
-                os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | 0o700)
-            shutil.rmtree(path)
+        remove_directory(path)
 
 
 def erase_private_files(root, research_id):

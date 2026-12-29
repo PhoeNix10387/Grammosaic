@@ -25,6 +25,9 @@ __pycache__/
 .venv/
 .venvs/
 *.egg-info/
+*.whl
+/*/build/
+/*/dist/
 file:*/
 
 # Installation and experiment notes maintained on this server

@@ -1,8 +1,8 @@
 """Helpers for commands against the research inquiry HTTP API."""
 
-from grammosaic.app.storage import MemoryRow
 from grammosaic.research.memory_contracts import MemoryEntry
 from grammosaic.research.records import revision
+from grammosaic.storage.workspace import MemoryRow
 from tests.fixtures.workspace import op
 
 

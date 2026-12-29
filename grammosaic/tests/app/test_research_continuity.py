@@ -8,16 +8,21 @@ import pytest
 from pydantic import ValidationError
 
 from grammosaic.app.accounts.initialization import initialize_accounts
-from grammosaic.app.accounts.records import UserRecord
 from grammosaic.app.evidence.navigation import NavigationService
 from grammosaic.app.evidence.navigation_contracts import NavigationRequest
-from grammosaic.app.research.continuity import ContinuityService, preserve_view_continuity
-from grammosaic.app.research.contracts.continuity import (
+from grammosaic.app.research.continuity import ContinuityService
+from grammosaic.assistant.tasks.store import TaskStore
+from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.platform.database import Base, Database
+from grammosaic.research.workbench.continuity import (
     ResearchContinuity,
     SaveContinuity,
     SourcePosition,
+    preserve_view_continuity,
 )
-from grammosaic.app.storage import (
+from grammosaic.research.workspace import ResearchService
+from grammosaic.storage.accounts import UserRecord
+from grammosaic.storage.workspace import (
     TABLES,
     ArtifactRow,
     EventRow,
@@ -25,10 +30,6 @@ from grammosaic.app.storage import (
     RevisionRecord,
     TaskRow,
 )
-from grammosaic.assistant.tasks.store import TaskStore
-from grammosaic.errors import ConflictError, NotFoundError
-from grammosaic.platform.database import Base, Database
-from grammosaic.research.workspace import ResearchService
 
 
 @pytest.fixture

@@ -140,7 +140,11 @@ class ChunkReader:
             raise ValueError("Source text checksum mismatch")
         if text_sha256 != unit["text_sha256"]:
             raise InvalidQuotation("Source text checksum mismatch")
-        if not 0 <= start < end <= len(unit["text"]):
+        if (
+            type(start) is not int
+            or type(end) is not int
+            or not 0 <= start < end <= len(unit["text"])
+        ):
             raise InvalidQuotation("Invalid quotation offsets")
         fragments = [
             {
@@ -152,6 +156,8 @@ class ChunkReader:
             for segment in unit["segments"]
             if max(start, segment["start"]) < min(end, segment["end"])
         ]
+        if not fragments:
+            raise InvalidQuotation("Quotation covers only a synthetic separator")
         result = {
             "fragments": fragments,
             "continuous_source": len(fragments) == 1
@@ -167,7 +173,11 @@ class ChunkReader:
             "page": unit["page"],
             "bbox": unit["bbox"],
             "anchor": unit["anchor"],
-            **{k: unit[k] for k in ("kind", "role", "section", "section_path") if k in unit},
+            **{
+                k: unit[k]
+                for k in ("kind", "role", "section", "section_path", "navigation")
+                if k in unit
+            },
             "precision": "block",
             "limitations": unit["limitations"],
         }
