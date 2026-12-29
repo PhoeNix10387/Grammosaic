@@ -300,7 +300,7 @@ export function CommonSampleDialog({
                   }
                 >
                   <option value="members">每对等权</option>
-                  <option value="equal_language">每种语言等权</option>
+                  <option value="equal_language">按语言条目等权</option>
                 </select>
               </label>
             )}

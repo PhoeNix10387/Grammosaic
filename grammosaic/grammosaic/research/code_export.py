@@ -486,7 +486,9 @@ def _sample(item):
         # members. Export the allocation and contrast, never the researcher's search.
         sample["estimate"] = {
             key: estimate[key]
-            for key in ("outcome_id", "category", "contrast", "retain_parent_weights")
+            for key in (
+                "outcome_id", "category", "contrast", "retain_parent_weights", "allocation_scope"
+            )
             if key in estimate
         }
         result = info.get("estimate") or {}
@@ -515,7 +517,8 @@ table.csv 保留原件字节、表头、编码和自由文本。请按文本导�
 请按 sources.csv 中的来源、版本和记录编号核查。只有 output_row 表示明确的逐行对应。
 manifest.json 列出原文件名、版本指纹及固定配对。SHA256SUMS 可核对包内文件。
 samples 记录各输入的口径。estimate 中的 contrast 指明分组列，差值方向为比较组减参照组。
-equal_language 在全样本内分配每种语言的一份权重，equal_language_within_group 在各组内分别分配。
+equal_language 默认在全样本内平分每个语言条目的一份权重。若 estimate.allocation_scope 为 compared，
+则只在两组并集内平分，组外行保留且权重为零。equal_language_within_group 在各组内分别平分。
 仅精确配对时，retain_parent_weights 为真表示沿用限定前的份额，为假表示在保留的成员间重新分配。
 这些设置描述挂载的样本。脚本实际使用的行需按 sources.csv 中的关系核对。
 sources.csv 为 UTF-8（带 BOM）。请按文本读取，保留前导零。数据格开头的单引号为

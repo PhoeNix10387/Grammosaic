@@ -1,3 +1,4 @@
+import { languageEntries } from "../samples/sampleReasons";
 import { Icon } from "../../shared/Icon";
 import type { components } from "../../shared/api/generated";
 import { request } from "../../shared/api/client";
@@ -70,8 +71,8 @@ function SampleBars({ target, research, open }: { target: Reading; research?: st
       <small>
         {[
           data.society_count && data.society_count + " 个社会",
-          data.language_count && data.language_count + " 种语言",
-          weighting === "equal_language" ? "每种语言等权" : "每条记录等权",
+          data.language_count && languageEntries(data.language_count),
+          weighting === "equal_language" ? "按语言条目等权" : "每条记录等权",
         ]
           .filter(Boolean)
           .join("，")}

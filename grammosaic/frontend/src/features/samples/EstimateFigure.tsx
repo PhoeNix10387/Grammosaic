@@ -122,12 +122,12 @@ function Side({
         <small>
           {weighted && (
             <>
-              {proportion && side.event_rows != null ? side.event_rows + " / " : ""}
+              {proportion && side.event_rows != null ? "事件 " + side.event_rows + " / " : ""}
               {side.rows} {noun}
               {"　"}
             </>
           )}
-          {noun === "对" && <>{side.languages} 种语言</>}
+          {noun === "对" && <>{side.languages} 个语言条目</>}
         </small>
       </div>
     </div>

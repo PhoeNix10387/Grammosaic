@@ -235,7 +235,7 @@ def test_cited_cell_reopens_same_reading_from_saved_sample_and_attachment(founda
     assert check.values["point"] == pytest.approx(
         check.values["numerator_weight"] / check.values["denominator_weight"]
     )
-    assert "每种语言等权" in quantity_text(check)
+    assert "按语言条目等权" in quantity_text(check)
     (other,) = cited_quantities(
         "column", receipt, f"/data/value/table/cells/{index}/column_proportion"
     )

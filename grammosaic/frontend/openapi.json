@@ -11092,7 +11092,8 @@
                 "source",
                 "wals_family",
                 "wals_macroarea",
-                "wals_genus"
+                "wals_genus",
+                "wals_parent_id"
               ]
             },
             "type": "array",
@@ -13314,6 +13315,18 @@
           "ancestor_only": {
             "type": "boolean",
             "title": "Ancestor Only"
+          },
+          "pseudo_root": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pseudo Root",
+            "description": "For a root with a known Glottolog language_types.ini, is it a pseudo-family?"
           }
         },
         "additionalProperties": false,
@@ -16209,6 +16222,22 @@
             ],
             "title": "View",
             "default": "overview"
+          },
+          "observation_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Ids",
+            "description": "In observations, exact original IDs in one column_id, in requested order."
           },
           "note_terms": {
             "anyOf": [
@@ -20936,6 +20965,16 @@
           "contrast": {
             "$ref": "#/components/schemas/GroupContrast"
           },
+          "allocation_scope": {
+            "type": "string",
+            "enum": [
+              "sample",
+              "compared"
+            ],
+            "title": "Allocation Scope",
+            "description": "For equal_language, allocate across the sample or only the two groups together. Shared entries split one share across sides. Other groups then have zero weight.",
+            "default": "sample"
+          },
           "retain_parent_weights": {
             "type": "boolean",
             "title": "Retain Parent Weights",
@@ -20946,6 +20985,8 @@
             "type": "string",
             "enum": [
               "compared",
+              "shared_languages",
+              "repeated_languages",
               "reference",
               "comparison",
               "reference_event",
@@ -20955,7 +20996,7 @@
               "reweighted"
             ],
             "title": "Part",
-            "description": "Full denominators by side, events only, other categories, or effects of restriction.",
+            "description": "Inspect denominators, events, other groups or restrictions. Shared entries occur on both sides. Repeated entries occur at least twice across the compared rows.",
             "default": "compared"
           },
           "parent_index": {
@@ -24834,6 +24875,77 @@
         ],
         "title": "InitialInterest"
       },
+      "InputCheck": {
+        "properties": {
+          "variable_id": {
+            "type": "string",
+            "title": "Variable Id"
+          },
+          "use": {
+            "type": "string",
+            "enum": [
+              "values",
+              "estimate",
+              "matching",
+              "code",
+              "product",
+              "unused"
+            ],
+            "title": "Use"
+          },
+          "scope": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Scope"
+          },
+          "objects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Objects"
+          },
+          "records": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Records"
+          },
+          "definition_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Definition Sha256"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "variable_id",
+          "use"
+        ],
+        "title": "InputCheck",
+        "description": "Private comparison of a frozen direct input with a different installation."
+      },
       "InputObservationSource": {
         "properties": {
           "bindings": {
@@ -25973,6 +26085,19 @@
             "type": "string",
             "const": "knowledge",
             "title": "Kind"
+          },
+          "adoption_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adoption Id",
+            "description": "Use complete_file from knowledge.choices for this question and purpose. An exact edition alone reopens that table without claiming it is adopted."
           },
           "edition_id": {
             "type": "string",
@@ -27495,7 +27620,7 @@
           "material_id"
         ],
         "title": "MaterialTable",
-        "description": "A derived or published shelf column, using its saved adoption."
+        "description": "One saved material. Use object_key for unique objects, record_key for repeated\nobservations or gaps. record_kind distinguishes original, derived and gap. Gaps\ncarry no observation_id or ordinal unless a scoped-out observation is retained.\nPreserve raw_code, raw_value, physical_state and source_version alongside the editable\nresearch value and status. A negative, unknown and absent record remain distinct."
       },
       "MaterialsInput": {
         "properties": {
@@ -34262,6 +34387,13 @@
       },
       "ReductionFit": {
         "properties": {
+          "input_checks": {
+            "items": {
+              "$ref": "#/components/schemas/InputCheck"
+            },
+            "type": "array",
+            "title": "Input Checks"
+          },
           "research_id": {
             "anyOf": [
               {
@@ -40008,6 +40140,16 @@
             },
             "type": "array",
             "title": "Stages"
+          },
+          "glottolog_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/grammosaic__data__samples__identity__SourceIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -44490,6 +44632,13 @@
       },
       "TableInfo": {
         "properties": {
+          "source_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Source Fields"
+          },
           "unit": {
             "type": "string",
             "title": "Unit"
@@ -46528,6 +46677,13 @@
       },
       "TransformProduct": {
         "properties": {
+          "input_checks": {
+            "items": {
+              "$ref": "#/components/schemas/InputCheck"
+            },
+            "type": "array",
+            "title": "Input Checks"
+          },
           "variable_id": {
             "type": "string",
             "title": "Variable Id"

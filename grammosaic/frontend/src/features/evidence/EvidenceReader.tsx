@@ -11,7 +11,7 @@ import {
 } from "../samples/CommonSampleFormation";
 import { QuestionAdoptions } from "../measurements/AdoptionDetails";
 import { EstimateFigure } from "../samples/EstimateFigure";
-import { contributionWeight, denominators, locatedSampleTitle } from "../samples/sampleReadings";
+import { allocationExplanation, contributionWeight, denominators, locatedSampleTitle } from "../samples/sampleReadings";
 import { WebExcerpt } from "./WebExcerpt";
 import { ReferencedPage } from "../sources/PageImageButton";
 import { EditionText, LocateReadings, PersonalDetail, type Edition } from "../knowledge/Readings";
@@ -93,7 +93,7 @@ export function describe(item: Location, omitLabel?: string) {
     : "";
   const sample =
     item.sample_reading?.weighting === "equal_language"
-      ? "每种语言等权"
+      ? "按语言条目等权"
       : item.sample_reading?.weighting === "members"
         ? "每个成员等权"
         : "";
@@ -520,14 +520,11 @@ function EvidenceBody({ value, research, inspect, database }: {
             {value.target.id.endsWith("/exact_glottocode") ? "仅精确匹配" : "全表"}共 {String(original.count)} 条记录，
             两组实际比较 {estimate.compared_rows} 条
             {original.unit === "language_society_pair" && <>，涉及 {languageEntries(estimate.language_count)}
-              {!!estimate.shared_languages && <>，其中 {estimate.shared_languages} 种跨组</>}</>}。
-            {position.retain_parent_weights
-              ? "沿用收窄样本前分配的份额。"
-              : reading.weighting === "equal_language_within_group"
-                ? "先分组，每种语言在各自所属的组里占一份。"
-                : reading.weighting === "equal_language"
-                  ? "先将每种语言的一份分给它的所有配对，再分组汇总。"
-                  : "每条记录各占一份。"}
+              {!!estimate.shared_languages && <>，其中 {estimate.shared_languages} 个跨组</>}</>}。
+            {allocationExplanation(reading)}
+            {(estimate.shared_languages > 0 || estimate.shared_observations > 0) && (
+              <>两组共用 {estimate.shared_observations} 条结果观察。</>
+            )}
           </p>
           <EstimateFigure result={estimate} noun={original.unit === "language_society_pair" ? "对" : "条"}
             part={position.part} weights={reading.weighting !== "members"}

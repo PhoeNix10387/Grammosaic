@@ -8,6 +8,8 @@ export type Proportion = NonNullable<S["CommonSampleRead"]["metric"]>;
 export const contributionNames: Record<S["EstimatePosition"]["part"], string> =
   {
     compared: "两组比较",
+    shared_languages: "两组共有的语言条目",
+    repeated_languages: "两组中重复使用的语言条目",
     reference: "参照组分母",
     comparison: "比较组分母",
     reference_event: "参照组分子",
@@ -16,6 +18,26 @@ export const contributionNames: Record<S["EstimatePosition"]["part"], string> =
     removed: "退出的配对",
     reweighted: "重分后权重改变的配对",
   };
+
+export const allocationLabels = {
+  members: "每对等权",
+  equal_language: "全样本语言条目等权",
+  compared: "两组并集内语言条目等权",
+  equal_language_within_group: "组内语言条目等权",
+};
+
+export function allocationExplanation(reading: SampleReading) {
+  const spec = reading.estimate;
+  const rule =
+    reading.weighting === "members"
+      ? "每条记录计一次。"
+      : reading.weighting === "equal_language_within_group"
+        ? "先分组。每个语言条目在所属的每组各计一份，由组内配对平分。"
+        : spec?.allocation_scope === "compared"
+          ? "先选两组。每个语言条目的一份由两组内的配对共同平分，其他组不分权重。"
+          : "先由每个语言条目的全部配对平分一份，再取两组。组外配对也参与分配。";
+  return rule + (spec?.retain_parent_weights ? "仅精确匹配时沿用筛选前的份额。" : "");
+}
 
 const rates = {
   row_proportion: { label: "行内占比", total: "row_total" },
@@ -75,11 +97,9 @@ export function sampleTitle(
     return reading.audit.complement ? "样本核查的其余记录" : "样本核查选区";
   if (reading?.estimate) {
     const spec = reading.estimate;
-    const rule = {
-      members: "逐条计数",
-      equal_language: "全样本语言等权",
-      equal_language_within_group: "组内语言等权",
-    }[reading.weighting];
+    const rule = reading.weighting === "members"
+      ? "逐条计数"
+      : allocationLabels[spec.allocation_scope === "compared" ? "compared" : reading.weighting];
     const details = [
       rule,
       spec.retain_parent_weights && "沿用原权重",
@@ -102,7 +122,7 @@ export function sampleTitle(
       ? `样本第 ${reading.member_index + 1} 条`
       : fallback;
   return (
-    name + (reading?.weighting === "equal_language" ? "（每种语言等权）" : "")
+    name + (reading?.weighting === "equal_language" ? "（按语言条目等权）" : "")
   );
 }
 

@@ -18,12 +18,21 @@ class EstimatePosition(Model):
         default=None, description="Original event code. Omit for a continuous mean."
     )
     contrast: GroupContrast
+    allocation_scope: Literal["sample", "compared"] = Field(
+        default="sample",
+        description=(
+            "For equal_language, allocate across the sample or only the two groups together. "
+            "Shared entries split one share across sides. Other groups then have zero weight."
+        ),
+    )
     retain_parent_weights: bool = Field(
         default=False,
         description="For exact matches only, retain each weight assigned on the full parent.",
     )
     part: Literal[
         "compared",
+        "shared_languages",
+        "repeated_languages",
         "reference",
         "comparison",
         "reference_event",
@@ -34,7 +43,8 @@ class EstimatePosition(Model):
     ] = Field(
         default="compared",
         description=(
-            "Full denominators by side, events only, other categories, or effects of restriction."
+            "Inspect denominators, events, other groups or restrictions. Shared entries occur on "
+            "both sides. Repeated entries occur at least twice across the compared rows."
         ),
     )
     parent_index: StrictInt | None = Field(

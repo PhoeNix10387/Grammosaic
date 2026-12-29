@@ -3218,7 +3218,7 @@ export interface components {
              * By
              * @description Cross the chosen dimensions.
              */
-            by?: ("family_root" | "language_area" | "society_area" | "language_key" | "source" | "wals_family" | "wals_macroarea" | "wals_genus")[];
+            by?: ("family_root" | "language_area" | "society_area" | "language_key" | "source" | "wals_family" | "wals_macroarea" | "wals_genus" | "wals_parent_id")[];
             /** @description Two codes in reference, comparison order. Add outcome to check distinct measured observations. */
             contrast?: components["schemas"]["WithinContrast"] | null;
             /**
@@ -3975,6 +3975,11 @@ export interface components {
             level: string | null;
             /** Ancestor Only */
             ancestor_only: boolean;
+            /**
+             * Pseudo Root
+             * @description For a root with a known Glottolog language_types.ini, is it a pseudo-family?
+             */
+            pseudo_root?: boolean | null;
         };
         /** ClosureReview */
         ClosureReview: {
@@ -4820,6 +4825,11 @@ export interface components {
              * @enum {string}
              */
             view: "overview" | "members" | "table" | "formation" | "levels" | "observations" | "relationships";
+            /**
+             * Observation Ids
+             * @description In observations, exact original IDs in one column_id, in requested order.
+             */
+            observation_ids?: string[] | null;
             /**
              * Note Terms
              * @description In observations, search original comment, admin_comment, sub_case and source_comment before joint filtering. Match any literal term case-insensitively. [] lists all notes.
@@ -6341,6 +6351,13 @@ export interface components {
             category?: string | null;
             contrast: components["schemas"]["GroupContrast"];
             /**
+             * Allocation Scope
+             * @description For equal_language, allocate across the sample or only the two groups together. Shared entries split one share across sides. Other groups then have zero weight.
+             * @default sample
+             * @enum {string}
+             */
+            allocation_scope: "sample" | "compared";
+            /**
              * Retain Parent Weights
              * @description For exact matches only, retain each weight assigned on the full parent.
              * @default false
@@ -6348,11 +6365,11 @@ export interface components {
             retain_parent_weights: boolean;
             /**
              * Part
-             * @description Full denominators by side, events only, other categories, or effects of restriction.
+             * @description Inspect denominators, events, other groups or restrictions. Shared entries occur on both sides. Repeated entries occur at least twice across the compared rows.
              * @default compared
              * @enum {string}
              */
-            part: "compared" | "reference" | "comparison" | "reference_event" | "comparison_event" | "other_group" | "removed" | "reweighted";
+            part: "compared" | "shared_languages" | "repeated_languages" | "reference" | "comparison" | "reference_event" | "comparison_event" | "other_group" | "removed" | "reweighted";
             /**
              * Parent Index
              * @description A contributor's zero-based parent_index on the unfiltered frozen table.
@@ -7527,6 +7544,31 @@ export interface components {
             message_event_id?: number | null;
         };
         /**
+         * InputCheck
+         * @description Private comparison of a frozen direct input with a different installation.
+         */
+        InputCheck: {
+            /** Variable Id */
+            variable_id: string;
+            /**
+             * Use
+             * @enum {string}
+             */
+            use: "values" | "estimate" | "matching" | "code" | "product" | "unused";
+            /** Scope */
+            scope?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Objects */
+            objects?: string[];
+            /** Records */
+            records?: string[];
+            /** Definition Sha256 */
+            definition_sha256?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+        };
+        /**
          * InputObservationSource
          * @description Frozen source bindings or generating execution for one direct input measurement.
          */
@@ -7914,6 +7956,11 @@ export interface components {
              * @enum {string}
              */
             kind: "knowledge";
+            /**
+             * Adoption Id
+             * @description Use complete_file from knowledge.choices for this question and purpose. An exact edition alone reopens that table without claiming it is adopted.
+             */
+            adoption_id?: string | null;
             /** Edition Id */
             edition_id: string;
             /** Input Name */
@@ -8370,7 +8417,11 @@ export interface components {
         };
         /**
          * MaterialTable
-         * @description A derived or published shelf column, using its saved adoption.
+         * @description One saved material. Use object_key for unique objects, record_key for repeated
+         *     observations or gaps. record_kind distinguishes original, derived and gap. Gaps
+         *     carry no observation_id or ordinal unless a scoped-out observation is retained.
+         *     Preserve raw_code, raw_value, physical_state and source_version alongside the editable
+         *     research value and status. A negative, unknown and absent record remain distinct.
          */
         MaterialTable: {
             /**
@@ -10544,6 +10595,8 @@ export interface components {
         };
         /** ReductionFit */
         ReductionFit: {
+            /** Input Checks */
+            input_checks?: components["schemas"]["InputCheck"][];
             /** Research Id */
             research_id?: string | null;
             /** Id */
@@ -12423,6 +12476,7 @@ export interface components {
             weighting: string;
             /** Stages */
             stages: components["schemas"]["SampleFormationStage"][];
+            glottolog_source?: components["schemas"]["grammosaic__data__samples__identity__SourceIdentity"] | null;
         };
         /** SampleInput */
         SampleInput: {
@@ -13784,6 +13838,8 @@ export interface components {
         };
         /** TableInfo */
         TableInfo: {
+            /** Source Fields */
+            source_fields?: string[];
             /** Unit */
             unit: string;
             /** Key */
@@ -14216,6 +14272,8 @@ export interface components {
         };
         /** TransformProduct */
         TransformProduct: {
+            /** Input Checks */
+            input_checks?: components["schemas"]["InputCheck"][];
             /** Variable Id */
             variable_id: string;
             /** Source Variable Ids */

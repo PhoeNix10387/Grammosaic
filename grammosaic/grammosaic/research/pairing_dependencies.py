@@ -12,7 +12,12 @@ from grammosaic.research.judgment_dependencies import FrozenReads
 from grammosaic.research.judgment_state import ReviewCause
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.pairing_authority import decisions_in_force
-from grammosaic.research.sample_estimate import _selection, _weights
+from grammosaic.research.sample_estimate import (
+    _selection,
+    _weights,
+    allocation_range,
+    language_positions,
+)
 from grammosaic.storage.workspace import PairingScenarioPage
 
 
@@ -22,7 +27,7 @@ def _contains(reading, index, values, contrast):
     if reading.member_index is not None:
         return reading.member_index == index
     if estimate := reading.estimate:
-        if estimate.part in {"removed", "reweighted"}:
+        if estimate.part in {"removed", "reweighted", "shared_languages", "repeated_languages"}:
             return True
         group = str(values[estimate.contrast.column])
         if estimate.part in {"compared", "other_group"}:
@@ -107,7 +112,10 @@ def _allocate(rows, reading, exact):
     if weighting == "equal_language_within_group":
         for item, row in zip(frame, rows, strict=True):
             item["group"] = row["values"][reading.estimate.contrast.column]
-    return _weights(allocate_rows(frame, weighting, active)) if active else {}
+    scoped = allocation_range(rows, active, reading.estimate)
+    if not scoped:
+        return dict.fromkeys(active, 0.0)
+    return _weights(allocate_rows(frame, weighting, scoped), active)
 
 
 def mounted_weights(rows, reading, exact):
@@ -140,6 +148,8 @@ def _contributions(rows, reading, contrast, exact, positions=None):
         weights = _allocate(rows, reading, False)
     else:
         weights = _allocate(rows, reading, exact and not (spec and spec.retain_parent_weights))
+    if spec and spec.part in {"shared_languages", "repeated_languages"}:
+        active = language_positions(rows, active, spec)
     if spec and spec.search:
         active = _selection(active, rows, spec.search)
     result = {}
@@ -303,8 +313,12 @@ def check_pairings(session, study, events, uses, records, dependencies, *, reads
                     # cannot establish where a newly eligible member would go.
                     if positions is None or not selection.aggregate:
                         continue
-                    added = [r for r in updated if r["original_index"] is None]
-                    if not _contributions(added, reading, contrast, exact):
+                    # A new peer can be shared only in conjunction with an older row.
+                    added = {
+                        (r["language_key"], r["society_key"])
+                        for r in updated if r["original_index"] is None
+                    }
+                    if not added.intersection(_contributions(updated, reading, contrast, exact)):
                         continue
                     unsure = True
                 reason = (

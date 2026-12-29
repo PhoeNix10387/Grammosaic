@@ -42,6 +42,7 @@ const reading: S["SampleReading"] = {
     part: "comparison_event",
     outcome_id: "c",
     category: "GB043-1",
+    allocation_scope: "sample",
     retain_parent_weights: true,
     contrast: { column: "g", reference: "EA076-7", comparison: "EA076-1" },
   },
@@ -219,7 +220,7 @@ it("scopes analysis and explicit question independently and preserves the exact 
   expect(direct.getByText("取其中 18 行")).toBeTruthy();
   expect(direct.getByText(/说明中的计权/)).toBeTruthy();
   fireEvent.click(
-    direct.getByRole("button", { name: /比较组分子.*组内语言等权.*沿用原权重.*仅精确匹配/ }),
+    direct.getByRole("button", { name: /比较组分子.*组内语言条目等权.*沿用原权重.*仅精确匹配/ }),
   );
   expect(actions.browse).toHaveBeenLastCalledWith({ kind: "sample", id: subset, reading });
   fireEvent.click(direct.getByRole("button", { name: /原表\s+Grambank GB043 × D-PLACE EA076/ }));
@@ -240,7 +241,7 @@ it("keeps each derived file tied to the correct run and never infers its upstrea
   render(<AnalysisInputs research="study" actions={actions} runId="r2" questionId="q1" />);
   await screen.findByText("用中间表复核");
   expect(screen.queryByText("两组比较")).toBeNull();
-  expect(screen.queryByText(/组内语言等权|说明中的计权/)).toBeNull();
+  expect(screen.queryByText(/组内语言条目等权|说明中的计权/)).toBeNull();
   expect(screen.getByText(/来自另一次运行/)).toBeTruthy();
   const current = within(screen.getByText("用中间表复核").closest("details")!);
   expect(current.getByText("上游产物")).toBeTruthy();

@@ -1,5 +1,6 @@
 """Reproduce one addressed contrast on immutable members for tables, evidence and scripts."""
 
+from collections import Counter
 from fractions import Fraction
 from math import fsum
 
@@ -54,8 +55,40 @@ def _calculate(allocation, options, positions=None):
         raise InvalidInputError(str(exc)) from exc
 
 
-def _weights(allocation):
-    return dict(zip(allocation["rows"], (r["weight"] for r in allocation["members"]), strict=True))
+def allocation_range(members, positions, spec):
+    """Filter by the declared contrast before sharing, never by a page or event."""
+    if not spec or spec.allocation_scope == "sample":
+        return positions
+    axis = spec.contrast
+    codes = {axis.reference, axis.comparison}
+    return [i for i in positions if str(members[i]["values"][axis.column]) in codes]
+
+
+def language_positions(members, positions, spec):
+    """Keep all uses of a repeated entry, including those on the other side."""
+    axis = spec.contrast
+    by_side = {axis.reference: Counter(), axis.comparison: Counter()}
+    indices = []
+    for i in positions:
+        row = members[i]
+        code = str(row["values"][axis.column])
+        if code in by_side and row["language_key"]:
+            indices.append(i)
+            by_side[code][row["language_key"]] += 1
+    left, right = by_side.values()
+    if spec.part == "shared_languages":
+        wanted = left.keys() & right.keys()
+    else:
+        wanted = {k for k, count in (left + right).items() if count > 1}
+    return [i for i in indices if members[i]["language_key"] in wanted]
+
+
+def _weights(allocation, positions):
+    weights = dict.fromkeys(positions, 0.0)
+    weights.update(
+        zip(allocation["rows"], (r["weight"] for r in allocation["members"]), strict=True)
+    )
+    return weights
 
 
 def _languages(members, indices):
@@ -117,20 +150,23 @@ def project_estimate(sample, query, *, comparison=None, mount=False):
                 raise InvalidInputError("结果、事件或比较方向与所选方案不同。请另列为一项比较。")
     members = sample.pop("members")
     frame, options, groups, label = _read_frame(sample["columns"], members, spec)
-    parent = allocate_rows(frame, query.weighting)
-    before = _weights(parent)
+    if spec.allocation_scope == "compared" and query.weighting != "equal_language":
+        raise InvalidInputError("在两组并集内平分时，请选择 equal_language。")
+    active = list(range(len(members)))
+    parent = allocate_rows(frame, query.weighting, allocation_range(members, active, spec))
+    before = _weights(parent, active)
     full = _calculate(parent, options)
     allocation, result, weights = parent, full, before
-    active = list(range(len(members)))
     removed, changed = [], []
     effect = None
     if exact:
         active = [i for i, m in enumerate(members) if m.get("qualification") == "exact_glottocode"]
         included = set(active)
         removed = [i for i in range(len(members)) if i not in included]
-        retained = _calculate(parent, options, active)
-        allocation = allocate_rows(frame, query.weighting, active)
-        weights = _weights(allocation)
+        scoped = allocation_range(members, active, spec)
+        retained = _calculate(parent, options, scoped)
+        allocation = allocate_rows(frame, query.weighting, scoped)
+        weights = _weights(allocation, active)
         changed = [i for i in active if before[i] != weights[i]]
         redistributed = _calculate(allocation, options)
         effect = dict(
@@ -149,6 +185,11 @@ def project_estimate(sample, query, *, comparison=None, mount=False):
         "reweighted": changed,
         "other_group": result["excluded_rows"]["other_group"],
     }
+    if spec.allocation_scope == "compared":
+        compared = set(result["rows"])
+        lookup["other_group"] = [i for i in active if i not in compared]
+    if spec.part in {"shared_languages", "repeated_languages"}:
+        lookup[spec.part] = language_positions(members, result["rows"], spec)
     by_index = {}
     summary = []
     for name, data, (_, display) in zip(sides, result["groups"], groups, strict=True):
@@ -204,7 +245,7 @@ def project_estimate(sample, query, *, comparison=None, mount=False):
             original_weight=before[i],
             selected_weight=weights.get(i),
             weight=weight,
-            share_denominator=round(1 / weight),
+            share_denominator=round(1 / weight) if weight else None,
             side=by_index.get(i),
             event=i in event_rows if spec.category is not None and i in by_index else None,
         )

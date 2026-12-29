@@ -162,7 +162,7 @@ it("separates shared input, exact subset, mount-only and attachment with no run"
   expect(screen.getByText("分析关联了原表，没有查到相关运行")).toBeTruthy();
   expect(screen.getByText("仅挂载")).toBeTruthy();
   expect(
-    screen.getByText("仅精确匹配，每种语言等权", { selector: "summary span" }),
+    screen.getByText("仅精确匹配，按语言条目等权", { selector: "summary span" }),
   ).toBeTruthy();
   expect(screen.queryByText(/无关运行|同名前缀/)).toBeNull();
   expect(screen.getAllByText("按语言计权")).toHaveLength(1);
@@ -207,7 +207,7 @@ it("separates shared input, exact subset, mount-only and attachment with no run"
   });
   fireEvent.click(screen.getByText("只保留同码"));
   fireEvent.click(
-    screen.getByRole("button", { name: "仅精确匹配，每种语言等权" }),
+    screen.getByRole("button", { name: "仅精确匹配，按语言条目等权" }),
   );
   expect(current.browse).toHaveBeenLastCalledWith({
     kind: "sample",

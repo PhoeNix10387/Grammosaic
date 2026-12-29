@@ -305,12 +305,15 @@ def _contrast_reading(reference, target, sample, pointer):
                 "direction": estimate["direction"],
                 "exact": bool(sample.get("match_filter")),
                 "retain_parent_weights": spec.retain_parent_weights,
+                "allocation_scope": spec.allocation_scope,
             },
             context={
                 "target": target.model_dump(mode="json", exclude_none=True),
                 "allocation_rows": estimate["allocation_rows"],
                 "compared_rows": estimate["compared_rows"],
+                "language_count": estimate["language_count"],
                 "shared_languages": estimate["shared_languages"],
+                "shared_observations": estimate["shared_observations"],
                 **_present(sample, "comparison"),
             },
         )
@@ -321,9 +324,11 @@ def _contrast_text(meaning, values):
     weighted = meaning["weighting"] != "members"
     order = {
         "members": "每行一份",
-        "equal_language": "先按语言分配，再分组",
-        "equal_language_within_group": "先分组，再按语言分配",
+        "equal_language": "在全样本按语言条目分配，再分组",
+        "equal_language_within_group": "先分组，再按语言条目分配",
     }[meaning["weighting"]]
+    if meaning.get("allocation_scope") == "compared":
+        order = "两组并集内每个语言条目的配对平分一份"
     if meaning["exact"]:
         order += (
             "，仅精确配对"
@@ -538,7 +543,7 @@ def quantity_text(reading):
         text.append(f"以{meaning['reference']}为参照，考察{meaning['focal']}")
     weighting = meaning.get("weighting")
     if weighting and weighting != "members":
-        text.append("每种语言等权" if weighting == "equal_language" else f"权重规则为{weighting}")
+        text.append("按语言条目等权" if weighting == "equal_language" else f"权重规则为{weighting}")
     for side in ("focal", "reference"):
         for suffix, label in (("_weight", "权重和"), ("", "记录数")):
             num, den = side + "_numerator" + suffix, side + "_denominator" + suffix

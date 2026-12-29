@@ -100,6 +100,7 @@ it("distinguishes the original member's retained and redistributed weights in an
       estimate: {
         outcome_id: "dual", category: "GB043-1", parent_index: 387, part: "comparison",
         contrast: { column: "inheritance", reference: "EA076-7", comparison: "EA076-1" },
+        allocation_scope: "sample",
         retain_parent_weights,
       },
     },

@@ -324,8 +324,13 @@ it("does not borrow a different sample weighting, cell, denominator or estimate"
   )).toBe(true);
   const estimate: NonNullable<Sample["estimate"]> = {
     outcome_id: "a", category: "3", contrast: { column:"b", reference:"0", comparison:"1" },
+    allocation_scope: "sample",
     retain_parent_weights: false, part: "reference",
   };
+  const split: Sample = { weighting: "equal_language", estimate };
+  expect(sameReading(location(split), location({
+    ...split, estimate: { ...estimate, allocation_scope: "compared" },
+  }))).toBe(false);
   const selected: Sample = { weighting: "equal_language_within_group", estimate };
   expect(sameReading(location(selected), location({ ...selected, estimate: { ...estimate, part: "reference_event" } }))).toBe(false);
   expect(sameReading(location(selected), location({ ...selected, estimate: { ...estimate, retain_parent_weights: true } }))).toBe(false);

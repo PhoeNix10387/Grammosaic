@@ -588,6 +588,7 @@ def test_estimate_links_preserve_grouping_and_inherited_weights_in_both_directio
     )
     cases = {
         "within": (ref, "equal_language_within_group", False, "Shoshoni", 1 / 11),
+        "union": (ref, "equal_language", False, "Hausa", 0),
         "exact": (ref + "/exact_glottocode", "equal_language", False, "Hausa", 1),
         "retain": (ref + "/exact_glottocode", "equal_language", True, "Hausa", 1 / 4),
     }
@@ -597,7 +598,12 @@ def test_estimate_links_preserve_grouping_and_inherited_weights_in_both_directio
             name=name,
             sample_ref=sample,
             weighting=rule,
-            estimate=dict(**target, retain_parent_weights=retain, search="Shoshoni"),
+            estimate=dict(
+                **target,
+                retain_parent_weights=retain,
+                search="Shoshoni",
+                **({"allocation_scope": "compared"} if name == "union" else {}),
+            ),
         )
         for name, (sample, rule, retain, _, _) in cases.items()
     ]
@@ -608,7 +614,7 @@ for file in Path("files").iterdir():
     rows = json.loads(file.read_text())["members"]
     i = next(i for i, r in enumerate(rows) if (
         r["language_name"] == "Shoshoni" and r["side"] == "comparison"
-        if file.name == "within" else r["language_name"] == "Hausa"
+        if file.name == "within" else r["language_name"] == "Hausa" and r["side"] is None
     ))
     with open("outputs/"+file.name+".csv","w") as out:
         w = csv.writer(out).writerow
@@ -669,6 +675,7 @@ for file in Path("files").iterdir():
         assert item["estimate"] == dict(
             **target,
             retain_parent_weights=retain,
+            allocation_scope="compared" if name == "union" else "sample",
             statistic="proportion",
             direction="comparison_minus_reference",
         )
@@ -676,7 +683,7 @@ for file in Path("files").iterdir():
         assert len(selected) == 2
         assert all(float(row["weight"]) == weight for row in selected)
         assert all(int(row["parent_index"]) == spec["parent_index"] for row in selected)
-        if name != "within":
+        if name in {"exact", "retain"}:
             assert all(row["input_row_index"] != row["parent_index"] for row in selected)
 
     (selected,) = contributions(trace(cell("retain", 0)))

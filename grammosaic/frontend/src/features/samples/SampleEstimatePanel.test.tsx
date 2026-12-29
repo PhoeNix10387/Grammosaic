@@ -26,7 +26,7 @@ const pair = "language_society_pair";
 const root = "sample:frozen";
 const exact = root + "/exact_glottocode";
 const contrast = { column: "g", reference: "EA076-7", comparison: "EA076-1" };
-const target = { outcome_id: "y", category: "GB043-1", contrast };
+const target = { outcome_id: "y", category: "GB043-1", contrast, allocation_scope: "sample" as const };
 const design = { design_ref: "design:shared", use: "比较双数标记" };
 const columns = {
   g: { name: "继承方式", measurement_id: "dplace:EA076", kind: "categorical" },
@@ -43,6 +43,7 @@ function reader({
   empty = false,
   huge = false,
   blocked = false,
+  sharedObservations = 4,
 } = {}) {
   const seen: Record<string, any>[] = [];
   vi.mocked(request).mockImplementation(async (url, init) => {
@@ -89,7 +90,8 @@ function reader({
     const pos = q.estimate;
     const keep = pos.retain_parent_weights;
     const within = q.weighting === "equal_language_within_group";
-    // Fixed results for three counting rules, not statistics computed by the UI.
+    const compared = pos.allocation_scope === "compared";
+    // Fixed results for four counting rules, not statistics computed by the UI.
     const [a, b, c, d, delta] = mean
       ? [10, 2, 4, 2, -3]
       : filtered
@@ -98,11 +100,14 @@ function reader({
           : [13, 208, 3, 37.5, 0.0175]
         : within
           ? [17, 235, 5, 48, 359 / 11280]
-          : q.weighting === "equal_language"
-            ? [185 / 12, 3418 / 15, 53 / 12, 2743 / 60, 1085805 / 37502296]
-            : [18, 244, 29, 85, 2773 / 10370];
+          : compared
+            ? [193 / 12, 13937 / 60, 59 / 12, 2803 / 60, 0.03600422890725506]
+            : q.weighting === "equal_language"
+              ? [185 / 12, 3418 / 15, 53 / 12, 2743 / 60, 1085805 / 37502296]
+              : [18, 244, 29, 85, 2773 / 10370];
     const swap = pos.contrast.reference !== "EA076-7";
     const removed = pos.part === "removed";
+    const excluded = pos.part === "other_group";
     const original = {
       code: "EA076-7",
       label: "甲",
@@ -138,7 +143,8 @@ function reader({
         },
       ],
       shared_languages: 4,
-      shared_observations: 4,
+      shared_observations: sharedObservations,
+      allocation_rows: compared ? 329 : 530,
       language_count: 279,
       compared_rows: 329,
       other_group: 201,
@@ -157,9 +163,7 @@ function reader({
             ? 12
             : pos.parent_index != null
               ? 1
-              : pos.part === "reference"
-                ? 244
-                : 1,
+              : ({ reference: 244, shared_languages: 21, repeated_languages: 70 } as Record<string, number>)[pos.part] ?? 1,
       restriction: filtered
         ? {
             full: 1085805 / 37502296,
@@ -188,12 +192,13 @@ function reader({
                 society_name: "记录一",
                 society_key: "ea:A",
                 qualification: "language_to_dialect",
-                weight: 1 / 12,
-                share_denominator: 12,
-                original_weight: 1 / 12,
-                ...(!removed && { selected_weight: 1 / 12 }),
-                values: { g: "EA076-7", y: "GB043-1" },
-                ...(!removed && { side: "reference", event: true }),
+                weight: compared && excluded ? 0 : 1 / 12,
+                share_denominator: compared && excluded ? null : 12,
+                original_weight: compared && excluded ? 0 : 1 / 12,
+                ...(!removed && { selected_weight: compared && excluded ? 0 : 1 / 12 }),
+                values: { g: excluded ? "EA076-2" : "EA076-7", y: "GB043-1" },
+                observation_ids: { y: "GB043-shos1248" },
+                ...(!removed && !excluded && { side: "reference", event: true }),
               },
             ]
           : undefined,
@@ -207,11 +212,11 @@ it("starts with the saved comparison, keeps its binding across rules and detache
   render(<CommonSampleDialog research="r" sampleRef={root} paired close={vi.fn()} />);
   fireEvent.click(await screen.findByRole("button", { name: "比较两组" }));
   expect(await screen.findByText("+26.741 个百分点")).toBeTruthy();
-  expect(screen.getByText(/全表/).textContent).toBe("全表 530 对，447 种语言");
-  expect(screen.getByText(/两组合计/).textContent).toBe("两组合计 329 对，279 种语言");
+  expect(screen.getByText(/全表/).textContent).toBe("全表 530 对，447 个语言条目");
+  expect(screen.getByText(/两组合计/).textContent).toBe("两组合计 329 对，279 个语言条目");
   expect(document.body.textContent).not.toContain(design.use);
   expect(document.body.textContent).not.toContain("·");
-  expect(screen.getByText(/4 种语言跨组/).textContent).toContain("共用 4 条结果观察");
+  expect(button("4 个语言条目跨组").parentElement?.textContent).toContain("共用 4 条结果观察");
   expect(seen.at(-1)).toMatchObject({
     view: "overview",
     weighting: "members",
@@ -221,11 +226,23 @@ it("starts with the saved comparison, keeps its binding across rules and detache
   expect(screen.queryByRole("combobox", { name: "结果测量" })).toBeNull();
   expect(button("参照组分子 18")).toBeTruthy();
   expect(button("比较组分母 85")).toBeTruthy();
-  click("全样本语言等权");
+  click("全样本语言条目等权");
   expect(await screen.findByText("+2.895 个百分点")).toBeTruthy();
   expect(button("参照组分母 227.867")).toBeTruthy();
-  click("组内语言等权");
+  click("两组并集内语言条目等权");
+  expect(await screen.findByText("+3.6 个百分点")).toBeTruthy();
+  expect(button("参照组分子 16.083")).toBeTruthy();
+  expect(button("参照组分母 232.283")).toBeTruthy();
+  expect(button("比较组分子 4.917")).toBeTruthy();
+  expect(button("比较组分母 46.717")).toBeTruthy();
+  expect(screen.getByText(/事件 29 \/ 85 对/)).toBeTruthy();
+  expect(screen.getByText(/分配权重时共 329 对/)).toBeTruthy();
+  expect(seen.at(-1)).toMatchObject({
+    weighting: "equal_language", estimate: { allocation_scope: "compared" }, design,
+  });
+  click("组内语言条目等权");
   expect(await screen.findByText("+3.183 个百分点")).toBeTruthy();
+  expect(seen.at(-1)?.estimate.allocation_scope).toBe("sample");
   expect(seen.at(-1)).toMatchObject({ weighting: "equal_language_within_group", design });
   expect(button("比较组分子 5")).toBeTruthy();
   click("交换两组");
@@ -238,6 +255,56 @@ it("starts with the saved comparison, keeps its binding across rules and detache
   });
   click("← 返回共同样本");
   expect(screen.getByRole("dialog", { name: "共同样本" })).toBeTruthy();
+});
+
+it("keeps the two-group allocation and original observation when tracing shared and repeated entries", async () => {
+  const seen = reader({ sharedObservations: 0 });
+  const focus: SampleReading = {
+    weighting: "equal_language",
+    estimate: {
+      ...target,
+      allocation_scope: "compared",
+      retain_parent_weights: false,
+      part: "shared_languages",
+    },
+  };
+  render(<CommonSampleDialog research="r" sampleRef={root} close={vi.fn()} focus={focus} />);
+  expect(await screen.findByText(/共 21 对/, { selector: "caption" })).toBeTruthy();
+  expect(screen.getByText("GB043-shos1248")).toBeTruthy();
+  expect(button("两组并集内语言条目等权").getAttribute("aria-pressed")).toBe("true");
+  expect(button("4 个语言条目跨组").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText(/共用 0 条结果观察/)).toBeTruthy();
+  expect(sampleTitle(focus)).toContain("两组共有的语言条目（两组并集内语言条目等权）");
+  click("查看重复条目");
+  await screen.findByText(/共 70 对/, { selector: "caption" });
+  expect(screen.getByText("+3.6 个百分点")).toBeTruthy();
+  expect(seen.at(-1)).toMatchObject({
+    view: "members", weighting: "equal_language",
+    estimate: { allocation_scope: "compared", part: "repeated_languages" },
+  });
+  click("下一页");
+  await screen.findByText("末页语言");
+  click("查看原记录");
+  expect(seen.at(-1)).toMatchObject({
+    id: root,
+    sample_reading: {
+      weighting: "equal_language",
+      estimate: { allocation_scope: "compared", part: "repeated_languages", parent_index: 94 },
+    },
+  });
+  fireEvent.click(screen.getAllByRole("button", { name: /关闭/ }).at(-1)!);
+  click("4 个语言条目跨组");
+  await screen.findByText(/共 21 对/, { selector: "caption" });
+  expect(seen.at(-1)).toMatchObject({ offset: 0, ...focus });
+  click("其他组 201 对");
+  expect(await screen.findByRole("cell", { name: "0" })).toBeTruthy();
+  expect(screen.queryByText("已退出")).toBeNull();
+  expect(screen.getByText("+3.6 个百分点")).toBeTruthy();
+  expect(seen.at(-1)?.estimate).toMatchObject({ allocation_scope: "compared", part: "other_group" });
+  click("4 个语言条目跨组");
+  click("全样本语言条目等权");
+  await screen.findByText("+2.895 个百分点");
+  expect(seen.at(-1)?.estimate).toMatchObject({ allocation_scope: "sample", part: "shared_languages" });
 });
 
 it.each(["row_proportion", "column_proportion"])(
@@ -362,9 +429,9 @@ it("reopens one member using its unfiltered index, including index zero, and can
   render(<CommonSampleDialog research="r" sampleRef={exact} close={vi.fn()} focus={focus} />);
   await screen.findByText("Shoshoni");
   expect(seen[0].weighting).toBe("equal_language");
-  expect(screen.getByText(/全表/).textContent).toBe("全表 530 对，447 种语言");
+  expect(screen.getByText(/全表/).textContent).toBe("全表 530 对，447 个语言条目");
   expect(screen.getByText(/仅精确匹配 /, { selector: "span" }).textContent).toContain(
-    "409 对，397 种语言",
+    "409 对，397 个语言条目",
   );
   expect(seen.find((q) => q.estimate && q.view === "members")).toMatchObject({
     ...focus,
@@ -373,7 +440,7 @@ it("reopens one member using its unfiltered index, including index zero, and can
   });
   expect(seen.some((q) => q.mode === "read")).toBe(false);
   expect(sampleTitle(focus)).toContain("参照组分母");
-  expect(sampleTitle(focus)).toContain("组内语言等权");
+  expect(sampleTitle(focus)).toContain("组内语言条目等权");
   expect(sampleTitle(focus)).toContain("原表第 1 条");
   expect(sampleTitle(focus)).toContain("沿用原权重");
   expect(button(/沿用原权重/).getAttribute("aria-pressed")).toBe("true");
@@ -409,7 +476,7 @@ it("uses all matching language shares supplied by the server, independent of the
   );
   const caption = await screen.findByText(/共 12 对/, { selector: "caption" });
   expect(caption.textContent).toContain("Shoshoni 在参照组计 1/12 份，在比较组计 11/12 份");
-  click("组内语言等权");
+  click("组内语言条目等权");
   expect((await screen.findByText(/共 12 对/, { selector: "caption" })).textContent).toContain(
     "Shoshoni 在参照组计 1 份，在比较组计 1 份",
   );
@@ -424,7 +491,7 @@ it("preserves a finite continuous mean when its sum is out of range", async () =
       close={vi.fn()}
       focus={{
         weighting: "members",
-        estimate: { outcome_id: "y", contrast, part: "compared", retain_parent_weights: false },
+        estimate: { outcome_id: "y", contrast, allocation_scope: "sample", part: "compared", retain_parent_weights: false },
       }}
     />,
   );
@@ -583,7 +650,7 @@ it("allows manual selection and treats a continuous outcome as a mean without an
   fireEvent.click(await screen.findByRole("button", { name: "比较两组" }));
   await screen.findAllByRole("option", { name: /EA076-1/ });
   expect(screen.queryByRole("combobox", { name: "计入分子的事件" })).toBeNull();
-  expect(screen.queryByText("组内语言等权")).toBeNull();
+  expect(screen.queryByText("组内语言条目等权")).toBeNull();
   choose("参照组", "EA076-7");
   choose("比较组", "EA076-1");
   await screen.findByText("-3");

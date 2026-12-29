@@ -8,6 +8,8 @@ import { useObjectRead } from "../../shared/useObjectRead";
 import { TraceButton } from "../evidence/EvidenceReader";
 import type { Sample } from "./CommonSampleFormation";
 import {
+  allocationExplanation,
+  allocationLabels,
   contributionNames,
   contributionWeight,
   correspondence,
@@ -40,11 +42,7 @@ type Props = {
 
 const exactSuffix = "/exact_glottocode";
 const pageSize = 12;
-const rules: Record<Weighting, string> = {
-  members: "每对等权",
-  equal_language: "全样本语言等权",
-  equal_language_within_group: "组内语言等权",
-};
+type Rule = keyof typeof allocationLabels;
 
 function useSample(research: string, query: object | null) {
   const body = JSON.stringify(query);
@@ -210,7 +208,7 @@ export function SampleEstimatePanel(props: Props) {
 type ComparisonControls = {
   target: Target;
   binding?: SampleReading["design"];
-  weighting: Weighting;
+  rule: Rule;
   exact: boolean;
   retain: boolean;
   index?: Position["parent_index"];
@@ -241,7 +239,9 @@ function Comparison({
         : plan && designRef
           ? { design_ref: designRef, use: plan.label }
           : undefined,
-      weighting: plan?.weighting ?? initial?.weighting ?? sample.weighting,
+      rule: position?.allocation_scope === "compared"
+        ? "compared"
+        : plan?.weighting ?? initial?.weighting ?? sample.weighting,
       exact: initiallyFiltered,
       retain: position?.retain_parent_weights ?? false,
       index: position?.parent_index,
@@ -251,7 +251,8 @@ function Comparison({
     },
     !position,
   );
-  const { target, binding, weighting, exact, retain, index, part, search, offset } = controls;
+  const { target, binding, rule, exact, retain, index, part, search, offset } = controls;
+  const weighting = rule === "compared" ? "equal_language" : rule;
   const original = useSample(
     research,
     initiallyFiltered ? { sample_ref: parent, view: "overview" } : null,
@@ -309,6 +310,7 @@ function Comparison({
       outcome_id: outcome,
       category: continuous ? undefined : category,
       contrast,
+      allocation_scope: rule === "compared" ? "compared" : "sample",
       retain_parent_weights: exact && retain,
       part: "compared",
     },
@@ -462,21 +464,21 @@ function Comparison({
             </select>
           </label>
           <div className="estimate-rules" role="group" aria-label="分配权重">
-            {(Object.keys(rules) as Weighting[]).map((rule) => (
+            {(Object.keys(allocationLabels) as Rule[]).map((choice) => (
               <button
-                key={rule}
-                aria-pressed={weighting === rule}
+                key={choice}
+                aria-pressed={rule === choice}
                 onClick={() => {
                   update({
-                    weighting: rule,
+                    rule: choice,
                     offset: 0,
                     index: undefined,
-                    retain: rule === "members" ? false : retain,
+                    retain: choice === "members" ? false : retain,
                   });
-                  if (rule === "members" && part === "reweighted") inspect();
+                  if (choice === "members" && part === "reweighted") inspect();
                 }}
               >
-                {rules[rule]}
+                {allocationLabels[choice]}
               </button>
             ))}
           </div>
@@ -508,28 +510,32 @@ function Comparison({
               <p className="estimate-populations">
                 {full && (
                   <span>
-                    全表 <b>{full.count}</b> 对，{full.language_count} 种语言
+                    全表 <b>{full.count}</b> 对，{full.language_count} 个语言条目
                   </span>
                 )}
                 {exact && summary.value && (
                   <span>
-                    仅精确匹配 <b>{summary.value.count}</b> 对，{summary.value.language_count}{" "}
-                    种语言
+                    仅精确匹配 <b>{summary.value.count}</b> 对，{summary.value.language_count} 个语言条目
                   </span>
                 )}
                 <span>
-                  两组合计 <b>{result.compared_rows}</b> 对，{result.language_count} 种语言
+                  两组合计 <b>{result.compared_rows}</b> 对，{result.language_count} 个语言条目
                 </span>
               </p>
               <p>
-                {weighting === "members"
-                  ? "每对计一次。"
-                  : weighting === "equal_language"
-                    ? "每种语言的一份权重由它的所有配对平分，再按组汇总。"
-                    : "每种语言在每个所属组各计一份，由该组内的配对平分。"}
-                {!!result.shared_languages && <>{result.shared_languages} 种语言跨组。</>}
-                {!!result.shared_observations && (
-                  <>两组共用 {result.shared_observations} 条结果观察。</>
+                {summary.value?.sample_reading && allocationExplanation(summary.value.sample_reading)}
+                {weights && <>分配权重时共 {result.allocation_rows} 对。</>}
+                {result.shared_languages > 0 && (
+                  <button
+                    className="text-button"
+                    aria-pressed={part === "shared_languages"}
+                    onClick={() => inspect("shared_languages")}
+                  >
+                    {result.shared_languages} 个语言条目跨组
+                  </button>
+                )}
+                {(result.shared_languages > 0 || result.shared_observations > 0) && (
+                  <>{result.shared_languages > 0 && "，"}两组共用 {result.shared_observations} 条结果观察。</>
                 )}
               </p>
             </div>
@@ -582,8 +588,17 @@ function Comparison({
               className="text-button"
               onClick={() => inspect(part === "compared" ? undefined : "compared")}
             >
-              {part === "compared" ? "收起贡献" : paired ? "查看语言贡献" : "查看成员贡献"}
+              {part === "compared" ? "收起贡献" : paired ? "查看条目贡献" : "查看成员贡献"}
             </button>
+            {paired && result.compared_rows > result.language_count && (
+              <button
+                className="text-button"
+                aria-pressed={part === "repeated_languages"}
+                onClick={() => inspect("repeated_languages")}
+              >
+                查看重复条目
+              </button>
+            )}
             {!!result.other_group && (
               <button className="text-button" onClick={() => inspect("other_group")}>
                 其他组 {result.other_group} {noun}
@@ -675,12 +690,16 @@ function Contributions({
   const mean = page.estimate?.statistic === "mean";
   const language = page.estimate?.selected_language;
   const reading = page.sample_reading;
+  const repeated = part === "shared_languages" || part === "repeated_languages";
   return (
     <>
       <div className="sample-scroll" key={offset}>
         <table>
           <caption>
             共 {total} {paired ? "对" : "条记录"}。
+            {part === "shared_languages" && "这些条目在两组都有配对。"}
+            {part === "repeated_languages" && "这些条目在两组合计至少出现两次，含组内重复。"}
+            {repeated && "同一结果观察被多次使用时，不能当作多条独立观察。"}
             {language && (
               <>
                 所选记录中，{language.name} 在参照组计 <b>{language.reference}</b> 份，在比较组计{" "}
@@ -707,6 +726,8 @@ function Contributions({
               const values = row.values as Record<string, unknown>;
               const code = String(values[target.contrast.column]);
               const outcome = String(values[target.outcome_id]);
+              const observations = row.observation_ids as Record<string, unknown> | undefined;
+              const observation = observations?.[target.outcome_id];
               const weight = Number(row.weight);
               const position = reading?.estimate;
               return (
@@ -731,6 +752,7 @@ function Contributions({
                   <td>
                     {outcome}
                     {row.event != null && <small>{row.event ? "计入分子" : "未计入分子"}</small>}
+                    {repeated && observation != null && <small>{String(observation)}</small>}
                   </td>
                   <td title={String(weight)}>
                     {contributionWeight(weight, row.share_denominator)}

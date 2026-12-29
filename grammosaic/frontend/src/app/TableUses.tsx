@@ -103,8 +103,8 @@ export function runOutput(runId: string, name: string) {
 }
 
 function weight(sample: SavedSample | undefined, mode: Input["weighting"]) {
-  if (mode === "equal_language_within_group") return "组内语言等权";
-  if (mode === "equal_language") return "每种语言等权";
+  if (mode === "equal_language_within_group") return "组内语言条目等权";
+  if (mode === "equal_language") return "按语言条目等权";
   if (mode === "members") return sample?.matching ? "每对等权" : "每条等权";
 }
 
@@ -253,7 +253,9 @@ function RunUses({
     declared.map((item) =>
       [
         sampleInputLabel(item),
-        !item.sample_reading?.audit && weight(sample, item.weighting),
+        item.sample_reading?.estimate
+          ? sampleTitle(item.sample_reading)
+          : !item.sample_reading?.audit && weight(sample, item.weighting),
       ]
         .filter(Boolean)
         .join("，"),

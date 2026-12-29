@@ -32,6 +32,11 @@ class SampleReading(Model):
     def coordinates(self):
         if self.weighting == "equal_language_within_group" and not self.estimate:
             raise ValueError("Identify the grouping in estimate before weighting inside groups.")
+        if (
+            self.estimate and self.estimate.allocation_scope == "compared"
+            and self.weighting != "equal_language"
+        ):
+            raise ValueError("Use equal_language to allocate across the compared groups.")
         if self.estimate and (
             self.audit or self.axes or self.cell or self.metric or self.member_index is not None
         ):
@@ -67,8 +72,11 @@ class SampleReading(Model):
             spec = self.estimate
             weighting = {
                 "members": "逐条计数",
-                "equal_language": "全样本语言等权",
-                "equal_language_within_group": "组内语言等权",
+                "equal_language": (
+                    "两组并集内语言条目等权"
+                    if spec.allocation_scope == "compared" else "全样本语言条目等权"
+                ),
+                "equal_language_within_group": "组内语言条目等权",
             }[self.weighting]
             part = {
                 "reference": "参照组分母",
@@ -76,6 +84,8 @@ class SampleReading(Model):
                 "reference_event": "参照组分子",
                 "comparison_event": "比较组分子",
                 "other_group": "其他组",
+                "shared_languages": "两组共有的语言条目",
+                "repeated_languages": "两组中重复使用的语言条目",
                 "removed": "退出的配对",
                 "reweighted": "重分后权重改变的配对",
             }.get(spec.part, "两组比较")
@@ -96,7 +106,8 @@ class SampleReading(Model):
             sample = metric or "交叉表选格"
         if self.member_index is not None:
             sample += f"第 {self.member_index + 1} 条"
-        return prefix + sample + ("（每种语言等权）" if self.weighting == "equal_language" else "")
+        rule = "（按语言条目等权）" if self.weighting == "equal_language" else ""
+        return prefix + sample + rule
 
 
 class ChartUpload(Model):

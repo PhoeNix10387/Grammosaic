@@ -95,7 +95,7 @@ export function SampleDesignPanel({
             所有方案共同可用 <b>{units(data.joint)}</b>。
             {data.joint.unit === "language_society_pair" &&
               (data.joint.weighting === "equal_language"
-                ? "每种语言等权，一种语言下的配对平分这份权重。"
+                ? "按语言条目等权，同一条目下的配对平分一份权重。"
                 : "每对各计一次。")}
           </p>
           <table>

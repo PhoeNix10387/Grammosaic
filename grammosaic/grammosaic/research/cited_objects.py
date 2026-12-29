@@ -64,8 +64,8 @@ def _estimate_location(sample, selected, part):
                 and position.get("category") is not None
             )
             position["part"] = side + ("_event" if event else "")
-        elif part == "/estimate/other_group":
-            position["part"] = "other_group"
+        elif part in {"/estimate/other_group", "/estimate/shared_languages"}:
+            position["part"] = part.rsplit("/", 1)[1]
         elif part.startswith("/estimate/restriction/"):
             step = part.rsplit("/",1)[1]
             if step == "full":
