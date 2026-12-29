@@ -94,6 +94,70 @@ def linked_details(service, details, *, document_id, section_id):
     return {**details, "publication": link.model_dump(mode="json")} if link else details
 
 
+def _unique_unit(text, units):
+    """Match a complete visible excerpt, including any text spanning adjacent units."""
+    from markdown_it import MarkdownIt
+
+    tokens = MarkdownIt().parseInline(text)[0].children
+    visible = []
+    for token in tokens:
+        if token.type in {"softbreak", "hardbreak"}:
+            visible.append(" ")
+        elif token.type == "text":
+            visible.append(token.content)
+        elif token.type not in {
+            "link_open", "link_close", "em_open", "em_close", "strong_open", "strong_close",
+        }:
+            return None
+    needle = " ".join("".join(visible).split())
+    parts = [" ".join(unit["text"].split()) for unit in units]
+    if not needle or not all(parts):
+        return None
+    section = " ".join(parts)
+    start = section.find(needle)
+    if start < 0 or section.find(needle, start + 1) >= 0:
+        return None
+    for unit, part in zip(units, parts, strict=True):
+        if start < len(part):
+            return unit["id"]
+        start -= len(part) + 1
+    return None
+
+
+def section_passage(service, details, text):
+    """Resolve the saved section first. Its character offsets are not library offsets."""
+    from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+
+    if service is None:
+        return None
+    try:
+        link = PublicationLink.model_validate(details["publication"])
+        section_id = details["section"]["section_id"]
+        section, = [s for s in link.sections if s.section_id == section_id]
+        if section.unit_id != link.unit_id or not 0 <= section.offset < section.end_offset:
+            return None
+        with LiteratureKnowledgeBase(service.config.literature_root) as library:
+            current = library.measurement_source(
+                link.database, link.variable_id, version=link.version, section_id=section_id,
+            )
+            if not current or any(current[key] != getattr(link, key) for key in (
+                "release", "work_id", "document_id", "file_sha256", "reading_id",
+                "chapter_unit_id", "unit_id", "chapter",
+            )):
+                return None
+            location, = [s for s in current["locations"] if s.get("section_id") == section_id]
+            if (location["offset"], location["end_offset"]) != (section.offset, section.end_offset):
+                return None
+            size = section.end_offset - section.offset
+            units = library.contents(link.document_id, offset=section.offset, limit=size)["units"]
+            if len(units) != size or units[0]["id"] != section.unit_id:
+                return None
+            return _unique_unit(text, units)
+    except (KeyError, OSError, ValueError, sqlite3.Error):
+        # The saved excerpt and its original section remain available independently.
+        return None
+
+
 def source_reference(reader):
     """A public, versioned location also reachable through the source reader."""
     return "source:" + json.dumps(

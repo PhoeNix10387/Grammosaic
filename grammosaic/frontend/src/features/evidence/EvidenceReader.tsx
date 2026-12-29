@@ -1082,7 +1082,7 @@ export function EvidenceReader({
                   <button type="button" className="text-button" onClick={() => {
                     close();
                     visit(item, trace.publication!);
-                  }}>查看原文 →</button>
+                  }}>{trace.original?.publication_location === "section" ? "查看原小节 →" : "查看原文 →"}</button>
                 )}
                 {visit && direct[item.kind] && (
                   <button

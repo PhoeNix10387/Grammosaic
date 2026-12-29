@@ -109,7 +109,7 @@ def source_text_span(saved, pointer, selected):
         return None
     details = saved["data"]["items"][int(match[1])]["source_details"]
     excerpt, name = _source_label(details, details[match[2]])
-    return excerpt, base, {
+    return excerpt, base, details, {
         "field": match[2], "start": span[0], "end": span[1],
         "variable": name, "version": (details.get("source") or {}).get("version"),
         "citation": (details.get("bibliography") or {}).get("citation"),

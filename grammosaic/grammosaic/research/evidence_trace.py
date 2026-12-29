@@ -1018,11 +1018,18 @@ def _trace_source(ctx, trace, *, include_page):
             ))
         return
     if span := source_text_span(saved, t.pointer, selected):
-        trace.excerpt, parent, trace.original["source_span"] = span
+        trace.excerpt, parent, details, trace.original["source_span"] = span
         trace.title = trace.excerpt.label
         # The saved chapter identifies the publication, but the citation
         # still refers to the selected text, never the whole chapter.
         if publication := located_source(saved, t.id + "#" + parent):
+            if trace.original["source_span"]["field"] == "section":
+                from grammosaic.research.publication import section_passage
+
+                if unit := section_passage(ctx[0], details, selected):
+                    publication["identity"] = unit
+                else:
+                    trace.original["publication_location"] = "section"
             trace.publication = SourceReference.model_validate({
                 **publication, "result_ref": t.id + "#" + t.pointer,
             })

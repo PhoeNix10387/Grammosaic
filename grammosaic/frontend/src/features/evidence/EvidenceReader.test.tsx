@@ -989,3 +989,14 @@ it("keeps the return to the cited edition reachable inside the evidence dialog",
   expect(back).toHaveBeenCalledOnce();
   expect(close).not.toHaveBeenCalled();
 });
+
+it("distinguishes a section fallback from an exact original passage", async () => {
+  const target = { kind: "measurement", id: "saved", pointer: "/data/items/0/source_details/section/text/@1:6" } as const;
+  const publication = { document_id: "atlas", release: "edition", identity: "section", section: "Definition" };
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "WALS 87A", publication, original: { text: "order", publication_location: "section" },
+  });
+  const visit = open(target);
+  fireEvent.click(await screen.findByRole("button", { name: "查看原小节 →" }));
+  expect(visit).toHaveBeenCalledWith(target, publication);
+});
