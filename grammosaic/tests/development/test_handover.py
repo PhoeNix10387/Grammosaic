@@ -6,6 +6,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +17,8 @@ from grammosaic.config import ResourceConfig
 from grammosaic.platform.handover import accepting_writes, mark_transition, pause_writes, publishing
 from scripts.ops import service_processes
 from scripts.ops.initialize_workspace import initialize_schema
+from tests.fixtures.workspace import clients as clients
+from tests.fixtures.workspace import ORIGIN, create
 
 
 def test_draining_does_not_abandon_a_started_request_or_admit_new_writes(tmp_path):
@@ -98,6 +101,101 @@ def test_unverified_switch_stays_readable_but_closed_across_worker_restarts(tmp_
         mark_transition(tmp_path, pending=False)
         assert not accepting_writes(tmp_path)
     assert accepting_writes(tmp_path)
+
+
+def test_pending_boot_keeps_unsent_task_and_pdf_until_verified(clients, monkeypatch):
+    import pymupdf
+
+    from grammosaic.assistant.tasks.store import StartTask
+    from grammosaic.research import upload_jobs
+
+    seed, _, config = clients
+    root = config.runtime_root
+    owner = seed.get("/api/auth/me").json()["id"]
+    study = create(seed)
+    rid = study["id"]
+    runtime = seed.app.state.assistant
+    task = runtime.store.command(owner, rid, "start", StartTask(
+        operation_id=uuid4().hex, expected_version=study["version"], question="Read my table.",
+    ))
+    # Leave a real committed upload with neither preparation receipt.
+    files = f"/api/researches/{create(seed)['id']}/files"
+    with monkeypatch.context() as patch, pymupdf.open() as pdf:
+        patch.setattr(seed.app.state.research.upload_preparation, "schedule", lambda path: None)
+        pdf.new_page()
+        result = seed.post(files, content=pdf.tobytes(), params={
+            "filename": "paper.pdf", "purpose": "literature", "operation_id": uuid4().hex,
+        })
+        assert result.status_code == 200
+    status = f"{files}/{result.json()['id']}/prepared"
+    sent, prepared = [], []
+    dispatched = threading.Event()
+
+    def execute(user, research, row):
+        sent.append((user, research, row["id"], row["generation"]))
+        dispatched.set()
+
+    def prepare(directory, kind, **kwargs):
+        prepared.append((directory.name, kind))
+        upload_jobs.save(directory, kind, {"status": "failed"})
+
+    monkeypatch.setattr(upload_jobs, "_run_worker", prepare)
+    with publishing(root), pause_writes(root, timeout=0):
+        mark_transition(root, pending=True)
+    for release in ("interrupted", "restarted"):
+        app = create_app(config, release_id=release)
+        monkeypatch.setattr(app.state.assets, "warmup", lambda: None)
+        monkeypatch.setattr(app.state.assistant, "_execute", execute)
+        with TestClient(app, base_url=ORIGIN["Origin"], headers=ORIGIN) as client:
+            client.cookies.update(dict(seed.cookies))
+            assert client.get("/openapi.json").headers["x-grammosaic-release"] == release
+            assert client.get(status).json()["status"] == "queued"
+            assert client.post("/api/auth/logout").status_code == 503
+            assert runtime.store.get(owner, rid, task["id"])["generation"] == 1
+            assert not sent and not prepared
+            if release == "restarted":
+                with publishing(root), pause_writes(root, timeout=1):
+                    mark_transition(root, pending=False)
+                    assert not dispatched.wait(0.25)
+                    assert not prepared
+                assert dispatched.wait(5)
+                for pool in app.state.research.upload_preparation.pools.values():
+                    pool.submit(lambda: None).result(5)
+                with pause_writes(root, timeout=1):
+                    assert client.post("/api/auth/logout").status_code == 503
+                assert client.post("/api/auth/logout").status_code == 204
+        assert app.state.assistant.closing
+    assert sent == [(owner, rid, task["id"], 2)]
+    assert sorted(prepared) == [(result.json()["id"], kind) for kind in ("metadata", "text")]
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_recovery_failure_never_admits_writes_or_leaks_workers(tmp_path, monkeypatch, deferred):
+    config = ResourceConfig(runtime_root=tmp_path, database_url_override=None)
+    initialize_schema(config.database_url)
+    app = create_app(config, release_id="candidate")
+    monkeypatch.setattr(app.state.assets, "warmup", lambda: None)
+    attempted = threading.Event()
+
+    def fail():
+        attempted.set()
+        raise RuntimeError("cannot reconcile saved work")
+
+    monkeypatch.setattr(app.state.assistant.store, "recover", fail)
+    if deferred:
+        with publishing(tmp_path), pause_writes(tmp_path, timeout=0):
+            mark_transition(tmp_path, pending=True)
+    with pytest.raises(RuntimeError, match="cannot reconcile saved work"), TestClient(app) as client:
+        assert deferred
+        with publishing(tmp_path), pause_writes(tmp_path, timeout=1):
+            mark_transition(tmp_path, pending=False)
+        assert attempted.wait(5)
+        assert client.post("/api/auth/login").status_code == 503
+        probe = client.get("/openapi.json")
+        assert probe.status_code == 503 and "cannot reconcile" not in probe.text
+    assert app.state.assistant.closing
+    assert app.state.research.upload_preparation.closed
+    assert app.state.research.numerical_executor.closed
 
 
 def test_open_tab_can_use_its_login_but_not_a_revoked_origin_or_session(tmp_path):

@@ -15,6 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from grammosaic.errors import NotFoundError, diagnostic
+from grammosaic.platform.handover import dispatching
 
 log = logging.getLogger(__name__)
 PREPARED = ("ready", "no_text")
@@ -255,6 +256,12 @@ class UploadPreparation:
         self.closed = False
 
     def schedule(self, directory):
+        # Even a GET of a pending PDF can request an index repair.
+        with dispatching(self.service.config.runtime_root) as admitted:
+            if admitted:
+                self._schedule(directory)
+
+    def _schedule(self, directory):
         for kind, pool in self.pools.items():
             key = directory, kind
             with self.lock:

@@ -1,7 +1,9 @@
 """HTTP application boundary. Importing this module does not initialize storage or models."""
 
+import asyncio
+import logging
 import re
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, suppress
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -9,9 +11,9 @@ from fastapi.responses import JSONResponse
 from grammosaic.app.accounts.service import AuthService
 from grammosaic.config import ResourceConfig
 from grammosaic.data.variables.catalog import FoundationCatalog
-from grammosaic.errors import GrammosaicError, SocietyCollectionRequiredError
+from grammosaic.errors import GrammosaicError, SocietyCollectionRequiredError, diagnostic
 from grammosaic.platform.database import Database
-from grammosaic.platform.handover import service_lifetime, writing_request
+from grammosaic.platform.handover import dispatching, service_lifetime, writing_request
 from grammosaic.research.workspace import ResearchService
 
 COOKIE = "grammosaic_session"
@@ -21,9 +23,10 @@ FINGERPRINTED_ASSET = re.compile(r"[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9.]+")
 class PublishedRequests:
     """Hold admission through body consumption, response and ASGI background work."""
 
-    def __init__(self, app, root):
+    def __init__(self, app, root, *, ready=None):
         self.app = app
         self.root = root
+        self.ready = ready
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] in {"GET", "HEAD", "OPTIONS"}:
@@ -31,7 +34,7 @@ class PublishedRequests:
             return
 
         with writing_request(self.root) as admitted:
-            if admitted:
+            if admitted and (self.ready is None or self.ready()):
                 await self.app(scope, receive, send)
                 return
         response = JSONResponse(
@@ -109,8 +112,11 @@ def create_app(
             async with running(cleanup):
                 yield
 
+    recovering = False
+
     @asynccontextmanager
     async def running(cleanup):
+        nonlocal recovering
         database.check()
         from sqlalchemy import select
 
@@ -130,23 +136,57 @@ def create_app(
         cleanup.callback(code.recover, researches, shutting_down=True)
         researches.completion_retry = CompletionRetry()
         cleanup.callback(researches.completion_retry.close)
-        deliveries = recover_deliveries(runtime)
-        researches.upload_preparation.recover(researches)
         if prewarm_calculations:
             assets.prewarm_classification()
         else:
             assets.warmup()
         if prewarm_retrieval:
             runtime.start_retrieval_warmup()
-        for owner, research_id, task_id in deliveries:
-            runtime.submit(owner, research_id, runtime.store.get(owner, research_id, task_id))
+
+        def resume():
+            nonlocal recovering
+            # Recovering an unsent request consumes its one automatic restart.
+            # Do not claim it on a verification boot that cannot dispatch it.
+            with dispatching(config.runtime_root) as admitted:
+                if not admitted:
+                    return
+                researches.upload_preparation.recover(researches)
+                for owner, research_id, task_id in recover_deliveries(runtime):
+                    task = runtime.store.get(owner, research_id, task_id)
+                    runtime.submit(owner, research_id, task)
+                recovering = False
+
+        async def wait_for_release():
+            try:
+                while recovering:
+                    await asyncio.sleep(0.1)
+                    resume()
+            except Exception as error:
+                app.state.recovery_failed = True
+                logging.getLogger(__name__).error(
+                    "Deferred workspace recovery failed (%s)", diagnostic(error)
+                )
+                raise
+
+        # A normal boot must propagate errors before serving any requests. A
+        # fenced boot can serve reads but must recover before accepting writes.
+        recovering = True
+        resume()
         async with retry_during_service(database, config.runtime_root):
-            yield
+            pending = asyncio.create_task(wait_for_release()) if recovering else None
+            try:
+                yield
+            finally:
+                if pending:
+                    pending.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await pending
 
     from starlette.middleware.gzip import GZipMiddleware
 
     app = FastAPI(title="Grammosaic", version="2.0.0", lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
+    app.state.recovery_failed = False
     app.state.database = database
     app.state.assistant = runtime
     app.state.research = researches
@@ -157,6 +197,11 @@ def create_app(
 
     @app.middleware("http")
     async def boundary(request: Request, call_next):
+        if app.state.recovery_failed and request.url.path == "/openapi.json":
+            return JSONResponse(
+                {"detail": "工作台维护中，请稍后重试。"},
+                status_code=503, headers={"Cache-Control": "no-store"},
+            )
         origin = request.headers.get("origin")
         forwarded_local_origin = (
             allowed_origins is None
@@ -236,6 +281,6 @@ def create_app(
     install_workspace(app, researches, user)
 
     if release_id:
-        app.add_middleware(PublishedRequests, root=config.runtime_root)
+        app.add_middleware(PublishedRequests, root=config.runtime_root, ready=lambda: not recovering)
 
     return app

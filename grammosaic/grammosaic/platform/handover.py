@@ -88,9 +88,16 @@ def service_lifetime(root, *, database=None, offline=False):
         yield
 
 
-def accepting_writes(root):
+@contextmanager
+def dispatching(root):
+    """Keep admission open until all work in this batch has been submitted."""
     with _lock(root / "admission.lock", fcntl.LOCK_SH) as admitted:
-        return admitted and not os.path.lexists(root / "release-pending")
+        yield admitted and not os.path.lexists(root / "release-pending")
+
+
+def accepting_writes(root):
+    with dispatching(root) as admitted:
+        return admitted
 
 
 @contextmanager
