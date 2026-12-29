@@ -6,9 +6,9 @@ from pydantic import Field, StringConstraints
 
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.platform.contracts import Model
-from grammosaic.research.claims import ClaimBasis
+from grammosaic.research.claims import ClaimBasis, ScopeBasis
 from grammosaic.research.judgment_state import JudgmentKind as JudgmentKind
-from grammosaic.research.judgment_state import QuestionUse, ReviewCause, ScopeBasis
+from grammosaic.research.judgment_state import QuestionUse, ReviewCause
 from grammosaic.research.key_comparisons import ResolvedKeyComparison
 from grammosaic.research.objects import ChoiceOrigin, Operation, RecordTarget
 from grammosaic.research.quantity_readings import CitedQuantity

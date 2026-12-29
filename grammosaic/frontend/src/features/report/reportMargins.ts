@@ -184,7 +184,8 @@ export function reportMargins(markers: HTMLElement[], report: ProgressReport, ca
         changesByKey.set(key, cause);
         button.type = "button";
         button.dataset.changeKey = key;
-        button.textContent = "查看更正位置";
+        button.textContent = cause.source.kind === "common_sample" && cause.kind !== "fact"
+          ? "查看所引样本" : "查看更正位置";
         row.append(button);
       }
     }

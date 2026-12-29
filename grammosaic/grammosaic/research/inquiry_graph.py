@@ -5,8 +5,8 @@ from typing import Literal
 from pydantic import Field
 
 from grammosaic.platform.contracts import Model
-from grammosaic.research.claims import ClaimBasis
-from grammosaic.research.judgment_state import JudgmentKind, ScopeBasis
+from grammosaic.research.claims import ClaimBasis, ScopeBasis
+from grammosaic.research.judgment_state import JudgmentKind
 from grammosaic.research.memory_contracts import record_reading
 from grammosaic.research.objects import ChoiceOrigin, RecordTarget
 

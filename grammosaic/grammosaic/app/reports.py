@@ -23,7 +23,13 @@ from grammosaic.research.report_contracts import (
 )
 from grammosaic.research.report_delivery import report_request_id
 from grammosaic.research.report_editions import add_preferences, next_edition, require_current
-from grammosaic.research.report_evidence import evidence_updates, report_origin, visible_report
+from grammosaic.research.report_evidence import (
+    check_sample_scope,
+    evidence_updates,
+    follows_adoption,
+    report_origin,
+    visible_report,
+)
 from grammosaic.research.report_judgments import (
     DeliveredCitations,
     affected_passages,
@@ -124,16 +130,18 @@ def read_report_updates(researches, owner, research_id, report_id):
             select(
                 ReportRow.payload["materials"]["judgment_citations"],
                 TaskRow.id,
+                follows_adoption(),
             ).select_from(ReportRow).outerjoin(TaskRow, report_origin()).where(
                 ReportRow.id == report_id, ReportRow.research_id == research_id, visible_report()
             )
         ).one_or_none()
         if row is None:
             raise NotFoundError("研究中找不到这份报告。")
-        citations = DeliveredCitations(session, research_id).read(*row)
+        original, origin, current = row
+        citations = DeliveredCitations(session, research_id).read(original, origin)
         return affected_passages(
             _report_changes(session, study, citations),
-            evidence_updates(session, research_id, report_id).get(report_id),
+            evidence_updates(session, research_id, report_id, current=current).get(report_id),
         )
 
 
@@ -152,7 +160,7 @@ def read_report_preview(
     fields, projection = _report_projection(model)
     with researches.database.session() as session:
         study = researches.owned(session, owner, research_id)
-        query = select(projection, TaskRow.id).select_from(ReportRow).outerjoin(
+        query = select(projection, TaskRow.id, follows_adoption()).select_from(ReportRow).outerjoin(
             TaskRow, report_origin()
         ).where(
             ReportRow.id == report_id, ReportRow.research_id == research_id
@@ -162,7 +170,7 @@ def read_report_preview(
         ).one_or_none()
         if row is None:
             raise NotFoundError("研究中找不到这份报告。")
-        projected, origin = row
+        projected, origin, current = row
         value = dict(zip(fields, projected, strict=True))
         proposal = value.pop("proposal.state")
         if proposal and value["publication"] == "draft":
@@ -177,7 +185,7 @@ def read_report_preview(
             value.pop("judgment_citations"), origin
         )
         changes = _report_changes(session, study, citations)
-        direct = evidence_updates(session, research_id, report_id).get(report_id, {})
+        direct = evidence_updates(session, research_id, report_id, current=current).get(report_id)
         passages = affected_passages(changes, direct)
         if discussion:
             value["judgment_citations"] = citations
@@ -478,6 +486,7 @@ def publish_saved_report(
         if citations or delegation_id is not None:
             records = read_records(session, current)
             check_current(citations, records, report_id=report_id)
+        check_sample_scope(session, research_id, report.materials)
         _check_report_sources(report.materials)
         _check_report_artifacts(researches, owner, research_id, report.materials, session)
         if delegation_id is not None:
@@ -695,6 +704,7 @@ def generate_report(
 
             current_records = read_records(session, record)
             check_current(materials.judgment_citations, current_records)
+        check_sample_scope(session, research_id, materials)
         _check_report_artifacts(researches, owner, research_id, materials, session)
         if operation_id is not None:
             previous = read_receipt(session, owner, operation_id, receipt_digest)

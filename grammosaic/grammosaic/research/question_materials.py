@@ -38,7 +38,7 @@ def check_links(session, record, uses, previous):
         read_version(store, record.id, original, use.adoption)
 
 
-def _adopted(links):
+def adopted_versions(links):
     uses = (QuestionMaterial.model_validate(entry) for entry in links or ())
     return {use.adoption.id: use.adoption for use in uses if use.role == "adopted"}
 
@@ -47,7 +47,7 @@ def question_inputs(session, record, question, selected):
     """Only explicit adoptions bind a computation. Never add columns via a question."""
     if not question:
         return None, {}
-    adopted = _adopted(question.payload["content"].get("material_uses"))
+    adopted = adopted_versions(question.payload["content"].get("material_uses"))
     versions = {key: adopted[key] for key in selected if key in adopted}
     if not versions:
         return None, {}
@@ -69,7 +69,7 @@ def check_materials(reads, versions, uses, records, dependencies, live_only):
     @cache
     def history(qid):
         return [
-            (item.version, _adopted(item.content.material_uses))
+            (item.version, adopted_versions(item.content.material_uses))
             for item in versions[qid].values()
             if item.content.kind == "question"
         ]

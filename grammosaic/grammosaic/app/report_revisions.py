@@ -347,6 +347,7 @@ def decide_revision(service, owner, rid, base_id, command):
     """A reader's acceptance only publishes one edition. No adoption or mandate closure."""
     from grammosaic.app.reports import _check_report_artifacts, _check_report_sources
     from grammosaic.research.records import read_records
+    from grammosaic.research.report_evidence import check_sample_scope
 
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
@@ -390,6 +391,7 @@ def decide_revision(service, owner, rid, base_id, command):
                     check_current(citations, read_records(session, study))
                 except InvalidInputError as exc:
                     raise ConflictError("修订依据的研究判断已变化，请复核后再改稿。") from exc
+            check_sample_scope(session, rid, report.materials, accepting=True)
             _check_report_sources(report.materials)
             _check_report_artifacts(service, owner, rid, report.materials, session)
             updated.update(

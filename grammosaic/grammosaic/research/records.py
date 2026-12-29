@@ -15,8 +15,7 @@ from sqlalchemy import JSON, func, select, text, tuple_
 
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research.cited_objects import cited_objects, original_reader
-from grammosaic.research.claims import ClaimBasis, reply_findings
-from grammosaic.research.judgment_state import ScopeBasis
+from grammosaic.research.claims import ClaimBasis, ScopeBasis, reply_findings
 from grammosaic.research.key_comparisons import KeyComparison, read_key_comparisons
 from grammosaic.research.memory_contracts import (
     ClosureReview,

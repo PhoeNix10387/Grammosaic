@@ -6,6 +6,7 @@ from pydantic import Field
 
 from grammosaic.platform.contracts import Model
 
+ScopeBasis = Literal["current", "frozen", "unspecified"]
 ClaimBasis = Literal["source", "program_fact", "researcher_decision", "inference", "unknown"]
 
 
@@ -14,7 +15,7 @@ class Claim(Model):
         default="not_applicable", json_schema_extra={"readOnly": True},
     )
     citation_issues: list[str] = Field(default_factory=list, json_schema_extra={"readOnly": True})
-    scope_basis: Literal["current", "frozen", "unspecified"] = Field(
+    scope_basis: ScopeBasis = Field(
         default="unspecified", exclude_if=lambda value: value == "unspecified",
         description="Whether this claim follows current adoption or describes only "
         "the cited frozen evidence.",

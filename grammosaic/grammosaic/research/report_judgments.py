@@ -142,7 +142,9 @@ def affected_passages(
         direct = (evidence or {}).get(path, [])
         # One paragraph can mention a revision and a separate open question.
         # Pick a single navigation category. The two readings remain distinct.
-        if any(c.needs_review for c in links.values()) or any(c.kind == "fact" for c in direct):
+        if any(c.needs_review for c in links.values()) or any(
+            c.kind in {"fact", "material"} for c in direct
+        ):
             status = "review"
         elif any(c.unresolved for c in links.values()) or direct:
             status = "unresolved"

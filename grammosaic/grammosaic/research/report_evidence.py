@@ -1,12 +1,12 @@
 """Locate direct evidence by its saved passage, apart from uses of a judgment."""
 
-import json
 from collections import defaultdict
 
-from sqlalchemy import func, or_, select, true
+from sqlalchemy import func, or_, select
 
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research.objects import RecordTarget
-from grammosaic.research.report_content import located_parts, part_field
+from grammosaic.research.report_content import located_claims, located_parts, part_field
 from grammosaic.storage.workspace import ArtifactRow, ReportRow, TaskRow
 
 
@@ -236,58 +236,138 @@ def part_targets(part, references):
         )
 
 
-def cited_passages(session, research_id, report_id=None):
+def follows_adoption():
+    """Project a flag with the preview, without transferring narrative or evidence bodies."""
+    fields = func.json_tree(ReportRow.payload, "$.materials.narrative").table_valued("key", "value")
+    return select(1).select_from(fields).where(
+        fields.c.key == "scope_basis", fields.c.value == "current"
+    ).correlate(ReportRow).exists()
+
+
+def _cited_documents(session, research_id, report_id, *, current_only=False):
     """Read only the narrative and the locations, without the report HTML or the evidence bodies."""
+    from grammosaic.research.code_basis import array_fields
+
     row = ReportRow
     where = (
         row.research_id == research_id,
         row.id == report_id if report_id else visible_report(),
     )
-    evidence = func.json_each(row.payload, "$.materials.evidence").table_valued("value")
-    by_report = defaultdict(dict)
-    for identity, ref, raw in session.execute(
-        select(
-            row.id,
-            func.json_extract(evidence.c.value, "$.reference"),
-            func.json_extract(evidence.c.value, "$.workbench_objects"),
-        )
-        .select_from(row)
-        .join(evidence, true())
-        .where(*where)
-    ):
-        by_report[identity][ref] = [
-            RecordTarget.model_validate(item) for item in json.loads(raw or "[]")
-        ]
-    for identity, title, created_at, narrative in session.execute(
+    if current_only:
+        where = (*where, follows_adoption())
+    evidence = array_fields(
+        row, "materials.evidence",
+        {"ref": "reference", "targets": "workbench_objects", "quantity": "quantities[0].kind"},
+    )
+    for identity, title, created_at, narrative, items in session.execute(
         select(
             row.id,
             row.payload["title"].as_string(),
             row.payload["created_at"].as_string(),
             row.payload["materials"]["narrative"],
+            evidence,
         ).where(*where)
     ):
         if narrative:
-            for path, part in located_parts(narrative):
-                sources = list(part_targets(part, by_report[identity]))
-                if sources:
-                    yield identity, title, created_at, path, sources
+            targets = {
+                item["ref"]: [RecordTarget.model_validate(t) for t in item["targets"] or ()]
+                for item in items
+            }
+            contrasts = {i["ref"] for i in items if i["quantity"] == "sample_contrast"}
+            yield identity, title, created_at, narrative, targets, contrasts
 
 
-def evidence_updates(session, research_id, report_id=None):
+def cited_passages(session, research_id, report_id=None):
+    for identity, title, created_at, narrative, targets, _ in _cited_documents(
+        session, research_id, report_id
+    ):
+        for path, part in located_parts(narrative):
+            if sources := list(part_targets(part, targets)):
+                yield identity, title, created_at, path, sources
+
+
+def _scope_change(check, part, references, contrasts):
+    """Only a single, explicit current fact has an unambiguous direct scope."""
+    from grammosaic.research.judgment_state import ReviewCause
+
+    if (
+        part.get("scope_basis") != "current" or part.get("basis") != "program_fact"
+        or part.get("judgment_uses") or part.get("result_refs") or part.get("comparison_refs")
+    ):
+        return None
+    refs = set(part.get("evidence_refs", ()))
+    if not refs or any(len(references.get(key, ())) != 1 for key in refs):
+        return None
+    target = references[min(refs)][0]
+    if target.kind != "common_sample" or not target.sample_reading:
+        return None
+    if any(references[key][0] != target for key in refs):
+        return None
+    if target.sample_reading.estimate and not (refs & contrasts):
+        return None
+
+    key = f"{target.id}/{min(refs)}"
+    try:
+        missing = check(target)
+    except (KeyError, ValueError, ConflictError, InvalidInputError, NotFoundError):
+        return ReviewCause(
+            id=key, kind="uncertain", source=target,
+            reason="暂时无法核对原表所引的材料与当前采用范围。请检查所用问题和材料。",
+        )
+    if not missing:
+        return None
+    labels = "、".join(repr(label) for _, label in missing)
+    return ReviewCause(
+        id=key, kind="material", source=target,
+        reason=f"当前采用范围已排除 {labels}。原表仍可核对，这个读数不能直接用于当前范围。",
+    )
+
+
+def check_sample_scope(session, research_id, materials, *, accepting=False):
+    """Check on the same write transaction as the draft or the delivery."""
+    from grammosaic.research.comparison_binding import category_check
+
+    if not materials.narrative:
+        return
+    check = category_check(session, research_id)
+    references = {item.reference: item.workbench_objects for item in materials.evidence}
+    contrasts = {
+        item.reference for item in materials.evidence
+        if item.quantities and item.quantities[0].kind == "sample_contrast"
+    }
+    for path, part in located_claims(materials.narrative):
+        if issue := _scope_change(check, part, references, contrasts):
+            if accepting:
+                raise ConflictError(f"{path}: {issue.reason}请核对后再接受修订。")
+            raise InvalidInputError(
+                f"{path}: {issue.reason} Cite the current sample or revise the prose to describe "
+                "the original sample with scope_basis='frozen'."
+            )
+
+
+def evidence_updates(session, research_id, report_id=None, *, current=None):
     """Check the exact direct citations of each edition, including reused readings."""
+    from grammosaic.research.comparison_binding import category_check
     from grammosaic.research.judgment_evolution import correction_cause, correction_scopes
 
     scopes = correction_scopes(session, research_id)
-    if not scopes:
+    if not scopes and current is False:
         return {}
+    check = category_check(session, research_id)
     updates = defaultdict(dict)
-    for identity, _, _, path, sources in cited_passages(session, research_id, report_id):
-        # Judgment citations have their own question, version and reassessment history.
-        direct = [item for item in sources if item.kind != "record"]
-        if not direct:
-            continue
-        # A newly authored passage can still cite the same corrected original.
-        for change, areas in scopes:
-            if cause := correction_cause(change, areas, direct):
-                updates[identity].setdefault(path, []).append(cause)
+    documents = _cited_documents(
+        session, research_id, report_id, current_only=not scopes and current is None
+    )
+    for identity, _, _, narrative, targets, contrasts in documents:
+        for path, part in located_parts(narrative):
+            if issue := _scope_change(check, part, targets, contrasts):
+                updates[identity].setdefault(path, []).append(issue)
+            if not scopes:
+                continue
+            # Judgments have their own question, version and reassessment history.
+            direct = [t for t in part_targets(part, targets) if t.kind != "record"]
+            if direct:
+                for change, areas in scopes:
+                    if cause := correction_cause(change, areas, direct):
+                        updates[identity].setdefault(path, []).append(cause)
     return dict(updates)

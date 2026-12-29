@@ -22,7 +22,7 @@ from grammosaic.research.choices import (
     ResolveProposal,
     SaveRequirement,
 )
-from grammosaic.research.claims import ClaimBasis
+from grammosaic.research.claims import ClaimBasis, ScopeBasis
 from grammosaic.research.delegations import StartResearchDelegation
 from grammosaic.research.discussion_contracts import ResearchPathReference
 from grammosaic.research.inquiry import QuestionReading
@@ -183,6 +183,9 @@ class ReportCitationEdit(Model):
     )
     basis: ClaimBasis | None = Field(
         default=None, description="Correct the basis of this passage. Omit to retain."
+    )
+    scope_basis: ScopeBasis | None = Field(
+        default=None, description="Cite current adoption or describe only the frozen reading."
     )
     evidence_refs: list[str] | None = None
     comparison_refs: list[ComparisonRef] | None = None
@@ -1009,10 +1012,11 @@ class WorkspaceTools:
                         if not isinstance(claim, ReportClaim):
                             raise ToolFailure("invalid_input", f"{field} belongs on report prose.")
                         setattr(claim, field, list(dict.fromkeys(values)))
-                if edit.basis is not None:
-                    if not isinstance(claim, ReportClaim):
-                        raise ToolFailure("invalid_input", "basis belongs on report prose.")
-                    claim.basis = edit.basis
+                for field in ("basis", "scope_basis"):
+                    if (value := getattr(edit, field)) is not None:
+                        if not isinstance(claim, ReportClaim):
+                            raise ToolFailure("invalid_input", f"{field} belongs on report prose.")
+                        setattr(claim, field, value)
                 if "source_use" in edit.model_fields_set:
                     if not isinstance(claim, ReportClaim):
                         raise ToolFailure("invalid_input", "source_use belongs on report prose.")

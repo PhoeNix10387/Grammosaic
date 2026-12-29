@@ -1,5 +1,7 @@
 """An archived reading stays shared when one question changes its adopted population."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from grammosaic.app.reports import read_report
@@ -70,8 +72,6 @@ def test_inquiry_accepts_definition_handles_without_reconstructing_pointers():
 
 
 def test_only_the_unspecified_direct_measurement_needs_a_location():
-    from types import SimpleNamespace
-
     from grammosaic.errors import InvalidInputError
     from grammosaic.research.question_evidence import QuestionEvidence, validate_evidence_uses
 
@@ -365,3 +365,179 @@ def test_two_questions_one_shared_estimate_and_an_unchanged_report(foundation_ap
         state = answers(client, root, item["id"])
         assert [cause["id"] for cause in state[identity]["causes"]] == [event["id"]]
         assert state[followup]["status"] == "pending"
+
+
+@pytest.fixture
+def direct_sample(foundation_app):
+    client, service = foundation_app
+    study, root, owner, materials = setup_study(client, service, ["grambank:GB043", "dplace:EA076"])
+    outcome = materials["grambank:GB043"]["id"]
+    group = materials["dplace:EA076"]["id"]
+    selection = dict(
+        outcome_id=outcome,
+        category="GB043-1",
+        contrast=dict(column=group, reference="EA076-7", comparison="EA076-1"),
+    )
+
+    def choose(column, codes):
+        body = op(material_id=column, included_codes=codes)
+        value = ok(client.post(root + "/materials/categories", json=body))
+        return next(m["adoption"] for m in value["materials"] if m["id"] == column)
+
+    def assign(adoption, previous=None):
+        return save(
+            client,
+            root,
+            dict(
+                kind="question",
+                text="哪两类社会之间可比较？",
+                material_uses=[dict(adoption=adoption, purpose="分组")],
+            ),
+            previous,
+        )
+
+    question = assign(materials["dplace:EA076"]["adoption"])
+    recipe = dict(label="两组", material_ids=[outcome, group], **selection)
+    plan = ok(client.post(root + "/samples/form", json=dict(
+        mode="freeze", uses=[recipe], question_id=question["id"]
+    )))
+    tools, ctx, store = writing_task(client, service.config, ok(client.get(root)))
+    write = writer(tools, ctx, store)
+    try:
+        options = dict(
+            sample_ref=plan["joint"]["sample_ref"], view="members", limit=1,
+            weighting="equal_language", estimate=selection,
+        )
+
+        def address(**kw):
+            return write("exploration.sample", **options, **kw).result_ref + "#/data/value/estimate"
+
+        location = address()
+        bound = address(design=dict(design_ref=plan["design_ref"], use="两组"))
+        doc = draft(location)
+        doc["answer"].update(
+            basis="program_fact", scope_basis="current", text="两组的加权比例不同。"
+        )
+
+        def verify_rejected(*, code="EA076-7", **kw):
+            failed = tools.call(ctx, GENERATE, kw)
+            assert failed.status != "ok", failed.data
+            assert "answer" in str(failed.error) and code in str(failed.error), failed.error
+
+        yield SimpleNamespace(
+            client=client, service=service, root=root, owner=owner, study=study,
+            outcome=outcome, group=group, question=question, assign=assign, choose=choose,
+            write=write, location=location, bound=bound, doc=doc, verify_rejected=verify_rejected,
+        )
+    finally:
+        tools.close()
+
+
+def test_explicit_current_sample_excludes_a_group_at_draft_or_delivery(direct_sample):
+    f = direct_sample
+    rid = f.write(GENERATE, report=f.doc).data["value"]["report_id"]
+    f.write("workspace.report.read", report_id=rid, reading="body")
+    restricted = f.choose(f.group, ["EA076-1"])
+    f.verify_rejected(report=f.doc)
+    duplicated = dict(f.doc["answer"], evidence_refs=[f.location, f.location])
+    f.verify_rejected(report=dict(f.doc, answer=duplicated))
+    f.verify_rejected(report_id=rid, complete=True)
+    assert read_report(f.service, f.owner, f.study, rid).publication == "draft"
+
+    # A question can still use its own explicit adoption. Its current version matters.
+    scoped = dict(f.doc, answer=dict(f.doc["answer"], evidence_refs=[f.bound + "/estimate"]))
+    f.write(GENERATE, report=scoped)
+    f.assign(restricted, f.question)
+    f.verify_rejected(report=scoped)
+
+    # A single group's event and an explicit comparison across scopes are not both groups.
+    retained = f.location + "/groups/1/weighted_numerator"
+    f.write(GENERATE, report=dict(f.doc, answer=dict(f.doc["answer"], evidence_refs=[retained])))
+    f.write(GENERATE, report=dict(
+        f.doc, answer=dict(f.doc["answer"], evidence_refs=[retained, f.location])
+    ))
+    f.choose(f.group, ["EA076-7", "EA076-1"])
+    f.choose(f.outcome, ["GB043-0"])
+    f.verify_rejected(report=f.doc, code="GB043-1")
+
+
+def test_sample_scope_edit_keeps_the_original_reading(direct_sample):
+    f = direct_sample
+    rid = f.write(GENERATE, report=f.doc).data["value"]["report_id"]
+    f.choose(f.group, ["EA076-1"])
+    revision = f.write(
+        GENERATE,
+        report_id=rid,
+        text_edits=[dict(claim_path="answer", before="两组", after="原样本中两组")],
+        citation_edits=[dict(claim_path="answer", scope_basis="frozen")],
+    ).data["value"]["report_id"]
+    f.write("workspace.report.read", report_id=revision, reading="body")
+    f.write(GENERATE, report_id=revision, complete=True)
+    for report_id, scope in ((rid, "current"), (revision, "frozen")):
+        report = read_report(f.service, f.owner, f.study, report_id)
+        claim = report.materials.narrative["answer"]
+        assert claim["scope_basis"] == scope and claim["evidence_refs"] == [f.location]
+
+
+def test_direct_scope_change_after_delivery_reopens_only_the_current_claim(direct_sample):
+    f = direct_sample
+    doc = dict(f.doc, process=[dict(f.doc["answer"], scope_basis="frozen")])
+    rid = f.write(GENERATE, report=doc).data["value"]["report_id"]
+    f.write("workspace.report.read", report_id=rid, reading="body")
+    f.write(GENERATE, report_id=rid, complete=True)
+    url = f.root + "/reports/" + rid
+    before = ok(f.client.get(url))
+    primary = dict(report_id=rid, expected=None, maintain=True)
+    ok(f.client.put(f.root + "/reports/primary", json=primary))
+    proposal = f.write(
+        GENERATE, report_id=rid, suggestion="明确两组的比例口径。",
+        text_edits=[dict(claim_path="answer", before="两组", after="这两组")],
+    ).data["value"]["report_id"]
+    f.choose(f.group, ["EA076-1"])
+    change = ok(f.client.get(url + "/judgments"))
+    assert set(change) == {"answer"} and change["answer"]["status"] == "review"
+    assert "EA076-7" in change["answer"]["evidence_changes"][0]["reason"]
+    preview = ok(f.client.get(url))
+    assert preview["html"] == before["html"] and preview["affected_passages"] == change
+    failed = f.client.post(url + "/decision", json=dict(report_id=proposal, decision="accept"))
+    assert failed.status_code == 409 and "EA076-7" in failed.text
+    f.choose(f.group, None)
+    assert ok(f.client.get(url + "/judgments")) == {}
+
+
+def test_exploration_cell_carries_the_same_adopted_categories(direct_sample):
+    f = direct_sample
+    result = f.write("exploration.read", query=dict(variables=[f.group, f.outcome], limit=1))
+    cells = result.data["value"]["descriptive"]["pair"]["cells"]
+    index = next(i for i, cell in enumerate(cells) if cell["row"] == "EA076-7" and cell["weight"])
+    ref = result.result_ref + f"#/data/value/descriptive/pair/cells/{index}/row_proportion"
+    doc = dict(f.doc, answer=dict(f.doc["answer"], evidence_refs=[ref]))
+    f.write(GENERATE, report=doc)
+    f.choose(f.group, ["EA076-1"])
+    f.verify_rejected(report=doc)
+
+
+def test_missing_question_binding_only_affects_its_current_passage(direct_sample, monkeypatch):
+    from grammosaic.errors import NotFoundError
+    from grammosaic.research import comparison_binding
+
+    f = direct_sample
+    doc = dict(f.doc, answer=dict(f.doc["answer"], evidence_refs=[f.bound]))
+    doc["process"] = [f.doc["answer"]]
+    rid = f.write(GENERATE, report=doc).data["value"]["report_id"]
+    f.write("workspace.report.read", report_id=rid, reading="body")
+    f.write(GENERATE, report_id=rid, complete=True)
+    url = f.root + "/reports/" + rid
+    before = ok(f.client.get(url))
+
+    def unavailable(*_):
+        raise NotFoundError("This question is no longer available.")
+
+    monkeypatch.setattr(comparison_binding, "current_question", unavailable)
+    preview = ok(f.client.get(url))
+    assert preview["html"] == before["html"]
+    changes = preview["affected_passages"]
+    assert set(changes) == {"answer"} and changes["answer"]["status"] == "unresolved"
+    assert ok(f.client.get(url + "/judgments")) == changes
+    ok(f.client.get(f.root + "/history/work"))
+    f.verify_rejected(report=doc, code="暂时无法核对")

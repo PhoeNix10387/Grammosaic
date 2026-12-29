@@ -5,12 +5,11 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints
 
 from grammosaic.platform.contracts import Model
-from grammosaic.research.claims import ClaimBasis
+from grammosaic.research.claims import ClaimBasis, ScopeBasis
 from grammosaic.research.objects import ChoiceOrigin, Operation, RecordTarget
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 JudgmentKind = Literal["hypothesis", "observation", "interpretation"]
-ScopeBasis = Literal["current", "frozen", "unspecified"]
 Reading = Literal["current", "pending", "history"]
 ResearcherInstruction = Annotated[
     Text,

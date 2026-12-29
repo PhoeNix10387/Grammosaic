@@ -1287,6 +1287,44 @@ it("opens an exact corrected cell from a direct citation and keeps the archived 
   expect(first?.textContent).toBe("两组都有记录。");
 });
 
+it("opens the cited sample when the population changes without a factual correction", async () => {
+  const study = { server: { id: "r" } } as unknown as Study;
+  const source = {
+    kind: "common_sample" as const,
+    id: "sample:original",
+    sample_reading: {
+      weighting: "equal_language" as const,
+      estimate: {
+        outcome_id: "rate", category: "y",
+        contrast: { column: "group", reference: "A", comparison: "B" },
+        allocation_scope: "sample" as const, retain_parent_weights: false,
+        part: "compared" as const,
+      },
+    },
+  };
+  const html = '<p>两组的比例不同。</p><span hidden data-evidence-passage="answer"></span>';
+  const reason = "当前采用范围已排除 A。";
+  const original = { ...saved("edition"), html, affected_passages: {
+    answer: { status: "review" as const, citations: {}, evidence_changes: [
+      { id: "population", kind: "material" as const, source, reason },
+    ] },
+  } };
+  const open = vi.fn();
+  vi.mocked(reportApi.read).mockResolvedValue(original);
+  render(<ReportPanel study={study} active reportId="edition" onOriginal={open} />);
+  const frame = (await screen.findByTitle("研究报告预览")) as HTMLIFrameElement;
+  const contents = frame.contentDocument!;
+  contents.body.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").body.innerHTML;
+  fireEvent.load(frame);
+  const note = contents.querySelector(".reading-change")!;
+  fireEvent.click(note.querySelector("button")!);
+  expect(note.textContent).toContain(reason);
+  const link = note.querySelector("button[data-change-key]")!;
+  expect(link.textContent).toBe("查看所引样本");
+  fireEvent.click(link);
+  expect(open.mock.calls[0][0]).toEqual({ kind: "evidence", target: source });
+});
+
 it("compares a proposed local revision from the affected paragraph and keeps the edition on refusal", async () => {
   const study = { server: { id: "r" } } as unknown as Study;
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
