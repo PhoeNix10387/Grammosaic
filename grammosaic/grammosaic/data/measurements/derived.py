@@ -22,7 +22,7 @@ def direct_input_record(row):
     return result
 
 
-def product_dependencies(product, products):
+def product_dependencies(product, products, *, used_only=False):
     """Resolve exact saved direct inputs once; never replace frozen definitions by current ones."""
     result, visiting = {}, set()
 
@@ -32,6 +32,15 @@ def product_dependencies(product, products):
         if current.variable_id in result:
             return
         visiting.add(current.variable_id)
+        unused = set()
+        if used_only:
+            # A declaration may name the same ancestor through several files.
+            # Keep the frozen link, but skip comparing its installation only
+            # when every use was expressly ruled out.
+            unused = {c.variable_id for c in current.input_checks if c.use == "unused"}
+            unused.difference_update(
+                c.variable_id for c in current.input_checks if c.use not in {"product", "unused"}
+            )
         for definition in current.input_definitions:
             dependency = products.get(definition.id)
             if dependency is None:
@@ -49,7 +58,8 @@ def product_dependencies(product, products):
                     raise ValueError(
                         "Saved product differs from the exact input snapshot used across releases"
                     )
-            visit(dependency)
+            if definition.id not in unused:
+                visit(dependency)
         visiting.remove(current.variable_id)
         result[current.variable_id] = current
 

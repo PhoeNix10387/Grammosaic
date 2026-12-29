@@ -55,7 +55,27 @@ def read_observations(
     """
     query = ExplorationQuery.model_validate(query).model_copy(deep=True)
     products = products or {}
-    derived_requested = list(dict.fromkeys([*query.variables, *(query.sample_variables or [])]))
+    if products:
+        from grammosaic.data.exploration.source_checks import verify_inputs
+
+        verify_inputs(
+            read_assets, catalog, products, _requested(query), reread=_read_projection
+        )
+    return _read_projection(
+        read_assets, catalog, query, products=products, interpretations=interpretations,
+        measurement_definitions=measurement_definitions,
+    )
+
+
+def _requested(query):
+    return list(dict.fromkeys([*query.variables, *(query.sample_variables or [])]))
+
+
+def _read_projection(
+    read_assets, catalog, query, *, products, interpretations=None, measurement_definitions=None
+):
+    """Project inputs after checking their ancestors, without rechecking the whole chain."""
+    derived_requested = _requested(query)
     source_ids = {
         v: product_object_source_ids(products[v], products) if v in products else [v]
         for v in derived_requested
@@ -85,10 +105,6 @@ def read_observations(
         measurement_definitions=measurement_definitions,
         saved_sources=uploaded_source_populations(products, derived_requested),
     )
-    if products:
-        from grammosaic.data.exploration.source_checks import verify_inputs
-
-        verify_inputs(read_assets, catalog, products, derived_requested)
     variables, rows = _project_products(
         read_assets,
         population.variables,
@@ -107,6 +123,8 @@ def read_observations(
             "observations": rows,
         }
     )
+
+
 def _project_products(
     read_assets,
     variables,

@@ -5,6 +5,7 @@ from functools import cache
 import pytest
 from research_data.preprocessing import glottolog
 
+from grammosaic.data.exploration.code_measurements import build_code_measurement
 from grammosaic.data.exploration.list_membership import restrict_to_list
 from grammosaic.data.exploration.reader import read_observations
 from grammosaic.data.exploration.sampling import select_population_sample
@@ -15,7 +16,7 @@ from grammosaic.research.exploration_inputs import exploration_inputs
 from grammosaic.research.material_description import read_material_population
 from grammosaic.research.objects import ResearchExplorationQuery
 from tests.fixtures.data import code_foundation as sources
-from tests.fixtures.data.code_measurements import build, declaration
+from tests.fixtures.data.code_measurements import build, declaration, frozen
 from tests.fixtures.research_journey import journey as journey
 
 
@@ -302,10 +303,8 @@ def test_reduction_checks_selection_even_if_not_a_feature(code_foundation, relea
         read_observations(*release("pair"), query, products=products)
 
 
-def test_pointwise_value_uses_current_geography_but_preserves_original_evidence(
-    code_foundation, release
-):
-    original = execute_transform(
+def _pointwise(code_foundation):
+    return execute_transform(
         *code_foundation,
         {
             "input_variable_ids": ["dplace:X1"],
@@ -313,6 +312,12 @@ def test_pointwise_value_uses_current_geography_but_preserves_original_evidence(
             "method": {"kind": "affine", "offset": 3, "unit": "score"},
         },
     )
+
+
+def test_pointwise_value_uses_current_geography_but_preserves_original_evidence(
+    code_foundation, release
+):
+    original = _pointwise(code_foundation)
     before = original.model_dump_json()
     updated = release("pair")
     result = read_observations(
@@ -324,3 +329,114 @@ def test_pointwise_value_uses_current_geography_but_preserves_original_evidence(
     assert row.value == 15.5
     assert row.raw_record["inputs"]["dplace:X1"][0]["glottocode"] == "lang0001"
     assert original.model_dump_json() == before
+
+
+def test_script_using_projected_parent_sees_current_group_and_leaves_history_intact(
+    code_foundation, release
+):
+    parent = _pointwise(code_foundation)
+    parents = {parent.variable_id: parent}
+
+    def group(installation):
+        pop = read_observations(
+            *installation, {"variables": [parent.variable_id]}, products=parents
+        )
+        data = declaration(
+            pop,
+            input_variable_ids=[parent.variable_id],
+            values=[
+                {"object_key": r.object_key, "value": int(r.glottocode == "lang0001")}
+                for r in pop.observations
+            ],
+        )
+        return build_code_measurement(
+            data,
+            {"materials.json": frozen(pop)},
+            variable_id="derived:group",
+            run_id="group",
+            artifact_name="groups.json",
+            artifact_sha256="c" * 64,
+            product_sources={parent.variable_id: parent.source_variable_ids},
+        )
+
+    def first(installation, child):
+        pop = read_observations(
+            *installation,
+            {"variables": [child.variable_id]},
+            products={**parents, child.variable_id: child},
+        )
+        return next(r.value for r in pop.observations if r.object_key == "dplace:sample:s1")
+
+    old = group(code_foundation)
+    saved = old.model_dump_json()
+    assert first(release("unrelated"), old) == 1
+    changed = release("pair")
+    assert first(changed, group(changed)) == 0
+    with pytest.raises(ConflictError, match="derived:fixed"):
+        first(changed, old)
+    assert first(code_foundation, old) == 1
+    assert old.model_dump_json() == saved
+
+
+@pytest.mark.parametrize(
+    ("scope", "member", "sensitive"),
+    [
+        ("unused", None, False),
+        ("records", "s2", False),
+        ("records", "s1", True),
+        ("table", None, True),
+    ],
+)
+def test_script_only_checks_projected_rows_within_the_contribution(
+    code_foundation, release, scope, member, sensitive
+):
+    parent = _pointwise(code_foundation)
+    anchor = "grambank:Y1"
+    parents = {parent.variable_id: parent}
+    ids = [anchor, parent.variable_id]
+    pop = read_observations(*code_foundation, {"variables": ids}, products=parents)
+    contribution = dict(file="materials.json", variable_id=parent.variable_id, scope=scope)
+    if member:
+        contribution["object_keys"] = [f"dplace:sample:{member}"]
+    child = build_code_measurement(
+        declaration(
+            pop,
+            input_variable_ids=ids,
+            values=[
+                dict(object_key=r.object_key, value=1, sources=[contribution])
+                for r in pop.observations
+                if r.variable_id == anchor
+            ],
+        ),
+        {"materials.json": frozen(pop)},
+        variable_id="derived:context",
+        run_id="context",
+        artifact_name="context.json",
+        artifact_sha256="f" * 64,
+        product_sources={parent.variable_id: parent.source_variable_ids},
+    )
+
+    def reopen(installation):
+        return read_observations(
+            *installation,
+            {"variables": [child.variable_id]},
+            products={**parents, child.variable_id: child},
+        ).observations
+
+    assert reopen(release("unrelated"))
+    if sensitive:
+        with pytest.raises(ConflictError, match="derived:fixed"):
+            reopen(release("pair"))
+    else:
+        assert reopen(release("pair")) == reopen(code_foundation)
+    if scope == "unused":
+        # An unused companion does not make its own data a condition on this result.
+        # Requesting that same parent explicitly must still detect a changed raw value.
+        changed = release("value")
+        assert reopen(changed) == reopen(code_foundation)
+        with pytest.raises(ConflictError, match="dplace:X1"):
+            read_observations(
+                *changed,
+                {"variables": [child.variable_id, parent.variable_id]},
+                products={**parents, child.variable_id: child},
+            )

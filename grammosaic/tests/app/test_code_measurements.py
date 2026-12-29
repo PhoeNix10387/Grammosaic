@@ -129,6 +129,9 @@ def test_code_save_reopen_select_and_mount_frozen_input(journey):
     assert overview.status == "ok", overview
     readback = overview.data["value"].copy()
     detail = readback.pop("details_read")
+    checks = product["input_checks"]
+    assert [(c["variable_id"], c["use"]) for c in checks] == [("dplace:X1", "code")]
+    # Keep the input digests and any long membership lists in the full record.
     assert readback == {
         **{
             k: v
@@ -138,6 +141,7 @@ def test_code_save_reopen_select_and_mount_frozen_input(journey):
                 "observations",
                 "estimation_members",
                 "application_members",
+                "input_checks",
                 "input_definitions",
                 "input_interpretations",
             }

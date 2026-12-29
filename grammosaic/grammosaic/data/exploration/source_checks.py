@@ -66,6 +66,7 @@ def _records(rows, check):
                     row.glottocode,
                     row.family_root,
                     row.family_name,
+                    row.classification_status,
                     row.source_groups,
                     row.latitude,
                     row.longitude,
@@ -101,8 +102,13 @@ def input_checks(population, *, source=None, code=None, estimate=False):
                     variable_id=key, use="product", sha256=column.source_measurement["sha256"]
                 )
             )
-            continue
-        if not any(b.source.source in {"grambank", "wals", "dplace"} for b in measurement.bindings):
+            # Pointwise arithmetic needs only the frozen values. A script or an
+            # estimation sample can also depend on the projected object attributes.
+            if code is None and not estimate:
+                continue
+        elif not any(
+            b.source.source in {"grambank", "wals", "dplace"} for b in measurement.bindings
+        ):
             continue  # External files carry their own content and object bindings.
         objects, records = [], []
         if source is not None:
@@ -184,16 +190,16 @@ def reduction_checks(data, full, estimate, sample):
     return checks
 
 
-def verify_inputs(data, catalog, products, requested):
+def verify_inputs(data, catalog, products, requested, *, reread):
     """Original products stay immutable. Only revalidate dependencies on a version change."""
-    from grammosaic.data.exploration.foundation_reading import read_population
-
     checked = set()
     populations = {}
     for variable in requested:
         if variable not in products:
             continue
-        for key, product in product_dependencies(products[variable], products).items():
+        for key, product in product_dependencies(
+            products[variable], products, used_only=True
+        ).items():
             if key in checked:
                 continue
             checked.add(key)
@@ -224,7 +230,7 @@ def verify_inputs(data, catalog, products, requested):
                 query = ExplorationQuery(variables=[identity], **check.scope)
                 entry = query.model_dump_json()
                 if entry not in populations:
-                    populations[entry], _ = read_population(data, query, catalog=catalog)
+                    populations[entry] = reread(data, catalog, query, products=products)
                 current = populations[entry]
                 if check.definition_sha256 != product_sha256(
                     declaration(current.variables[0].measurement)
