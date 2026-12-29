@@ -263,6 +263,7 @@ class ResolvedPairing(Model):
     profile_id: str
     read_assets_id: str
     decisions: dict[str, dict]
+    dependencies: bytes | None = Field(default=None, exclude=True, repr=False)
 
 
 class ListMember(Model):
@@ -830,7 +831,20 @@ class StoredTransformCommand(Model):
     output_variable_id: str
 
 
+class InputCheck(Model):
+    """Private comparison of a frozen direct input with a different installation."""
+
+    variable_id: str
+    use: Literal["values", "estimate", "matching", "code", "product", "unused"]
+    scope: dict[str, JsonValue] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    objects: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    records: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    definition_sha256: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    sha256: str | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
 class TransformProduct(Model):
+    input_checks: list[InputCheck] = Field(default_factory=list, exclude_if=lambda v: not v)
     variable_id: str
     source_variable_ids: list[str] = Field(min_length=1)
     input_variable_ids: list[str] = Field(min_length=1)
@@ -923,6 +937,7 @@ class ReductionScore(Model):
 
 
 class ReductionFit(Model):
+    input_checks: list[InputCheck] = Field(default_factory=list, exclude_if=lambda v: not v)
     research_id: str | None = None
     id: str
     request: TransformRequest

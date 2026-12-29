@@ -41,7 +41,8 @@ def _sites(objects, keys):
 
 
 def sample_relationships(
-    foundation, sample, members, column, *, inspect=None, mount=False, scenario_ref=None
+    foundation, sample, members, column, *, inspect=None, mount=False, scenario_ref=None,
+    service=None, study=None,
 ):
     """Keep sample keys and endpoint keys separate, including a borrowed or unavailable tip."""
     if column and sample["columns"].get(column, {}).get("unit") != LANGUAGE:
@@ -62,10 +63,11 @@ def sample_relationships(
         )
     try:
         if sample["read_assets_id"] != foundation.id:
-            raise ConflictError(
-                "Use the release on which the selected sample was frozen for tree and location "
-                "evidence."
-            )
+            from .pairing_sources import verify_sample
+
+            if service is None:
+                raise ConflictError("No saved evidence for this release.")
+            verify_sample(service, study, foundation, sample, societies, languages, trees=True)
         connections = foundation.connections
         wanted = sorted(languages | societies)
         read_objects = connections.attributes if mount else connections.objects
@@ -96,6 +98,7 @@ def sample_relationships(
                 pair.update(reference_id=ref.get("reference_id"), match_kind=ref.get("match_kind"))
             value = dict(
                 read_assets_id=sample["read_assets_id"],
+                relationship_assets_id=foundation.id,
                 sample_ref=sample["sample_ref"],
                 column_id=column,
                 scenario_ref=scenario_ref,
@@ -118,7 +121,7 @@ def sample_relationships(
         return value
     except FrozenAssetChangedError as error:
         raise ConflictError(
-            "The sample and its relationships must use the same installed release."
+            "The installation changed while reading relationships. Reload the source."
         ) from error
     except KeyError as error:
         raise InvalidInputError(
@@ -137,5 +140,6 @@ def mount_relationships(service, owner, study, foundation, item):
         sample = materialize(service, owner, study, item.sample_ref)
         members = sample["members"]
     return sample_relationships(
-        foundation, sample, members, item.column_id, mount=True, scenario_ref=item.scenario_ref
+        foundation, sample, members, item.column_id, mount=True, scenario_ref=item.scenario_ref,
+        service=service, study=study,
     )

@@ -85,6 +85,10 @@ def read_observations(
         measurement_definitions=measurement_definitions,
         saved_sources=uploaded_source_populations(products, derived_requested),
     )
+    if products:
+        from grammosaic.data.exploration.source_checks import verify_inputs
+
+        verify_inputs(read_assets, catalog, products, derived_requested)
     variables, rows = _project_products(
         read_assets,
         population.variables,
@@ -125,8 +129,6 @@ def _project_products(
             if identifier in products:
                 product = products[identifier]
                 code_lineage = product_has_code_lineage(product, products)
-                if product.read_assets_id != read_assets.id:
-                    raise InvalidInputError("Derived variable belongs to different read assets")
                 keys = {r.object_key for r in source_rows}
                 if any(
                     (r.observation_id or "").startswith("derived:") for r in product.observations
@@ -172,12 +174,14 @@ def _project_products(
                                 )
                             )
                 else:
-                    indexed = {(r.object_key, r.ordinal): r for r in product.observations}
+                    indexed = {
+                        (r.object_key, r.observation_id or r.ordinal): r for r in product.observations
+                    }
                     if len(indexed) != len(product.observations):
                         raise InvalidInputError("Derived variable repeats original records")
                     selected_rows = []
                     for row in source_rows:
-                        saved = indexed.get((row.object_key, row.ordinal))
+                        saved = indexed.get((row.object_key, row.observation_id or row.ordinal))
                         if saved is None:
                             raise InvalidInputError(
                                 "Derived variable does not cover requested original records"
@@ -189,8 +193,20 @@ def _project_products(
                     definition, [product.interpretation, *adopted_readings]
                 )
                 # Scientific adoption is a projection over immutable saved output values.
+                # The new population uses the installed classification and geography.
+                # Keep original input records in the saved calculation unchanged.
+                current = (
+                    {row.object_key: row for row in source_rows}
+                    if product.read_assets_id != read_assets.id else {}
+                )
                 selected_rows = [row.model_copy(deep=True) for row in selected_rows]
                 for row in selected_rows:
+                    if (endpoint := current.get(row.object_key)) is not None:
+                        for attr in (
+                            "name", "glottocode", "family_root", "family_name", "society_area",
+                            "classification_status", "latitude", "longitude", "source_groups",
+                        ):
+                            setattr(row, attr, getattr(endpoint, attr))
                     if row.outside_measurement_scope:
                         continue
                     meaning = meaning_for(

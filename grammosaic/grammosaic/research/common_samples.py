@@ -270,7 +270,7 @@ def sample_exclusions(exclusions, columns):
 
 def freeze(service, owner, study, population, sample, *, coverage_only=False):
     """Freeze the selected members and the evidence explaining how they were selected."""
-    pending = prepared_sample(population, sample)
+    pending = prepared_sample(population, sample, assets=service.exploration_assets())
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         service.require_owner(session, owner, study)
@@ -310,7 +310,7 @@ def source_categories(service, columns):
         }
 
 
-def prepared_sample(population, sample, *, counterfactual=None):
+def prepared_sample(population, sample, *, counterfactual=None, assets=None):
     """Build outside the write transaction, including for multi-set comparisons."""
     from grammosaic.data.exploration.formation import build_sample_formation
 
@@ -463,6 +463,14 @@ def prepared_sample(population, sample, *, counterfactual=None):
                 )
                 pages.append((stage, column_id, start, zlib.compress(content)))
     ref = "sample:" + digest.hexdigest()
+    if assets is not None:
+        from .pairing_sources import dependency_page
+
+        if assets.id != population.read_assets_id:
+            raise ConflictError("样本形成期间底本变化，请重新核对。")
+        # Derived index, not a new scientific input to the sample identity.
+        if page := dependency_page(assets, sample, stage_rows):
+            pages.append(page)
     counts = {"all": member_counts(members)}
     if body["matching"] and all(row.get("qualification") is not None for row in members):
         counts["exact_glottocode"] = member_counts(
@@ -799,7 +807,8 @@ def read_sample(service, owner, study, query, *, expand_table=True):
         from .relationship_inputs import sample_relationships
 
         value["relationships"] = sample_relationships(
-            service.exploration_assets(), value, members, query.column_id, inspect=query.object_key
+            service.exploration_assets(), value, members, query.column_id, inspect=query.object_key,
+            service=service, study=study,
         )
     elif query.view == "observations":
         from .observation_scope import original_scope

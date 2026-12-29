@@ -41,7 +41,12 @@ def product_dependencies(product, products):
             if content_reference(dependency.definition) != content_reference(definition):
                 raise ValueError("Saved derived input differs from frozen input definition")
             if dependency.read_assets_id != current.read_assets_id:
-                raise ValueError("Saved derived input belongs to another read asset snapshot")
+                expected = {
+                    c.sha256 for c in current.input_checks
+                    if c.use == "product" and c.variable_id == definition.id
+                }
+                if expected != {product_sha256(dependency.model_dump(mode="json"))}:
+                    raise ValueError("Saved product differs from the exact input snapshot used across releases")
             visit(dependency)
         visiting.remove(current.variable_id)
         result[current.variable_id] = current

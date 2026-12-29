@@ -393,7 +393,9 @@ def form_sample(service, owner, research_id, request: SampleDesign, *, task_cont
             sample = select_population_sample(assets, frame, frame.observations, list(columns))
             samples[columns] = sample
             if freeze:
-                pending[columns] = prepared_sample(frame, sample, counterfactual=scenario)
+                pending[columns] = prepared_sample(
+                    frame, sample, counterfactual=scenario, assets=assets
+                )
 
         def describe(columns, rule):
             weights = _weights(samples[columns], rule)

@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import Field, field_validator, model_validator
 
 from grammosaic.data.exploration.code_origins import ValueOrigins, ValueSource
+from grammosaic.data.exploration.source_checks import input_checks
 from grammosaic.data.exploration.types import (
     CodeInputProvenance,
     CodeMeasurementAnchor,
@@ -181,6 +182,7 @@ def build_code_measurement(
     population = inputs[anchor.file].population
     ids = list(dict.fromkeys(v for source in declaration.inputs for v in source.variable_ids))
     provenance = []
+    checks = []
     groups = {}
     definitions, readings = {}, {}
     for source in declaration.inputs:
@@ -225,6 +227,7 @@ def build_code_measurement(
             if row.variable_id in requested and not row.outside_measurement_scope:
                 file_groups[row.variable_id][row.object_key].append(row)
         groups[source.file] = file_groups
+        checks.extend(input_checks(actual, source=source, code=declaration))
         provenance.append(
             CodeInputProvenance(
                 **source.model_dump(),
@@ -349,6 +352,7 @@ def build_code_measurement(
         coverage=declaration.coverage,
     )
     return TransformProduct(
+        input_checks=checks,
         variable_id=variable_id,
         source_variable_ids=list(
             dict.fromkeys(

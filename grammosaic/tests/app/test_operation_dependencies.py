@@ -1,0 +1,326 @@
+"""Cross-release checks should follow the operation's scientific inputs."""
+
+from functools import cache
+
+import pytest
+from research_data.preprocessing import glottolog
+
+from grammosaic.data.exploration.list_membership import restrict_to_list
+from grammosaic.data.exploration.reader import read_observations
+from grammosaic.data.exploration.sampling import select_population_sample
+from grammosaic.data.exploration.transforms import execute_transform
+from grammosaic.data.exploration.types import ListMember
+from grammosaic.errors import ConflictError, InvalidInputError
+from grammosaic.research.exploration_inputs import exploration_inputs
+from grammosaic.research.material_description import read_material_population
+from grammosaic.research.objects import ResearchExplorationQuery
+from tests.fixtures.data import code_foundation as sources
+from tests.fixtures.data.code_measurements import build, declaration
+from tests.fixtures.research_journey import journey as journey
+
+
+@pytest.fixture(scope="module")
+def release(tmp_path_factory):
+    """Rebuild complete independent installations, including their association tables."""
+
+    @cache
+    def prepare(change):
+        cldf = sources.cldf
+        classify = glottolog.prepare
+
+        def write(path, tables):
+            if path.name == "native-wals" and change == "unrelated":
+                tables["parameters.csv"][1][0][2] = "Revised definition of Y3"
+            if path.name == "native-dplace":
+                if change == "value":
+                    tables["data.csv"][1][0][3] = "13.5"
+                if change == "other_column":
+                    tables["data.csv"][1][1][3] = "19"
+                if change == "definition":
+                    tables["variables.csv"][1][0][2] = "Another meaning of X1"
+                if change == "pair":
+                    tables["societies.csv"][1][0][4] = "lang0002"
+                if change == "new_candidate":
+                    societies = tables["societies.csv"][1]
+                    societies.append(
+                        ["s7", "New", "society", "sample", "lang0004", 5, 5, "xd7", ""]
+                    )
+                    tables["data.csv"][1].append(["x7", "s7", "X1", "7", ""])
+            return cldf(path, tables)
+
+        def tree(path, output):
+            if change == "classification":
+                root = path / "languoids/tree"
+                (root / "fami0001/lang0001").rename(root / "lang0001")
+            return classify(path, output)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(sources, "cldf", write)
+            patch.setattr(glottolog, "prepare", tree)
+            return sources.make_sources(tmp_path_factory.mktemp(change))
+
+    return prepare
+
+
+@pytest.fixture
+def code_foundation(release):
+    return release("original")
+
+
+def _products(installation, *ids, **scope):
+    population = read_observations(*installation, {"variables": list(ids), **scope})
+    data = declaration(population, input_variable_ids=list(ids))
+    for value in data["values"]:
+        value["sources"] = [
+            {"file": "materials.json", "variable_id": vid, "observation_ids": ["x2"]}
+            for vid in ids[1:]
+        ]
+    original = build(data, population)
+    products = {original.variable_id: original}
+    plus = execute_transform(
+        *installation,
+        {
+            "input_variable_ids": [original.variable_id],
+            "output_variable_id": "derived:plus",
+            "method": {"kind": "affine", "offset": 5, "unit": "score"},
+        },
+        products=products,
+    )
+    products[plus.variable_id] = plus
+    return products
+
+
+def _read(installation, products):
+    result = read_observations(*installation, {"variables": ["derived:plus"]}, products=products)
+    return [(r.object_key, r.value) for r in result.observations]
+
+
+@pytest.mark.parametrize("change", ["identical", "unrelated", "other_column"])
+def test_unrelated_public_updates_preserve_saved_calculation(release, code_foundation, change):
+    updated = release(change)
+    assert (updated[0].id == code_foundation[0].id) == (change == "identical")
+    products = _products(code_foundation, "dplace:X1")
+    expected = [(f"dplace:sample:s{i}", i + 4) for i in range(1, 6)]
+    assert _read(code_foundation, products) == expected
+    assert _read(updated, _products(updated, "dplace:X1")) == expected
+    assert _read(updated, products) == expected
+    assert all(p.read_assets_id == code_foundation[0].id for p in products.values())
+
+
+@pytest.mark.parametrize("change", ["definition", "value", "new_candidate"])
+def test_derived_chain_checks_original_inputs_and_full_domain(release, code_foundation, change):
+    products = _products(code_foundation, "dplace:X1")
+    updated = release(change)
+    with pytest.raises((ConflictError, InvalidInputError)):
+        _read(updated, products)
+    assert len(_read(code_foundation, products)) == 5
+
+
+def test_explicit_non_anchor_contribution_is_also_a_dependency(release, code_foundation):
+    products = _products(code_foundation, "dplace:X1", "dplace:X2")
+    assert len(_read(code_foundation, products)) == 5
+    with pytest.raises((ConflictError, InvalidInputError)):
+        _read(release("other_column"), products)
+
+
+def test_new_candidate_enters_rule_but_not_fixed_list(release, code_foundation):
+    query = {"variables": ["dplace:X1"]}
+    old = read_observations(*code_foundation, query)
+    members = [
+        ListMember(label=r.object_id, language_keys=[], society_key=r.object_key)
+        for r in old.observations
+    ]
+    updated = release("new_candidate")
+    fresh = read_observations(*updated, query)
+    fixed = restrict_to_list(updated[0], fresh, "list:first", "Original", members)
+    keys = {r.object_key for r in fixed.observations}
+    assert keys == {m.society_key for m in members}
+    assert {r.object_key for r in fresh.observations} - keys == {"dplace:sample:s7"}
+    assert fixed.member_list.matched == 5
+
+
+def test_classification_affects_family_scoped_language_measurement(release, code_foundation):
+    updated = release("classification")
+    scope = {"family_roots": ["fami0001"]}
+    products = _products(code_foundation, "grambank:Y1", **scope)
+    assert len(_read(code_foundation, products)) == 4
+    new_rows = read_observations(*updated, {"variables": ["grambank:Y1"], **scope})
+    assert len(new_rows.observations) == 3
+    with pytest.raises((ConflictError, InvalidInputError)):
+        _read(updated, products)
+
+
+@pytest.mark.parametrize("change", ["unrelated", "pair"])
+def test_reusing_a_saved_correspondence_checks_the_selected_links(journey, release, change):
+    f = journey
+    refs = [
+        {"id": k, "sha256": f.variables.cards[k]["sha256"]} for k in ("grambank:Y1", "dplace:X1")
+    ]
+    state = f.a.post(f.root + "/bag", json={"variables": refs}).raise_for_status().json()
+    columns = [m["id"] for m in state["materials"]]
+    response = f.a.post(
+        f.root + "/samples/form",
+        json={"mode": "freeze", "uses": [{"label": "pairs", "material_ids": columns}]},
+    )
+    sample = response.raise_for_status().json()["joint"]
+    request = ResearchExplorationQuery(
+        variables=columns, pairing_from={"sample_ref": sample["sample_ref"]}
+    )
+    with f.service.database.session() as session:
+        inputs = exploration_inputs(session, state["id"], state, request)
+
+    def links(installation):
+        pop = read_material_population(*installation, request, inputs, {})
+        result = select_population_sample(installation[0], pop, pop.observations, columns)
+        return [(r["society_key"], r["language_key"], r["weight"]) for r in result["members"]]
+
+    old = links((f.assets, f.variables))
+    assert len(old) == 4
+    updated = release(change)
+    profile = updated[0].connections.decisions("grambank", "sample")
+    current = {m["society_object_id"]: m["language_object_id"] for m in profile["matches"]}
+    frozen = {k: v["language_key"] for k, v in inputs.pairing.decisions.items()}
+    assert (current != frozen) == (change == "pair")
+    if change == "pair":
+        with pytest.raises((ConflictError, InvalidInputError)):
+            links(updated)
+    else:
+        assert links(updated) == old
+
+
+def test_saved_public_definition_cannot_mask_different_meaning(code_foundation, release):
+    query = {"variables": ["dplace:X1"]}
+    saved = read_observations(*code_foundation, query).variables[0].measurement
+    with pytest.raises(ConflictError, match="来源定义"):
+        read_observations(*release("definition"), query, measurement_definitions={saved.id: saved})
+
+
+def test_changed_snapshot_can_be_used_as_new_child_without_rewriting_parents(
+    code_foundation, release
+):
+    products = _products(code_foundation, "dplace:X1")
+    originals = {key: p.model_dump_json() for key, p in products.items()}
+    new = release("unrelated")
+    child = execute_transform(
+        *new,
+        {
+            "input_variable_ids": ["derived:plus"],
+            "output_variable_id": "derived:next",
+            "method": {"kind": "affine", "offset": -1, "unit": "score"},
+        },
+        products=products,
+    )
+    assert originals == {key: p.model_dump_json() for key, p in products.items()}
+    assert child.read_assets_id == new[0].id
+    products[child.variable_id] = child
+    query = {"variables": [child.variable_id]}
+    rows = read_observations(*new, query, products=products).observations
+    assert [r.value for r in rows] == [4, 5, 6, 7, 8]
+    with pytest.raises(ConflictError, match="dplace:X1"):
+        read_observations(*release("value"), query, products=products)
+    products["derived:plus"].observations[0].raw_value = 22
+    with pytest.raises(ValueError, match="input snapshot"):
+        read_observations(*new, query, products=products)
+
+
+@pytest.mark.parametrize("contribution", ["unused", "table", "unspecified"])
+def test_named_companion_input_distinguishes_declared_unused_from_unknown(
+    code_foundation, release, contribution
+):
+    ids = ["dplace:X1", "dplace:X2"]
+    pop = read_observations(*code_foundation, {"variables": ids})
+    d = declaration(pop, input_variable_ids=ids)
+    if contribution != "unspecified":
+        for value in d["values"]:
+            value["sources"] = [
+                {"file": "materials.json", "variable_id": ids[1], "scope": contribution}
+            ]
+    product = build(d, pop)
+
+    def reopen():
+        return read_observations(
+            *release("other_column"),
+            {"variables": [product.variable_id]},
+            products={product.variable_id: product},
+        )
+
+    if contribution == "unused":
+        assert len(reopen().observations) == 5
+    else:
+        with pytest.raises(ConflictError, match="dplace:X2"):
+            reopen()
+
+
+def test_fixed_script_input_does_not_absorb_new_members(release, code_foundation):
+    data, catalog = code_foundation
+    pop = read_observations(data, catalog, {"variables": ["dplace:X1"]})
+    selected = pop.observations[:2]
+    members = [
+        ListMember(label=r.object_id, language_keys=[], society_key=r.object_key) for r in selected
+    ]
+    fixed = restrict_to_list(data, pop, "list:1", "Fixed", members)
+    product = build(declaration(fixed, input_variable_ids=["dplace:X1"]), fixed)
+    query = {"variables": [product.variable_id]}
+    products = {product.variable_id: product}
+    result = read_observations(*release("new_candidate"), query, products=products)
+    assert [r.object_key for r in result.observations if r.status == "usable"] == [
+        r.object_key for r in selected
+    ]
+    assert all(
+        r.outside_measurement_scope
+        for r in result.observations
+        if r.object_key not in {r.object_key for r in selected}
+    )
+    with pytest.raises(ConflictError, match="dplace:X1"):
+        read_observations(*release("value"), query, products=products)
+
+
+def test_reduction_checks_selection_even_if_not_a_feature(code_foundation, release):
+    from grammosaic.data.exploration.reductions import component_product, fit_reduction
+
+    ids = ["dplace:X1", "dplace:Xcat"]
+    fit = fit_reduction(
+        *code_foundation,
+        {
+            "input_variable_ids": ids,
+            "method": {"kind": "reduction", "algorithm": "famd"},
+            "scope": {
+                "variables": ids,
+                "sample_variables": [*ids, "grambank:Y1"],
+                "society_collection_id": "sample",
+            },
+            "estimation_basis": "common_sample",
+        },
+        calculation_id="reduction",
+    )
+    product = component_product(fit, 1, "derived:component")
+    query = {"variables": [product.variable_id]}
+    products = {product.variable_id: product}
+    assert fit.estimation_members and fit.application_members
+    assert read_observations(*release("unrelated"), query, products=products).observations
+    with pytest.raises(ConflictError, match="配对|dplace:X"):
+        read_observations(*release("pair"), query, products=products)
+
+
+def test_pointwise_value_uses_current_geography_but_preserves_original_evidence(
+    code_foundation, release
+):
+    original = execute_transform(
+        *code_foundation,
+        {
+            "input_variable_ids": ["dplace:X1"],
+            "output_variable_id": "derived:fixed",
+            "method": {"kind": "affine", "offset": 3, "unit": "score"},
+        },
+    )
+    before = original.model_dump_json()
+    updated = release("pair")
+    result = read_observations(
+        *updated, {"variables": [original.variable_id]}, products={original.variable_id: original}
+    )
+    key = "dplace:sample:s1"
+    row = next(r for r in result.observations if r.object_key == key)
+    assert row.glottocode == "lang0002"
+    assert row.value == 15.5
+    assert row.raw_record["inputs"]["dplace:X1"][0]["glottocode"] == "lang0001"
+    assert original.model_dump_json() == before

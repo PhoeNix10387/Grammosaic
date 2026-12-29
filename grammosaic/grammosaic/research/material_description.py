@@ -12,7 +12,7 @@ from grammosaic.data.exploration.types import (
     ObservationPopulation,
 )
 from grammosaic.data.measurements.models import ContentReference
-from grammosaic.errors import ConflictError, InvalidInputError, SocietyCollectionRequiredError
+from grammosaic.errors import InvalidInputError, SocietyCollectionRequiredError
 from grammosaic.research.materials import derive_scope
 
 
@@ -81,8 +81,6 @@ def read_material_population(
     """Read exact adopted columns without joining, paginating or describing their rows."""
     pairing = inputs.pairing
     if pairing is not None:
-        if assets.id != pairing.read_assets_id:
-            raise ConflictError("当前来源版本已变化，原配对表仍可读。请选择新底本后重新核对。")
         if request.matching_language_source not in (None, pairing.language_source) or (
             request.society_collection_id not in (None, pairing.society_collection_id)
         ):
@@ -214,7 +212,21 @@ def read_material_population(
     if fixed := getattr(inputs, "member_list", None):
         from grammosaic.data.exploration.list_membership import restrict_to_list
 
-        return restrict_to_list(assets, population, *fixed)
+        population = restrict_to_list(assets, population, *fixed)
+    if pairing and assets.id != pairing.read_assets_id:
+        from .pairing_sources import verify
+
+        societies = {
+            row.object_key for row in population.observations
+            if row.column_id in formation_columns and row.object_key in pairing.decisions
+        }
+        languages = {
+            language for key in societies if (language := pairing.decisions[key]["language_key"])
+        }
+        verify(
+            assets, pairing.dependencies, societies, languages,
+            source=pairing.language_source, collection=pairing.society_collection_id,
+        )
     return population
 
 

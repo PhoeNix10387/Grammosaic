@@ -9,6 +9,7 @@ from grammosaic.data.exploration.measurement_reading import (
     observation_value,
     source_code_counts,
 )
+from grammosaic.data.exploration.source_checks import installed_reading
 from grammosaic.data.exploration.types import (
     ExplorationClassificationTopology,
     ExplorationObservation,
@@ -70,6 +71,8 @@ def read_population(
     from grammosaic.data.exploration.reader import SCOPE_BASIS
 
     data.check()
+    if catalog is not None and catalog.data.id != data.id:
+        raise InvalidInputError("Catalogue and source use different read assets")
     connections = data.connections
     nodes = {n["glottocode"]: n for n in connections.classification_nodes()}
     known = set(nodes) | {"__unknown__"}
@@ -181,13 +184,16 @@ def read_population(
                 }
             source = FoundationMeasurementSource(reader)
             try:
-                measurement = (measurement_definitions or {}).get(identity) or source.definition(
+                published = source.definition(
                     variable_id, measurement_id=identity
                 )
             except KeyError as error:
                 raise InvalidInputError(f"Unknown exploration variable: {identity}") from error
+            measurement, adopted = installed_reading(
+                published, (measurement_definitions or {}).get(identity),
+                list((interpretations or {}).get(identity, [])),
+            )
             shared = default_interpretation(measurement)
-            adopted = list((interpretations or {}).get(identity, []))
             readings = [shared, *adopted]
             interpret = compile_interpretation(measurement, readings)
             society = database == "dplace"

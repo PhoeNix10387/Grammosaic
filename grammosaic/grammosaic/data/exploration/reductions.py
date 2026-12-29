@@ -8,6 +8,7 @@ from research_methods.reduction import (
 )
 
 from grammosaic.data.exploration.measurement_reading import display_codes
+from grammosaic.data.exploration.source_checks import reduction_checks
 from grammosaic.data.exploration.transforms import _actual_domain_rows, _all_rows
 from grammosaic.data.exploration.types import (
     ExplorationQuery,
@@ -68,7 +69,7 @@ def fit_reduction(
         measurement_definitions=measurement_definitions,
         category_selections=category_selections,
     )
-    members = matching = None
+    members = matching = sample = None
     if request.estimation_basis == "common_sample":
         from grammosaic.data.exploration.sampling import select_population_sample
 
@@ -242,6 +243,7 @@ def fit_reduction(
         )
     )
     return ReductionFit(
+        input_checks=reduction_checks(read_assets, full, estimate, sample),
         id=calculation_id,
         research_id=research_id,
         request=request,
@@ -306,6 +308,7 @@ def component_product(fit, index, output_variable_id):
     for row in observations:
         derived_observation(row, categorical=False)
     return TransformProduct(
+        input_checks=fit.input_checks,
         variable_id=output_variable_id,
         source_variable_ids=fit.source_variable_ids,
         input_variable_ids=ids,

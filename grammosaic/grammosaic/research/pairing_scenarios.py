@@ -440,7 +440,7 @@ def read_scenario(service, owner, study, query):
     }
 
 
-def _installed_evidence(service, sample, changes):
+def _installed_evidence(service, study, sample, changes):
     if not changes:
         return {}
     from grammosaic.research.pairing_evidence import read_pairing_evidence
@@ -448,8 +448,13 @@ def _installed_evidence(service, sample, changes):
     evidence = {}
     try:
         foundation = service.exploration_assets()
-        if foundation.id != sample["read_assets_id"]:
-            raise ConflictError("Reopen the same source release to inspect pairing alternatives.")
+        from .pairing_sources import verify_sample
+
+        verify_sample(
+            service, study, foundation, sample,
+            {change.society_key for change in changes},
+            {change.language_key for change in changes if change.language_key},
+        )
         for change in changes:
             evidence[change.society_key] = read_pairing_evidence(
                 foundation.root,
@@ -461,7 +466,7 @@ def _installed_evidence(service, sample, changes):
         foundation.check()
     except FrozenAssetChangedError as error:
         raise ConflictError(
-            "Reopen the same source release to inspect pairing alternatives."
+            "The installation changed while reading alternatives. Reload the source."
         ) from error
     except (KeyError, ValueError) as error:
         raise InvalidInputError(str(error)) from error
@@ -541,7 +546,7 @@ def evaluate_scenario(service, owner, study, query):
             )
         if change.language_key == by_society[society]["language_key"]:
             raise InvalidInputError(f"Choose a different assignment for {society}.")
-    evidence = _installed_evidence(service, sample, query.changes)
+    evidence = _installed_evidence(service, study, sample, query.changes)
     baseline = {(row["language_key"], row["society_key"]): row for row in sample["members"]}
     scenario = {key: row.copy() for key, row in baseline.items()}
     before_states = {}

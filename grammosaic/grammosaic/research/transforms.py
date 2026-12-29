@@ -78,6 +78,7 @@ def read_overview(service, owner, research_id, variable_id):
                     "$.observations",
                     "$.estimation_members",
                     "$.application_members",
+                    "$.input_checks",
                     "$.input_definitions",
                     "$.input_interpretations",
                 ),

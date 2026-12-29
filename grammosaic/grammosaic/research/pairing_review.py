@@ -5,12 +5,14 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.common_samples import materialize
 from grammosaic.research.observation_scope import pairing_scope
 from grammosaic.research.pairing_evidence import read_pairing_evidence
 from grammosaic.research.pairing_languages import language_members
+from grammosaic.research.pairing_sources import verify_sample
 from grammosaic.research.pairing_tables import decision_rows
 from grammosaic.research.sample_filters import ColumnCodes
 
@@ -142,8 +144,10 @@ def _sample_review(service, owner, study, query):
         if chosen is None:
             raise InvalidInputError("该社会不在所选样本的候选总体中。")
         assets = service.exploration_assets()
-        if assets.id != sample["read_assets_id"]:
-            raise ConflictError("当前来源版本与这份样本不同。冻结的配对仍可在质量概览中查阅。")
+        languages = set(query.language_keys or [])
+        if chosen["language_key"]:
+            languages.add(chosen["language_key"])
+        verify_sample(service, study, assets, sample, {query.society_key}, languages)
         try:
             evidence = read_pairing_evidence(
                 assets.root,
@@ -155,6 +159,8 @@ def _sample_review(service, owner, study, query):
                 limit=query.limit,
             )
             assets.check()
+        except FrozenAssetChangedError as error:
+            raise ConflictError("读取配对依据时来源文件已变化，请重新读取。") from error
         except (KeyError, ValueError) as error:
             raise InvalidInputError(str(error)) from error
         return {

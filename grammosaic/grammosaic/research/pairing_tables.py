@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from grammosaic.data.exploration.types import PairingReference, ResolvedPairing
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.research.pairing_sources import saved_dependencies
 from grammosaic.storage.workspace import (
     CommonSampleRow,
     PairingScenarioPage,
@@ -105,4 +106,5 @@ def resolve_table(session, study, source: PairingReference) -> ResolvedPairing:
         profile_id=matching["matching_id"],
         read_assets_id=basis["read_assets_id"],
         decisions=decisions,
+        dependencies=saved_dependencies(session, study, source.sample_ref),
     )

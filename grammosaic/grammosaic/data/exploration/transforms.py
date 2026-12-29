@@ -5,6 +5,7 @@ from math import isfinite
 
 from research_methods.transforms import composite_value, formula, numerical_value
 
+from grammosaic.data.exploration.source_checks import input_checks
 from grammosaic.data.exploration.types import (
     ExplorationQuery,
     TransformCommand,
@@ -448,6 +449,7 @@ def execute_transform(
         research_id=research_id,
     )
     return TransformProduct(
+        input_checks=input_checks(full),
         variable_id=definition.id,
         source_variable_ids=source_ids,
         input_variable_ids=ids,
