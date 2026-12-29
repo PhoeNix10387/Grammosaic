@@ -203,6 +203,7 @@ def mount_fields(model, *, include_materials=False):
         "upload_sha256": "provenance.upload.sha256",
         "upload_name": "provenance.upload.filename",
         "edition_id": "provenance.edition_id",
+        "knowledge_use": "provenance.knowledge_use",
         "borrowed": "provenance.borrowed",
         "edition_input": "provenance.input_name",
         "sample_ref": "provenance.sample_ref",

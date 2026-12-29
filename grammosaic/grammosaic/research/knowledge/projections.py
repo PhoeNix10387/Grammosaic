@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from functools import cached_property
 
-from sqlalchemy import case, select
+from sqlalchemy import select
 
 from grammosaic.research.objects import RecordTarget
 from grammosaic.storage.workspace import StudyKnowledgeRow
@@ -17,7 +17,7 @@ class Projection:
     fields: set[str]
     rows: int
     positions: list[int] | None
-    edited: dict[str, set[int] | None]
+    edited: dict[str, set[int]]
 
     @cached_property
     def by_source(self):
@@ -57,7 +57,7 @@ class Projection:
             parent = self.positions[child] if self.positions is not None else child
             edited = any(
                 (focus.column is None or field == focus.column)
-                and (indices is None or child in indices)
+                and child in indices
                 for field, indices in self.edited.items()
             )
             groups[not edited].append(parent if reverse else child)
@@ -82,9 +82,6 @@ def projections(session, study, *, source=None, edition_id=None):
         table["rows"].as_integer(),
         row.payload["base_positions"],
         row.payload["edited_positions"],
-        case(
-            (row.payload["edited_positions"].as_string().is_(None), table["adjustments"]),
-        ),
     ).where(
         row.research_id == study,
         origin["kind"].as_string().in_(("upload", "code", "knowledge")),
@@ -96,15 +93,14 @@ def projections(session, study, *, source=None, edition_id=None):
         )
     if edition_id is not None:
         query = query.where(row.id == edition_id)
-    for identity, title, address, fields, size, positions, edits, adjustments in session.execute(
-        query
-    ):
-        if edits is None:
-            # Older editions have an edit key but no row position. Affected fields
-            # can be traced to the parent, but cannot be certified as exact copies.
-            edited = {key: None for a in adjustments or () for key in a.get("values", {})}
-        else:
-            edited = {key: set(indices) for key, indices in edits.items()}
+    for identity, title, address, fields, size, positions, edits in session.execute(query):
+        # Projections from uploads and artifacts preserve every row. An edited edition
+        # needs its own address map, even when no recorded value changed.
+        if address["kind"] == "knowledge" and (positions is None or edits is None):
+            from grammosaic.errors import ConflictError
+
+            raise ConflictError("修订版没有完整的行对应记录，无法核对所引原行。")
+        edited = {key: set(indices) for key, indices in (edits or {}).items()}
         yield Projection(
             source=RecordTarget.model_validate(address),
             product=RecordTarget(kind="knowledge", id=identity),

@@ -131,7 +131,7 @@ def register(host):
         saved = judgment_decisions.save(
             host.service, ctx.owner, ctx.research_id, args, task_context=task(ctx)
         )
-        return {"value": adoption.compact(saved).model_dump(mode="json", exclude_none=True)}
+        return {"value": adoption.receipt(host.service, ctx.owner, ctx.research_id, saved)}
 
     for action, description, model, fn, effect in (
         (

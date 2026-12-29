@@ -16,13 +16,10 @@ def latest(events):
     }
 
 
-def current_uses(session, study):
-    """Only the live choice for each question and purpose, in the study being read."""
+def _active(session, study):
     from sqlalchemy import select
 
-    from grammosaic.research import inquiry
     from grammosaic.research.judgment_state import QuestionChange
-    from grammosaic.research.knowledge.models import CurrentUse
     from grammosaic.storage.workspace import JudgmentChangeRow as Change
 
     rows = session.scalars(
@@ -31,7 +28,15 @@ def current_uses(session, study):
             Change.payload["decision"]["kind"].as_string() == "knowledge",
         ).order_by(Change.sequence)
     )
-    active = latest(QuestionChange.model_validate(row) for row in rows)
+    return latest(QuestionChange.model_validate(row) for row in rows)
+
+
+def current_uses(session, study):
+    """Only the live choice for each question and purpose, in the study being read."""
+    from grammosaic.research import inquiry
+    from grammosaic.research.knowledge.models import CurrentUse
+
+    active = _active(session, study)
     if not active:
         return []
     questions = {
@@ -59,16 +64,37 @@ def describe(session, study, event):
         if row.payload.get("table"):
             from grammosaic.research.knowledge.assets import table_file
 
-            result["complete_file"] = table_file(edition_id)
+            result["complete_file"] = dict(table_file(edition_id), adoption_id=event.id)
     return result
 
 
+def use_for_mount(session, study, identity, edition_id):
+    """Resolve an adoption only at the point of a new, explicitly scoped computation."""
+    from grammosaic.research import inquiry
+
+    for (question, purpose), event in _active(session, study).items():
+        if event.id != identity or event.decision.edition_id != edition_id:
+            continue
+        if any(
+            q.id == question and q.content.kind == "question"
+            for q in inquiry.current_items(session, study)
+        ):
+            return dict(adoption_id=identity, question_id=question, purpose=purpose)
+    raise ConflictError("此问题和用途的采用与所选编码表不一致，请核对当前采用。")
+
+
+def receipt(service, owner, study, event):
+    with service.database.session() as session:
+        service.require_owner(session, owner, study)
+        return describe(session, study, event)
+
+
 def choices(service, owner, study, question_id=None):
-    from grammosaic.research import inquiry, judgment_evolution
+    from grammosaic.research import inquiry
 
     with service.database.session() as session:
         service.require_owner(session, owner, study)
-        current = latest(judgment_evolution.changes(session, study))
+        current = _active(session, study)
         return {
             "questions": [
                 {
@@ -254,12 +280,14 @@ def check_uses(session, study, events, uses, records, dependencies):
                 scopes = []
                 for change in event.affected:
                     for target, precise in calculation_scope(
-                        session, study, change.target, products=products
+                        session, study, change.target, products=products,
+                        purpose=(qid, event.decision.purpose),
                     ):
                         scopes.append((target, precise and change.extent == "exact", False))
                 for eid in event.expanded_from:
                     for target, fixed_rows in expansion_scope(
-                        session, study, RecordTarget(kind="knowledge", id=eid), products=products
+                        session, study, RecordTarget(kind="knowledge", id=eid), products=products,
+                        purpose=(qid, event.decision.purpose),
                     ):
                         scopes.append((target, False, fixed_rows))
                 projected[event.id] = scopes

@@ -177,7 +177,12 @@ class ScriptTable(Model):
 
 
 class MaterialTable(Model):
-    """A derived or published shelf column, using its saved adoption."""
+    """One saved material. Use object_key for unique objects, record_key for repeated
+    observations or gaps. record_kind distinguishes original, derived and gap. Gaps
+    carry no observation_id or ordinal unless a scoped-out observation is retained.
+    Preserve raw_code, raw_value, physical_state and source_version alongside the editable
+    research value and status. A negative, unknown and absent record remain distinct.
+    """
 
     kind: Literal["material"]
     material_id: Text
@@ -276,6 +281,7 @@ class Recipe(Model):
 
 
 class TableInfo(Model):
+    source_fields: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     unit: str
     key: list[str]
     fields: dict[str, str]

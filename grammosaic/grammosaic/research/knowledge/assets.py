@@ -301,6 +301,12 @@ def mount(service, owner, study, item):
             "unit": table["unit"],
             "key": table["key"],
         }
+        if item.adoption_id:
+            from grammosaic.research.knowledge.adoption import use_for_mount
+
+            if not isinstance(row, StudyKnowledgeRow) or item.input_name is not None:
+                raise InvalidInputError("只有本研究的编码表可以按问题和用途采用。")
+            provenance["knowledge_use"] = use_for_mount(session, study, item.adoption_id, row.id)
         if isinstance(row, PersonalKnowledgeRow):
             if item.input_name is not None:
                 raise InvalidInputError("借用只提供分类表。原始输入需要获准另存到本研究。")

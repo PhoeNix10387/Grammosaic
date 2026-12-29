@@ -267,6 +267,11 @@ def frozen_file(files, run_id, name):
 class KnowledgeInput(NamedInput):
     """A study coding, an available replay input or a temporary personal coding table."""
     kind: Literal["knowledge"]
+    adoption_id: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda v: v is None,
+        description="Use complete_file from knowledge.choices for this question and purpose. "
+        "An exact edition alone reopens that table without claiming it is adopted.",
+    )
     edition_id: str = Field(min_length=1)
     input_name: MountName | None = None
 

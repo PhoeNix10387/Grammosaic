@@ -48,14 +48,18 @@ def _products(session, rid):
     from grammosaic.research.evidence_trace import declared_products
 
     products = defaultdict(list)
-    for product, source, key, rowwise in declared_products(session, rid):
-        products[source.kind, source.id].append((product, source, key, rowwise))
+    for product, source, key, rowwise, binding in declared_products(session, rid):
+        products[source.kind, source.id].append((product, source, key, rowwise, binding))
     for link in projections(session, rid):
-        products[link.source.kind, link.source.id].append((link.product, link.source, link, None))
+        products[link.source.kind, link.source.id].append(
+            (link.product, link.source, link, None, None)
+        )
     return products
 
 
-def _walk(session, rid, original, *, recorded=(), products=None, ctx=None, expansion=False):
+def _walk(
+    session, rid, original, *, recorded=(), products=None, ctx=None, expansion=False, purpose=None
+):
     """Walk materialized bindings. Keep uncertainty once any link loses row identity."""
     from grammosaic.research.code_record_links import (
         MountedMembers,
@@ -83,7 +87,12 @@ def _walk(session, rid, original, *, recorded=(), products=None, ctx=None, expan
 
     members = MountedMembers(session, rid)
     for target, exact in areas:
-        for product, source, mapping, rowwise in products.get((target.kind, target.id), ()):
+        descendants = products.get((target.kind, target.id), ())
+        for product, source, mapping, rowwise, binding in descendants:
+            # Changing one use does not invalidate an independently adopted use of
+            # the same edition. A correction to the original fact has no such limit.
+            if purpose and binding and (binding["question_id"], binding["purpose"]) != purpose:
+                continue
             # A mounted comparison and one contributor have distinct reading addresses.
             # Resolve explicit member positions before deciding whether they overlap.
             if target.kind != "common_sample" and not source.overlaps(target):
@@ -116,14 +125,18 @@ def _walk(session, rid, original, *, recorded=(), products=None, ctx=None, expan
     return areas
 
 
-def calculation_scope(session, rid, original, *, recorded=(), products=None, ctx=None):
+def calculation_scope(
+    session, rid, original, *, recorded=(), products=None, ctx=None, purpose=None
+):
     """Pair each affected address with whether the selected source is known to contribute."""
-    return _walk(session, rid, original, recorded=recorded, products=products, ctx=ctx)
+    return _walk(
+        session, rid, original, recorded=recorded, products=products, ctx=ctx, purpose=purpose
+    )
 
 
-def expansion_scope(session, rid, original, *, products):
+def expansion_scope(session, rid, original, *, products, purpose=None):
     """Pair each address with whether selecting its individual records fixes membership."""
-    return _walk(session, rid, original, products=products, expansion=True)
+    return _walk(session, rid, original, products=products, expansion=True, purpose=purpose)
 
 
 def correction_scopes(session, rid, events=None):

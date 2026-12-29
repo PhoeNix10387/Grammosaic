@@ -133,7 +133,7 @@ def _declared_inputs(run):
         column = use.get("source_rows_column")
         key = (run["id"], use["output"], item["name"], column) if column else None
         label = item.get("upload_name") or item["name"]
-        yield product, origin, label, key, use
+        yield product, origin, label, key, {**use, "knowledge_use": item.get("knowledge_use")}
 
 
 def declared_products(session, research_id):
@@ -150,7 +150,7 @@ def declared_products(session, research_id):
     for row in session.execute(query).mappings():
         run = {**row, "science_choices": {"calculation_inputs": row["calculation_inputs"]}}
         for product, source, _, key, use in _declared_inputs(run):
-            yield product, source, key, use.get("rowwise")
+            yield product, source, key, use.get("rowwise"), use["knowledge_use"]
 
 
 def _comparisons(ctx, comparisons, requested=None):

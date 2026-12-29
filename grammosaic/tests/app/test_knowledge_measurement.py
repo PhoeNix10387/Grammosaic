@@ -25,7 +25,18 @@ def test_current_adopted_reading_survives_coding_and_code_measurement(journey):
                 origin=dict(kind="material", material_id=material["id"]),
                 unit="语言",
                 key=["object_key"],
-                fields={"object_key": "对象", "value": "原值", "status": "状态"},
+                fields={
+                    "object_key": "对象",
+                    "record_key": "记录键",
+                    "record_kind": "记录种类",
+                    "raw_code": "原码",
+                    "raw_value": "原取值",
+                    "observation_id": "编号",
+                    "ordinal": "原行",
+                    "physical_state": "记录状态",
+                    "value": "研究取值",
+                    "status": "采用状态",
+                },
             ),
         ),
     )
@@ -35,6 +46,29 @@ def test_current_adopted_reading_survives_coding_and_code_measurement(journey):
     assert len(rows) >= 3
     usable = sum(r["values"]["status"] == "usable" for r in rows)
     assert usable > 1
+    cells = [r["values"] for r in rows]
+    assert len({c["record_key"] for c in cells}) == len(cells)
+    assert any(c["record_kind"] == "original" for c in cells)
+    assert "raw_code" in reading["table"]["source_fields"]
+    assert "value" not in reading["table"]["source_fields"]
+
+    def revision(base, field):
+        adjustment = dict(key=[cells[0]["object_key"]], values={field: "?"}, reason="例证存疑")
+        table = dict(
+            origin=dict(kind="edition", id=base["id"], adjustments=[adjustment]),
+            fields=reading["table"]["fields"],
+            unit="语言",
+            key=["object_key"],
+        )
+        return f.a.post(f.base, json=op(entries=[
+            dict(kind="coding", title="修订", statement="待核原例", table=table)
+        ]))
+
+    (revised,) = ok(revision(edition, "value"))
+    new_rows = ok(f.a.post(f.base + "/rows", json={"id": revised["id"]}))["records"]
+    assert new_rows[0]["values"] == dict(cells[0], value="?")
+    denied = revision(revised, "raw_code")
+    assert denied.status_code in (400, 422) and "原码" in denied.text
     run = ok(
         f.a.post(
             f.root + "/code-runs",

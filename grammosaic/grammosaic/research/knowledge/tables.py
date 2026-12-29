@@ -93,8 +93,10 @@ def project(records, table):
     return csv_bytes(table.fields, records)
 
 
-def _material(ctx, ref):
+def _material(ctx, ref, selected):
     """Use the existing adopted-material reader, including user transformations."""
+    from grammosaic.data.exploration.formation import source_record_id
+    from grammosaic.data.exploration.observation_evidence import observation_evidence
     from grammosaic.research.exploration_inputs import exploration_inputs
     from grammosaic.research.knowledge.sources import fingerprint
     from grammosaic.research.material_description import read_material_population
@@ -123,6 +125,11 @@ def _material(ctx, ref):
         "object_id",
         "name",
         "glottocode",
+        "observation_id",
+        "ordinal",
+        "raw_value",
+        "raw_code",
+        "physical_state",
         "value",
         "status",
         "transform_reason",
@@ -131,7 +138,17 @@ def _material(ctx, ref):
         "selection_eligible",
         "variable_id",
     )
-    rows = [{key: getattr(row, key) for key in fields} for row in population.observations]
+    rows = []
+    card, = population.variables
+    for row in population.observations:
+        record = {key: getattr(row, key) for key in fields}
+        if "record_key" in selected:
+            record["record_key"] = source_record_id(
+                card.column_id, row.object_key, row.ordinal, row.observation_id
+            )
+        if "record_kind" in selected:
+            record["record_kind"] = observation_evidence(card, row).record_kind
+        rows.append(record)
     return (
         rows,
         fingerprint([population.read_assets_id, material["adoption"], rows]),
@@ -185,6 +202,8 @@ def _adjust(ctx, table):
                 continue
             if not set(adjustment.values) <= (set(table.fields) - set(table.key)) & set(row):
                 raise InvalidInputError("局部修订只适用于选定的非键字段。")
+            if set(adjustment.values).intersection(source.get("source_fields", ())):
+                raise InvalidInputError("请把改判写入研究取值或状态列，保留记录定位与原码。")
             for field, value in adjustment.values.items():
                 if row[field] != value:
                     edited.setdefault(field, []).append(len(rows))
@@ -232,11 +251,13 @@ def prepare(ctx, draft, chosen):
     criterion = None
     relations = {}
     target = None
+    source_fields = []
     if ref.kind == "manual":
         records = ref.records
     elif ref.kind == "edition":
         table, records, source, positions, edited, relations, parent_rule = _adjust(ctx, table)
         original = source["sha256"]
+        source_fields = [k for k in source.get("source_fields", ()) if k in table.fields]
         payload["base_positions"] = positions
         # Store addresses only. Later correction checks need no table or script reads.
         payload["edited_positions"] = edited
@@ -246,7 +267,10 @@ def prepare(ctx, draft, chosen):
                 payload["criterion_id"] = parent_rule
         target = RecordTarget(kind="knowledge", id=ref.id)
     elif ref.kind == "material":
-        records, original, adoption, measurement = _material(ctx, ref)
+        records, original, adoption, measurement = _material(ctx, ref, table.fields)
+        source_fields = [
+            k for k in table.fields if k not in {"value", "status", "transform_reason"}
+        ]
         target = RecordTarget(kind="measurement", id=measurement.id, version=measurement.digest)
         payload["material_basis"] = {"id": ref.material_id, "adoption": adoption}
     else:
@@ -285,6 +309,7 @@ def prepare(ctx, draft, chosen):
         recipe=recipe,
         linked_inputs=sorted(relations),
         adjustments=getattr(ref, "adjustments", []),
+        source_fields=source_fields,
     )
     payload["table"] = info.model_dump(mode="json", exclude_none=True)
     return anchors, payload, data
