@@ -1204,6 +1204,49 @@ def test_mid_turn_correction_only_receives_previously_visible_native_messages(to
         runtime.close()
 
 
+def test_unpublished_narration_stays_out_of_history_and_single_event_pages(tools):
+    research = create(tools)
+    runtime = AssistantRuntime(tools.service, tools.config)
+    question = "核对这份编码。"
+    shown = "正在核对原码。"
+    answer = "原表未说明原因，暂不能判断。"
+    try:
+        source = start(runtime, research, question)
+        for text, public in [("PRIVATE_CANDIDATE", False), (shown, True), ("PRIVATE_DRAFT", False)]:
+            output = [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": text}],
+                },
+                {"type": "function_call", "name": "research__context", "arguments": "{}"},
+            ]
+            assert runtime.store.write(
+                source["id"], 1, "model_completed",
+                {"response": {"output": output}, "tool_narration_public": public},
+            )
+        assert runtime.store.write(source["id"], 1, "result", {"text": answer}, status="succeeded")
+        follow = start(runtime, research, "依据是什么？")
+        recent = recent_history(tools.service, "alice", research["id"], follow["id"])
+        expected = [question, shown, answer]
+        assert [item["text"] for item in recent if item["task_id"] == source["id"]] == expected
+        for current in (None, follow["id"]):
+            after = 0
+            for position, text in enumerate(expected):
+                page = read_history(
+                    tools.service, "alice", research["id"],
+                    HistoryRead(task_id=source["id"], after=after, limit=1),
+                    current_task_id=current,
+                )
+                item, = page["items"]
+                assert item["text"] == text
+                assert "PRIVATE_" not in json.dumps(page)
+                after = item["event_id"]
+                assert page["next_after"] == (after if position < len(expected) - 1 else None)
+    finally:
+        runtime.close()
+
+
 def test_final_message_only_is_present_once_through_saved_result(tools):
     research = create(tools)
     runtime = AssistantRuntime(tools.service, tools.config)
