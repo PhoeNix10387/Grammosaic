@@ -156,6 +156,7 @@ def question_at_send(session, research_id, selected, parent):
 def question_basis(question, decisions):
     """Read links and effective choices for one question, independent of other uses."""
     from grammosaic.research.judgment_evolution import latest_adoption
+    from grammosaic.research.knowledge.adoption import latest as latest_choices
     from grammosaic.research.pairing_authority import question_pairings
 
     local = [e for e in decisions if getattr(e.decision, "question_id", None) == question.id]
@@ -177,6 +178,21 @@ def question_basis(question, decisions):
             "reason": choice.reason,
             "by": "user" if choice.by_researcher else choice.origin.actor,
             "decision_id": choice.id,
+        }
+    if choices := latest_choices(local):
+        # A release supersedes an earlier edition for just this purpose. Keep
+        # the decision address, leaving the actual file bindings to the reader.
+        value["knowledge_choices"] = {
+            "read": {"tool": "knowledge.choices", "arguments": {"question_id": question.id}},
+            "uses": [
+                {
+                    "purpose": event.decision.purpose,
+                    "decision_id": event.id,
+                    "edition_id": event.decision.edition_id,
+                    "status": "adopted" if event.decision.edition_id else "released",
+                }
+                for event in choices.values()
+            ],
         }
     if pairings := question_pairings(local, question.id):
         value["pairings"] = pairings

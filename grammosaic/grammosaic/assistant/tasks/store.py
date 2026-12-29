@@ -442,7 +442,7 @@ class TaskStore:
         return row
 
     def summaries(self, owner, research_id, *, session=None) -> list[TaskSummary]:
-        from grammosaic.research.history_reading import _visible_generation
+        from grammosaic.research.history_reading import visible_generation
         from grammosaic.research.user_messages import (
             USER_INPUT_SOURCES,
             latest_editable_input,
@@ -454,7 +454,7 @@ class TaskStore:
             return select(func.max(EventRow.id)).where(
                 EventRow.task_id == TaskRow.id,
                 EventRow.generation <= TaskRow.generation,
-                *_visible_generation(EventRow.generation),
+                *visible_generation(EventRow.generation),
                 *filters,
             ).correlate(TaskRow).scalar_subquery()
 

@@ -16,6 +16,11 @@ class HistoryRead(Model):
     limit: int = Field(default=20, ge=1, le=50)
     task_id: str | None = None
     include_later: bool = False
+    followups_only: bool = Field(
+        default=False,
+        description="Read intervening researcher messages on the current question or "
+        "resumed branch, up to this turn. Excludes assistant replies and host notices.",
+    )
 
 
 def recommendation_wording(session, events):
@@ -176,6 +181,97 @@ def original_call(session, event, *, id_only=False):
     )
 
 
+def _followups(session, task):
+    """One event range drives both the model preview and paginated reads."""
+    from grammosaic.research.history_reading import visible_generation
+    from grammosaic.research.user_messages import request_event_id, research_user_events
+
+    payload = task.payload
+    context = payload["session_context"]
+    parent = payload.get("parent_id")
+    inquiry = payload.get("inquiry_id")
+    if context["source"] == "user_request" and parent and inquiry:
+        # Selecting an older attempt must not move the starting point to a retry.
+        turn = context.get("parent_turn") or {}
+        start = turn.get("question_event_id") or turn.get("event_id")
+        if not start:
+            start = session.scalar(select(request_event_id()).where(
+                TaskRow.id == parent, TaskRow.research_id == task.research_id,
+            ))
+    elif context["source"] == "host_continuation" and payload.get("delegated_request"):
+        # A second background result may have a host notice as its immediate parent.
+        # Keep the same original user boundary even across a new CLI thread.
+        original = payload["delegated_request"]
+        start, parent = original["event_id"], original["task_id"]
+    else:
+        return None
+    if start is None or start >= context["through_event"]:
+        return None
+    events = research_user_events(task.research_id).where(
+        EventRow.id > start, EventRow.id <= context["through_event"],
+        *visible_generation(EventRow.generation),
+    )
+    subject = TaskRow.payload["inquiry_id"].as_string()
+    if inquiry:
+        return events.where(subject == inquiry)
+    # Without a named question only a direct reply chain binds an intervening
+    # message to the computation. Never borrow from a neighbouring study topic.
+    link = TaskRow.payload["parent_id"].as_string()
+    related = select(TaskRow.id).where(
+        TaskRow.research_id == task.research_id, subject.is_(None),
+        func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False),
+    )
+    branch = related.where(link == parent).cte(recursive=True)
+    branch = branch.union(related.join(branch, link == branch.c.id))
+    return events.where(or_(TaskRow.id == parent, TaskRow.id.in_(select(branch.c.id))))
+
+
+def followup_preview(session, task):
+    """Bound both the number of previewed events and the words carried between tasks."""
+    query = _followups(session, task)
+    if query is None:
+        return None
+    numbered = query.with_only_columns(
+        EventRow.id, EventRow.task_id,
+        func.row_number().over(order_by=EventRow.id).label("position"),
+        func.count().over().label("total"),
+    ).subquery()
+    # Preserve the first response to the original turn and the most recent views.
+    # Never label an incomplete set as all later corrections.
+    rows = session.execute(
+        select(
+            numbered.c.id, numbered.c.task_id, numbered.c.total,
+            func.substr(EventRow.payload["data"]["text"].as_string(), 1, 501),
+        ).join(EventRow, EventRow.id == numbered.c.id)
+        .where(or_(numbered.c.position <= 2, numbered.c.position > numbered.c.total - 6))
+        .order_by(numbered.c.id)
+    ).all()
+    if not rows:
+        return None
+    limit = min(500, 2000 // len(rows))
+    messages = [
+        {
+            "task_id": identity, "event_id": event_id,
+            "excerpt" if len(words) > limit else "text": words[:limit],
+            "read": history_read_link(event_id, identity),
+        }
+        for event_id, identity, _, words in rows
+    ]
+    preview = {"messages": messages}
+    if rows[0].total > len(rows):
+        preview.update(
+            omitted=rows[0].total - len(rows),
+            read_more={
+                "tool": "research.history",
+                "arguments": {
+                    "followups_only": True, "after": rows[1].id,
+                    "limit": min(50, rows[0].total - len(rows)),
+                },
+            },
+        )
+    return preview
+
+
 def read_history(service, owner, research_id, request, *, current_task_id=None):
     from grammosaic.research.knowledge.access import assistant_history, inherit_history
 
@@ -200,6 +296,15 @@ def read_history(service, owner, research_id, request, *, current_task_id=None):
             boundary = current.payload["session_context"]["through_event"]
             if not request.include_later:
                 query = query.where(EventRow.id <= boundary)
+        if request.followups_only:
+            from grammosaic.errors import InvalidInputError
+
+            if current_task_id is None or request.include_later:
+                raise InvalidInputError("后续留言按当前任务开始前的研究讨论定位。")
+            messages = _followups(session, current)
+            if messages is None:
+                return {"items": [], "next_after": None}
+            query = query.where(EventRow.id.in_(messages))
         if request.task_id is not None:
             task = session.get(TaskRow, request.task_id)
             if task is None or task.research_id != research_id:

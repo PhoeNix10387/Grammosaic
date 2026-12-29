@@ -405,11 +405,13 @@ class AssistantRuntime:
         try:
             tools.check(ctx)
             recover_actions(tools, ctx, row, saved_actions)
+            from grammosaic.research.task_history import followup_preview
             from grammosaic.storage.workspace import TaskRow
 
             with self.store.database.session() as session:
                 task = session.get(TaskRow, row["id"])
                 payload = task.payload
+                row["later_remarks"] = followup_preview(session, task)
                 row = {**row, "session_context": payload["session_context"],
                        "user_message_event_id": payload.get("user_message_event_id"),
                        "reading_cleared": (payload.get("request") or {}).get("reading_cleared"),

@@ -134,45 +134,6 @@ def selected_parent_turn(session, parent, event_id):
     return turn
 
 
-def _later_remarks(session, task, parent_id):
-    """Keep recent words from the same question's descendants, without their evidence."""
-    from grammosaic.research.history_reading import _visible_generation
-    from grammosaic.research.user_messages import USER_INPUT_SOURCES
-
-    inquiry = task.payload.get("inquiry_id")
-    if not inquiry:
-        return []
-    parent = TaskRow.payload["parent_id"].as_string()
-    related = select(TaskRow.id).where(
-        TaskRow.research_id == task.research_id,
-        TaskRow.id != task.id,
-        TaskRow.payload["inquiry_id"].as_string() == inquiry,
-        func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False),
-    )
-    descendants = related.where(parent == parent_id).cte(recursive=True)
-    descendants = descendants.union(related.join(descendants, parent == descendants.c.id))
-    data = EventRow.payload["data"]
-    rows = session.execute(
-        select(EventRow.id, EventRow.task_id, func.substr(data["text"].as_string(), 1, 501))
-        .join(TaskRow).join(descendants, descendants.c.id == TaskRow.id)
-        .where(
-            *_visible_generation(EventRow.generation),
-            EventRow.payload["kind"].as_string() == "message",
-            data["role"].as_string() == "user",
-            data["source"].as_string().in_(USER_INPUT_SOURCES),
-        )
-        .order_by(EventRow.id.desc()).limit(4)
-    ).all()
-    return [
-        {
-            "task_id": identity, "event_id": event_id,
-            "excerpt" if len(words) > 500 else "text": words[:500],
-            "read": history_read_link(event_id, identity),
-        }
-        for event_id, identity, words in reversed(rows)
-    ]
-
-
 def before_dispatch(session, row):
     """Only host bookkeeping and the read-only context bootstrap may precede a retry."""
     from grammosaic.research.knowledge.access import withdrawn
@@ -351,11 +312,6 @@ def initialize_turn(
             context["previous_subject"] = subject
     if turn and row.generation == 1:
         context["parent_turn"] = turn
-    if (
-        source == "user_request" and row.payload.get("parent_id")
-        and (remarks := _later_remarks(session, row, row.payload["parent_id"]))
-    ):
-        context["later_remarks"] = remarks
     bind_message(session, research, row, context["through_event"] + 1)
     if selected_recommendation is None:
         selected_recommendation = (row.payload.get("session_context") or {}).get(

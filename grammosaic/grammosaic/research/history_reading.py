@@ -231,7 +231,7 @@ def _reply_originals(session, research_id, sources):
         .where(
             s.TaskRow.research_id == research_id,
             s.TaskRow.status == "succeeded",
-            *_visible_generation(s.TaskRow.generation),
+            *visible_generation(s.TaskRow.generation),
             func.json_type(task, "$.result.inline_links") == "object",
         )
         .order_by(task["created_at"].as_string(), s.TaskRow.id)
@@ -516,7 +516,7 @@ def history_filter(query, after, before, offset, limit):
     return needle, lower, upper
 
 
-def _visible_generation(generation):
+def visible_generation(generation):
     task = s.TaskRow.payload
     withdrawn = task["withdrawn_from_generation"].as_integer()
     return (
@@ -526,7 +526,7 @@ def _visible_generation(generation):
 
 
 def visible_discussion():
-    return (*_visible_generation(s.EventRow.generation), _discussion_events())
+    return (*visible_generation(s.EventRow.generation), _discussion_events())
 
 
 def discussion_messages(session, research_id, *, with_delivery=False):

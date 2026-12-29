@@ -138,7 +138,7 @@ def user_message_from_event(event):
     return message
 
 
-def _research_user_events(research_id):
+def research_user_events(research_id):
     return (
         select(EventRow.id)
         .join(TaskRow, EventRow.task_id == TaskRow.id)
@@ -154,7 +154,7 @@ def _research_user_events(research_id):
 def latest_research_user_event(session, research_id):
     """Creation cursor for live child input; do not deserialize message snapshots."""
     return (
-        session.scalar(_research_user_events(research_id).order_by(EventRow.id.desc()).limit(1))
+        session.scalar(research_user_events(research_id).order_by(EventRow.id.desc()).limit(1))
         or 0
     )
 
@@ -218,7 +218,7 @@ def attributed_user_input(session, research_id, event_id, *, recorder_task_id, k
         _input_projection(kinds=kinds)
         .where(
             EventRow.id == event_id,
-            EventRow.id.in_(_research_user_events(research_id)),
+            EventRow.id.in_(research_user_events(research_id)),
             EventRow.generation >= 1,
             func.json_type(EventRow.payload, "$.data.operation_id") == "text",
             recorder.exists(),
@@ -232,7 +232,7 @@ def attributed_user_input(session, research_id, event_id, *, recorder_task_id, k
 def latest_editable_input(session, research_id):
     # Only the very last user event can be editable. Filtering first would
     # expose a previous question when the latest one cannot be replaced.
-    latest = _research_user_events(research_id).order_by(EventRow.id.desc()).limit(1)
+    latest = research_user_events(research_id).order_by(EventRow.id.desc()).limit(1)
     return session.execute(_input_projection().where(
         EventRow.id == latest.scalar_subquery(),
         EventRow.payload["replacement_tracking"].as_boolean().is_(True),
@@ -243,7 +243,7 @@ def research_user_inputs_since(session, research_id, cursor):
     """Project actual new words and request selectors, leaving frozen values in SQLite."""
     rows = session.execute(
         _input_projection()
-        .where(EventRow.id.in_(_research_user_events(research_id)), EventRow.id > cursor)
+        .where(EventRow.id.in_(research_user_events(research_id)), EventRow.id > cursor)
         .order_by(EventRow.id)
     )
     inputs = []

@@ -139,9 +139,13 @@ def _after_compaction(previous, frame):
     ):
         if field in frame:
             previous.pop(field, None)
-    if "requirements" in (frame.get("research_state") or {}) and "research_state" in previous:
+    if isinstance(previous.get("research_state"), dict):
+        # A pinned reader can point to an earlier edition. Recover the distinct
+        # working copy alongside it, without replaying the full material list.
         previous["research_state"] = dict(previous["research_state"])
-        previous["research_state"].pop("requirements", None)
+        for field in ("requirements", "revised_since_reference"):
+            if field in (frame.get("research_state") or {}):
+                previous["research_state"].pop(field, None)
     return previous
 
 
