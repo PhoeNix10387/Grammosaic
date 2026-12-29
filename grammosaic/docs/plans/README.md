@@ -4,7 +4,7 @@
 
 ## 清理与减负审阅
 
-[统一实施计划](cleanup-implementation.md)按五个阶段安排 18 批工作。审阅批次与实施批次分开编号。参见[已有成果和后续工作对照](cleanup-implementation.md#如何接收审阅成果)与[实施顺序和验收办法](cleanup-implementation.md#实施顺序与验收办法)。
+[统一实施计划](cleanup-implementation.md)按五个阶段安排 18 批工作。审阅批次与实施批次分开编号。[实施验收记录](cleanup-verification.md)列出科学反例、真实助手与浏览器对照以及运行核查。参见[已有成果和后续工作对照](cleanup-implementation.md#如何接收审阅成果)与[实施顺序和验收办法](cleanup-implementation.md#实施顺序与验收办法)。
 
 [综合验收](cleanup-review.md#第-16-批文档与综合验收)分别记录新安装和已有研究能否使用。[跨批次复核](cleanup-review.md#跨批次复核)汇总保留的科学边界与正式切换条件。
 

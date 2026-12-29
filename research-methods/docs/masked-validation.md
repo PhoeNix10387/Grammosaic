@@ -66,6 +66,14 @@ pool individual held-out units equally. When a numeric error overflows the
 finite number range, the corresponding MAE is null and the individual
 predictions remain available.
 
+For a binary outcome, label the score in both the text and the downloadable
+table. If the observed event has forecast probability 0.7, its squared error
+is 0.09. The other category contributes another 0.09, so the table's
+`brier_score` is 0.18 for that observation. With the same rows, weights and
+complementary probabilities, the two-category sum is exactly twice the
+[event score](auxiliary-prediction.md). This conversion does not extend to
+three or more categories. Report any change of scale explicitly.
+
 Compare `paired_baseline` and `paired_informative` because their denominators
 are identical. `baseline_on_all_supported` summarizes performance over all
 units for which the baseline is available. Each protocol and fold reports

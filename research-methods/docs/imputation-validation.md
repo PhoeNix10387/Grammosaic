@@ -37,4 +37,10 @@ Entire-family and entire-area holdouts test transfer to unseen groups. The preci
 
 The Brier score evaluates categorical probability predictions. The prediction scores evaluate known held-out units, while pooled intervals describe the uncertainty of the analysis estimate. [Gneiting & Raftery (2007)](https://doi.org/10.1198/016214506000001437), [Rubin (1987)](https://doi.org/10.1002/9780470316696).
 
+Use `brier_score` for the full distribution and `event_brier_score` for a
+specified event. With two categories these scores have a [factor of
+two](masked-validation.md) on the same predictions and scoring population.
+With more categories, the event score alone cannot distinguish how probability
+was distributed across the other categories.
+
 See [auxiliary event comparisons](auxiliary-prediction.md) for a fixed baseline, strict selection and per-record fallback on shared outer folds.
