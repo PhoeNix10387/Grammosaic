@@ -58,8 +58,7 @@ def _records(rows, check):
         if check.use == "estimate":
             record.append(row.glottocode)
         if check.use == "code":
-            # The script can also use notes, citations, published groups and locations.
-            raw = row.raw_record or {}
+            # Both the source position and the original record are visible in the mount.
             record.extend(
                 [
                     row.name,
@@ -71,15 +70,20 @@ def _records(rows, check):
                     row.latitude,
                     row.longitude,
                     row.society_area,
-                    {k: v for k, v in raw.items() if k != "_source_row"},
+                    row.ordinal,
+                    row.raw_record,
                 ]
             )
         yield record
 
 
 def _fingerprint(rows, check):
-    # Sort a multiset, never a set. Moving an unrelated source row is immaterial.
-    return product_sha256(sorted(product_sha256(r) for r in _records(rows, check)))
+    # A script can choose the first observation. For arithmetic only the
+    # multiset matters, including repeated records. Filter the scope first.
+    entries = [product_sha256(r) for r in _records(rows, check)]
+    if check.use != "code":
+        entries.sort()
+    return product_sha256(entries)
 
 
 def input_checks(population, *, source=None, code=None, estimate=False):

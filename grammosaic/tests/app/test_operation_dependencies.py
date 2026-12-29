@@ -33,6 +33,15 @@ def release(tmp_path_factory):
             if path.name == "native-wals" and change == "unrelated":
                 tables["parameters.csv"][1][0][2] = "Revised definition of Y3"
             if path.name == "native-dplace":
+                if change == "object_order":
+                    societies = tables["societies.csv"][1]
+                    societies[0], societies[2] = societies[2], societies[0]
+                if change in {"repeat", "repeat_swapped", "renumber"}:
+                    records = tables["data.csv"][1]
+                    if change != "renumber":
+                        records[2][1] = records[0][1]
+                    if change != "repeat":
+                        records[0], records[2] = records[2], records[0]
                 if change == "value":
                     tables["data.csv"][1][0][3] = "13.5"
                 if change == "other_column":
@@ -312,6 +321,62 @@ def _pointwise(code_foundation):
             "method": {"kind": "affine", "offset": 3, "unit": "score"},
         },
     )
+
+
+@pytest.mark.parametrize(
+    "before,after,field,expected",
+    [
+        ("original", "renumber", "ordinal", (1, 3)),
+        ("repeat", "repeat_swapped", "raw_value", (12.5, 3)),
+        ("original", "object_order", "difference_from_first", (0, 9.5)),
+    ],
+)
+def test_code_can_use_the_source_position_or_first_observation(
+    release, before, after, field, expected
+):
+    old, new = release(before), release(after)
+
+    def first(installation):
+        pop = read_observations(*installation, {"variables": ["dplace:X1"]})
+        rows = {}
+        for row in pop.observations:
+            rows.setdefault(row.object_key, row)
+        output = declaration(pop, input_variable_ids=["dplace:X1"])
+        for item in output["values"]:
+            row = rows[item["object_key"]]
+            if not row.value_present:
+                item.update(value=None, reason="No recorded observation")
+            elif field == "difference_from_first":
+                item["value"] = float(row.raw_value) - float(pop.observations[0].raw_value)
+            else:
+                item["value"] = float(getattr(row, field))
+        return build(output, pop)
+
+    def read(installation, product):
+        result = read_observations(
+            *installation,
+            {"variables": [product.variable_id]},
+            products={product.variable_id: product},
+        )
+        return next(r.value for r in result.observations if r.object_key == "dplace:sample:s1")
+
+    saved = first(old)
+    assert (read(old, saved), read(new, first(new))) == expected
+    with pytest.raises(ConflictError, match="dplace:X1"):
+        read(new, saved)
+    assert read(old, saved) == expected[0]
+
+
+def test_row_positions_do_not_invalidate_pointwise_arithmetic(code_foundation, release):
+    product = _pointwise(code_foundation)
+    current = read_observations(
+        *release("renumber"),
+        {"variables": [product.variable_id]},
+        products={product.variable_id: product},
+    )
+    assert {r.object_id: r.value for r in current.observations} == {
+        "s1": 15.5, "s2": None, "s3": 6, "s4": 7, "s5": 8
+    }
 
 
 def test_pointwise_value_uses_current_geography_but_preserves_original_evidence(
