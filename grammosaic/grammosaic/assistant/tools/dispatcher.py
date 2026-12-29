@@ -35,7 +35,6 @@ from grammosaic.assistant.tools.types import (
     digest,
     tool_effect,
 )
-from grammosaic.assistant.tools.worker_scope import check_worker_call
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import (
     AssetChangedError,
@@ -207,7 +206,7 @@ class ResearchTools(
             for ref, row in reversed(ctx.results.items()):
                 if name != "web.fetch" or ref not in ctx.loaded_evidence_refs:
                     yield row
-            if name == "web.fetch" and ctx.task_id and not ctx.worker_scope:
+            if name == "web.fetch" and ctx.task_id:
                 from grammosaic.assistant.tasks.source_history import previous_page
 
                 if ref := previous_page(self.service, ctx, parsed["url"]):
@@ -349,7 +348,6 @@ class ResearchTools(
         )
         validating_arguments = False
         try:
-            check_worker_call(ctx, self.tools, name, arguments)
             self.check(ctx)
             tool = self.tools.get(name)
             if tool is None:

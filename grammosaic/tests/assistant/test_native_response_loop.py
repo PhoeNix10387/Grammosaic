@@ -146,35 +146,6 @@ def test_repeated_malformed_script_repair_keeps_the_failed_run_in_terminal_error
     assert "newlines inside source strings" in feedback["instruction"]
 
 
-@pytest.mark.usefixtures("archived_multi_agent")
-def test_worker_native_references_keep_exact_missingness_selection(tools):
-    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
-    name = "research.worker.start"
-    agent = ResearchAgent(
-        tools, tools.begin("alice", study["id"]), TaskRequirements(allowed_tools=[name])
-    )
-    functions, _, _ = agent.native_surface()
-    worker = next(function for function in functions if function["name"] == "research__worker__start")
-    for kind in ("ExplorationReference", "VisualizationReference"):
-        pattern = worker["parameters"]["$defs"][kind]["properties"]["missing_pattern"]
-        assert pattern["anyOf"][0]["items"]["required"] == ["column_id", "reason"]
-
-    pattern = [{"column_id": "material-x", "reason": "source_missing"}]
-    arguments = {
-        "purpose": "readability",
-        "title": "Inspect the chart",
-        "question": "Can a reader follow this group?",
-        "rationale": "Check the labels against the chart.",
-        "expected_output": "Describe any ambiguity in the selected group.",
-        "references": [
-            {"kind": "visualization", "visualization_id": "chart", "missing_pattern": pattern}
-        ],
-    }
-    selected = tools.tools[name].input.model_validate(agent.trusted_arguments(name, arguments))
-    assert selected.references[0].missing_pattern == {"material-x": "source_missing"}
-    assert arguments["references"][0]["missing_pattern"] == pattern
-
-
 def test_saved_report_read_keeps_native_loop_usable_without_treating_attachments_as_materials(
     tools,
 ):
@@ -1582,3 +1553,19 @@ def test_turn_opens_one_conversation_and_releases_it_after_replay(tools, end_in_
     else:
         assert asyncio.run(task)["text"] == "Done."
     assert events == ["open", "closed"]
+
+
+def test_native_chart_reader_keeps_column_and_reason_in_missing_selection(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    name = "workspace.visualization.read"
+    agent = ResearchAgent(
+        tools, tools.begin("alice", study["id"]), TaskRequirements(allowed_tools=[name])
+    )
+    functions, _, _ = agent.native_surface()
+    reader = next(t for t in functions if t["name"] == "workspace__visualization__read")
+    schema = reader["parameters"]
+    assert schema["$defs"]["MissingColumnReason"]["required"] == ["column_id", "reason"]
+    pattern = [{"column_id": "material-x", "reason": "source_missing"}]
+    arguments = {"visualization_id": "chart", "missing_pattern": pattern}
+    selected = tools.tools[name].input.model_validate(agent.trusted_arguments(name, arguments))
+    assert [item.model_dump() for item in selected.missing_pattern] == pattern

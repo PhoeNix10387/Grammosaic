@@ -88,7 +88,7 @@ export function useTurnDelivery(research: string, tasks: readonly Task[]) {
   if (visit.current.research !== research)
     visit.current = { research, opened: Date.now(), active: new Set() };
 
-  const turns = tasks.filter((task) => task.research_id === research && !task.worker);
+  const turns = tasks.filter((task) => task.research_id === research);
   const active = turns.filter((task) => activeStatuses.has(task.status));
   for (const task of active) visit.current.active.add(turnKey(task));
   const finished = turns
@@ -97,7 +97,6 @@ export function useTurnDelivery(research: string, tasks: readonly Task[]) {
         task.status === "succeeded" &&
         task.result?.disposition !== "wait_background" &&
         task.result?.disposition !== "blocked" &&
-        !task.result?.report_review_wait &&
         // Closing work that was fulfilled, stopped or superseded is not another delivery.
         (!task.work_resolution || task.work_resolution.generation !== task.generation),
     )
@@ -160,7 +159,7 @@ export function selectResearchFollowingTargets({
     `code:${JSON.stringify([run, artifact])}`;
   const tableLinks = new Map<string, string>();
   for (const task of tasks) {
-    if (task.research_id !== researchId || task.worker) continue;
+    if (task.research_id !== researchId) continue;
     for (const { label, target } of task.products ?? []) {
       if (target.kind === "code" && target.artifact_name)
         tableLinks.set(codeKey(target.id, target.artifact_name), label);

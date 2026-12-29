@@ -427,24 +427,6 @@ def evidence_reading(result, results, *, supplied_matching=None):
             report={key: value[key] for key in ("id", "title", "created_at") if key in value},
             read=evidence_read(reference),
         )
-    if name == "research.worker.read" and whole_value:
-        kind, answers = (
-            "worker_snapshot",
-            "Worker status and findings at this saved read, not live status.",
-        )
-        location.update(
-            worker={
-                key: value[key]
-                for key in ("id", "generation", "title", "status", "disposition")
-                if key in value
-            },
-            read=evidence_read(reference),
-        )
-        if value.get("id"):
-            location["current_read"] = {
-                "tool": "research.worker.read",
-                "arguments": {"worker_id": value["id"]},
-            }
     if name == "literature.web" or (
         name == "literature.read" and (value.get("source") or {}).get("kind") == "web"
     ):

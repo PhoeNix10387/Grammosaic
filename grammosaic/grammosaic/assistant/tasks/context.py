@@ -236,13 +236,6 @@ def cited_operations(ctx, state):
             if choice.get("continuation_task_id") == ctx.task_id
         ],
     }
-def reader_report(value):
-    """The published document, without the author's separate working records."""
-    return {
-        key: value[key]
-        for key in ("id", "research_id", "title", "created_at", "narrative", "html")
-        if key in value
-    }
 
 
 def reference_directory(references, requested_reads):
@@ -278,71 +271,6 @@ def _opening_reads(reads, code_writes):
     return [compact(read, candidate_read=True, code_writes=code_writes) for read in reads]
 
 
-def bounded_worker_context(ctx, row, requested_reads=(), *, code_writes=frozenset()):
-    """Independent task inputs; no coordinator transcript or selected conclusion."""
-    scope = row["worker"]
-    if scope.get("purpose") == "readability":
-        return {
-            "current_request": {
-                "text": "Read the supplied document and figures as a language typologist who has "
-                "not participated in this research and has little statistical training.",
-                "source": "independent_readability_task",
-            },
-            "reading_task": "Restate the question, measurement meaning, main finding, uncertainty "
-            "and inference limits from the material alone. Identify precise passages or figures "
-            "that prevent understanding. Report missing information rather than filling it "
-            "from private research context. Read supporting detail only when the document "
-            "points to it. Read report prose with workspace.report.read(body) and figures "
-            "with reading=figures; these expose delivered captions, labels and numerical "
-            "support without rendering markup. Raw HTML is for an actual markup inspection, "
-            "not a requirement for understanding the figures. State what you actually "
-            "inspected; text and numerical readings do not verify visual geometry. "
-            "This assesses comprehension, not statistical validity.",
-            "references": [ref["request"] for ref in row.get("references", [])],
-            "requested_reads": _opening_reads(requested_reads, code_writes),
-        }
-    if review := scope.get("review"):
-        focus = (
-            "Inspect the supplied document's bound scientific evidence. Establish the "
-            "meaning and scope needed to assess its claims in the informed reading, "
-            "without restarting the whole investigation. "
-            if review.get("subject") == "report"
-            else "Assess the coherence of the research as a whole from the supplied facts, "
-            "key measurement definitions and results. "
-            "Check details where a plausible alternative could change the conclusion. "
-            "Stop when the consequential questions are resolved or their uncertainty is stated. "
-        )
-        return {
-            "current_request": {"text": scope["question"], "source": "independent_review"},
-            "review_stage": "independent",
-            "scientific_facts": review["facts"],
-            "expert_guidance": research_content(ctx.research)["requirements"],
-            "instructions": focus
-            + "The named evidence directory provides exact saved source reads. Read only those "
-            "locations or receipts from your permitted readers; parent paths and unrelated "
-            "research evidence are outside this review. "
-            "If an unresolved detail could change the answer, tell the coordinator what to "
-            "verify and why. Return concise concerns. The author's "
-            "interpretation is provided only in the second reading. Empty concerns are valid.",
-        }
-    continuation = (row.get("session_context") or {}).get("continuation_from") or {}
-    return {
-        "current_request": {"text": scope["question"], "source": "bounded_worker_task"},
-        **(
-            {"background_completion": row["question"]}
-            if continuation.get("reason") == "background_work"
-            else {}
-        ),
-        "worker_task": {
-            key: scope[key]
-            for key in ("title", "question", "rationale", "expected_output", "allow_computation")
-        },
-        "expert_guidance": research_content(ctx.research)["requirements"],
-        "references": [reference["request"] for reference in row.get("references", [])],
-        "requested_reads": _opening_reads(requested_reads, code_writes),
-    }
-
-
 def _quotations(references):
     quotes = []
     for reference in references:
@@ -361,11 +289,9 @@ def _quotations(references):
     return {"quotations": quotes} if quotes else {}
 
 
-def worker_context(
+def turn_context(
     ctx, row, request_text, user_request, state, requested_reads, *, code_writes=CODE_WRITES,
 ):
-    if row.get("worker") is not None:
-        return bounded_worker_context(ctx, row, requested_reads)
     operations = cited_operations(ctx, state)
     original_message = user_request.model_dump(mode="json") if user_request else None
     if original_message:

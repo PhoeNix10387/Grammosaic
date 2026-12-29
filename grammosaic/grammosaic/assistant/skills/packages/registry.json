@@ -3,23 +3,20 @@
   "skills": [
     {
       "id": "research",
-      "version": "1.2.12",
+      "version": "1.2.13",
       "summary": "Advance bounded requests and explicit investigations using domain knowledge, empirical evidence and expert guidance",
       "files": [
         "SKILL.md",
-        "delegation.md",
-        "worker.md"
+        "delegation.md"
       ],
       "parts": {
-        "delegation": "delegation.md",
-        "worker": "worker.md"
+        "delegation": "delegation.md"
       },
       "part_summaries": {
         "entry": "Choose consequential reading or analysis within the current request, record its implications, and justify delivery",
-        "worker": "Perform a bounded independent reading or return its findings",
         "delegation": "Deliver an explicitly delegated study, retain requested materials, and decide whether the scientific investigation can stop"
       },
-      "sha256": "37d00e0e97df252e408014d26837b309451029c8266ad6efc6442ca69fa6136b"
+      "sha256": "15a277043bfe037f6214081a746c7559e97739ea4ed18e4beacf02aabe72a55d"
     },
     {
       "id": "materials",

@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from grammosaic.assistant.tasks.context import model_research_state, worker_context
+from grammosaic.assistant.tasks.context import model_research_state, turn_context
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from grammosaic.storage.workspace import CodeRunRow, MemoryRow
@@ -180,7 +180,7 @@ def test_save_read_memory_refresh_and_correction_are_one_shared_record_authority
     assert store.get(ctx.owner, ctx.research_id, ctx.task_id)["status"] == "running"
     current = tools.service.get(ctx.owner, ctx.research_id)
     assert current["version"] == old["version"] and current["updated_at"] != old["updated_at"]
-    frame = worker_context(ctx, {}, "Continue", None, {}, [])
+    frame = turn_context(ctx, {}, "Continue", None, {}, [])
     assert "updated_at" in frame["research_state"]
     assert (
         model_research_state(tools.service, ctx.owner, ctx.research_id, current)["updated_at"]
@@ -919,7 +919,7 @@ def test_explicit_guidance_scope_is_not_expanded_by_source_chart_reference():
     )
 
 
-def test_worker_candidates_do_not_become_adopted_memory(tools, active):
+def test_reply_claims_remain_attached_to_their_task(tools, active):
     from grammosaic.research.records import read_records
     from grammosaic.storage.workspace import TaskRow
 
@@ -941,10 +941,6 @@ def test_worker_candidates_do_not_become_adopted_memory(tools, active):
         session.commit()
         research = tools.service.owned(session, ctx.owner, ctx.research_id)
         assert any(item.source_task == row.id for item in read_records(session, research))
-        row.payload = {**row.payload, "worker": {"question": "Check definition"}}
-        session.commit()
-        assert not any(item.source_task == row.id for item in read_records(session, research))
-        assert row.payload["result"]["claims"][0]["text"]  # Candidate is still readable.
 
 
 def test_record_artifacts_select_exact_task_alias_and_keep_inherited_evidence(tools, active):

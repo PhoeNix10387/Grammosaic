@@ -10,7 +10,6 @@ import logging
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import aliased
 
-from grammosaic import policy
 from grammosaic.errors import ConflictError, NotFoundError, diagnostic
 from grammosaic.research.background_work import responsibility_columns, responsible_turn
 from grammosaic.research.task_admission import work_ended
@@ -122,7 +121,7 @@ def can_resume_delivery(session, task):
     if (
         not link or task.generation != 1 or task.status not in {"queued", "running"}
         or task.payload.get("origin") != "host_continuation"
-        or task.payload.get("worker") or task.payload.get("withdrawn") or task.payload.get("result")
+        or task.payload.get("withdrawn") or task.payload.get("result")
     ):
         return False
     parent = session.get(TaskRow, link["task_id"])
@@ -248,7 +247,6 @@ def _pending_contexts(runtime, research_id=None):
                 CodeRunRow.research_id == research_id if research_id else True,
                 BACKGROUND_RUN, _ready(), _undelivered(),
                 origin.status == "succeeded",
-                policy.MULTI_AGENT_ENABLED or origin.payload["worker"].as_string().is_(None),
                 func.coalesce(origin.payload["work_resolution"]["generation"].as_integer(), 0)
                 != origin.generation,
             ).distinct()
@@ -380,15 +378,13 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
 
     with service.database.session() as session:
         scope = session.execute(
-            select(TaskRow.payload["worker"], TaskRow.payload["delegation_id"].as_string())
+            select(TaskRow.payload["delegation_id"].as_string())
             .where(TaskRow.id == context["task_id"], TaskRow.research_id == research_id,
                    TaskRow.generation == context["generation"])
         ).one_or_none()
     if scope is None:
         return
-    worker, delegation_id = scope
-    if worker and not policy.MULTI_AGENT_ENABLED:
-        return
+    (delegation_id,) = scope
     if delegation_id:
         with service.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -457,7 +453,6 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
                     session.commit()
                     return
                 rows.extend(_ready_siblings(session, source, {row.id for row in rows}, deferred))
-                worker_scope = source.payload.get("worker")
                 delegation = None
                 if delegation_id := source.payload.get("delegation_id"):
                     delegation = next(
@@ -476,31 +471,25 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
                         return
                 # A later actual user turn takes priority, including unrelated
                 # questions in this research. Host continuations are not user input.
-                if worker_scope:
-                    # The dispatcher authorized this saved calculation against a
-                    # bounded host task, which does not have its own user message.
-                    if worker_scope.get("allow_computation") is not True:
-                        return
-                else:
-                    newer = session.scalar(
-                        select(EventRow.id)
-                        .join(TaskRow, EventRow.task_id == TaskRow.id)
-                        .where(
-                            TaskRow.research_id == research_id,
-                            TaskRow.id != source.id,
-                            TaskRow.status.in_(["queued", "running", "waiting_for_input"]),
-                            EventRow.payload["data"]["source"].as_string().in_(USER_INPUT_SOURCES),
-                            EventRow.payload["at"].as_string() > source.payload["created_at"],
-                        )
-                        .limit(1)
+                newer = session.scalar(
+                    select(EventRow.id)
+                    .join(TaskRow, EventRow.task_id == TaskRow.id)
+                    .where(
+                        TaskRow.research_id == research_id,
+                        TaskRow.id != source.id,
+                        TaskRow.status.in_(["queued", "running", "waiting_for_input"]),
+                        EventRow.payload["data"]["source"].as_string().in_(USER_INPUT_SOURCES),
+                        EventRow.payload["at"].as_string() > source.payload["created_at"],
                     )
-                    if newer is not None:
+                    .limit(1)
+                )
+                if newer is not None:
+                    return
+                try:
+                    if bound_user_message(session, source) is None:
                         return
-                    try:
-                        if bound_user_message(session, source) is None:
-                            return
-                    except ConflictError:
-                        return
+                except ConflictError:
+                    return
                 summaries = []
                 for row in sorted(rows, key=lambda item: item.payload["created_at"]):
                     failed = row.payload.get("error") or row.payload["status"] in {
@@ -528,10 +517,6 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
                     delegation=delegation,
                     continuation_reason="background_work",
                 )
-                if worker_scope:
-                    child = session.get(TaskRow, identity)
-                    child.payload = {**child.payload, "worker": worker_scope}
-                    source.payload = {**source.payload, "worker_continuation_task_id": identity}
                 for row in rows:
                     row.payload = {**row.payload, "continuation_task_id": identity}
                 session.commit()

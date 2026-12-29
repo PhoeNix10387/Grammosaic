@@ -11,17 +11,19 @@ from tests.fixtures.assistant.native import current_frame, response, tool_receip
 from tests.fixtures.workspace import op
 
 
-def read_reviewed_report(runtime, ctx, report_id, workers):
-    """Perform the author reads required to publish a report in a synthetic study."""
+def read_authored_report(runtime, ctx, report_id, *, reading="body"):
+    """Read a saved edition through the author’s actual tool context."""
     from grammosaic.assistant.tasks.execution import DurableTools
 
     task = runtime.store.get(ctx.owner, ctx.research_id, ctx.task_id)
     tools = DurableTools(runtime, task, task["generation"], lambda *_: None)
-    result = tools.call(ctx, "workspace.report.read", {"report_id": report_id})
-    assert result.status == "ok", result.error
-    for worker in workers:
-        result = tools.call(ctx, "research.worker.read", {"worker_id": worker["id"]})
+    try:
+        result = tools.call(
+            ctx, "workspace.report.read", {"report_id": report_id, "reading": reading}
+        )
         assert result.status == "ok", result.error
+    finally:
+        tools.close()
 
 
 def run_observed(f, row, decisions, *, automatic, before_response=None):

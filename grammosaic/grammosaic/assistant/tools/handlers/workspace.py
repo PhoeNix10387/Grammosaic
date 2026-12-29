@@ -5,7 +5,6 @@ from typing import Literal
 
 from pydantic import Field
 
-from grammosaic import policy
 from grammosaic.app.report_narrative import report_evidence, report_source_issues
 from grammosaic.assistant.tasks.context import (
     backend_research,
@@ -252,7 +251,7 @@ class ReportRead(Model):
         "without rendering code. Use revision for addressed prose, captions and supporting "
         "references, including affected passages and possible repeated claims. "
         "Use draft for the saved ReportDraft to edit, details for all expanded text and saved "
-        "records, or html for original markup. Readability scope excludes author records.",
+        "records, or html for original markup.",
     )
 
 
@@ -549,10 +548,6 @@ class WorkspaceTools:
             include_html=args.reading != "revision",
         )
         value = report.model_dump(mode="json")
-        if ctx.worker_scope and ctx.worker_scope.get("purpose") == "readability":
-            from grammosaic.assistant.tasks.context import reader_report
-
-            value = reader_report(value)
         if args.reading == "revision":
             from grammosaic.assistant.workflows.report_reading import revision_reading
 
@@ -933,13 +928,6 @@ class WorkspaceTools:
                     delegation = find(research, identity)
         else:
             delegation = current(self, ctx, False)
-        if (
-            policy.MULTI_AGENT_ENABLED and args.complete and delegation is not None
-            and getattr(self, "runtime", None) is not None
-        ):
-            from grammosaic.assistant.tasks.reviewers import require_handled
-
-            require_handled(self.runtime, ctx)
         cited_record_ids = set()
         evidence = {}
         if args.suggestion is not None:

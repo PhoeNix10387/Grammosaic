@@ -134,7 +134,6 @@ def _tasks(session, research_id):
                 .label("resume_generation"),
                 p["withdrawn_from_generation"].as_integer().label("withdrawn_from"),
                 p["inquiry_id"].as_string().label("question"),
-                func.json_extract(p, "$.worker").is_not(None).label("worker"),
                 p["withdrawn"].as_boolean().label("withdrawn"),
             ).where(task.research_id == research_id)
         )
@@ -382,7 +381,6 @@ def _turns(session, record, needle):
         while task and task.id not in visited:
             if (
                 task.withdrawn
-                or task.worker
                 or (task.withdrawn_from and generation and generation >= task.withdrawn_from)
             ):
                 return None
@@ -530,7 +528,7 @@ def _turns(session, record, needle):
     # continuation only through its persisted parent and generation.
     by_turn = defaultdict(list)
     for task in tasks.values():
-        if task.withdrawn or task.worker:
+        if task.withdrawn:
             continue
         if task.generation not in anchors[task.id] and task.origin != "host_continuation":
             continue

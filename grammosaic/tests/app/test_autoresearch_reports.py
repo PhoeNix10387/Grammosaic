@@ -1,11 +1,8 @@
 """Automatic delivery uses its own saved scope and commits no report after a stop."""
 
-from uuid import uuid4
-
 import pytest
 
 from grammosaic.app import reports
-from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import ConflictError
 from grammosaic.research import delegations
@@ -13,14 +10,9 @@ from grammosaic.research.claims import Claim
 from grammosaic.research.objects import Operation
 from grammosaic.research.records import SaveResearchRecord, save
 from grammosaic.research.report_content import ReportDraft
-from grammosaic.storage.workspace import (
-    ArtifactRow,
-    ResearchRecord,
-    TaskRow,
-)
-from tests.fixtures.assistant.actions import finish_review as finish
+from grammosaic.storage.workspace import ResearchRecord, TaskRow
 from tests.fixtures.autoresearch import ordinary as ordinary  # noqa: F401
-from tests.fixtures.autoresearch import read_reviewed_report
+from tests.fixtures.autoresearch import read_authored_report
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
 
@@ -65,9 +57,6 @@ def generate(automatic, *, complete=True):
             task_id=value["task_id"],
             task_generation=1,
         )
-        for child in reviewers.refresh(runtime, ctx):
-            if child.get("id") and child["status"] in {"queued", "running"}:
-                finish(runtime, child)
     draft = reports.generate_report(
         service,
         f.owner,
@@ -88,42 +77,7 @@ def generate(automatic, *, complete=True):
     )
     if not complete:
         return draft
-    for child in reviewers.refresh(runtime, ctx):
-        if child.get("id") and child["status"] in {"queued", "running"}:
-            finish(runtime, child)
-    report_reviewers = []
-    with service.database.session() as session:
-        for child in reviewers.refresh(runtime, ctx):
-            nodes = (
-                session.get(TaskRow, child["id"]).payload.get("worker", {}).get("review") or {}
-            ).get("nodes", {})
-            for key in nodes:
-                if not key.startswith("report:"):
-                    continue
-                report_id = key.removeprefix("report:")
-                report_reviewers.append(child)
-                session.add(
-                    ArtifactRow(
-                        task_id=child["id"],
-                        ref="report-body-" + uuid4().hex,
-                        payload={
-                            "tool": "workspace.report.read",
-                            "status": "ok",
-                            "input": {"report_id": report_id, "reading": "body"},
-                            "data": {
-                                "html": reports.read_report_preview(
-                                    service,
-                                    f.owner,
-                                    f.research["id"],
-                                    report_id,
-                                    include_drafts=True,
-                                ).html
-                            },
-                        },
-                    )
-                )
-        session.commit()
-    read_reviewed_report(runtime, ctx, draft.id, report_reviewers)
+    read_authored_report(runtime, ctx, draft.id)
     final = reports.generate_report(
         service,
         f.owner,
@@ -174,8 +128,6 @@ def test_ordinary_report_rejects_stop_during_render(ordinary, monkeypatch):
     with pytest.raises(ConflictError, match="停止"):
         generate(ordinary)
     assert reports.list_reports(service, f.owner, f.research["id"]) == []
-
-
 
 
 def test_authored_interim_report_saves_without_completing_delegation(ordinary):

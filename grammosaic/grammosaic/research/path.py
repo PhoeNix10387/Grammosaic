@@ -71,7 +71,7 @@ class PathNode(Model):
     id: str
     kind: Literal["work", "material", "finding"]
     role: Literal[
-        "analysis", "comparison", "review", "report", "reason", "finding", "record", "material"
+        "analysis", "comparison", "report", "reason", "finding", "record", "material"
     ]
     title: str
     summary: str
@@ -223,28 +223,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
             id=identity, source=source, target=target, kind=kind, label=label, reason=reason
         )
 
-    task_rows = session.execute(
-        select(
-            TaskRow.id,
-            TaskRow.status,
-            *_fields(
-                TaskRow,
-                {
-                    "review": "worker.review",
-                    "title": "worker.title",
-                    "created_at": "created_at",
-                    "resolution": "review_resolution",
-                },
-            ),
-        )
-        .where(TaskRow.research_id == rid)
-    ).mappings()
-    task_ids, reviews = set(), []
-    for row in task_rows:
-        task = _unpack(row)
-        task_ids.add(task["id"])
-        if task["review"] and task["resolution"]:
-            reviews.append(task)
+    task_ids = set(session.scalars(select(TaskRow.id).where(TaskRow.research_id == rid)))
 
     current_materials = {m["id"]: m for m in record.payload.get("materials", [])}
 
@@ -702,45 +681,6 @@ def _read(session, record, *, node_id=None, edge_id=None):
                 for work in target_nodes(target):
                     if nodes[work]["kind"] == "work":
                         edge(identity, work, "motivates", "据此开展", entry.summary or entry.text)
-
-    # Only a saved scientific disposition with explicit shared-record links
-    # contributes a review to the path. Dispatch, reads, phases and retries stay
-    # in task details. Coverage is not evidence of adoption or causal influence.
-    represented_treatments = set()
-    for review in sorted(reviews, key=lambda row: (row["created_at"] or "", row["id"])):
-        resolution = review["resolution"] or {}
-        linked = [
-            identity for identity in resolution.get("record_ids", []) if identity in record_nodes
-        ]
-        if not review["review"] or not linked or not resolution.get("responses"):
-            continue
-        treatment_key = tuple(sorted(linked))
-        if treatment_key in represented_treatments:
-            continue
-        represented_treatments.add(treatment_key)
-        identity = node(
-            "review:" + review["id"],
-            "finding",
-            review["title"] or "重要核查",
-            resolution["summary"],
-            review["status"],
-            role="review",
-            target=nodes[record_nodes[linked[0]]]["target"],
-            record_id=linked[0],
-            created=review["created_at"],
-        )
-        for key in review["review"].get("nodes", {}):
-            kind, _, record_id = key.partition(":")
-            if kind in {"finding", "closure"}:
-                edge(
-                    record_nodes.get(record_id),
-                    identity,
-                    "uses",
-                    "核查原判断",
-                    "明确核查范围；不表示采纳",
-                )
-        for record_id in linked:
-            edge(identity, record_nodes[record_id], "basis", "保存核查处置", resolution["summary"])
 
     question_rows = session.execute(
         select(

@@ -338,47 +338,7 @@ def test_source_page_rejects_invalid_pagination(clients, offset, limit):
     assert a.get(root + "/activities", params={"offset": offset, "limit": limit}).status_code == 400
 
 
-def test_review_changes_the_original_activity_only_after_replacement(clients):
-    from grammosaic.research.activities import activity_readings
-    from grammosaic.storage.workspace import MemoryRow
-
-    client, _, _ = clients
-    rid = create(client)["id"]
-    root = "/api/researches/" + rid
-    original = activity(client, root)
-    later = activity(client, root, title="后续讨论")
-    author = turn(client, rid, activity_id=original["id"])[0]
-    reviewer = turn(client, rid, activity_id=later["id"])[0]
-    old_id, current_id = uuid4().hex, uuid4().hex
-    db = client.app.state.research.database
-    with db.session() as session:
-        session.add_all([
-            MemoryRow(id=old_id, research_id=rid, revision=1, payload={
-                "id": old_id, "kind": "evidence", "status": "superseded", "source_task": author, "text": "原解释",
-            }),
-            MemoryRow(id=current_id, research_id=rid, revision=2, payload={
-                "id": current_id, "text": "差距的来源仍不确定", "kind": "suggestion", "status": "active", "supersedes": old_id, "source_task": reviewer,
-                "title": "修订", "summary": "差距的来源仍不确定",
-            }),
-        ])
-        task = session.get(TaskRow, reviewer)
-        for disposition in ("checked", "revised"):
-            task.payload = {**task.payload, "review_resolution": {
-                "responses": [{"disposition": disposition}], "record_ids": [current_id],
-                "summary": "两组覆盖不同",
-            }}
-            session.flush()
-            readings = {a.id: a.reviewed_change for a in activity_readings(session, rid)}
-            assert readings[later["id"]] is None
-            change = readings[original["id"]]
-            if disposition == "checked":
-                assert change is None
-            else:
-                assert (change.previous, change.current, change.reason) == (
-                    "原解释", "差距的来源仍不确定", "两组覆盖不同",
-                )
-
-def test_author_correction_appears_on_original_branch_without_reviewer(clients):
+def test_author_correction_appears_on_original_branch(clients):
     from grammosaic.research.activities import activity_readings
     from grammosaic.storage.workspace import MemoryRow
 

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.assistant.tasks.context import research_content, worker_context
+from grammosaic.assistant.tasks.context import research_content, turn_context
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.workbench.state import CreateResearch
@@ -74,7 +74,7 @@ def test_methods_create_analysis_automatically_and_comparisons_continue_exact_on
     state = tools.service.get(ctx.owner, ctx.research_id)
     assert research_content(state)["analyses"] == directory.data["analyses"]
     ctx.research = state
-    frame = worker_context(ctx, {}, "Continue", None, {}, [])
+    frame = turn_context(ctx, {}, "Continue", None, {}, [])
     assert frame["research_state"]["analyses"] == directory.data["analyses"]
 
 

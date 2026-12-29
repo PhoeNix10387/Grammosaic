@@ -6,7 +6,7 @@ import pytest
 
 from grammosaic.app.research.discussions import freeze_reference
 from grammosaic.assistant.tasks.actions import read_discussion
-from grammosaic.assistant.tasks.context import worker_context
+from grammosaic.assistant.tasks.context import turn_context
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.assistant.workflows.tool_feedback import compact
@@ -36,7 +36,6 @@ def test_saved_objects_start_task_and_expose_original_evidence(clients):
             id="saved-report",
             research_id=research["id"],
             publication="published",
-            final_review_limitations=[],
             title="Original title",
             created_at="original-time",
             html="<h1>Original conclusion</h1>",
@@ -92,7 +91,7 @@ def test_saved_objects_start_task_and_expose_original_evidence(clients):
     assert refs[1]["value"] == ReductionFit.model_validate(reduction).model_dump(mode="json")
     ctx = Invocation(owner, research["id"], row["input"], references=refs, task_id=task["id"])
     reads = read_discussion(None, ctx)
-    frame = worker_context(ctx, row, "Explain original objects", None, {}, reads)
+    frame = turn_context(ctx, row, "Explain original objects", None, {}, reads)
     assert all("value" not in ref for ref in frame["references"])
     assert len(reads) == 2 and all(r["tool"] == "workspace.reference" for r in reads)
     report_read, reduction_read = reads

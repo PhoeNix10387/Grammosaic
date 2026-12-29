@@ -358,9 +358,7 @@ def test_explicit_objection_is_not_support_or_automatic_revision(record_path):
     )
 
 
-def test_only_saved_review_treatment_with_real_records_enters_path(record_path):
-    from grammosaic.storage.workspace import TaskRow
-
+def test_correction_links_original_claim_to_saved_treatment(record_path):
     lab = record_path
     lab.entries.extend(
         [
@@ -374,83 +372,14 @@ def test_only_saved_review_treatment_with_real_records_enters_path(record_path):
             ),
         ]
     )
-    with lab.service.database.session() as session:
-        for identity, resolution in [
-            ("initial-read", None),
-            ("retry", None),
-            ("no-change", {"record_ids": [], "responses": [], "summary": "No concern"}),
-            (
-                "missing",
-                {
-                    "record_ids": ["missing"],
-                    "responses": [{"disposition": "revised"}],
-                    "summary": "Not present",
-                },
-            ),
-            (
-                "meaningful",
-                {
-                    "record_ids": ["treatment"],
-                    "responses": [
-                        {
-                            "concern_index": 0,
-                            "disposition": "revised",
-                            "reason": "Restrict interpretation",
-                        }
-                    ],
-                    "summary": "Scope narrowed after checking original claim",
-                },
-            ),
-        ]:
-            session.add(
-                TaskRow(
-                    id=identity,
-                    research_id=lab.research["id"],
-                    kind="research",
-                    status="succeeded",
-                    version=1,
-                    generation=0,
-                    payload={
-                        "worker": {
-                            "title": "Scope review",
-                            "review": {"nodes": {"finding:original": "stamp"}},
-                        },
-                        "created_at": "2026-11-04T10:00:00Z",
-                        "review_resolution": resolution,
-                    },
-                )
-            )
-        session.commit()
     graph = read(lab.service, lab.owner, lab.research["id"])
-    reviews = [n for n in graph.nodes if n.role == "review"]
-    assert len(reviews) == 1
-    review = reviews[0]
-    assert review.id == "review:meaningful"
-    assert review.record_id == "treatment"
-    assert review.target.kind == "code" and review.target.id == "first"
+    treatment = next(n for n in graph.nodes if n.id == "finding:treatment")
+    assert treatment.record_id == "treatment"
+    assert treatment.target.kind == "code" and treatment.target.id == "first"
     assert any(
-        e.source == "finding:original" and e.target == review.id and e.kind == "uses"
+        e.source == "finding:original" and e.target == treatment.id and e.kind == "revises"
         for e in graph.edges
     )
-    assert any(
-        e.source == review.id and e.target == "finding:treatment" and e.kind == "basis"
-        for e in graph.edges
-    )
-    with lab.service.database.session() as session:
-        original = session.get(TaskRow, "meaningful")
-        session.add(
-            TaskRow(
-                id="a-successful-retry",
-                research_id=lab.research["id"],
-                kind="research",
-                status="succeeded",
-                version=1,
-                generation=0,
-                payload={**original.payload, "created_at": "2026-11-04T11:00:00Z"},
-            )
-        )
-        session.commit()
-    assert read(lab.service, lab.owner, lab.research["id"]) == graph
 
 
 def test_reports_keep_exact_targets_and_group_only_by_explicit_work(record_path):

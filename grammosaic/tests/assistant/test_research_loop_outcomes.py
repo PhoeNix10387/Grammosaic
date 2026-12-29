@@ -254,22 +254,6 @@ def test_optional_unperformed_diagnostic_is_not_a_new_calculation_but_pending_wo
     assert agent.finish_turn(explanation, "wait_background")["disposition"] == "wait_background"
 
 
-@pytest.mark.parametrize("step", [
-    {"kind": "answer", "text": "The available evidence is inconclusive."},
-    {"kind": "finish", "disposition": "deliver", "text": "The available evidence is inconclusive."},
-])
-def test_review_followup_needs_treatment_of_its_own_review(step):
-    agent = driver()
-    agent.review_delivery_id = "assigned"
-    decision = Decision.model_validate({"step": step})
-    receipt = {"tool": "research.review.resolve", "status": "ok", "input": {"worker_id": "other"}}
-    agent.ctx.results["receipt"] = receipt
-    with pytest.raises(ValueError, match="Resolve this review"):
-        agent.apply(decision)
-    receipt["input"]["worker_id"] = "assigned"
-    assert agent.apply(decision)["disposition"] == step.get("disposition", "answer")
-
-
 @pytest.mark.parametrize("text", ["请拟合模型", "请在共同样本上重算比例，仍然只做描述性计算。"])
 def test_natural_language_request_cannot_invent_a_start_command(text):
     agent = driver()

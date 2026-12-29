@@ -697,13 +697,13 @@ it("shows the real surrogate and code phases and clears a completed stage", () =
     event(2, "model_completed", { messages: ["旧阶段的说明"] }),
     event(3, "progress", { disposition: "continue", text: "旧阶段已交付" }),
     event(4, "code_work", { status: "running" }),
-    event(5, "result", { disposition: "wait_background", report_review_wait: {} }),
+    event(5, "result", { disposition: "wait_background" }),
   ];
   expect(assistantPhase(task, events.slice(0, 1)).label).toBe("正在连接助手");
   expect(assistantPhase(task, events.slice(0, 4)).label).toBe("正在执行代码");
   expect(interimActivityEvents(task, events.slice(0, 4))).toEqual([events[3]]);
   expect(assistantPhase(task, events)).toMatchObject({
-    label: "报告草稿已保存，等待独立审阅",
+    label: "等待后台工作，完成后继续",
     active: false,
   });
   expect(interimActivityEvents(task, events)).toEqual([]);

@@ -1,4 +1,4 @@
-"""Scientific record content shared by delegated delivery and independent review."""
+"""Scientific record content used to bind a delivery to its supporting research."""
 
 import hashlib
 import json

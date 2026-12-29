@@ -72,10 +72,6 @@ def start(runtime, ctx, text, parent=None):
 def test_runtime_refreshes_expert_correction_guidance_and_completed_work_between_calls(
     tools, monkeypatch
 ):
-    from grammosaic.assistant.tasks import reviewers
-
-    # This script drives the main task only. Review Workers have their own tests.
-    monkeypatch.setattr(reviewers, "refresh", lambda *args, **kwargs: [])
     ctx = begin(tools)
     frames = []
     changed = {}

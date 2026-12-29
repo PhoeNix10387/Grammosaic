@@ -11,7 +11,7 @@ from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.tools.handlers import public_text
 from grammosaic.assistant.tools.handlers.code import CodeExecute
 from grammosaic.assistant.tools.types import ToolFailure
-from grammosaic.assistant.workflows.tool_feedback import compact, review_feedback
+from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research import code
 from grammosaic.research.evidence_readings import public_document_reading, resolve
 from grammosaic.research.passages import locate
@@ -131,9 +131,9 @@ def test_native_public_html_cache_scope_batch_and_script(tools, monkeypatch):  #
         assert offline.saved_read(ctx, "web.fetch", {"url": URL}) is None
         artifact = ctx.results[root]
         assert "ignored()" not in str(artifact)
-        for view in [compact(artifact), review_feedback(artifact)]:
-            assert "关键例子" not in str(view)
-            assert view["data"]["value"]["locate_text"]["result_ref"] == root
+        view = compact(artifact)
+        assert "关键例子" not in str(view)
+        assert view["data"]["value"]["locate_text"]["result_ref"] == root
         for scope in ["", "#/data", "#/data/value"]:
             res = call(host, ctx, "evidence.result", result_ref=root + scope)
             view = compact(res.model_dump(mode="json"), result_lookup=ctx.results.get)

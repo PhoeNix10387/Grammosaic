@@ -47,14 +47,6 @@ def fields(value, *keys):
     return {key: value[key] for key in keys if key in value}
 
 
-def review_feedback(result, *, result_lookup=None):
-    """Scientific overview for the Reviewer. The saved receipt keeps its exact evidence."""
-    view = compact(
-        result, candidate_read=True, result_lookup=result_lookup, code_writes=frozenset(),
-    )
-    return fields(view, "tool", "status", "result_ref", "object_ref", "data")
-
-
 _PARENT_READS = (
     BULK_READS
     | sample_validation_feedback.READERS

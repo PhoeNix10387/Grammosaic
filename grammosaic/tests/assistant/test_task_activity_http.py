@@ -433,35 +433,6 @@ def test_unchanged_task_poll_skips_assembly_but_checks_owner(clients, monkeypatc
     assert tag != finished.headers["ETag"] and rows[0].status == "failed"
 
 
-def test_workbench_hides_live_disabled_worker_roles_but_keeps_saved_reviews(clients, monkeypatch):
-    from grammosaic import policy
-
-    client, _, _ = clients
-    study = create(client)
-    runtime = client.app.state.assistant
-    monkeypatch.setattr(runtime, "submit", lambda *_: None)
-    monkeypatch.setattr(policy, "MULTI_AGENT_ENABLED", False)
-    root = f"/api/researches/{study['id']}/tasks"
-    parent = client.post(root, json=op(expected_version=study["version"], question="检查配对")).json()
-    read_summaries = runtime.store.summaries
-
-    def summaries(*args, **kwargs):
-        rows = read_summaries(*args, **kwargs)
-        return [*rows, rows[0].model_copy(update={
-            "id": "retired-role", "status": "running", "worker": {"title": "分项分析"},
-        }), rows[0].model_copy(update={
-            "id": "saved-review", "status": "succeeded", "worker": {"title": "已完成审阅"},
-        })]
-
-    monkeypatch.setattr(runtime.store, "summaries", summaries)
-    assert {row["id"] for row in client.get(root + "?view=workbench").json()} == {
-        parent["id"], "saved-review",
-    }
-    assert {row["id"] for row in client.get(root).json()} == {
-        parent["id"], "retired-role", "saved-review",
-    }
-
-
 def test_workbench_poll_lists_saved_scientific_files_during_the_turn(clients, monkeypatch):
     from grammosaic.research.code import CodeRun, _artifacts, _root
     from grammosaic.storage.workspace import CodeRunRow, ReportRow, TaskRow

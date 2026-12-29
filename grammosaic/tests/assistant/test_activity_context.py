@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.assistant.tasks.context import worker_context
+from grammosaic.assistant.tasks.context import turn_context
 from grammosaic.assistant.tasks.memory import current_memory
 from grammosaic.assistant.tasks.session import SessionPrompt, initialize_turn, new_turn
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
@@ -235,28 +235,6 @@ def test_live_activity_directory_appends_delta_and_survives_stage_handoff():
     frame.pop("research_activities")
     removed = prompt.messages("Research guidance", [], [])
     assert "research_activities" not in current_frame(removed)
-
-
-def test_bounded_workers_and_independent_review_do_not_receive_author_organization():
-    ctx = SimpleNamespace(research={"requirements": [], "notes": "Author's preferred answer"})
-    scope = {
-        "title": "Independent reading",
-        "question": "What does the evidence support?",
-        "rationale": "Read independently",
-        "expected_output": "Concerns",
-        "allow_computation": False,
-    }
-    for extra in ({}, {"purpose": "readability"}, {"review": {"facts": [], "subject": "report"}}):
-        frame = worker_context(
-            ctx,
-            {"worker": {**scope, **extra}},
-            "ignored",
-            None,
-            {},
-            [],
-        )
-        assert {"research_activities", "activity_context_note", "memory_reader"}.isdisjoint(frame)
-        assert "Author's preferred answer" not in json.dumps(frame)
 
 
 def test_activity_update_patches_record_membership_without_echoing_the_directory():

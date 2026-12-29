@@ -414,7 +414,6 @@ def previous_subject(task, parent, *, session):
         or parent.payload.get("owner") != task.payload.get("owner")
         or parent.payload.get("withdrawn")
         or parent.payload.get("withdrawn_from_generation")
-        or parent.payload.get("worker")
     ):
         return None
     turn = task.payload.get("parent_turn")

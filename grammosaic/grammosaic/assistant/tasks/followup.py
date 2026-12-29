@@ -12,9 +12,6 @@ def ordinary_turn(frame):
             "autoresearch",
             "background_delivery_scope",
             "saved_report_draft",
-            "report_review_resume",
-            "worker_task",
-            "review_stage",
         )
     )
 

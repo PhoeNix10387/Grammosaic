@@ -96,7 +96,7 @@ def _merge(ctx, reader, name):
 async def independent_calls(agent, decisions, start, end, refresh_research):
     """Share authorization and cancellation, never a mutable index or SQLite connection."""
     ctx = agent.ctx
-    if start + 1 >= end or ctx.worker_scope or agent.requirements.background_delivery:
+    if start + 1 >= end or agent.requirements.background_delivery:
         return {}
     calls = _group(agent, decisions, start, end)
     if not calls:

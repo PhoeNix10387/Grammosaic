@@ -1,29 +1,22 @@
 """Final delivery rechecks actual scientific basis after rendering, without calculations."""
 
 # ruff: noqa: F401,F811
-from copy import deepcopy
-
 import pytest
 
 from grammosaic.app import reports
-from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.claims import Claim
 from grammosaic.research.memory_contracts import ClosureReview, MemoryEntry
 from grammosaic.research.report_content import ReportDraft
 from grammosaic.storage.workspace import MemoryRow, ResearchRecord
-from tests.fixtures.assistant.actions import finish_review as finish
-from tests.fixtures.autoresearch import ordinary, read_reviewed_report
+from tests.fixtures.autoresearch import ordinary, read_authored_report
 from tests.fixtures.workspace import clients
-
-pytestmark = pytest.mark.usefixtures("archived_multi_agent")
 
 
 @pytest.fixture
 def delivery(ordinary):
     f, service, delegation = ordinary
-    runtime = service.actions.runtime
     ctx = Invocation(
         f.owner,
         f.research["id"],
@@ -71,8 +64,6 @@ def delivery(ordinary):
                 )
             )
         session.commit()
-    child = reviewers.refresh(runtime, ctx)[0]
-    finish(runtime, child)
     return f, service, delegation
 
 
@@ -98,11 +89,8 @@ def generate(delivery, complete=False):
     )
 
 
-def read_for_delivery(delivery, report):
-    from grammosaic.assistant.tasks.execution import DurableTools
-
+def read_for_delivery(delivery, report, *, reading="body"):
     f, service, delegation = delivery
-    runtime = service.actions.runtime
     ctx = Invocation(
         f.owner,
         f.research["id"],
@@ -110,18 +98,7 @@ def read_for_delivery(delivery, report):
         task_id=delegation["task_id"],
         task_generation=1,
     )
-    children = reviewers.refresh(runtime, ctx)
-    for child in children:
-        if child.get("id") and child["status"] in {"queued", "running"}:
-            tools = DurableTools(runtime, child, child["generation"], lambda *_: None)
-            review_ctx = tools.begin(f.owner, f.research["id"])
-            review_ctx.task_id, review_ctx.task_generation = child["id"], child["generation"]
-            assert (
-                tools.call(review_ctx, "workspace.report.read", {"report_id": report.id}).status
-                == "ok"
-            )
-            finish(runtime, child)
-    read_reviewed_report(runtime, ctx, report.id, [child for child in children if child.get("id")])
+    read_authored_report(service.actions.runtime, ctx, report.id, reading=reading)
 
 
 def publish(delivery, report):
@@ -297,60 +274,50 @@ def test_report_render_rechecks_related_basis_but_ignores_unrelated_notes(
         assert reports.list_reports(service, f.owner, f.research["id"]) == []
 
 
-def test_report_keeps_review_failure_visible_after_actual_treatment(delivery):
-    from uuid import uuid4
-
-    from grammosaic.assistant.tools.handlers.workers import ReviewResolve
+@pytest.mark.parametrize("reading", ["draft", "figures", "revision"])
+def test_non_body_read_cannot_authorize_publication(delivery, reading):
     from grammosaic.assistant.tools.types import ToolFailure
-    from grammosaic.storage.workspace import TaskRow
 
-    f, service, delegation = delivery
-    runtime = service.actions.runtime
-    ctx = Invocation(
-        f.owner,
-        f.research["id"],
-        service.get(f.owner, f.research["id"]),
-        task_id=delegation["task_id"],
-        task_generation=1,
-    )
-    review = reviewers.reviews(runtime, ctx)[0]
+    draft = generate(delivery)
+    read_for_delivery(delivery, draft, reading=reading)
+    with pytest.raises(ToolFailure, match="rendered body"):
+        publish(delivery, draft)
+    assert finalize(delivery, draft).id == draft.id
+
+
+def test_prior_report_read_does_not_authorize_a_new_edition(delivery):
+    from grammosaic.assistant.tools.types import ToolFailure
+
+    prior = generate(delivery)
+    read_for_delivery(delivery, prior)
+    current = generate(delivery)
+    assert prior.id != current.id
+    with pytest.raises(ToolFailure, match="rendered body"):
+        publish(delivery, current)
+    assert finalize(delivery, current).html == current.html
+
+
+def test_corrected_source_invalidates_a_checked_draft(delivery):
+    _, service, _ = delivery
+    draft = generate(delivery)
+    read_for_delivery(delivery, draft)
     with service.database.session() as session:
-        task = session.get(TaskRow, review["id"])
-        task.status = "failed"
-        entry = MemoryEntry(
-            id="failure-treatment",
-            kind="evidence",
-            record_type="reason",
-            source_task=ctx.task_id,
-            text="The reviewer failed; saved source checks still support only a definition.",
-            content="The reviewer failed; saved source checks still support only a definition.",
-            qualification="Independent review is unfinished.",
-        )
-        session.add(
-            MemoryRow(
-                id=entry.id,
-                research_id=ctx.research_id,
-                revision=3,
-                payload=entry.model_dump(mode="json"),
-            )
-        )
+        support = session.get(MemoryRow, "support")
+        support.payload = {**support.payload, "content": "The example was misclassified."}
         session.commit()
-    interim = generate(delivery, complete=False)
-    assert reports.read_report(service, f.owner, f.research["id"], interim.id).id == interim.id
-    with pytest.raises(ToolFailure, match="recorded treatment"):
-        finalize(delivery, interim)
-    reviewers.resolve(
-        runtime,
-        ctx,
-        ReviewResolve(
-            operation_id=uuid4().hex,
-            worker_id=review["id"],
-            record_ids=["failure-treatment"],
-            responses=[],
-            summary="Independent review failed; the answer remains source-definition only.",
-        ),
-    )
-    report = finalize(delivery, generate(delivery))
-    assert report.final_review_limitations
-    assert any("独立审阅未完成" in warning for warning in report.final_review_limitations)
-    assert "审阅通过" not in report.html
+    with pytest.raises(InvalidInputError, match="basis changed"):
+        publish(delivery, draft)
+
+
+def test_checked_draft_cannot_be_published_for_another_mandate(delivery):
+    from grammosaic.storage.workspace import ReportRow
+
+    _, service, _ = delivery
+    draft = generate(delivery)
+    read_for_delivery(delivery, draft)
+    with service.database.session() as session:
+        row = session.get(ReportRow, draft.id)
+        row.payload = {**row.payload, "authored_for_delegation_id": "another-mandate"}
+        session.commit()
+    with pytest.raises(InvalidInputError, match="saved for this mandate"):
+        publish(delivery, draft)

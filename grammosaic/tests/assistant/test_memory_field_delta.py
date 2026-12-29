@@ -161,20 +161,13 @@ def test_json_types_remain_distinct_in_fields_directories_and_memory():
     )
 
 
-def test_expert_selection_type_change_replaces_instead_of_appending_empty():
-    state = {"pending_expert_inputs": {"messages": [{"selected_code": True}]}}
+def test_expert_selection_keeps_integer_codes_distinct_from_truth_values():
+    state = {"expert_guidance": [{"id": "g", "selected_code": True}]}
     prompt = SessionPrompt(state, [], registry())
     prompt.messages("guide", [], [])
-    state["pending_expert_inputs"]["messages"][0]["selected_code"] = 1
+    state["expert_guidance"][0]["selected_code"] = 1
     messages = prompt.messages("guide", [], [])
-    delta = json.loads(messages[-1]["content"])
-    assert "expert_inputs_append" not in delta
-    assert type(delta["replace"]["pending_expert_inputs"]["messages"][0]["selected_code"]) is int
-    assert (
-        type(current_frame(messages)["pending_expert_inputs"]["messages"][0]["selected_code"])
-        is int
-    )
-
+    assert type(current_frame(messages)["expert_guidance"][0]["selected_code"]) is int
 
 def test_segment_refers_only_to_visible_identical_observations_and_reopens_in_full():
     summary = "Expert corrected the unit to societies sharing a language. " * 3

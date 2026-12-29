@@ -796,13 +796,6 @@ class CodeTools:
         code_images.check(*study, grants)
         replacements = artifact_replacements(self.service, ctx.owner, ctx.research_id, [value.id])
         view = self._code_directory(value.model_dump(mode="json"), replacements)
-        worker = ctx.worker_scope or {}
-        if (
-            value.science_choices
-            and worker.get("review")
-            and (worker.get("review_stage", "independent") == "independent")
-        ):
-            view["science_choices"].pop("rationale", None)
         return code_images.receipt({
             "value": {
                 **view,
@@ -987,8 +980,6 @@ class CodeTools:
     def code_artifact_replace(self, ctx, args: AdoptCodeArtifact):
         from grammosaic.research.code import replace_artifact
 
-        if ctx.worker_scope is not None:
-            raise ToolFailure("invalid_authorization", "Only the coordinator adopts replacements")
         if not ctx.task_id:
             raise ToolFailure("invalid_authorization", "An active research task is required")
         grants = code_images.dependencies(

@@ -19,7 +19,7 @@ from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 def context():
     return NS(
-        owner="owner", research_id="research", task_id="task", task_generation=3, worker_scope=None
+        owner="owner", research_id="research", task_id="task", task_generation=3
     )
 
 

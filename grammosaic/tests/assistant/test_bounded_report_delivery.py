@@ -335,11 +335,6 @@ def test_standalone_report_is_saved_without_completing_research(
         research = started.json()
     tools, ctx, store = writing_task(a, config, research)
     assert not any(name.startswith(("research.worker.", "research.review.")) for name in tools.tools)
-    from grammosaic.assistant.tasks.workers import start
-    from grammosaic.errors import ConflictError
-
-    with pytest.raises(ConflictError, match="disabled"):
-        start(a.app.state.assistant, ctx, None)
     before = tools.service.get(ctx.owner, ctx.research_id)["delegations"]
     source = tools.call(ctx, "workspace.read", {})
     report = draft(source.result_ref)
@@ -490,10 +485,7 @@ def test_report_action_requires_its_own_published_document_and_chat_does_not(cli
 
 
 @pytest.fixture
-def figure_draft(clients, monkeypatch):
-    from grammosaic import policy
-
-    monkeypatch.setattr(policy, "MULTI_AGENT_ENABLED", False)
+def figure_draft(clients):
     client, _, config = clients
     tools, ctx, store = writing_task(client, config, create(client))
     source = tools.call(ctx, "workspace.read", {})

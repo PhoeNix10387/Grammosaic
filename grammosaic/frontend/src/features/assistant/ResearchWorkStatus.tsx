@@ -54,25 +54,7 @@ function newest<T extends { created_at: string }>(items: T[]) {
 const liveTask = (task: Task) =>
   ["queued", "running", "stopping"].includes(task.status);
 
-function workerPhase(task: Task) {
-  const review = task.worker?.review;
-  if (
-    review &&
-    typeof review === "object" &&
-    "subject" in review &&
-    review.subject === "report"
-  ) {
-    if (task.status === "queued") return "报告独立审阅排队中";
-    if (task.status === "stopping") return "报告独立审阅正在停止";
-    return "正在独立审阅报告";
-  }
-  if (task.status === "queued") return "研究子任务排队中";
-  if (task.status === "stopping") return "研究子任务正在停止";
-  return "研究子任务进行中";
-}
-
 export function selectCurrentTask(tasks: Task[], delegations: Delegation[]) {
-  tasks = tasks.filter((task) => !task.worker);
   const executing = tasks.filter(
     (item) => item.status === "running" || item.status === "stopping",
   );
@@ -104,22 +86,6 @@ export function selectCurrentTask(tasks: Task[], delegations: Delegation[]) {
     newest(current.filter(liveTask)) ??
     newest(current.filter(activeTask)) ??
     newest(current)
-  );
-}
-
-// Only saved relationships retire prior work; dates and matching titles do not.
-function retiredWorker(item: Task, workers: Task[]) {
-  return (
-    !!item.worker_continuation_task_id ||
-    !!item.review_resolution ||
-    workers.some(
-      (next) =>
-        next.id !== item.id &&
-        next.status === "succeeded" &&
-        next.worker?.review &&
-        typeof next.worker.review === "object" &&
-        (next.worker.review as Record<string, unknown>).retry_of === item.id,
-    )
   );
 }
 
@@ -159,7 +125,6 @@ function taskSummary(
   if (delegation?.status === "needs_input") return "等待补充回答";
   if (delegation?.status === "blocked" || task?.result?.disposition === "blocked")
     return "研究遇到阻碍，尚未完成";
-  if (task?.result?.report_review_wait) return "报告草稿已保存，等待独立审阅";
   if (task?.result?.disposition === "wait_background")
     return "助手正在等后台结果";
   if (task?.status === "succeeded" && delegation?.status === "active" &&
@@ -189,7 +154,6 @@ export type ResearchWorkStatusProps = {
   study: Study;
   task?: Task;
   tasks: Task[];
-  workerTasks?: Task[];
   codeRuns?: CodeRunSummary[];
   onRefreshRuns?: () => void;
   activity: AssistantEventState;
@@ -209,7 +173,6 @@ export function ResearchWorkStatus({
   study,
   task,
   tasks,
-  workerTasks = [],
   codeRuns = [],
   onRefreshRuns,
   activity,
@@ -219,7 +182,6 @@ export function ResearchWorkStatus({
   const research = study.server.id;
   const questionListId = useId();
   const detailsId = useId();
-  const [workerDetail, setWorkerDetail] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const [detailsFor, setDetailsFor] = useState<string>();
   const detailsOrigin = useRef<HTMLButtonElement>(null);
@@ -310,7 +272,7 @@ export function ResearchWorkStatus({
   const discussionVisible = !!task && visibleDiscussionId === task.id;
   const queuedQuestions = foreground?.status === "running"
     ? tasks.filter(item => item.research_id === foreground.research_id &&
-        item.origin === "user" && !item.worker && item.status === "queued")
+        item.origin === "user" && item.status === "queued")
     : [];
   const queuedQuestion = queuedQuestions[0];
   const awaitingHandoff = foreground && queuedQuestions.some(
@@ -355,31 +317,6 @@ export function ResearchWorkStatus({
         ? "后台计算未成功"
         : "后台计算已停止"
       : undefined;
-  const mainLineage = new Set<string>();
-  let ancestor = task;
-  while (ancestor && !mainLineage.has(ancestor.id)) {
-    mainLineage.add(ancestor.id);
-    ancestor = tasks.find((item) => item.id === ancestor?.parent_id);
-  }
-  const belongsToCurrent = (item: Task) => {
-    const delegation = item.delegation_id ?? item.worker?.delegation_id;
-    if (delegation && currentDelegation)
-      return delegation === currentDelegation.id;
-    const parent = item.worker?.parent_task_id ?? item.parent_id;
-    return typeof parent !== "string" || mainLineage.has(parent);
-  };
-  const currentWorkers = workerTasks.filter(
-    (item) =>
-      belongsToCurrent(item) &&
-      !retiredWorker(item, workerTasks) &&
-      !(item.worker_consumed_by && !item.worker?.review),
-  );
-  const historicalWorkers = workerTasks.filter(
-    (item) => !currentWorkers.includes(item),
-  );
-  const runningWorkers = workerTasks.filter(
-    (item) => liveTask(item) && !retiredWorker(item, workerTasks),
-  );
   const failureReasons = [
     ...new Set(
       [
@@ -390,25 +327,7 @@ export function ResearchWorkStatus({
       ].filter((value): value is string => !!value),
     ),
   ];
-  const backgroundWork = [
-    ...runningCode.map((item) => ({
-      key: `code:${item.id}`,
-      runId: item.id,
-      title: item.title,
-      status: item.status,
-      text: calculationProgress(item),
-    })),
-    ...runningWorkers.map((item) => ({
-      key: `worker:${item.id}`,
-      title:
-        typeof item.worker?.title === "string"
-          ? item.worker.title
-          : item.question,
-      status: item.status,
-      text: workerPhase(item),
-    })),
-  ];
-  const backgroundCount = backgroundWork.length;
+  const backgroundCount = runningCode.length;
   const awaited = waitingOnRuns && promised.length > 0 && promised.length === expected.size
     ? settled.length === expected.size
       ? "本轮等待的计算已完成，等待助手继续"
@@ -416,8 +335,9 @@ export function ResearchWorkStatus({
     : undefined;
   const summary = outcome ?? awaited ?? taskSummary(task, currentDelegation);
   const activeBackground =
-    backgroundWork.find((item) => item.status === "running") ??
-    backgroundWork.at(0);
+    runningCode.find((item) => item.status === "running") ??
+    runningCode.at(0);
+  const backgroundProgress = activeBackground && calculationProgress(activeBackground);
   const taskWarning =
     outcome ??
     (task?.status === "interrupted" ||
@@ -454,8 +374,7 @@ export function ResearchWorkStatus({
         : (!discussionVisible && !outcome && !activeBackground &&
             task?.status === "interrupted" && readableWorkLabel(task)) ||
           taskWarning ||
-          (task?.result?.report_review_wait ? summary : undefined) ||
-          activeBackground?.text ||
+          backgroundProgress ||
           summary;
   const state = workUnknown
     ? "unknown"
@@ -501,7 +420,6 @@ export function ResearchWorkStatus({
   const lastSavedAt = [
     task?.updated_at,
     activity.events.at(-1)?.at,
-    ...workerTasks.map((item) => item.updated_at),
     ...codeRuns.map((item) => item.finished_at ?? item.created_at),
   ]
     .filter((at): at is string => !!at && Number.isFinite(Date.parse(at)))
@@ -568,10 +486,7 @@ export function ResearchWorkStatus({
   };
   const stopTarget =
     (receivedEnd ? undefined : foreground) ??
-    (task?.status === "waiting_for_input" ? task : undefined) ??
-    runningWorkers.find(
-      (item) => activeBackground?.key === `worker:${item.id}`,
-    );
+    (task?.status === "waiting_for_input" ? task : undefined);
   const stopKey = stopTarget
     ? JSON.stringify([research, stopTarget.id, stopTarget.generation])
     : undefined;
@@ -608,7 +523,7 @@ export function ResearchWorkStatus({
       : undefined;
   const secondaryWork =
     !workUnknown && !submitting && !foreground && taskWarning
-      ? activeBackground?.text
+      ? backgroundProgress
       : undefined;
   const mainSummary = (
     <>
@@ -742,110 +657,6 @@ export function ResearchWorkStatus({
         openProduct={openProduct} />
       {task && <AssistantOperationHistory task={task} events={activity.events} full />}
       {task && <AssistantWebSources events={activity.events} completed />}
-      {workerTasks.length > 0 && (
-        <details
-          aria-label="研究子任务"
-          className="research-work-workers"
-          onToggle={(event) => {
-            if (!event.currentTarget.open) setWorkerDetail(undefined);
-          }}
-        >
-          <summary>后台子任务</summary>
-          {[
-            { title: "当前工作", items: currentWorkers },
-            { title: "历史工作与处理", items: historicalWorkers },
-          ]
-            .filter((group) => group.items.length > 0)
-            .map((group) => (
-              <section
-                key={group.title}
-                className="research-work-group"
-                aria-label={group.title}
-              >
-                <h4>{group.title}</h4>
-                {group.items.map((item) => (
-                  <div key={item.id} className="research-work-card">
-                    <button
-                      type="button"
-                      className="research-work-card-toggle"
-                      aria-expanded={workerDetail === item.id}
-                      onClick={() =>
-                        setWorkerDetail(
-                          workerDetail === item.id ? undefined : item.id,
-                        )
-                      }
-                    >
-                      {typeof item.worker?.title === "string"
-                        ? item.worker.title
-                        : item.question}
-                      {" · "}
-                      {item.worker_continuation_task_id
-                        ? "已接续计算"
-                        : item.result?.disposition === "wait_background"
-                          ? "等待计算"
-                          : item.status === "succeeded"
-                            ? item.worker_consumed_by
-                              ? "助手已读取"
-                              : item.worker_completion_task_id
-                                ? "已交回原讨论"
-                                : "已返回，供助手核对"
-                            : labels[item.status]}
-                    </button>
-                    {workerDetail === item.id && (
-                      <div className="research-work-delivery">
-                        {typeof item.worker?.title === "string" &&
-                          item.worker.title !== item.question && (
-                            <p>{item.question}</p>
-                          )}
-                        {typeof item.result?.worker_output?.summary ===
-                          "string" && (
-                          <ResearchMarkdown
-                            text={item.result.worker_output.summary}
-                          />
-                        )}
-                        {typeof item.error === "string" && item.error && (
-                          <p role="alert">{item.error}</p>
-                        )}
-                        {typeof item.result?.worker_output?.summary !==
-                          "string" &&
-                          typeof item.reviewer_initial?.summary ===
-                            "string" && <p>{item.reviewer_initial.summary}</p>}
-                        {Array.isArray(
-                          item.result?.worker_output?.review_concerns,
-                        ) &&
-                          item.result.worker_output.review_concerns.map(
-                            (concern, index) => {
-                              if (
-                                !concern ||
-                                typeof concern !== "object" ||
-                                Array.isArray(concern)
-                              )
-                                return null;
-                              return (
-                                <div key={index}>
-                                  {typeof concern.question === "string" && (
-                                    <p>{concern.question}</p>
-                                  )}
-                                  {typeof concern.possible_answer_change ===
-                                    "string" && (
-                                    <p>{concern.possible_answer_change}</p>
-                                  )}
-                                </div>
-                              );
-                            },
-                          )}
-                        {typeof item.review_resolution?.summary ===
-                          "string" && (
-                          <p>已处理：{item.review_resolution.summary}</p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </section>
-            ))}
-        </details>
-      )}
       {settled.length > 0 && (
         <ul aria-label="本次等待的计算结果" className="research-work-runs">
           {settled.map((run) => (
@@ -866,26 +677,15 @@ export function ResearchWorkStatus({
       )}
       {backgroundCount > 0 && (
         <div aria-label="后台工作">
-          <p>
-            后台工作：
-            {[
-              runningCode.length ? `${runningCode.length} 项计算` : "",
-              runningWorkers.length
-                ? `${runningWorkers.length} 项资料核查／计算子任务`
-                : "",
-            ]
-              .filter(Boolean)
-              .join("、")}
-            。
-          </p>
+          <p>后台工作：{backgroundCount} 项计算。</p>
           <ul className="research-work-runs">
-            {backgroundWork.map((item) => (
-              <li key={item.key}>
+            {runningCode.map((item) => (
+              <li key={item.id}>
                 <span>{item.title}</span>
                 <div>
-                  <span>{item.text}</span>
-                  {"runId" in item && item.runId && onRefreshRuns && (
-                    <StopCalculation research={research} id={item.runId}
+                  <span>{calculationProgress(item)}</span>
+                  {onRefreshRuns && (
+                    <StopCalculation research={research} id={item.id}
                       title={item.title} refresh={onRefreshRuns} />
                   )}
                 </div>
@@ -925,7 +725,6 @@ export function ResearchWorkStatus({
     state === "idle" &&
     !task &&
     !currentDelegation &&
-    !workerTasks.length &&
     !knownQuestions.length &&
     !questionError
   ) {
@@ -1052,8 +851,7 @@ export function ResearchWorkStatus({
         {showStop && (
           <button
             type="button"
-            title={stopTarget.worker ? "停止该子任务"
-              : queuedQuestion ? "停止当前任务，保留已保存的成果，排队的消息仍会处理"
+            title={queuedQuestion ? "停止当前任务，保留已保存的成果，排队的消息仍会处理"
               : stopTarget.status === "waiting_for_input" ? "结束这轮等待，已有成果仍可查看"
               : "停止当前讨论任务，保留已保存的成果"}
             disabled={stopDisabled || stop?.pending}
@@ -1061,13 +859,11 @@ export function ResearchWorkStatus({
           >
             {stop?.pending
               ? "正在确认停止"
-              : stopTarget.worker
-                ? "停止子任务"
-                : awaitingHandoff ? "停止原任务"
-                : queuedQuestion ? "停止当前任务"
-                : activeBackground && !foreground
-                  ? "停止讨论"
-                  : "停止"}
+              : awaitingHandoff ? "停止原任务"
+              : queuedQuestion ? "停止当前任务"
+              : activeBackground && !foreground
+                ? "停止讨论"
+                : "停止"}
           </button>
         )}
         <button

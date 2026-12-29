@@ -115,7 +115,7 @@ def test_delegation_after_failed_attempts_keeps_actual_original_request(continue
     assert delegation["requested_outputs"] == ["report"]
 
 
-@pytest.mark.parametrize("source", ["worker", "background_delivery", "document", "quotation"])
+@pytest.mark.parametrize("source", ["background_delivery", "document", "quotation"])
 def test_limited_work_and_source_quotations_cannot_grant_a_new_mandate(continued, source):
     f = continued
     with f.store.database.session() as session:

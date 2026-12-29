@@ -45,7 +45,7 @@ def test_variable_search_keeps_every_candidate_and_unexpanded_original_cards(too
     view = compact(saved, candidate_read=True)
     assert len(view["data"]["items"]) == len(cards)
     assert "original definition" in view["data"]["reading_note"]
-    ctx = SimpleNamespace(owner="owner", research_id="research", results={saved["result_ref"]: saved}, worker_scope=None)
+    ctx = SimpleNamespace(owner="owner", research_id="research", results={saved["result_ref"]: saved})
     for index, item in enumerate(view["data"]["items"]):
         card = cards[index]
         assert item["measurement"] == original["data"]["items"][index]["measurement"]

@@ -13,8 +13,7 @@ def report_request_id(session, task):
 
 
 def saved_draft_id(session, task):
-    """Use the latest saved work, falling back to a pending review only if none exists."""
-    resume = (task.payload.get("report_review_resume") or {}).get("report_id")
+    """Resume only the latest draft of this request or mandate."""
     delegation_id = task.payload.get("delegation_id")
     request_id = report_request_id(session, task)
     if request_id is not None:
@@ -22,7 +21,7 @@ def saved_draft_id(session, task):
     elif delegation_id:
         scope = ReportRow.payload["authored_for_delegation_id"].as_string() == delegation_id
     else:
-        return resume
+        return None
     saved = session.execute(
         select(ReportRow.id, ReportRow.payload["publication"].as_string())
         .where(
@@ -34,7 +33,7 @@ def saved_draft_id(session, task):
         .limit(1)
     ).one_or_none()
     if saved is None:
-        return resume
+        return None
     identity, publication = saved
     return identity if publication == "draft" else None
 
@@ -46,7 +45,7 @@ def confirmed_handover(session, task):
     scope = task.payload
     mandate = scope.get("delegation_id")
     if (
-        task.status != "running" or scope.get("withdrawn") or scope.get("worker")
+        task.status != "running" or scope.get("withdrawn")
         or scope.get("interrupted_work")
     ):
         return None

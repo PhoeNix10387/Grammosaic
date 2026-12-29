@@ -117,33 +117,12 @@ def test_missing_evidence_root_is_not_reported_as_a_pointer_error(tools):
     assert "Original tool evidence exists" not in missing.error.message
 
 
-@pytest.mark.parametrize("stage", ["independent", "informed"])
-def test_saved_source_policy_is_bounded_without_worker_review_payload(stage):
-    from grammosaic.assistant.tools.worker_scope import review_saved_source_allowed
-
-    scope = {"review_stage": stage}
-    for tool in ("code.read", "research.history", "workspace.report.read", "code.stop"):
-        assert not review_saved_source_allowed(scope, tool)
-    for tool in ("measurement.read", "exploration.read", "variables.keyword"):
-        assert review_saved_source_allowed(scope, tool)
-    for tool in (
-        "materials.categories",
-        "research.record.save",
-        "research.record.read",
-        "code.artifact",
-        "code.execute",
-    ):
-        assert review_saved_source_allowed(scope, tool) == (stage == "informed")
-
-
 @pytest.mark.parametrize(
     "source_tool,field", [("code.artifact", "content"), ("code.execute", "stdout")]
 )
-def test_informed_reviewer_reads_cited_code_artifact_without_new_code_access(
+def test_saved_code_artifact_reads_exact_field_without_reexecution(
     tools, source_tool, field
 ):
-    from grammosaic.assistant.tools.worker_scope import check_worker_call
-
     author = begin(tools)
     store = TaskStore(tools.service, tools.config)
     start(store, author)
@@ -159,30 +138,16 @@ def test_informed_reviewer_reads_cited_code_artifact_without_new_code_access(
             field: '{"languages": 164, "rate": 0.5423}',
         },
     )
-    worker = tools.begin(author.owner, author.research_id)
+    later = tools.begin(author.owner, author.research_id)
     pointer = root + "#/data/value/" + field
-    worker.worker_scope = {
-        "review": {"facts": {"nodes": {"finding": {"evidence_refs": [pointer]}}}},
-        "allowed_tools": ["evidence.result", "code.artifact", "code.read", "code.execute"],
-        "review_stage": "independent",
-        "allow_computation": True,
-    }
-    result = tools.call(worker, "evidence.result", {"result_ref": pointer})
-    assert result.status == "error" and result.error.code == "invalid_authorization"
-    assert not worker.results
-    worker.worker_scope["review_stage"] = "informed"
-    result = tools.call(worker, "evidence.result", {"result_ref": pointer})
+    result = tools.call(later, "evidence.result", {"result_ref": pointer})
     assert result.status == "ok", result
     assert result.data["value"] == '{"languages": 164, "rate": 0.5423}'
-    for ref in (root, root + "#/data/value", root + "#/input", "result:uncited-artifact"):
-        result = tools.call(worker, "evidence.result", {"result_ref": ref})
-        assert result.status == "error" and result.error.code == "invalid_authorization"
-    for name in ("code.artifact", "code.read", "code.execute"):
-        with pytest.raises(ToolFailure, match="outside this bounded worker task"):
-            check_worker_call(worker, tools.tools, name, {})
+    assert root in later.loaded_evidence_refs
+    assert tools.call(begin(tools), "evidence.result", {"result_ref": pointer}).error.code == "not_found"
 
 
-def test_wrapped_execution_receipt_preserves_saved_stdout_without_independent_access(tools):
+def test_wrapped_execution_receipt_preserves_saved_stdout_and_original_location(tools):
     author = begin(tools)
     store = TaskStore(tools.service, tools.config)
     start(store, author)
@@ -197,27 +162,18 @@ def test_wrapped_execution_receipt_preserves_saved_stdout_without_independent_ac
         original,
         input={"result_ref": root + "#/data/value"},
     )
-    worker = tools.begin(author.owner, author.research_id)
-    worker.worker_scope = {
-        "review": {"facts": {"nodes": {"finding": {"evidence_refs": [wrapper]}}}},
-        "allowed_tools": ["evidence.result"],
-        "review_stage": "independent",
-    }
-    denied = tools.call(worker, "evidence.result", {"result_ref": wrapper})
-    assert denied.status == "error" and denied.error.code == "invalid_authorization"
-    assert not worker.results
-    worker.worker_scope["review_stage"] = "informed"
-    read = tools.call(worker, "evidence.result", {"result_ref": wrapper + "#/data/value"})
+    later = tools.begin(author.owner, author.research_id)
+    read = tools.call(later, "evidence.result", {"result_ref": wrapper + "#/data/value"})
     assert read.status == "ok", read
     assert read.data["value"] == original
-    assert wrapper in worker.loaded_evidence_refs
+    assert wrapper in later.loaded_evidence_refs
     assert read.object_ref == root + "#/data/value"
-    assert tools.call(worker, "evidence.result", {"result_ref": read.object_ref}).data == read.data
-    denied = tools.call(worker, "evidence.result", {"result_ref": root})
-    assert denied.status == "error" and denied.error.code == "invalid_authorization"
+    assert tools.call(later, "evidence.result", {"result_ref": read.object_ref}).data == read.data
+    for ref in (root, wrapper + "#/data/value"):
+        assert tools.call(begin(tools), "evidence.result", {"result_ref": ref}).error.code == "not_found"
 
 
-def test_review_report_receipts_keep_exact_selected_report_scope(tools):
+def test_saved_report_receipts_distinguish_the_selected_edition(tools):
     author = begin(tools)
     store = TaskStore(tools.service, tools.config)
     start(store, author)
@@ -230,28 +186,11 @@ def test_review_report_receipts_keep_exact_selected_report_scope(tools):
             {"body": report_id},
             input={"report_id": report_id, "reading": "body"},
         )
-    worker = tools.begin(author.owner, author.research_id)
-    worker.worker_scope = {
-        "review": {
-            "facts": {
-                "nodes": {
-                    "report:selected": {
-                        "report_id": "selected",
-                        "evidence_refs": ["result:selected", "result:unrelated"],
-                    }
-                }
-            }
-        },
-        "allowed_tools": ["evidence.result"],
-        "review_stage": "independent",
-    }
-    response = tools.call(worker, "evidence.result", {"result_ref": "result:selected"})
-    assert response.status == "error" and response.error.code == "invalid_authorization"
-    worker.worker_scope["review_stage"] = "informed"
-    response = tools.call(worker, "evidence.result", {"result_ref": "result:selected#/data/value"})
+    later = tools.begin(author.owner, author.research_id)
+    response = tools.call(later, "evidence.result", {"result_ref": "result:selected#/data/value"})
     assert response.status == "ok" and response.data["value"] == {"body": "selected"}
-    response = tools.call(worker, "evidence.result", {"result_ref": "result:unrelated"})
-    assert response.status == "error" and response.error.code == "invalid_authorization"
+    assert later.loaded_evidence_refs == {"result:selected"}
+    assert "result:unrelated" not in later.results
 
 
 def test_later_record_and_answer_cite_original_frozen_result_without_tool_reread(tools):
@@ -362,88 +301,22 @@ def test_later_citations_reject_missing_foreign_empty_and_inexact_locations(tool
         assert claim.citation_status == "unresolved"
 
 
-@pytest.mark.parametrize(
-    "author_tool", ["research.record.save", "workspace.reference", "code.read"]
-)
-def test_independent_reviewer_cannot_cite_or_read_saved_author_interpretation(tools, author_tool):
+def test_wrapped_source_unit_keeps_original_offset_and_excludes_sibling_text(tools):
     author = begin(tools)
     store = TaskStore(tools.service, tools.config)
     start(store, author)
-    root, wrapper = "result:author", "result:wrapper"
-    value = (
-        {"science_choices": {"rationale": "Author rationale"}}
-        if author_tool == "code.read"
-        else {"kind": "report", "interpretation": "Author conclusion"}
-    )
-    artifact(store, author, root, author_tool, value)
-    artifact(
-        store,
-        author,
-        wrapper,
-        "evidence.result",
-        value,
-        input={"result_ref": root + "#/data/value"},
-    )
-    worker = tools.begin(author.owner, author.research_id)
-    worker.worker_scope = {
-        "review": {"facts": {"nodes": {"finding": {"evidence_refs": [root, wrapper]}}}},
-        "allowed_tools": ["evidence.result"],
-    }
-    for ref in (root, wrapper + "#/data/value"):
-        with pytest.raises(ToolFailure) as error:
-            tools.references(worker, [ref])
-        assert error.value.code == "invalid_authorization"
-        result = tools.call(worker, "evidence.result", {"result_ref": ref})
-        assert result.status == "error" and result.error.code == "invalid_authorization"
-    assert not worker.results
-
-    if author_tool == "code.read":
-        redacted = "result:redacted-code"
-        artifact(store, author, redacted, "code.read", {"science_choices": {"method": "saved"}})
-        with pytest.raises(ToolFailure) as error:
-            tools.references(worker, [redacted])
-        assert error.value.code == "invalid_authorization"
-
-    worker.worker_scope["review_stage"] = "informed"
-    if author_tool == "research.record.save":
-        tools.references(worker, [wrapper])
-        assert wrapper in worker.results
-    else:
-        with pytest.raises(ToolFailure) as error:
-            tools.references(worker, [wrapper])
-        assert error.value.code == "invalid_authorization"
-
-
-def test_worker_evidence_lookup_cannot_grant_authority_over_an_earlier_code_run(tools):
-    from grammosaic.assistant.tools.worker_scope import check_worker_call
-
-    author = begin(tools)
-    store = TaskStore(tools.service, tools.config)
-    start(store, author)
-    root = "result:author-code"
-    artifact(
-        store,
-        author,
-        root,
-        "code.execute",
-        {"id": "author-run", "analysis": {"id": "author-analysis"}},
-    )
-    worker = tools.begin(author.owner, author.research_id)
-    worker.worker_scope = {
-        "allow_computation": True,
-        "allowed_tools": ["evidence.result", "code.execute", "chart.save"],
-    }
-    tools.references(worker, [root + "#/data/value/id"])
-    read = tools.call(worker, "evidence.result", {"result_ref": root + "#/data/value/id"})
-    assert read.status == "ok"
-    assert root in worker.loaded_evidence_refs
-    for name, arguments in [
-        ("code.execute", {"analysis_id": "author-analysis"}),
-        ("chart.save", {"run_id": "author-run"}),
-    ]:
-        with pytest.raises(ToolFailure) as error:
-            check_worker_call(worker, tools.tools, name, arguments)
-        assert error.value.code == "invalid_authorization"
+    units = [{"text": "Original passage", "offset": 12}, {"text": "Another passage"}]
+    root = "result:contents"
+    artifact(store, author, root, "literature.contents", {"units": units})
+    selected = root + "#/data/value/units/0"
+    artifact(store, author, "result:wrapper", "evidence.result", units[0], input={"result_ref": selected})
+    later = tools.begin(author.owner, author.research_id)
+    ref = "result:wrapper#/data/value"
+    read = tools.call(later, "evidence.result", {"result_ref": ref})
+    assert read.status == "ok" and read.object_ref == selected
+    assert read.data["value"] == units[0]
+    denied = tools.call(begin(tools), "evidence.result", {"result_ref": ref})
+    assert denied.error.code == "not_found"
 
 
 @pytest.mark.parametrize(
@@ -456,7 +329,7 @@ def test_worker_evidence_lookup_cannot_grant_authority_over_an_earlier_code_run(
         "workspace.bag.remove",
     ],
 )
-def test_informed_reviewer_reads_only_supplied_operation_locations(tools, source_tool):
+def test_saved_operation_reads_preserve_selected_locations_without_replaying(tools, source_tool):
     author = begin(tools)
     store = TaskStore(tools.service, tools.config)
     start(store, author)
@@ -479,58 +352,34 @@ def test_informed_reviewer_reads_only_supplied_operation_locations(tools, source
         value,
         input={"result_ref": root + "#/data/value"},
     )
-    worker = tools.begin(author.owner, author.research_id)
+    later = tools.begin(author.owner, author.research_id)
     pointer = root + "#/data/value"
-    worker.worker_scope = {
-        "review": {"facts": {"nodes": {"finding": {"evidence_refs": [pointer, wrapper]}}}},
-        "allowed_tools": ["evidence.result", source_tool],
-        "informed_evidence_refs": [unrelated + "#/data/value/effect"],
-    }
-    for ref in (pointer, wrapper, unrelated + "#/data/value/effect"):
-        response = tools.call(worker, "evidence.result", {"result_ref": ref})
-        assert response.status == "error" and response.error.code == "invalid_authorization"
-    assert not worker.results
-    worker.worker_scope["review_stage"] = "informed"
     for ref, expected in (
         (pointer, value),
         (wrapper + "#/data/value", value),
         (unrelated + "#/data/value/effect", "saved"),
     ):
-        response = tools.call(worker, "evidence.result", {"result_ref": ref})
+        response = tools.call(later, "evidence.result", {"result_ref": ref})
         assert response.status == "ok", response
         assert response.data["value"] == expected
-    for ref in (root, unrelated, unrelated + "#/input", pointer + "/../effect"):
-        response = tools.call(worker, "evidence.result", {"result_ref": ref})
-        assert response.status == "error"
-    from grammosaic.assistant.tools.worker_scope import check_worker_call
-
-    with pytest.raises(ToolFailure, match="outside this bounded worker task"):
-        check_worker_call(worker, tools.tools, source_tool, {})
+    assert later.loaded_evidence_refs == {root, wrapper, unrelated}
+    response = tools.call(later, "evidence.result", {"result_ref": pointer + "/../effect"})
+    assert response.status == "error" and response.error.code == "invalid_reference"
+    assert tools.service.get(author.owner, author.research_id)["version"] == author.research["version"]
 
 
 @pytest.mark.parametrize("source_tool", ["exploration.read", "exploration.compare"])
-@pytest.mark.parametrize("stage", ["initial", "informed"])
-def test_reviewer_can_read_supplied_saved_exploration_without_fresh_exploration(
-    tools, source_tool, stage
-):
+def test_saved_exploration_can_be_read_without_fresh_exploration(tools, source_tool):
     author = begin(tools)
     store = TaskStore(tools.service, tools.config)
     start(store, author)
     root = "result:saved-exploration"
     artifact(store, author, root, source_tool, {"common_count": 12})
-    worker = tools.begin(author.owner, author.research_id)
-    worker.worker_scope = {
-        "review": {"facts": {"nodes": {"finding": {"evidence_refs": [root]}}}},
-        "review_stage": stage,
-        "allowed_tools": ["evidence.result", source_tool],
-    }
-    response = tools.call(worker, "evidence.result", {"result_ref": root + "#/data/value"})
+    later = tools.begin(author.owner, author.research_id)
+    response = tools.call(later, "evidence.result", {"result_ref": root + "#/data/value"})
     assert response.status == "ok", response
     assert response.data["value"] == {"common_count": 12}
-    from grammosaic.assistant.tools.worker_scope import check_worker_call
-
-    with pytest.raises(ToolFailure, match="outside this bounded worker task"):
-        check_worker_call(worker, tools.tools, source_tool, {})
+    assert later.loaded_evidence_refs == {root}
 
 
 def test_earlier_proposal_remains_citable_without_fulfilling_current_proposal_delivery(tools):

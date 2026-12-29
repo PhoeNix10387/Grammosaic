@@ -114,7 +114,7 @@ def fail_handler(*_):
     pytest.fail("A saved read must not execute its source handler")
 
 
-def test_worker_imports_parent_read_once_and_keeps_it_on_continue(tools, monkeypatch):
+def test_turn_imports_parent_read_once_and_keeps_it_on_continue(tools, monkeypatch):
     ctx = begin(tools, "blank")
     evidence = call(tools, ctx, "variables.read", ids=["grambank:GB059"]).model_dump()
     runtime = AssistantRuntime(tools.service, tools.config)
@@ -367,16 +367,28 @@ def test_corrected_expert_guidance_allows_source_reread(durable):
     assert worker.call(ctx, name, arguments) == first
 
 
-@pytest.mark.parametrize("entry", ["call", "source_read"])
-def test_saved_source_obeys_current_worker_scope(durable, entry):
-    worker, ctx, _ = durable
+def test_saved_source_still_requires_permission_in_current_turn(durable):
+    from grammosaic.assistant.workflows.runner import CallStep, ResearchAgent, TaskRequirements
+
+    host, ctx, _ = durable
     name = "variables.read"
-    arguments = {"ids": ["grambank:GB059"]}
-    assert worker.call(ctx, name, arguments).status == "ok"
-    worker.tools[name] = replace(worker.tools[name], handler=fail_handler)
-    ctx.worker_scope = {"purpose": "readability", "allowed_tools": [name]}
-    result = getattr(worker, entry)(ctx, name, arguments)
-    assert result.error.code == "invalid_authorization"
+    args = {"ids": ["grambank:GB059"]}
+    assert host.call(ctx, name, args).status == "ok"
+    agent = ResearchAgent(host, ctx, TaskRequirements(allowed_tools=["evidence.result"]))
+    with pytest.raises(ValueError, match="outside host task scope"):
+        agent.call_arguments(CallStep(kind="tool", name=name, arguments=args))
+
+
+def test_background_read_of_evidence_never_authorizes_mutations(durable):
+    host, ctx, _ = durable
+    evidence = call(host, ctx, "variables.read", ids=["grambank:GB059"])
+    host.row["background_delivery"] = True
+    selected = {"result_ref": evidence.result_ref + "#/data"}
+    assert call(host, ctx, "evidence.result", **selected).data["value"] == evidence.data
+    for name in ("code.execute", "chart.save", "workspace.bag.add", "research.record.save"):
+        with pytest.raises(ToolFailure) as error:
+            host.call(ctx, name, {})
+        assert error.value.code == "invalid_authorization"
 
 
 def test_cache_inputs_preserve_defaults_and_distinctions(tools):

@@ -276,36 +276,6 @@
   margin-top: 16px;
   color: var(--color-text-secondary);
 }
-.research-work-workers {
-  margin-block: 6px;
-}
-.research-work-workers > summary {
-  cursor: pointer;
-}
-.research-work-group {
-  margin-top: 8px;
-}
-.research-work-group h4 {
-  margin: 0 0 4px;
-  font-size: var(--text-small);
-  color: var(--color-text-secondary);
-}
-.research-work-card-toggle {
-  display: block;
-  width: 100%;
-  padding: 4px 6px;
-  min-height: 28px;
-  text-align: left;
-  border: 0;
-  background: transparent;
-}
-.research-work-card-toggle:hover,
-.research-work-card-toggle[aria-expanded="true"] {
-  background: var(--color-surface-soft);
-}
-.research-work-delivery {
-  padding-inline: 8px;
-}
 .research-work-note {
   font-size: 12px;
   color: var(--color-text-secondary);

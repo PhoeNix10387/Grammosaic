@@ -460,7 +460,7 @@ def test_pending_execution_confirmation_still_permits_copying_and_editing_source
 
 @pytest.mark.parametrize("background", [True, False])
 def test_table_attachment_screen_and_evidence_share_workspace_actions(background):
-    from grammosaic.assistant.tasks.context import worker_context
+    from grammosaic.assistant.tasks.context import turn_context
     from grammosaic.assistant.tasks.object_readings import object_readings
     from tests.fixtures.assistant.advice import driver
 
@@ -476,7 +476,7 @@ def test_table_attachment_screen_and_evidence_share_workspace_actions(background
         "tool": "workspace.reference", "result_ref": "attachment", "status": "ok",
         "data": {"value": captured},
     }
-    frame = worker_context(
+    frame = turn_context(
         agent.ctx, {"references": [captured]}, "Inspect", None, {}, [original],
         code_writes=agent.code_writes,
     )
@@ -494,36 +494,6 @@ def test_table_attachment_screen_and_evidence_share_workspace_actions(background
         assert reading["run_read"]["arguments"] == {"run_id": "past"}
         assert reading["read"]["arguments"]["row_indices"] == [3]
         assert reading["selected_file"]["row_indices"] == [3]
-
-
-def test_computing_worker_can_run_existing_scripts_without_editing_them(archived_multi_agent):
-    from grammosaic.assistant.tools.native_bindings import computation_inputs
-    from tests.fixtures.assistant.advice import context, tools
-
-    ctx = context()
-    names = ["code.workspace", "code.execute", "code.read", "code.artifact"]
-    ctx.worker_scope = {"allow_computation": True, "allowed_tools": names}
-    agent = ResearchAgent(tools(), ctx, TaskRequirements(allowed_tools=names))
-    assert agent.code_writes == {"code.execute"}
-    surface = {f["name"]: f["description"] for f in agent.native_surface(hosted=True)[0]}
-    assert "code.execute" in surface["code__workspace"]
-    assert "code.edit" not in surface["code__workspace"]
-    receipt = agent.compact_tool_result({
-        "tool": "workspace.reference", "result_ref": "file", "status": "ok",
-        "data": {"value": {
-            "kind": "code", "request": {"run_id": "past", "artifact_name": "input.csv"},
-            "value": {"id": "past", "artifacts": [{"name": "input.csv"}]},
-        }},
-    })
-    reading = receipt["data"]["value"]
-    assert "workspace_import" not in reading
-    assert computation_inputs(reading) == {"artifact", "script"}
-    execute = {"tool": "code.execute", "arguments": {"workspace_entry": "calc.py"}}
-    script = agent.compact_tool_result({
-        "tool": "code.workspace", "result_ref": "script", "status": "ok",
-        "data": {"value": {"name": "calc.py", "execute": execute}},
-    })
-    assert script["data"]["value"]["execute"] == execute
 
 
 def test_large_arrays_round_trip_in_another_run_using_only_the_index_receipt(tools):

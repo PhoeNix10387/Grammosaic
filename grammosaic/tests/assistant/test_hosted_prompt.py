@@ -527,9 +527,7 @@ def test_requested_groups_compose_and_script_and_source_inputs_survive_together(
     menu = agent.native_surface(hosted=True)[0]
     code = next(t for t in menu if t["name"] == "code__execute")
     assert "fresh_inputs" in code["description"]
-    for worker in (False, True):
-        guidance = research_instructions(worker=worker)
-        assert guidance.count(MISSINGNESS_SCOPE) == 1
+    assert research_instructions().count(MISSINGNESS_SCOPE) == 1
     assert MISSINGNESS_SCOPE not in json.dumps(menu)
     assert MISSINGNESS_SCOPE not in agent.tools.tools["code.execute"].description
 

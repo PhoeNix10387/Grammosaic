@@ -186,7 +186,6 @@ def read_history(service, owner, research_id, request, *, current_task_id=None):
             .join(TaskRow)
             .where(
                 TaskRow.research_id == research_id,
-                func.json_extract(TaskRow.payload, "$.worker").is_(None),
                 EventRow.id > request.after,
                 or_(
                     visible_history_events(), EventRow.payload["kind"].as_string() == "tool_started"

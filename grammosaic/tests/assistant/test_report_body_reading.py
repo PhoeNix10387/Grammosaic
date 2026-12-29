@@ -35,7 +35,7 @@ def test_body_and_explicit_html_read_the_same_saved_document(monkeypatch):
     monkeypatch.setattr("grammosaic.app.reports.read_report_preview", read)
     host = WorkspaceTools()
     host.service = object()
-    ctx = SimpleNamespace(owner="owner", research_id="research", worker_scope=None)
+    ctx = SimpleNamespace(owner="owner", research_id="research")
     body = host.workspace_report_read(ctx, ReportRead(report_id="report"))
     assert body["value"]["body"] == "Original finding."
     assert "html" not in body["value"]
@@ -65,9 +65,7 @@ def test_structured_report_body_does_not_duplicate_narrative_or_author_records(m
     )
     host = WorkspaceTools()
     host.service = object()
-    ctx = SimpleNamespace(
-        owner="owner", research_id="research", worker_scope={"purpose": "readability"}
-    )
+    ctx = SimpleNamespace(owner="owner", research_id="research")
     value = host.workspace_report_read(ctx, ReportRead(report_id="report"))["value"]
     assert value["body"] == "Uncertain association"
     assert all(key not in value for key in ("html", "narrative", "records"))
@@ -86,7 +84,7 @@ def test_captured_report_without_body_offers_body_read_not_html_as_evidence():
     assert value["original_html"]["arguments"] == {"report_id": "report", "reading": "html"}
 
 
-def test_modes_keep_rendered_additions_and_exclude_private_reader_notes(monkeypatch):
+def test_report_modes_separate_rendered_additions_and_author_records(monkeypatch):
     saved = {
         "id": "report",
         "narrative": {"answer": {"text": "Draft answer"}},
@@ -103,7 +101,7 @@ def test_modes_keep_rendered_additions_and_exclude_private_reader_notes(monkeypa
     )
     host = WorkspaceTools()
     host.service = object()
-    ctx = SimpleNamespace(owner="owner", research_id="research", worker_scope=None)
+    ctx = SimpleNamespace(owner="owner", research_id="research")
     body = host.workspace_report_read(ctx, ReportRead(report_id="report"))["value"]
     assert body["body"] == "Rendered answer and generated caption.\nTechnical appendix"
     assert not {"narrative", "records", "results", "html"}.intersection(body)
@@ -117,12 +115,6 @@ def test_modes_keep_rendered_additions_and_exclude_private_reader_notes(monkeypa
     ]
     assert draft["narrative"] == saved["narrative"]
     assert not {"html", "records", "results"}.intersection(draft)
-    ctx.worker_scope = {"purpose": "readability"}
-    for reading in ("body", "draft", "details", "html"):
-        value = host.workspace_report_read(ctx, ReportRead(report_id="report", reading=reading))[
-            "value"
-        ]
-        assert "records" not in value and "results" not in value
 
 
 def test_missing_rendered_body_does_not_use_draft_as_a_substitute():
@@ -154,7 +146,7 @@ def test_report_readback_supplies_rendered_source_links(monkeypatch):
     )
     host = WorkspaceTools()
     host.service = object()
-    ctx = SimpleNamespace(owner="owner", research_id="research", worker_scope=None)
+    ctx = SimpleNamespace(owner="owner", research_id="research")
     for reading in ("body", "details", "figures"):
         value = host.workspace_report_read(ctx, ReportRead(report_id="report", reading=reading))
         assert [(entry["anchor"], entry["urls"]) for entry in value["value"]["source_links"]] == [

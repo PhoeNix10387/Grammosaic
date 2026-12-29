@@ -50,14 +50,9 @@ def command(**kwargs):
 
 
 def test_update_is_atomic_idempotent_and_keeps_scientific_authority(tools):
-    from grammosaic.assistant.tasks import reviewers
-    from grammosaic.assistant.tasks.store import TaskStore
-
     ctx = begin(tools)
     task = actual_turn(tools, ctx)
     before = tools.service.get(ctx.owner, ctx.research_id)
-    runtime = SimpleNamespace(store=TaskStore(tools.service, tools.config))
-    review_before = reviewers.snapshot(runtime, ctx, include_evidence=False)
     body = command(title="样本支持核查", question="当前资料能回答什么")
     result = update(tools.service, ctx.owner, ctx.research_id, body, task_context=task)
     assert update(tools.service, ctx.owner, ctx.research_id, body, task_context=task) == result
@@ -73,7 +68,6 @@ def test_update_is_atomic_idempotent_and_keeps_scientific_authority(tools):
     )
     assert renamed["activity"]["question"] == body.question
     assert tools.service.get(ctx.owner, ctx.research_id) == before
-    assert reviewers.snapshot(runtime, ctx, include_evidence=False) == review_before
     summary = context_summary(tools.service, ctx.owner, ctx.research_id, ctx.task_id)
     assert summary["primary_activity_id"] == identity
     assert summary["activities"][0]["source_counts"]["message"] == 1
@@ -296,13 +290,9 @@ def test_failed_optional_organization_preserves_answer_without_claiming_a_write(
     assert history(tools.service, ctx.owner, ctx.research_id).activities == []
 
 
-def test_stopped_turn_and_worker_cannot_reorganize(tools):
+def test_stopped_turn_cannot_reorganize(tools):
     ctx = begin(tools)
     actual_turn(tools, ctx)
-    ctx.worker_scope = {"allowed_tools": ["workspace.activity.update"]}
-    outcome = tools.call(ctx, "workspace.activity.update", command(title="子任务改写").model_dump())
-    assert outcome.status == "error"
-    ctx.worker_scope = None
     with tools.service.database.session() as session:
         session.get(TaskRow, ctx.task_id).status = "stopped"
         session.commit()

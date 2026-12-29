@@ -1,6 +1,5 @@
 """Host-injected ownership, frozen inputs, validated dispatch and reusable result identities."""
 
-from grammosaic import policy
 from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.types import Tool
 
@@ -168,12 +167,6 @@ def register_tools(self):
         workspace,
     )
 
-    independent_tools = ()
-    if policy.MULTI_AGENT_ENABLED:
-        from grammosaic.assistant.tools.handlers.workers import tool_specs
-
-        independent_tools = tool_specs(self)
-
     run_script = ("code.execute", "Run the script by filename with code.execute.workspace_entry.")
     script_actions = {
         "code.read": (
@@ -219,7 +212,6 @@ def register_tools(self):
             self.activity_update,
             "workspace_write",
         ),
-        *independent_tools,
         (
             "chart.save",
             "Create or revise a workbench chart from saved CSV data without executing code.",

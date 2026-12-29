@@ -9263,7 +9263,7 @@ export interface components {
              * Role
              * @enum {string}
              */
-            role: "analysis" | "comparison" | "review" | "report" | "reason" | "finding" | "record" | "material";
+            role: "analysis" | "comparison" | "report" | "reason" | "finding" | "record" | "material";
             /** Title */
             title: string;
             /** Summary */
@@ -10874,8 +10874,6 @@ export interface components {
             edition?: components["schemas"]["ReportEdition"] | null;
             primary?: components["schemas"]["ReportPreference"] | null;
             suggestion?: components["schemas"]["RevisionNotice"] | null;
-            /** Final Review Limitations */
-            final_review_limitations?: string[];
             /** Evidence Updates */
             evidence_updates?: {
                 [key: string]: components["schemas"]["ReviewCause"][];
@@ -11045,8 +11043,6 @@ export interface components {
             edition?: components["schemas"]["ReportEdition"] | null;
             primary?: components["schemas"]["ReportPreference"] | null;
             suggestion?: components["schemas"]["RevisionNotice"] | null;
-            /** Final Review Limitations */
-            final_review_limitations?: string[];
             /** Html */
             html: string;
             /** Affected Passages */
@@ -11063,13 +11059,6 @@ export interface components {
             kind: "report";
             /** Report Id */
             report_id: string;
-        };
-        /** ReportReviewWait */
-        ReportReviewWait: {
-            /** Report Id */
-            report_id: string;
-            /** Worker Ids */
-            worker_ids: string[];
         };
         /** ReportSnapshot */
         ReportSnapshot: {
@@ -11105,8 +11094,6 @@ export interface components {
             edition?: components["schemas"]["ReportEdition"] | null;
             primary?: components["schemas"]["ReportPreference"] | null;
             suggestion?: components["schemas"]["RevisionNotice"] | null;
-            /** Final Review Limitations */
-            final_review_limitations?: string[];
         };
         /** RequirementRevision */
         RequirementRevision: {
@@ -13927,23 +13914,6 @@ export interface components {
             reply_links?: {
                 [key: string]: components["schemas"]["PathTarget"];
             };
-            /** Worker Continuation Task Id */
-            worker_continuation_task_id?: string | null;
-            /** Worker Completion Task Id */
-            worker_completion_task_id?: string | null;
-            worker_consumed_by?: components["schemas"]["ActionContext"] | null;
-            /** Reviewer Initial */
-            reviewer_initial?: {
-                [key: string]: unknown;
-            } | null;
-            /** Review Resolution */
-            review_resolution?: {
-                [key: string]: unknown;
-            } | null;
-            /** Worker */
-            worker?: {
-                [key: string]: unknown;
-            } | null;
             /** Delegation Id */
             delegation_id?: string | null;
             interrupted_work?: components["schemas"]["ActionContext"] | null;
@@ -14029,12 +13999,7 @@ export interface components {
             interrupted_work_disposition?: ("continue" | "fulfilled" | "superseded" | "stopped") | null;
             /** Discussion Only */
             discussion_only?: boolean | null;
-            report_review_wait?: components["schemas"]["ReportReviewWait"] | null;
             sample_coverage?: components["schemas"]["CoverageFigure"] | null;
-            /** Worker Output */
-            worker_output?: {
-                [key: string]: unknown;
-            } | null;
             /** Disposition */
             disposition?: ("continue" | "answer" | "wait_background" | "wait_researcher" | "blocked" | "deliver") | null;
             delivery?: components["schemas"]["Delivery"] | null;
@@ -14086,23 +14051,6 @@ export interface components {
             reply_links?: {
                 [key: string]: components["schemas"]["PathTarget"];
             };
-            /** Worker Continuation Task Id */
-            worker_continuation_task_id?: string | null;
-            /** Worker Completion Task Id */
-            worker_completion_task_id?: string | null;
-            worker_consumed_by?: components["schemas"]["ActionContext"] | null;
-            /** Reviewer Initial */
-            reviewer_initial?: {
-                [key: string]: unknown;
-            } | null;
-            /** Review Resolution */
-            review_resolution?: {
-                [key: string]: unknown;
-            } | null;
-            /** Worker */
-            worker?: {
-                [key: string]: unknown;
-            } | null;
             /** Delegation Id */
             delegation_id?: string | null;
             interrupted_work?: components["schemas"]["ActionContext"] | null;

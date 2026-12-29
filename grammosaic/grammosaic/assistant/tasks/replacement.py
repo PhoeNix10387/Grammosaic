@@ -30,13 +30,6 @@ def _descendants(session, research, source, generation):
                 row.payload.get("resumed_from") or {},
                 row.payload.get("delegated_request") or {},
             ]
-            worker = row.payload.get("worker") or {}
-            links.append(
-                {
-                    "task_id": worker.get("parent_task_id"),
-                    "generation": worker.get("parent_generation"),
-                }
-            )
             if any(
                 link.get("task_id") in affected
                 and (

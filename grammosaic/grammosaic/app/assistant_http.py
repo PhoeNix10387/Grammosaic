@@ -13,7 +13,6 @@ from research_literature.errors import LiteratureUnavailableError
 from research_literature.reading.validation import validate_file
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
-from grammosaic import policy
 from grammosaic.assistant.tasks.store import (
     ReplaceUserMessage,
     StartTask,
@@ -26,7 +25,6 @@ from grammosaic.assistant.tasks.web_sources import WEB_SOURCE_EVENTS
 from grammosaic.assistant.tools.contracts import ToolResult
 from grammosaic.platform.contracts import Model
 from grammosaic.research.publication import public_library_reading
-from grammosaic.research.task_admission import ACTIVE_TASK_STATES
 
 
 class SourceOut(Model):
@@ -87,10 +85,6 @@ def install_routes(app, runtime, user, config):
         if values is None:
             return Response(status_code=304, headers=headers)
         response.headers.update(headers)
-        if view == "workbench" and not policy.MULTI_AGENT_ENABLED:
-            values = [
-                row for row in values if not row.worker or row.status not in ACTIVE_TASK_STATES
-            ]
         return values
 
     @app.post("/api/researches/{research_id}/tasks", response_model=TaskOut, status_code=202)

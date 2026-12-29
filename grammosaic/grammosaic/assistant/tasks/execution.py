@@ -52,7 +52,6 @@ def web_allowed(database, owner, research_id, row):
 
 
 class DurableTools(ResearchTools):
-    report_review_resume = False
     workspace_reads_only = False
 
     def __init__(self, runtime, row, generation, emit, *, allow_web=True):
@@ -60,7 +59,7 @@ class DurableTools(ResearchTools):
             runtime.store.service,
             runtime.config,
             runtime.retrieval,
-            allow_web=allow_web and not row.get("worker"),
+            allow_web=allow_web,
         )
         self.runtime, self.row, self.generation, self.emit = runtime, row, generation, emit
 
@@ -93,13 +92,7 @@ class DurableTools(ResearchTools):
             from grammosaic.assistant.tasks.autoresearch import background_report_request
 
             if not (
-                self.report_review_resume and name in {
-                    "research.record.save",
-                    "research.review.request",
-                    "research.review.resolve",
-                    "workspace.report.generate",
-                }
-                or name == "workspace.report.generate"
+                name == "workspace.report.generate"
                 and (
                     not arguments.get("complete")
                     or (arguments.get("report_id") and not arguments.get("closure_record_id"))

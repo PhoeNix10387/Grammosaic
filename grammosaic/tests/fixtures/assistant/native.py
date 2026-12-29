@@ -77,8 +77,6 @@ def current_frame(messages):
             _apply_field_updates(frame, update)
             for field, delta in update.get("object_updates", {}).items():
                 _apply_field_updates(frame[field], delta)
-            if "expert_inputs_append" in update:
-                frame["pending_expert_inputs"]["messages"].extend(update["expert_inputs_append"])
             if "memory_update" in update:
                 delta = update["memory_update"]
                 entries = {

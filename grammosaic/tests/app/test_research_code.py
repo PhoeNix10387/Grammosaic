@@ -233,10 +233,10 @@ def test_code_run_keeps_declared_science_with_original_execution(coding):
     assert client.get(f"{base}/{run['id']}").json()["science_choices"] == choices.model_dump()
     reader = CodeTools()
     reader.service = service
-    context = Invocation(owner, research_id, {}, worker_scope={"review": {"nodes": ["scope"]}})
-    independent = reader.code_read(context, CodeRunRead(run_id=run["id"]))["value"]
-    assert independent["science_choices_declared"] is True
-    assert independent["science_choices"] == choices.model_dump(exclude={"rationale"})
+    context = Invocation(owner, research_id, {})
+    saved = reader.code_read(context, CodeRunRead(run_id=run["id"]))["value"]
+    assert saved["science_choices_declared"] is True
+    assert saved["science_choices"] == choices.model_dump()
     assert code.execute(service, owner, research_id, request).id == run["id"]
     with pytest.raises(ConflictError):
         changed = choices.model_copy(update={"sample_selection": "Use X at least 3."})

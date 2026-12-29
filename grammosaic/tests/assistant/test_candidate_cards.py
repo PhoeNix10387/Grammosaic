@@ -15,7 +15,7 @@ from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 def test_candidate_request_keeps_latest_request_separate_from_original_research_question():
     from types import SimpleNamespace
 
-    from grammosaic.assistant.tasks.context import worker_context
+    from grammosaic.assistant.tasks.context import turn_context
 
     ctx = SimpleNamespace(
         research={"view": {}, "question": "Language and social life", "materials": []},
@@ -24,7 +24,7 @@ def test_candidate_request_keeps_latest_request_separate_from_original_research_
         unknown_operations=set(),
     )
     latest = "Clusivity and principal subsistence; only find variable facts"
-    view = worker_context(
+    view = turn_context(
         ctx,
         {},
         latest,

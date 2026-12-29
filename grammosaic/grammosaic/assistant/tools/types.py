@@ -52,7 +52,7 @@ class Tool:
 
     # Discovery identifies capabilities; description retains the full native call contract.
     discovery_summary: str = ""
-    # An action on a returned object is useful only if the role can expose it.
+    # An action on a returned object is useful only if this task can expose it.
     next_actions: tuple[tuple[str, str], ...] = ()
 
     def instructions(self, permitted=None):
@@ -88,8 +88,6 @@ class Invocation:
     task_id: str | None = None
     task_generation: int | None = None
     references: list[dict] = field(default_factory=list)
-    # Trusted child-task contract; never supplied by model tool arguments.
-    worker_scope: dict | None = None
     # Bound to the working model view, not to a label in an assistant response.
     reply_direction: tuple[BaseModel, dict] | None = None
     unknown_operations: set[str] = field(default_factory=set)

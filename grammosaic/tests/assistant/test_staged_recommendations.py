@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.assistant.tasks.context import worker_context
+from grammosaic.assistant.tasks.context import turn_context
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.session import (
     SessionPrompt,
@@ -306,7 +306,7 @@ def test_native_finish_restores_original_references_and_send_preserves_user_edit
     with store.database.session() as session:
         row = session.get(TaskRow, followup["id"])
         message = read_user_message(session, row)
-        opening = worker_context(ctx, row.payload, "ignored", message, {}, [])
+        opening = turn_context(ctx, row.payload, "ignored", message, {}, [])
     assert message.text == question
     assert [ref.request.model_dump(mode="json") for ref in message.references] == refs
     assert followup["parent_id"] == original["id"]

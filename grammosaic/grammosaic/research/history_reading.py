@@ -520,7 +520,6 @@ def _visible_generation(generation):
     task = s.TaskRow.payload
     withdrawn = task["withdrawn_from_generation"].as_integer()
     return (
-        func.json_extract(task, "$.worker").is_(None),
         func.coalesce(task["withdrawn"].as_boolean(), False).is_(False),
         withdrawn.is_(None) | (generation < withdrawn),
     )

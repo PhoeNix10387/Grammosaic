@@ -225,7 +225,7 @@ def recover_unsent(session, row, current_resources):
         or payload.get("origin") not in {"user", "initial_question"}
         or not payload.get("user_message_event_id")
         or any(payload.get(key) for key in (
-            "interrupted_work", "work_resolution", "delegation_id", "worker",
+            "interrupted_work", "work_resolution", "delegation_id",
             "withdrawn", "result", "error", "parent_turn",
         ))
     ):
@@ -332,7 +332,7 @@ def initialize_turn(
                 },
             )
         )
-    context = turn_context(
+    context = _stored_turn_context(
         session,
         row,
         source=source,
@@ -378,7 +378,7 @@ def initialize_turn(
     )
 
 
-def turn_context(
+def _stored_turn_context(
     session, task, *, source, user_message_event_id, references, continuation_from=None
 ):
     """Build internal context after the caller records its message, before commit/queue.
@@ -483,7 +483,6 @@ def recent_history(
                 .where(
                     TaskRow.research_id == research_id,
                     branch,
-                    func.json_extract(TaskRow.payload, "$.worker").is_(None),
                     EventRow.id < before,
                     EventRow.payload["kind"].as_string() == "message",
                     EventRow.payload["data"]["source"]
@@ -544,7 +543,6 @@ def recent_history(
                     TaskRow.research_id == research_id,
                     branch,
                     assistant_history(research_id),
-                    func.json_extract(TaskRow.payload, "$.worker").is_(None),
                     EventRow.id < before,
                     or_(EventRow.id >= adjacent_start, TaskRow.id.in_(ancestors)),
                     or_(
@@ -943,8 +941,7 @@ def _field_updates(previous, current, directories, *, entry_directories=None):
             continue
         old = {tuple(entry.get(key) for key in keys): entry for entry in before}
         new = {tuple(entry.get(key) for key in keys): entry for entry in after}
-        # Review slot notices have no worker ID. If identities are ambiguous,
-        # send the whole directory rather than collapsing two observations.
+        # An ambiguous identity cannot describe removals or replacements.
         if len(old) != len(before) or len(new) != len(after):
             continue
         delta = {
@@ -1293,11 +1290,6 @@ class ResearchPrompt:
             frame["current_request"] = request
         if self.frame.get("delegated_request") or delegated:
             frame["delegated_request"] = delegated
-        if "review_stage" in frame:
-            from grammosaic.assistant.tasks.reviewers import compact_evidence, compact_guidance
-
-            frame = compact_evidence(compact_guidance(frame))
-
         focused = frame.pop("_user_followup", False)
         parent_id = frame.pop("_followup_parent", None)
         if ordinary_turn(frame):
@@ -1442,7 +1434,6 @@ class SessionPrompt(ResearchPrompt):
                     "saved_evidence": ("result_ref",),
                     "evidence_directory": ("reference",),
                     "active_skills": ("id", "part"),
-                    "independent_reviews": ("id",),
                     "expert_guidance": ("id",),
                     "recent_conversation": ("event_id", "task_id", "generation"),
                     "tools": ("name",),
@@ -1461,16 +1452,6 @@ class SessionPrompt(ResearchPrompt):
                     )
             if object_updates:
                 update["object_updates"] = object_updates
-            if "pending_expert_inputs" in changed and "pending_expert_inputs" in self._last_frame:
-                pending = changed["pending_expert_inputs"]
-                previous = self._last_frame["pending_expert_inputs"]
-                old_messages = previous["messages"]
-                if _same_json(
-                    {key: value for key, value in pending.items() if key != "messages"},
-                    {key: value for key, value in previous.items() if key != "messages"},
-                ) and _same_json(pending["messages"][: len(old_messages)], old_messages):
-                    update["expert_inputs_append"] = pending["messages"][len(old_messages) :]
-                    changed.pop("pending_expert_inputs")
             if "research_memory" in changed and "research_memory" in self._last_frame:
                 memory = changed.pop("research_memory")
                 update["memory_update"] = _memory_updates(

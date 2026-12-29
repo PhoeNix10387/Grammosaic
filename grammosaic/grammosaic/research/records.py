@@ -627,10 +627,7 @@ def read_records(
                 request_event_id(),
                 TaskRow.payload["citation_quantities"],
             )
-            .where(
-                TaskRow.research_id == research.id,
-                TaskRow.payload["worker"].as_string().is_(None),
-            )
+            .where(TaskRow.research_id == research.id)
             .order_by(TaskRow.id)
         )
     )

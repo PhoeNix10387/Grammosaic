@@ -7,7 +7,6 @@ from uuid import uuid4
 from sqlalchemy import JSON, func, select
 from sqlalchemy import text as sql_text
 
-from grammosaic import policy
 from grammosaic.app.report_narrative import report_source_issues
 from grammosaic.app.report_rendering import render_report
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
@@ -343,7 +342,7 @@ def _check_report_sources(materials):
         )
 
 
-def _mandate_closure_limitations(
+def _require_mandate_closure(
     session, current, row, report, delegation_id, closure_record_id, records
 ):
     review = closure_record(records, closure_record_id, complete=True)
@@ -365,11 +364,6 @@ def _mandate_closure_limitations(
         raise InvalidInputError(
             "The scientific basis changed; save and review an updated report."
         )
-    if not policy.MULTI_AGENT_ENABLED:
-        return []
-    from grammosaic.assistant.tasks.reviewers import require_closure_covered
-
-    return require_closure_covered(session, current, review, records)
 
 
 def _require_latest_draft(session, row):
@@ -486,14 +480,11 @@ def publish_saved_report(
             check_current(citations, records, report_id=report_id)
         _check_report_sources(report.materials)
         _check_report_artifacts(researches, owner, research_id, report.materials, session)
-        limitations = []
         if delegation_id is not None:
-            limitations = _mandate_closure_limitations(
+            _require_mandate_closure(
                 session, current, row, report, delegation_id, closure_record_id, records
             )
-        limitations.extend(
-            require_report_covered(session, current, report_id, task_context=task_context)
-        )
+        require_report_covered(session, row, task, same_turn=same_turn)
         publication = {
             **row.payload,
             # A resumed task can publish an earlier checked draft. It is this
@@ -502,7 +493,6 @@ def publish_saved_report(
             "source_task_generation": task.generation,
             "publication": "published",
             "edition": {**row.payload["edition"], "delivered_at": utc_now().isoformat()},
-            "final_review_limitations": list(dict.fromkeys(limitations)),
         }
         if delegation_id is not None:
             if "report" not in delegation.get("requested_outputs", []):

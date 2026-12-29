@@ -170,9 +170,6 @@ const toolLabels: Record<string, string> = {
   "materials.reduction.select": "保存选定成分",
   "research.record.save": "记录研究发现",
   "research.files": "读取研究中的文件",
-  "research.review.request": "发起独立审阅",
-  "research.review.resolve": "记录审阅处理",
-  "research.worker.read": "查看分项研究进展",
   "evidence.find_passages": "正在定位原文段落",
   "evidence.result": "读取保存的研究依据",
   "workspace.activity.update": "整理研究记录",
@@ -206,7 +203,6 @@ const recordOnly = new Set([
   "research.actions",
   "code.list",
   "workspace.delegation.start",
-  "research.worker.read",
   "workspace.goal.save",
   "workspace.analysis.save",
   "workspace.requirement.save",
@@ -733,7 +729,6 @@ const phaseEvents = new Set([
   "tool_started",
   "tool_completed",
   "code_work",
-  "reviewer_initial",
   "result",
   "error",
   "stopped",
@@ -786,13 +781,11 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
       (item.kind === "native_request" && Array.isArray(item.data.web_sources))
     ),
   );
-  const waiting = task.result?.report_review_wait
-    ? "报告草稿已保存，等待独立审阅"
-    : task.result?.disposition === "wait_background"
-      ? "等待后台工作，完成后继续"
-      : task.result?.disposition === "wait_researcher"
-        ? "等待补充回答"
-        : undefined;
+  const waiting = task.result?.disposition === "wait_background"
+    ? "等待后台工作，完成后继续"
+    : task.result?.disposition === "wait_researcher"
+      ? "等待补充回答"
+      : undefined;
   const current = {
     label: task.status === "queued" && task.origin === "user"
       ? "已收到请求，正在排队"
@@ -938,11 +931,7 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
       if (status === "running") return label(event.data.background ? "正在执行后台代码" : "正在执行代码");
       if (status === "succeeded") return label("代码执行完成，结果已保存", false);
       return label("代码执行未完成，已保存运行状态", false);
-    case "reviewer_initial":
-      return label("独立审阅已保存初步意见");
     case "result":
-      if (event.data.report_review_wait)
-        return label("报告草稿已保存，等待独立审阅", false);
       if (event.data.disposition === "wait_background")
         return label("等待后台工作，完成后继续", false);
       if (event.data.disposition === "wait_researcher" || event.data.status === "needs_clarification")
@@ -1034,13 +1023,12 @@ export function showAssistantActivity(
   const receipt = [...events].reverse().find(
     (event) => event.generation === task.generation && event.kind === "result",
   )?.data;
-  if (receipt?.disposition === "deliver" && !receipt.report_review_wait) return false;
+  if (receipt?.disposition === "deliver") return false;
   return (
     pollingStatuses.has(task.status) ||
     task.status === "waiting_for_input" ||
     task.result?.disposition === "wait_background" ||
     task.result?.disposition === "wait_researcher" ||
-    !!task.result?.report_review_wait ||
     eventsError ||
     !!connectionError
   );

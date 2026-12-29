@@ -463,7 +463,7 @@ def research_deliveries(
             label = materials[identity]
             add(task, label, kind, identity)
     # A host continuation inherits work from the actual turn it continues.
-    # Ordinary user follow-ups and independent reviewers have separate deliveries.
+    # Ordinary user follow-ups have their own deliveries.
     continuations = {
         task: row.continued_id for task, row in tasks.items()
         if row.continued_id in tasks
@@ -489,7 +489,6 @@ def requested_products(session, research, delegation, task, result, *, narrative
     tasks = set(session.scalars(select(TaskRow.id).where(
         TaskRow.research_id == research.id,
         TaskRow.payload["delegation_id"].as_string() == delegation["id"],
-        func.json_extract(TaskRow.payload, "$.worker").is_(None),
     )))
     tasks.update((task.id, delegation["task_id"]))
     directory = research_deliveries(session, research, products_only=True)

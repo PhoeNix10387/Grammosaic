@@ -177,8 +177,7 @@ def start_research(service, owner, research_id, command, *, task_context=None):
             # An explicit tool call within original research must not replace its request.
         else:
             if source and (
-                source.payload.get("worker")
-                or source.payload.get("background_delivery")
+                source.payload.get("background_delivery")
                 or (source.payload.get("request") or {}).get("requested_output") == "report"
             ):
                 raise InvalidAuthorizationError("这次操作只能完成已交办的工作，不能新建持续委托。")
@@ -283,7 +282,7 @@ def revised_request(session, value, row, result):
     ):
         return value, False
     if (
-        row.payload.get("worker") or row.payload.get("background_delivery")
+        row.payload.get("background_delivery")
         or message.event_id <= (previous or value.get("message_event_id") or 0)
         or not change.excerpt.strip() or change.excerpt not in message.text
     ):

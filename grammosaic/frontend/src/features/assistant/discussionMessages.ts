@@ -18,7 +18,7 @@ export function assistantMessageId(task: Task, events: Event[]) {
   if ("assistant_message_event_id" in task && task.assistant_message_event_id != null)
     return task.assistant_message_event_id;
   return [...events].reverse().find(({ kind, generation, data }) =>
-    (kind === "result" || kind === "reply") && generation === task.generation && !data.report_review_wait &&
+    (kind === "result" || kind === "reply") && generation === task.generation &&
     (typeof data.text === "string" && data.text || typeof data.question === "string" && data.question),
   )?.id;
 }

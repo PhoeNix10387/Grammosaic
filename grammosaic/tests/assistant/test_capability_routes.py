@@ -110,10 +110,7 @@ def test_only_a_repeated_unchanged_directory_stops_and_never_a_research_read():
         observe()
 
 
-def test_registered_tools_are_reachable_from_domains(monkeypatch):
-    from grammosaic import policy
-
-    monkeypatch.setattr(policy, "MULTI_AGENT_ENABLED", True)
+def test_registered_tools_are_reachable_from_domains():
     dispatcher = driver().tools
     dispatcher.web_provider = "codex"
     register_tools(dispatcher)

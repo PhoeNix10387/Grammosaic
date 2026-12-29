@@ -1723,7 +1723,7 @@ export function currentConversationTask(
   if (request.delegation_id) delegationIds.add(request.delegation_id);
   let latest = request;
   for (const item of tasks.slice(tasks.indexOf(request) + 1)) {
-    if (item.origin !== "host_continuation" || item.worker) continue;
+    if (item.origin !== "host_continuation") continue;
     if (
       (item.parent_id && related.has(item.parent_id)) ||
       (item.delegation_id && delegationIds.has(item.delegation_id))
@@ -1742,7 +1742,7 @@ function discussionRoundsBefore(
   delegations: Study["server"]["delegations"],
 ): DiscussionRound[] {
   if (!current) return [];
-  const visible = tasks.filter((task) => task.research_id === current.research_id && !task.worker);
+  const visible = tasks.filter((task) => task.research_id === current.research_id);
   const currentIndex = visible.findIndex((task) => task.id === current.id);
   const requests = visible
     .map((task, index) => ({ task, index }))

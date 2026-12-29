@@ -141,7 +141,6 @@ def test_old_report_archive_and_workbench_addresses_lose_access_together(clients
                     "publication": "published",
                     "title": "Saved report",
                     "created_at": "2026-12-18T00:00:00Z",
-                    "final_review_limitations": [],
                     "html": "<p>Original statement</p>",
                 },
             )

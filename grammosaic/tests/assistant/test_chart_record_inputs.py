@@ -135,14 +135,12 @@ def test_record_inputs_from_screen_attachment_and_artifact(saved_csv, tmp_path, 
                 resolved("code.artifact", {**read, "row_indices": {
                     "selection_ref": pointer.replace("/items/1/", "/items/0/"),
                 }})
-            # A saved address does not broaden an independent reviewer's scope.
             decoded = agent.handles.decode_inputs(read)
             root = decoded["row_indices"]["selection_ref"].partition("#")[0]
             ctx.loaded_evidence_refs.add(root)
-            ctx.worker_scope = {"review": {"facts": {"nodes": {}}}}
-            with pytest.raises(ValueError, match="Independent review"):
-                resolved("code.execute", {"files": [mount]})
-            ctx.worker_scope = None
+            assert resolved("code.execute", {"files": [mount]})["files"] == files
+            with pytest.raises(ValueError, match="different table or run"):
+                resolved("code.execute", {"files": [{**mount, "run_id": "other"}]})
         assert not direct_readers(["code.artifact"], {"items": [mark]})
     finally:
         tools.close()

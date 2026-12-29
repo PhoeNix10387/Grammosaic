@@ -33,7 +33,6 @@ RECEIPT_READERS = frozenset().union(
         "research.history",
         "research.memory",
         "research.record.read",
-        "research.worker.read",
         "workspace.read",
         "variables.source",
         "workspace.requirement.read",
@@ -165,7 +164,7 @@ _VIEW_GROUPS = frozenset({
     "card", "retrieval_paths", "targets", "background_status", "pairing_scenarios",
     "source_details", "sections", "documents",
     "active_work", "completed_code_runs", "current_work", "index", "references",
-    "memory", "workers", "reports", "readings", "analyses", "visualizations", "evidence_uses",
+    "memory", "reports", "readings", "analyses", "visualizations", "evidence_uses",
     "adopted", "pairings", "sample_checks", "material_uses", "working_materials",
 })
 _ACTION_SLOTS = frozenset({
@@ -338,7 +337,7 @@ class NativeBindings:
 
     @property
     def workspace_read_only(self):
-        return self.requirements.background_delivery or self.ctx.worker_scope is not None
+        return self.requirements.background_delivery
 
     @property
     def code_writes(self):
@@ -347,7 +346,7 @@ class NativeBindings:
         return writes - {"code.workspace", "code.edit"} if self.workspace_read_only else writes
 
     def model_tool(self, name):
-        """Use the same role projection for the unopened index and the opened contract."""
+        """Use the same permissions for the unopened index and the opened contract."""
         tool = self.tools.tools[name]
         if name != "code.workspace" or not self.workspace_read_only:
             return tool
@@ -360,30 +359,6 @@ class NativeBindings:
                 "historical source and start_line/line_count to page."
             ),
         )
-
-    @staticmethod
-    def _worker_reference(reference, index):
-        path = f"references.{index}"
-        if not isinstance(reference, dict):
-            raise ValueError(f"{path}: supply a research object reference.")
-        pattern = reference.get("missing_pattern")
-        if pattern is None:
-            return reference
-        path += ".missing_pattern"
-        if not isinstance(pattern, list):
-            raise ValueError(f"{path}: supply an array of missingness reasons or null.")
-        reasons = {}
-        for position, item in enumerate(pattern):
-            if (
-                not isinstance(item, dict)
-                or not isinstance(item.get("column_id"), str)
-                or not isinstance(item.get("reason"), str)
-            ):
-                raise ValueError(f"{path}.{position}: supply a column_id and reason as strings.")
-            if item["column_id"] in reasons:
-                raise ValueError(f"{path}.{position}: give only one reason per column_id.")
-            reasons[item["column_id"]] = item["reason"]
-        return {**reference, "missing_pattern": reasons}
 
     def model_arguments(self, name, schema):
         if "operation_id" in schema.get("properties", {}) and self.tools.tools[name].effect in {
@@ -409,13 +384,6 @@ class NativeBindings:
         if name.startswith("knowledge."):
             from grammosaic.assistant.tools.knowledge_bindings import unbind
             args = unbind(name, args)
-        if name == "research.worker.start" and "references" in args:
-            if not isinstance(args["references"], list):
-                raise ValueError("references: supply an array of research object references.")
-            args["references"] = [
-                self._worker_reference(reference, index)
-                for index, reference in enumerate(args["references"])
-            ]
         if name == "workspace.proposal.create":
             measurements = args.get("measurements")
             if not isinstance(measurements, list) or not measurements:
@@ -507,26 +475,6 @@ class NativeBindings:
                 "items": {"type": "string"},
                 "description": "Select measurement IDs from read definitions or saved choices.",
             }
-        if name == "research.worker.start":
-            for reference in ("ExplorationReference", "VisualizationReference"):
-                properties = definitions[reference]["properties"]
-                properties["missing_pattern"] = {
-                    "description": "Exact missingness reasons by column for the selected group.",
-                    "anyOf": [
-                        {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "additionalProperties": False,
-                                "properties": {
-                                    "column_id": {"type": "string"},
-                                    "reason": {"type": "string"},
-                                },
-                            },
-                        },
-                        {"type": "null"},
-                    ],
-                }
         arguments = self.model_arguments(name, arguments)
         if "ResearchChoiceOption" in definitions:
             choice = definitions["ResearchChoiceOption"]

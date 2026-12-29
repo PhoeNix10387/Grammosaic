@@ -140,21 +140,13 @@ def test_knowledge_binding_locates_invalid_nested_input(table, path):
     assert f"entries.1.table.{path}" in str(caught.value)
 
 
-@pytest.mark.usefixtures("archived_multi_agent")
 @pytest.mark.parametrize(
-    ("references", "path"),
-    [
-        (None, "references"),
-        ([42], "references.0"),
-        ([{"missing_pattern": [None]}], "references.0.missing_pattern.0"),
-        (
-            [{"missing_pattern": [{"column_id": [], "reason": "x"}]}],
-            "references.0.missing_pattern.0",
-        ),
-        ([{"missing_pattern": [{"column_id": "x"}]}], "references.0.missing_pattern.0"),
-    ],
+    ("pattern", "path"),
+    [([None], "missing_pattern.0"), ([{"column_id": "x"}], "missing_pattern.0.reason")],
 )
-def test_worker_binding_locates_invalid_reference(references, path):
-    with pytest.raises(ValueError) as caught:
-        driver().trusted_arguments("research.worker.start", {"references": references})
+def test_chart_binding_locates_incomplete_selection(pattern, path):
+    from grammosaic.assistant.tools.handlers.workspace import VisualizationRead
+
+    with pytest.raises(ValidationError) as caught:
+        VisualizationRead(visualization_id="chart", missing_pattern=pattern)
     assert path in str(caught.value)

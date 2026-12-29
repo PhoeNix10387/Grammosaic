@@ -106,13 +106,13 @@ def test_comparison_revisions_link_attempts_and_keep_the_question_they_checked(s
     )
 
 
-def test_compare_exact_reply_finding_and_exclude_notices_workers_and_foreign_replies(saved_csv):
+def test_compare_exact_reply_finding_and_exclude_notices_and_foreign_replies(saved_csv):
     client, service, owner, study, _, _ = saved_csv
     root = f"/api/researches/{study}"
     foreign = create(client)["id"]
     question = save(client, root, {"kind": "question", "text": "改变判据后方向是否一致？"})
     with service.database.session() as session:
-        for key, research in (("reply", study), ("worker", study), ("foreign", foreign)):
+        for key, research in (("reply", study), ("foreign", foreign)):
             session.add(
                 TaskRow(
                     id=key,
@@ -123,7 +123,6 @@ def test_compare_exact_reply_finding_and_exclude_notices_workers_and_foreign_rep
                     generation=1,
                     payload={
                         "created_at": "2026-12-20T00:00:00+00:00",
-                        "worker": "internal" if key == "worker" else None,
                         "result": {
                             "claims": [
                                 {"text": "已核对", "basis": "operation"},
@@ -134,7 +133,7 @@ def test_compare_exact_reply_finding_and_exclude_notices_workers_and_foreign_rep
                 )
             )
         session.commit()
-    for missing in ("reply:claim:0", "worker:claim:1", "foreign:claim:1", "reply:claim:2"):
+    for missing in ("reply:claim:0", "foreign:claim:1", "reply:claim:2"):
         content = {**proposed(question), "record_id": f"task:{missing}"}
         assert client.post(root + "/inquiry", json=op(content=content)).status_code == 404
     identity = "task:reply:claim:1"

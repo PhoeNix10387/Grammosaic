@@ -23,7 +23,7 @@ export function interruptedAnswer(question: Task | undefined, tasks: readonly Ta
   for (const next of tasks.slice(tasks.indexOf(turn) + 1)) {
     if (turn.work_resolution?.generation === turn.generation) return;
     if (turn.result?.disposition !== "wait_background") break;
-    if (next.research_id === turn.research_id && !next.worker && next.origin === "host_continuation"
+    if (next.research_id === turn.research_id && next.origin === "host_continuation"
         && next.parent_id === turn.id && next.background_from?.task_id === turn.id
         && next.background_from.generation === turn.generation) {
       turn = next;

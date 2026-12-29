@@ -49,17 +49,14 @@ def _state(state, focus):
 def continuation_frame(frame):
     """Only compress research work with an identifiable original mandate.
 
-    Dedicated background result/report/review readers keep their own evidence contracts.
+    Dedicated background result and report readers keep their own evidence contracts.
     """
     mandate = frame.get("delegated_request") or frame.get("delegation")
     if not mandate or any(
         frame.get(k)
         for k in (
-            "review_stage",
-            "worker_task",
             "background_delivery_scope",
             "saved_report_draft",
-            "report_review_resume",
         )
     ):
         return frame

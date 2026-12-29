@@ -257,9 +257,10 @@ def test_locating_a_title_rechecks_study_metadata_without_exposing_unrelated_upl
     status = call(host, ctx, read["tool"], **read["arguments"])
     assert status.data["value"]["file"]["id"] == old["id"]
     assert "study_matches" not in call(host, ctx, "literature.catalogue", query=title).data
-    ctx.worker_scope = {"allowed_tools": ["literature.catalogue"]}
-    denied = host.call(ctx, "literature.catalogue", request)
-    assert denied.error.code == "invalid_authorization"
+    other_result = call(host, other, "literature.catalogue", **request)
+    only, = other_result.data["study_matches"]
+    assert only["read"]["arguments"]["file_id"] == separate["id"]
+    assert host.call(ctx, only["read"]["tool"], only["read"]["arguments"]).status == "error"
 
 
 def test_study_lookup_keeps_native_lead_and_saved_edition_distinct(library_tools, monkeypatch):

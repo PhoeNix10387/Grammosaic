@@ -24,10 +24,6 @@ def _received(tool, value):
 
 class LiteratureTools:
     def catalogue(self, ctx, a):
-        if a.include_study and ctx.worker_scope is not None:
-            raise ToolFailure(
-                "invalid_authorization", "Use the catalogue without private study sources."
-            )
         if (
             not a.query.strip()
             and a.categories is None

@@ -23,36 +23,9 @@ import "./report.css";
 const verbatimContent =
   "a, h1, blockquote, q, cite, code, pre, kbd, samp, time, script, style, textarea, iframe, .report-meta, .reading-change, .result-reading, .comparison-reading, .chart-data-table, #calculation-sources";
 
-/** Delivery qualifications travel with the exported file; the reviewed source stays unchanged. */
-export function reportDeliveryHtml(report: ProgressReport): string {
-  if (!report.final_review_limitations?.length) return report.html;
-  const document = new DOMParser().parseFromString(report.html, "text/html");
-  const section = document.createElement("section");
-  section.id = "delivery-review-limitations";
-  section.setAttribute("aria-label", "交付时的审阅限制");
-  const title = document.createElement("h2");
-  title.textContent = "交付时的审阅限制";
-  section.append(title);
-  for (const limitation of report.final_review_limitations) {
-    const paragraph = document.createElement("p");
-    paragraph.textContent = limitation;
-    section.append(paragraph);
-  }
-  const introduction =
-    document.querySelector("#research-introduction") ??
-    document.querySelector("h1");
-  if (introduction) introduction.after(section);
-  else document.body.prepend(section);
-  return (
-    (document.doctype
-      ? new XMLSerializer().serializeToString(document.doctype)
-      : "") + document.documentElement.outerHTML
-  );
-}
-
 /** Portable editions keep references and findings, never owner-only navigation tokens. */
 export function standaloneReportHtml(report: ProgressReport): string {
-  const html = reportDeliveryHtml(report);
+  const html = report.html;
   const document = new DOMParser().parseFromString(html, "text/html");
   const markers = document.querySelectorAll(
     "[data-workbench-object], [data-cited-judgment], [data-citation-key], [data-evidence-passage]",
@@ -370,7 +343,7 @@ export function SavedReportPreview({
 }) {
   const canOpen = !!onOriginal;
   const preview = useMemo(
-    () => reportPreviewHtml(reportDeliveryHtml(report), report, canOpen),
+    () => reportPreviewHtml(report.html, report, canOpen),
     [report, canOpen],
   );
   // Only the parent handles navigation. The embedded document never runs scripts.

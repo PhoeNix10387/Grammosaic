@@ -455,16 +455,6 @@ DOMAINS = (
                 "organize activity history source grouping",
                 "workspace.activity.read workspace.activity.source workspace.activity.update",
             ),
-            capability(
-                "worker",
-                "delegate parallel task independent reading stop",
-                "research.worker.start research.worker.read research.worker.stop",
-            ),
-            capability(
-                "review",
-                "reviewer critique feedback independent validation",
-                "research.review.request research.review.resolve",
-            ),
         ),
     ),
 )

@@ -3,7 +3,7 @@ import json
 import pytest
 
 from grammosaic.assistant.tools.handlers.code import CodeExecute
-from grammosaic.assistant.workflows.tool_feedback import compact, review_feedback
+from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.evidence_readings import resolve
 
 
@@ -146,9 +146,6 @@ def test_bulk_connections_keep_saved_matching_rule_examples_and_code_rows():
         assert read["data"]["value"] == expected
 
     first, _ = select(original, "/data/value/items")
-    review = review_feedback(first, result_lookup={original["result_ref"]: original}.__getitem__)
-    assert review["data"]["value"]["count"] == 1000
-    assert_bounded(review)
     results = {original["result_ref"]: original, first["result_ref"]: first}
     _, repeated = select(first, "", results=results)
     assert repeated["data"]["value"]["count"] == 1000

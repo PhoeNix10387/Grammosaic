@@ -35,9 +35,3 @@ def offline_cli(monkeypatch):
         self.available = False
 
     monkeypatch.setattr(CodexClient, "__init__", disconnected)
-
-
-@pytest.fixture
-def archived_multi_agent(monkeypatch):
-    """Exercise historical role contracts explicitly; production uses the main assistant."""
-    monkeypatch.setattr("grammosaic.policy.MULTI_AGENT_ENABLED", True)

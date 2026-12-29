@@ -855,7 +855,7 @@ export function Workspace({
   const codeRuns = useCodeRuns(
     study.server.id,
     JSON.stringify([
-      [...assistance.tasks, ...(assistance.workerTasks ?? [])].map((t) => [
+      assistance.tasks.map((t) => [
         t.id,
         t.generation,
         t.status,
@@ -2387,7 +2387,6 @@ export function Workspace({
             visibleDiscussionId={visibleDiscussionId}
             task={currentTask}
             tasks={assistance.tasks}
-            workerTasks={assistance.workerTasks}
             codeRuns={codeRuns.runs}
             onRefreshRuns={codeRuns.refresh}
             activity={activity}

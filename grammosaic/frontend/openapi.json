@@ -30255,7 +30255,6 @@
             "enum": [
               "analysis",
               "comparison",
-              "review",
               "report",
               "reason",
               "finding",
@@ -35313,13 +35312,6 @@
               }
             ]
           },
-          "final_review_limitations": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Final Review Limitations"
-          },
           "evidence_updates": {
             "additionalProperties": {
               "items": {
@@ -35791,13 +35783,6 @@
               }
             ]
           },
-          "final_review_limitations": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Final Review Limitations"
-          },
           "html": {
             "type": "string",
             "title": "Html"
@@ -35841,28 +35826,6 @@
           "report_id"
         ],
         "title": "ReportReference"
-      },
-      "ReportReviewWait": {
-        "properties": {
-          "report_id": {
-            "type": "string",
-            "title": "Report Id"
-          },
-          "worker_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Worker Ids"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "report_id",
-          "worker_ids"
-        ],
-        "title": "ReportReviewWait"
       },
       "ReportSnapshot": {
         "properties": {
@@ -35976,13 +35939,6 @@
                 "type": "null"
               }
             ]
-          },
-          "final_review_limitations": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Final Review Limitations"
           }
         },
         "type": "object",
@@ -45130,74 +45086,6 @@
             "type": "object",
             "title": "Reply Links"
           },
-          "worker_continuation_task_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Worker Continuation Task Id"
-          },
-          "worker_completion_task_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Worker Completion Task Id"
-          },
-          "worker_consumed_by": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ActionContext"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "reviewer_initial": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reviewer Initial"
-          },
-          "review_resolution": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Review Resolution"
-          },
-          "worker": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Worker"
-          },
           "delegation_id": {
             "anyOf": [
               {
@@ -45636,16 +45524,6 @@
             ],
             "title": "Discussion Only"
           },
-          "report_review_wait": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ReportReviewWait"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "sample_coverage": {
             "anyOf": [
               {
@@ -45655,18 +45533,6 @@
                 "type": "null"
               }
             ]
-          },
-          "worker_output": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Worker Output"
           },
           "disposition": {
             "anyOf": [
@@ -45967,74 +45833,6 @@
             },
             "type": "object",
             "title": "Reply Links"
-          },
-          "worker_continuation_task_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Worker Continuation Task Id"
-          },
-          "worker_completion_task_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Worker Completion Task Id"
-          },
-          "worker_consumed_by": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ActionContext"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "reviewer_initial": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reviewer Initial"
-          },
-          "review_resolution": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Review Resolution"
-          },
-          "worker": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Worker"
           },
           "delegation_id": {
             "anyOf": [

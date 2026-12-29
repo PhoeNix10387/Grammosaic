@@ -110,28 +110,6 @@ def test_successful_expansion_does_not_turn_a_failed_read_into_source_evidence()
     assert reading["read"]["arguments"]["result_ref"] == "result:failed"
 
 
-def test_worker_directory_distinguishes_successful_read_from_historical_running_state():
-    original = receipt(
-        "result:worker",
-        "research.worker.read",
-        {
-            "id": "reviewer",
-            "title": "Scientific review",
-            "generation": 1,
-            "status": "running",
-            "disposition": None,
-            "worker_output": None,
-        },
-        worker_id="reviewer",
-    )
-    wrapped = receipt("result:wrap", "evidence.result", original, result_ref=original["result_ref"])
-    reading = evidence_reading(wrapped, {wrapped["result_ref"]: wrapped})
-    assert reading["reading_kind"] == "worker_snapshot"
-    assert reading["worker"]["status"] == "running"
-    assert reading["current_read"]["arguments"] == {"worker_id": "reviewer"}
-    assert original["status"] == "ok"
-
-
 @pytest.mark.parametrize("section", ["body", "draft", "figures", "details", "html", None])
 def test_report_directory_identifies_actual_saved_read(section):
     args = {"reading": section} if section else {}

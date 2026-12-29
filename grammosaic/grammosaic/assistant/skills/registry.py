@@ -6,8 +6,6 @@ from importlib.resources import files
 
 from research_methods.method_references import method_references
 
-from grammosaic import policy
-
 ROOT = files("grammosaic.assistant.skills").joinpath("packages")
 
 
@@ -26,11 +24,6 @@ class SkillRegistry:
     def __init__(self, root=ROOT):
         self.root = root
         self.manifest = json.loads((root / "registry.json").read_text())
-        if not policy.MULTI_AGENT_ENABLED:
-            for skill in self.manifest["skills"]:
-                if skill["id"] == "research":
-                    skill["parts"].pop("worker", None)
-                    skill["part_summaries"].pop("worker", None)
         self.loaded = []
         self._packages = {}
         skills = [s["id"] for s in self.manifest["skills"]]

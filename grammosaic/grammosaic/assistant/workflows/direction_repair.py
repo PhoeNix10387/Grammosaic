@@ -71,7 +71,7 @@ async def repair_links(agent, conversation, call_id, directory, update, receipt)
     }
     surface = conversation.surface
     surface.append_output(call_id, feedback, is_read=False)
-    messages = surface.messages(research_instructions(worker=False), agent.active_skills, directory)
+    messages = surface.messages(research_instructions(), agent.active_skills, directory)
     tool = {
         "type": "function",
         "name": "repair_direction",

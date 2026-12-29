@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.assistant.tasks.context import model_research_state, worker_context
+from grammosaic.assistant.tasks.context import model_research_state, turn_context
 from grammosaic.assistant.tasks.session import SessionPrompt
 from grammosaic.assistant.tools.types import Invocation, ToolFailure
 from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
@@ -29,7 +29,7 @@ def test_free_reply_and_old_display_are_separate_from_suggestions_and_operations
         "choices": [{"id": "choice", "continuation_task_id": "next", "outcome": "free_text"}],
         "questions": [{"id": "old", "question": "Stop saving?", "origin": {}}],
     }
-    view = worker_context(ctx, {}, "Save the new design; do not start", None, state, [])
+    view = turn_context(ctx, {}, "Save the new design; do not start", None, state, [])
     assert view["current_request"]["source"] == "linked_user_choice"
     assert view["current_request"]["text"] == "Save the new design; do not start"
     assert "discussion_target" not in view["research_state"]
@@ -41,14 +41,14 @@ def test_free_reply_and_old_display_are_separate_from_suggestions_and_operations
 def test_screen_focus_is_visible_without_becoming_a_requested_read():
     ctx = Invocation("owner", "study", {"question": "Research question"}, task_id="local")
     focus = {"kind": "research_path"}
-    frame = worker_context(ctx, {"screen_focus_at_send": focus}, "Continue", None, {}, [])
+    frame = turn_context(ctx, {"screen_focus_at_send": focus}, "Continue", None, {}, [])
     assert frame["current_request"]["screen_focus_at_send"] == focus
 
 
 @pytest.mark.parametrize("request_text", ["Revise the saved report", "Investigate the question"])
 def test_completion_scope_keeps_task_delivery_distinct_from_scientific_closure(request_text):
     ctx = Invocation("owner", "study", {"question": "Research question"}, task_id="local")
-    frame = worker_context(ctx, {}, request_text, None, {}, [])
+    frame = turn_context(ctx, {}, request_text, None, {}, [])
     assert frame["current_request"]["text"] == request_text
     # Task data carries the actual request; the underlying rule is shared.
     assert "completion_scope" not in frame
@@ -120,7 +120,7 @@ def test_worker_keeps_user_nonce_private_and_sends_measurement_definition_once()
             "event_id": 7,
         }
     )
-    frame = worker_context(ctx, {}, "Save design", message, {}, [read])
+    frame = turn_context(ctx, {}, "Save design", message, {}, [read])
     assert frame["current_request"]["original_message"] == {"event_id": 7}
     assert frame["delivery_language_source"] == "current_request"
     assert "already_read_definitions" not in frame
@@ -129,7 +129,7 @@ def test_worker_keeps_user_nonce_private_and_sends_measurement_definition_once()
         **read,
         "data": {"items": [card, {**card, "measurement": {"id": "other", "sha256": "x"}}]},
     }
-    frame = worker_context(ctx, {}, "Read definitions", message, {}, [mixed])
+    frame = turn_context(ctx, {}, "Read definitions", message, {}, [mixed])
     shown = frame["requested_reads"][0]
     assert [item["measurement"] for item in shown["data"]["items"]] == [
         item["measurement"] for item in mixed["data"]["items"]
@@ -145,7 +145,7 @@ def test_worker_keeps_user_nonce_private_and_sends_measurement_definition_once()
         }
         assert "card" not in item
     assert mixed["data"]["items"][0]["definition"] == card["definition"]
-    frame = worker_context(ctx, {}, "Status?", message, {}, [])
+    frame = turn_context(ctx, {}, "Status?", message, {}, [])
     assert "already_read_definitions" not in frame
 
 
@@ -154,7 +154,7 @@ def test_original_run_snapshot_and_background_delegation_remain_readable():
     reference = {"kind": "code", "request": {"kind": "code", "run_id": "A"}, "value": run}
     original = {"text": "请运行脚本 A，并用中文说明。", "references": [reference]}
     ctx = Invocation("owner", "study", {"question": "Question", "bag": [], "view": {}})
-    frame = worker_context(
+    frame = turn_context(
         ctx,
         {"references": [reference], "delegated_request": original},
         "Calculation A completed",
@@ -193,7 +193,7 @@ def test_attachment_body_is_supplied_once_with_exact_reads_from_both_indexes(kin
         "owner", "study", {"question": "Question", "evidence": None}, references=[reference]
     )
     reads = read_discussion(None, ctx)
-    frame = worker_context(ctx, row, "Continue", None, {}, reads)
+    frame = turn_context(ctx, row, "Continue", None, {}, reads)
     assert json.dumps(frame).count("Original definition and coding exception") == 1
     for entry in (frame["references"][0], frame["delegated_request"]["references"][0]):
         assert entry["kind"] == kind and entry["request"] == reference["request"]
@@ -219,7 +219,7 @@ def test_same_identity_different_snapshot_is_not_replaced_by_current_attachment_
     ctx = Invocation(
         "owner", "study", {"question": "Question", "evidence": None}, references=[current]
     )
-    frame = worker_context(ctx, row, "Continue", None, {}, read_discussion(None, ctx))
+    frame = turn_context(ctx, row, "Continue", None, {}, read_discussion(None, ctx))
     assert frame["delegated_request"]["references"] == [old]
     assert (
         resolve(ctx.results, frame["references"][0]["read"]["arguments"]["result_ref"]) == current
@@ -230,7 +230,7 @@ def test_same_identity_different_snapshot_is_not_replaced_by_current_attachment_
 def test_live_delegation_is_distinct_from_progress_request_and_nonce_is_private():
     delegation = {"id": "work", "request": "Run A and explain", "status": "waiting"}
     ctx = Invocation("owner", "study", {"delegations": [delegation]})
-    frame = worker_context(
+    frame = turn_context(
         ctx,
         {
             "delegation_id": "work",
@@ -275,7 +275,7 @@ def test_background_uses_original_delegation_with_current_materials():
     materials = [{"id": "current"}]
     original = {"text": "Explain original", "targets": [{"kind": "material", "id": "original"}]}
     ctx = Invocation("owner", "study", {"materials": materials})
-    frame = worker_context(
+    frame = turn_context(
         ctx,
         {"background_delivery": True, "delegated_request": original},
         "Original work completed",
@@ -493,7 +493,7 @@ def test_saved_message_is_authoritative_over_worker_text():
             "operation_id": "private",
         }
     )
-    frame = worker_context(ctx, {}, "Run another analysis", message, {}, [])
+    frame = turn_context(ctx, {}, "Run another analysis", message, {}, [])
     assert frame["current_request"]["text"] == "Only explain; do not run"
     assert frame["current_request"]["source"] == "actual_user_message"
 
@@ -503,7 +503,7 @@ def test_selected_delegation_refreshes_without_mutating_original_request():
     work = {"id": "work", "request": "Run A and explain", "status": "stopped"}
     other = {"id": "other", "request": "Read definition", "status": "completed"}
     ctx = Invocation("owner", "study", {"delegations": [work, other]})
-    frame = worker_context(
+    frame = turn_context(
         ctx,
         {"delegation_id": "work", "delegated_request": original},
         "Late run finished",

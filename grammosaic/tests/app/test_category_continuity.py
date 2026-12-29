@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import pytest
 
-from grammosaic.assistant.tasks.context import worker_context
+from grammosaic.assistant.tasks.context import turn_context
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.storage.workspace import MemoryRow
@@ -95,7 +95,7 @@ def test_current_categories_and_saved_discussion_choices_remain_independent(
         return reply.data
 
     current = call("workspace.read", {})["value"]
-    frame = worker_context(ctx, {"references": [snapshot]}, "Continue discussion", None, {}, [])
+    frame = turn_context(ctx, {"references": [snapshot]}, "Continue discussion", None, {}, [])
     assert frame["references"] == [snapshot]
     assert (
         next(m for m in frame["research_state"]["materials"] if m["id"] == selected["id"])[

@@ -187,11 +187,6 @@ class TaskCommand(Operation):
     reply: str = Field(default="", max_length=20000)
 
 
-class ReportReviewWait(Model):
-    report_id: str
-    worker_ids: list[str]
-
-
 class TaskResult(Model):
     knowledge_confirmations: list[KnowledgeConfirmation] = Field(
         default_factory=list, exclude_if=lambda entries: not entries,
@@ -206,9 +201,7 @@ class TaskResult(Model):
     direction_notice: str | None = Field(default=None, exclude_if=lambda value: value is None)
     interrupted_work_disposition: InterruptionDisposition | None = None
     discussion_only: bool | None = None  # Set by the host on completed deliveries.
-    report_review_wait: ReportReviewWait | None = None
     sample_coverage: CoverageFigure | None = None
-    worker_output: dict | None = None
     disposition: (
         Literal["continue", "answer", "wait_background", "wait_researcher", "blocked", "deliver"]
         | None
@@ -227,6 +220,8 @@ class TaskResult(Model):
     sources: list[SourceReference] = Field(default_factory=list)
     proposals: list[ProposalOut] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
+
+
 class TaskPresentation(Model):
     recommendation_index: int | None = None
     inquiry_id: str | None = None
@@ -239,12 +234,6 @@ class TaskPresentation(Model):
     reply_links: dict[str, PathTarget] = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
-    worker_continuation_task_id: str | None = None
-    worker_completion_task_id: str | None = None
-    worker_consumed_by: ActionContext | None = None
-    reviewer_initial: dict | None = None
-    review_resolution: dict | None = None
-    worker: dict | None = None
     delegation_id: str | None = None
     interrupted_work: ActionContext | None = None
     background_from: ActionContext | None = Field(
@@ -495,8 +484,6 @@ class TaskStore:
             not in {
                 *columns,
                 "has_citations",
-                "worker",
-                "reviewer_initial",
                 "primary_activity_id",
                 "activity_ids",
                 "products",
@@ -508,17 +495,7 @@ class TaskStore:
             else f"$.{field}"
             for field in fields
         ]
-        worker_fields = ("title", "parent_task_id", "parent_generation", "delegation_id", "role")
-        review_fields = ("retry_of", "stage", "review_stage", "subject")
-        paths.extend(
-            [
-                "$.input.question",
-                "$.reviewer_initial.summary",
-                *(f"$.worker.{field}" for field in worker_fields),
-                *(f"$.worker.review.{field}" for field in review_fields),
-                "$.visualization_delivery",
-            ]
-        )
+        paths.extend(["$.input.question", "$.visualization_delivery"])
         values = func.json_extract(TaskRow.payload, *paths, type_=JSON)
         entries = func.json_each(TaskRow.payload, "$.references").table_valued("value")
         reference = entries.c.value
@@ -558,8 +535,6 @@ class TaskStore:
                     assistant_event,
                     func.json_extract(TaskRow.payload, "$.citation_locations").is_not(None)
                     & (func.json_extract(TaskRow.payload, "$.citation_locations") != "{}"),
-                    func.json_type(TaskRow.payload, "$.worker"),
-                    func.json_type(TaskRow.payload, "$.worker.review"),
                 )
                 .where(TaskRow.research_id == research_id,
                        func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False))
@@ -575,34 +550,17 @@ class TaskStore:
             result = []
             for row in rows:
                 projected = dict(zip(fields, row[len(columns)][: len(fields)], strict=True))
-                extras = row[len(columns)][len(fields) :]
+                input_question = row[len(columns)][len(fields)]
                 # Supply defaults for absent optional values through the schema,
                 # preserving complete visible delivery and partial progress.
                 projected = {key: value for key, value in projected.items() if value is not None}
-                worker = None
-                if row[-2] == "object":
-                    worker = {
-                        key: value
-                        for key, value in zip(worker_fields, extras[2:7], strict=True)
-                        if value is not None
-                    }
-                    if row[-1] == "object":
-                        worker["review"] = {
-                            key: value
-                            for key, value in zip(review_fields, extras[7:-1], strict=True)
-                            if value is not None
-                        }
                 result.append(
                     TaskSummary.model_validate(
                         {
                             **dict(zip(columns, row[: len(columns)], strict=True)),
                             **projected,
-                            "has_citations": bool(row[-3]),
-                            "input_question": extras[0] or "",
-                            "reviewer_initial": {"summary": extras[1]}
-                            if extras[1] is not None
-                            else None,
-                            "worker": worker,
+                            "has_citations": bool(row[-1]),
+                            "input_question": input_question or "",
                             "activity_ids": memberships.get(row[0], ([], None))[0],
                             "primary_activity_id": memberships.get(row[0], ([], None))[1],
                             "products": directory.by_task.get(row[0], []),
@@ -748,7 +706,7 @@ class TaskStore:
         generation = child.payload["parent_turn"]["generation"].as_integer()
         with self.database.session() as session:
             return session.execute(
-                select(TaskRow.id, TaskRow.payload["worker"].label("worker"))
+                select(TaskRow.id)
                 .join(child, child.payload["parent_id"].as_string() == TaskRow.id)
                 .where(
                     child.id == row["id"], child.research_id == research_id,
@@ -1097,12 +1055,6 @@ class TaskStore:
                         "user_message_event_id": None,
                         "work_resolution": None,
                     }
-                    if row.payload.get("worker"):
-                        row.payload = {
-                            **row.payload,
-                            "worker_consumed_by": None,
-                            "worker_completion_task_id": None,
-                        }
                 else:
                     raise ValueError("Unknown task command")
                 row.version += 1
@@ -1277,13 +1229,13 @@ class TaskStore:
 
             with self.database.session() as snapshot:
                 identity = snapshot.execute(
-                    select(TaskRow.research_id, TaskRow.payload["owner"].as_string(),
-                           TaskRow.payload["worker"].as_string()).where(TaskRow.id == task_id)
+                    select(TaskRow.research_id, TaskRow.payload["owner"].as_string())
+                    .where(TaskRow.id == task_id)
                 ).first()
                 if identity:
-                    study, owner, worker = identity
+                    study, owner = identity
                     citation_index = task_citation_index(snapshot, study, task_id, data, issued)
-            if (identity and owner and not worker and status == "succeeded"
+            if (identity and owner and status == "succeeded"
                     and any(c.get("reading_title") for c in data["claims"])):
                 from grammosaic.research.knowledge.answer import prepare
 
@@ -1465,9 +1417,6 @@ class TaskStore:
                     ),
                     {"task_id": task_id, "ref": reference, "payload": payload},
                 )
-            if kind == "reviewer_initial":
-                row.version += 1
-                row.payload = {**row.payload, "reviewer_initial": data, "updated_at": utc_now_iso()}
             if artifact and artifact.get("result_ref"):
                 s.execute(
                     text(

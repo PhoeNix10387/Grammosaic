@@ -207,7 +207,7 @@ def test_internal_evidence_without_report_representation_adds_no_reader_warning(
     from grammosaic.app.report_narrative import claim_html
 
     saved_claim = claim("Scientific statement").model_copy(
-        update={"evidence_refs": ["memory:review", "worker:observation", "code:run"]}
+        update={"evidence_refs": ["memory:review", "result:observation", "code:run"]}
     )
     before = saved_claim.model_dump(mode="json")
     html = claim_html(saved_claim, {})

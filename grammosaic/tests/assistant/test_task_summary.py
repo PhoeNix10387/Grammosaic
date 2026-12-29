@@ -39,11 +39,6 @@ def test_summary_keeps_delivery_and_reference_identity_without_execution_snapsho
         row.payload = {
             **row.payload,
             "input": {**row.payload["input"], "notes": large},
-            "worker": {
-                "title": "Independent reviewer", "parent_task_id": "parent",
-                "review": {"retry_of": "prior-review", "subject": "report", "facts": large},
-            },
-            "reviewer_initial": {"summary": "A concern remains", "facts": large},
             "session_context": large,
             "result": {"text": "Original answer", "gaps": ["Unresolved source definition"]},
             "partial_sources": [],
@@ -55,9 +50,6 @@ def test_summary_keeps_delivery_and_reference_identity_without_execution_snapsho
     assert summary.references[0].request == detail.references[0].request
     assert summary.references[0].label == "Original comparison"
     assert summary.input_question == detail.input.question
-    assert summary.worker["review"] == {"retry_of": "prior-review", "subject": "report"}
-    assert summary.reviewer_initial == {"summary": "A concern remains"}
-    assert detail.worker["review"]["facts"] == large
     assert detail.input.notes == large
     assert "private frozen" not in summary.model_dump_json()
     assert len(summary.model_dump_json()) < len(detail.model_dump_json()) / 10

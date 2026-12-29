@@ -5,8 +5,6 @@ from grammosaic.assistant.tools.registry import capability_navigation
 
 
 def optional_routes(agent):
-    if agent.ctx.worker_scope is not None:
-        return set()
     controls = {"finish.report", "finish.activity"}
     if agent._can_set_direction() and agent.brief_delivery:
         controls.add("finish.direction")

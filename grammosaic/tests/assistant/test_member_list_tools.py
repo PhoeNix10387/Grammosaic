@@ -1,7 +1,6 @@
 from grammosaic.app.research.discussions import freeze_reference
 from grammosaic.assistant.tasks.actions import register_reference
 from grammosaic.assistant.tasks.store import TaskStore
-from grammosaic.assistant.tools.worker_scope import allowed_worker_tools
 from grammosaic.assistant.workflows.runner import Decision, ResearchAgent
 from grammosaic.research.evidence_trace import read_trace
 from grammosaic.research.objects import ExplorationReference, RecordTarget
@@ -17,9 +16,6 @@ def test_keep_discussion_members_and_reuse_rule(tools):
     def value(name, **kwargs):
         return call(tools, ctx, name, **kwargs).data["value"]
 
-    assert not {"exploration.lists", "exploration.lists.save"} & set(
-        allowed_worker_tools(tools.tools)
-    )
     card = tools.service.evidence.cards["wals:63A"]
     bag = value("workspace.bag.add", variables=[{k: card[k] for k in ("id", "sha256")}])
     query = {"variables": [bag["materials"][0]["id"]]}

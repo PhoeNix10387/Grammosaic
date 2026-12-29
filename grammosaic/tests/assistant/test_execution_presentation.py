@@ -33,7 +33,7 @@ def test_failed_write_index_keeps_status_and_arguments_for_error_recovery():
     agent = SimpleNamespace(
         _writing_literature=[],
         _writing_links={},
-        ctx=SimpleNamespace(results=results, worker_scope=None, research={}),
+        ctx=SimpleNamespace(results=results, research={}),
         tools=SimpleNamespace(
             tools={
                 "code.execute": SimpleNamespace(effect="write"),

@@ -141,7 +141,7 @@ def test_context_refresh_after_saved_product_reads_current_measurement_definitio
 
 
 def test_ordinary_message_keeps_processing_draft_out_of_discussion_scope(workspace):
-    from grammosaic.assistant.tasks.context import worker_context
+    from grammosaic.assistant.tasks.context import turn_context
 
     w = workspace
     measurement = {"id": "grambank:Y", "sha256": "original-y"}
@@ -153,7 +153,7 @@ def test_ordinary_message_keeps_processing_draft_out_of_discussion_scope(workspa
     current = w.service.get(w.owner, w.research["id"])
     assert current["materials"] == originals
     ctx = Invocation(w.owner, w.research["id"], task["input"])
-    frame = worker_context(ctx, task, message.text, message, {}, [])
+    frame = turn_context(ctx, task, message.text, message, {}, [])
     assert frame["references"] == []
 
 

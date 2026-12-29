@@ -6,8 +6,10 @@ import pytest
 
 from grammosaic.app.report_narrative import report_evidence
 from grammosaic.app.reports import generate_report, publish_saved_report, read_report
+from grammosaic.assistant.tasks.execution import DurableTools
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.tools.handlers.code import CodeRunRead, CodeTableRead
+from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.code import CodeArtifact, CodeRun
 from grammosaic.research.report_content import ReportContentError, ReportDraft
@@ -110,8 +112,8 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
         task_context=task_context,
     )
 
-    def replace(original, replacement, operation, *, session=ctx, fields=None):
-        return tools.call(
+    def replace(original, replacement, operation, *, session=ctx, fields=None, host=tools):
+        return host.call(
             session,
             "code.artifact.replace",
             {
@@ -126,12 +128,20 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
             },
         )
 
-    worker = tools.begin(ctx.owner, research_id)
-    worker.worker_scope = {"allowed_tools": ["code.artifact.replace"], "allow_computation": False}
+    unbound = tools.begin(ctx.owner, research_id)
     assert (
-        replace("archive", "adopted", "worker", session=worker).error.code
+        replace("archive", "adopted", "unbound", session=unbound).error.code
         == "invalid_authorization"
     )
+    delivery = DurableTools(
+        state.assistant, {"id": ctx.task_id, "background_delivery": True}, 1, lambda *_: None
+    )
+    try:
+        with pytest.raises(ToolFailure) as error:
+            replace("archive", "adopted", "delivery", host=delivery)
+        assert error.value.code == "invalid_authorization"
+    finally:
+        delivery.close()
     assert replace("archive", "foreign", "foreign").error.code == "not_found"
     assert replace("archive", "archive", "self").error.code == "conflict"
     saved = replace("archive", "adopted", "diagnostics")

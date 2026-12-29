@@ -227,29 +227,27 @@ def test_research_object_updates_reconstruct_each_fresh_snapshot():
         assert current_frame(updated) == current_frame(fresh)
 
 
-def test_review_directory_keeps_queue_notice_order_and_replaced_generations():
-    saved = {"id": "review1", "generation": 1, "status": "succeeded", "current_basis": False}
-    running = {"id": "review2", "generation": 1, "status": "running", "current_basis": True}
-    queued = {"nodes": ["finding:new"], "reason": "Waiting for child-task slot", "status": "queued"}
-    state = {"independent_reviews": [saved, running, queued]}
+def test_guidance_directory_preserves_order_and_never_merges_ambiguous_entries():
+    saved = {"id": "g1", "version": 1, "text": "Keep the wider sample."}
+    prior = {"id": "g2", "version": 1, "text": "First reading."}
+    superseded = {"id": "g3", "version": 1, "text": "Recheck the source."}
+    state = {"expert_guidance": [saved, prior, superseded]}
     prompt = SessionPrompt(state, [], registry())
     prompt.messages("guide", [], [])
-    next_attempt = {**running, "generation": 2, "status": "queued"}
-    state["independent_reviews"] = [next_attempt, saved]
+    correction = {**prior, "version": 2, "text": "The observation concerns norms."}
+    state["expert_guidance"] = [correction, saved]
     updated = prompt.messages("guide", [], [])
-    assert json.loads(updated[-1]["content"])["directory_updates"]["independent_reviews"] == {
+    assert json.loads(updated[-1]["content"])["directory_updates"]["expert_guidance"] == {
         "key_fields": ["id"],
-        "upsert": [next_attempt],
-        "remove": [[None]],
-        "order": [["review2"], ["review1"]],
+        "upsert": [correction],
+        "remove": [["g3"]],
+        "order": [["g2"], ["g1"]],
     }
-    assert current_frame(updated)["independent_reviews"] == state["independent_reviews"]
-
-    # A queue notice has no worker identity. Ambiguity preserves the whole list.
-    state["independent_reviews"] += [queued, {**queued, "nodes": ["finding:other"]}]
+    assert current_frame(updated)["expert_guidance"] == state["expert_guidance"]
+    state["expert_guidance"].append(prior)
     updated = prompt.messages("guide", [], [])
     assert json.loads(updated[-1]["content"])["replace"] == state
-    assert current_frame(updated)["independent_reviews"] == state["independent_reviews"]
+    assert current_frame(updated)["expert_guidance"] == state["expert_guidance"]
 
 
 def test_memory_changes_preserve_correction_scope_removal_and_native_prefix():
@@ -484,31 +482,6 @@ def test_history_index_reuses_only_the_same_delivered_recommendations():
     assert displayed[0]["continuation_context"] == {"gaps": ["Coverage"], "next_steps_event": 11}
     assert displayed[1:] == [event, old_generation, changed]
     assert index["continuation_context"]["next_steps"] == recommendations
-
-
-def test_worker_corrections_append_exact_words_and_selectors_but_revisions_replace():
-    first = {
-        "event_id": 10,
-        "text": "This is observed behavior",
-        "references": [{"material_id": "m1"}],
-    }
-    second = {"event_id": 11, "text": "Keep the disputed observations separate", "references": []}
-    state = {"pending_expert_inputs": {"meaning": "Not yet adopted guidance", "messages": [first]}}
-    prompt = SessionPrompt(state, [], registry())
-    opening = prompt.messages("guide", [], [])
-    state["pending_expert_inputs"]["messages"].append(second)
-    updated = prompt.messages("guide", [], [])
-    delta = json.loads(updated[-1]["content"])
-    assert delta["expert_inputs_append"] == [second] and delta["replace"] == {}
-    assert current_frame(updated)["pending_expert_inputs"] == state["pending_expert_inputs"]
-    assert current_frame(opening)["pending_expert_inputs"]["messages"] == [first]
-    assert prompt.messages("guide", [], []) == updated
-    state["pending_expert_inputs"] = {"meaning": "Not yet adopted guidance", "messages": [second]}
-    revised = prompt.messages("guide", [], [])
-    assert "expert_inputs_append" not in json.loads(revised[-1]["content"])
-    assert current_frame(revised)["pending_expert_inputs"] == state["pending_expert_inputs"]
-    fresh = SessionPrompt(state, [], registry()).messages("guide", [], [])
-    assert current_frame(fresh)["pending_expert_inputs"] == state["pending_expert_inputs"]
 
 
 def test_unfocused_turn_distinguishes_confirmed_empty_inventory_and_unread_memory():

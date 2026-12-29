@@ -307,7 +307,7 @@ class ToolError(Model):
             "service_unavailable": "所需服务暂不可用。",
             "unknown_tool": "该工具不可用。",
             "insufficient_evidence": "现有证据不足以回答该问题。",
-            "review_pending": "科学审阅仍在进行，或有意见待助手处理。",
+            "review_pending": "助手需先核读这版稿件的正文才能交付。",
             "internal_error": "操作未完成，请稍后重试。",
         }[self.code]
         if self.code == "page_unavailable" and (reason := self.web_failure):

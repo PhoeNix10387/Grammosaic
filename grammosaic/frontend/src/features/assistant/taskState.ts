@@ -35,7 +35,7 @@ export function deliveredAnswerText(task: Task | undefined, events: Event[]): st
   if (!["queued", "running", "succeeded"].includes(task.status)) return;
   const final = [...events].reverse().find(event => event.generation === task.generation && event.kind === "result");
   const data = final?.data;
-  if (data && !data.report_review_wait && (data.disposition === "answer" || data.disposition === "deliver")
+  if (data && (data.disposition === "answer" || data.disposition === "deliver")
       && typeof data.text === "string" && data.text.trim()) return data.text;
 }
 

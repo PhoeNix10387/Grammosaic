@@ -7,14 +7,12 @@ import pytest
 from pydantic import ValidationError
 
 from grammosaic.app.research.discussions import freeze_reference
-from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tasks.execution import DurableTools
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.research.discussion_contracts import CodeReference
 from grammosaic.storage.workspace import TaskRow
-from tests.fixtures.assistant.actions import finish_review as finish
 from tests.fixtures.workspace import clients, create, op
 
 
@@ -570,7 +568,6 @@ def test_native_chart_rejects_invalid_declarations(visual, mutation):
     assert artifact["view"] is None and artifact["view_error"]
 
 
-@pytest.mark.usefixtures("archived_multi_agent")
 def test_graph_correction_continues_original_research_and_can_deliver_report(visual, monkeypatch):
     from grammosaic.storage.workspace import ResearchRecord
 
@@ -636,10 +633,6 @@ def test_graph_correction_continues_original_research_and_can_deliver_report(vis
         ),
     )
     assert closure.status == "ok", closure
-    for reviewer in reviewers.refresh(runtime, ctx):
-        if reviewer.get("id") and reviewer["status"] in {"queued", "running"}:
-            finish(runtime, reviewer)
-            assert tools.call(ctx, "research.worker.read", {"worker_id": reviewer["id"]}).status == "ok"
     report = tools.call(
         ctx,
         "workspace.report.generate",
@@ -660,19 +653,6 @@ def test_graph_correction_continues_original_research_and_can_deliver_report(vis
     assert report.status == "ok", report
     report_id = report.data["value"]["report_id"]
     assert tools.call(ctx, "workspace.report.read", dict(report_id=report_id)).status == "ok"
-    for reviewer in reviewers.refresh(runtime, ctx):
-        if reviewer.get("id") and reviewer["status"] in {"queued", "running"}:
-            review_tools = DurableTools(runtime, reviewer, reviewer["generation"], lambda *_: None)
-            review_ctx = review_tools.begin(owner, research["id"])
-            review_ctx.task_id, review_ctx.task_generation = reviewer["id"], reviewer["generation"]
-            assert (
-                review_tools.call(
-                    review_ctx, "workspace.report.read", dict(report_id=report_id)
-                ).status
-                == "ok"
-            )
-            finish(runtime, reviewer)
-            assert tools.call(ctx, "research.worker.read", {"worker_id": reviewer["id"]}).status == "ok"
     report = tools.call(
         ctx,
         "workspace.report.generate",

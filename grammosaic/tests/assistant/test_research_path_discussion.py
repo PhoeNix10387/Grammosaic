@@ -91,7 +91,7 @@ def test_path_tool_uses_shared_reader_without_scientific_execution(monkeypatch):
 
 def test_owned_path_selection_matches_http_and_rejects_foreign_or_missing_identity(clients):
     from grammosaic.assistant.tasks.actions import read_discussion
-    from grammosaic.assistant.tasks.context import worker_context
+    from grammosaic.assistant.tasks.context import turn_context
     from grammosaic.assistant.tasks.store import StartTask, TaskStore
     from grammosaic.assistant.tools.dispatcher import ResearchTools
     from grammosaic.assistant.tools.types import Invocation
@@ -174,7 +174,7 @@ def test_owned_path_selection_matches_http_and_rejects_foreign_or_missing_identi
     )
     reads = read_discussion(None, ctx)
     assert compact(reads[0])["data"]["value"] == frozen
-    frame = worker_context(ctx, row, "解释这条关系", None, {}, reads)
+    frame = turn_context(ctx, row, "解释这条关系", None, {}, reads)
     assert frame["references"][0]["kind"] == "research_path"
     assert frame["references"][0]["request"] == request.model_dump(mode="json")
     assert frame["references"][0]["read"] == {

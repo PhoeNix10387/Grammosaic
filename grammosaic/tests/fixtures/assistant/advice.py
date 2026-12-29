@@ -8,7 +8,6 @@ from grammosaic.assistant.tools.types import Invocation, ToolFailure
 
 def tools():
     class Tools:
-        report_review_resume = False
 
         def __init__(self):
             self.tools = {}

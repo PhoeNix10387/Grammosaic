@@ -1,11 +1,9 @@
 """Bounded saved-result deliveries retain the original document request, without fitting."""
 
 import json
-import sys
 
 import pytest
 
-from grammosaic.assistant import tasks
 from grammosaic.assistant.tasks.session import initialize_turn, new_turn
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.research.user_messages import read_user_message
@@ -15,7 +13,7 @@ from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
 
-@pytest.mark.parametrize("original", ["user", "host", "worker"])
+@pytest.mark.parametrize("original", ["user", "host"])
 def test_bounded_result_report_delivery_preserves_original_scope(
     clients, monkeypatch, original
 ):
@@ -41,8 +39,6 @@ def test_bounded_result_report_delivery_preserves_original_scope(
         record = service.owned(session, owner, research["id"])
         source_row = session.get(TaskRow, source["id"])
         message = read_user_message(session, source_row)
-        if original == "worker":
-            source_row.payload = {**source_row.payload, "worker": {"allow_computation": False}}
         row = new_turn(
             session,
             record,
@@ -64,8 +60,6 @@ def test_bounded_result_report_delivery_preserves_original_scope(
         task_id = row.id
         session.commit()
 
-    monkeypatch.delattr(tasks, "reviewers", raising=False)
-    monkeypatch.setitem(sys.modules, "grammosaic.assistant.tasks.reviewers", None)
     calls = []
 
     class Reply:
@@ -75,8 +69,6 @@ def test_bounded_result_report_delivery_preserves_original_scope(
             calls.append(kwargs)
             frame = current_frame(kwargs["input"])
             assert "complete=false" in frame["background_delivery_scope"]
-            assert "research.worker.start" not in str(frame)
-            assert "independent_reviews" not in frame
             if len(calls) == 1:
                 return response(
                     {

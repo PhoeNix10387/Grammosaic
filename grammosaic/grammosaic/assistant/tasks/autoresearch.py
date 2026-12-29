@@ -16,8 +16,8 @@ def permitted(tools, delegation):
 def background_report_request(service, ctx):
     """Retain ordinary document authority from a real bounded background request.
 
-    A host notice alone grants no write authority. Bounded workers retain their
-    separate tool scope; this permits only an interim document, never calculation.
+    A notice alone grants no authority to write. A real request can authorize
+    an interim report but cannot start a calculation here.
     """
     from grammosaic.research.user_messages import bound_user_message
     from grammosaic.storage.workspace import TaskRow
@@ -32,14 +32,9 @@ def background_report_request(service, ctx):
             or task.research_id != ctx.research_id
             or task.generation != ctx.task_generation
             or not task.payload.get("background_delivery")
-            or task.payload.get("worker")
         ):
             return None
-        message = bound_user_message(session, task)
-        if message is None:
-            return None
-        source = session.get(TaskRow, message.task_id)
-        return message if source is not None and not source.payload.get("worker") else None
+        return bound_user_message(session, task)
 
 
 def current(tools, ctx, required=True):

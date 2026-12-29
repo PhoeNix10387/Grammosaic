@@ -9,7 +9,6 @@ from sqlalchemy import select
 from grammosaic.app import reports
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskStore
 from grammosaic.assistant.tasks.web_sources import web_artifacts
-from grammosaic.assistant.tools.types import Invocation, ToolFailure
 from grammosaic.errors import NotFoundError
 from grammosaic.storage.workspace import EventRow, MemoryRow
 from tests.fixtures.assistant.tools import begin, call
@@ -415,11 +414,9 @@ def test_web_judgment_support_survives_distant_continuation_and_correction(
 def test_runtime_continuation_indexes_native_web_sources(
     tools, native_response, monkeypatch, tmp_path, absent_library, after_stop
 ):
-    from grammosaic.assistant.tasks import reviewers
     from grammosaic.assistant.tasks.runtime import AssistantRuntime
     from tests.fixtures.assistant.native import current_frame, response
 
-    monkeypatch.setattr(reviewers, "refresh", lambda *args, **kwargs: [])
     def unexpected_directory(*args, **kwargs):
         pytest.fail("Opening an ordinary turn scanned a research-wide directory")
 
@@ -510,7 +507,7 @@ def test_runtime_continuation_indexes_native_web_sources(
         runtime.close()
 
 
-def test_native_receipts_enforce_research_and_reviewer_supplied_location_boundaries(
+def test_native_receipts_enforce_research_boundaries_for_exact_locations(
     tools, native_response
 ):
     ctx, store, receipts = retained(tools, native_response)
@@ -520,21 +517,12 @@ def test_native_receipts_enforce_research_and_reviewer_supplied_location_boundar
     with pytest.raises(NotFoundError):
         store.artifact("bob", ctx.research_id, ctx.task_id, ref)
     supplied = ref + "#/data/value/content/snippet"
-    reviewer = Invocation(
-        ctx.owner,
-        ctx.research_id,
-        tools.service.get(ctx.owner, ctx.research_id),
-        worker_scope={
-            "review": {"facts": {"nodes": {"web": {"evidence_refs": [supplied]}}}},
-            "review_stage": "independent",
-        },
-    )
-    assert tools._resolve_reference(reviewer, supplied).startswith("WALS Online")
-    with pytest.raises(ToolFailure, match="supplied evidence"):
-        tools._resolve_reference(reviewer, ref)
-    with pytest.raises(ToolFailure, match="supplied evidence"):
-        tools._resolve_reference(reviewer, ref + "#/data/value/source")
-    assert reviewer.loaded_evidence_refs == {ref}
+    later = tools.begin(ctx.owner, ctx.research_id)
+    assert tools._resolve_reference(later, supplied).startswith("WALS Online")
+    assert later.loaded_evidence_refs == {ref}
+    for location in (ref, supplied, ref + "#/data/value/source"):
+        denied = tools.call(other, "evidence.result", {"result_ref": location})
+        assert denied.status == "error" and denied.error.code == "not_found"
 
 
 def test_standalone_passage_can_be_adopted_reviewed_and_cited(tools):
@@ -583,9 +571,6 @@ def test_standalone_passage_can_be_adopted_reviewed_and_cited(tools):
     wrapped = persist(store, next_ctx, call(tools, next_ctx, "evidence.result", result_ref=selected))
     projected = tools._report_evidence(next_ctx, wrapped.result_ref)
     assert literature_sources([projected]) == [([wrapped.result_ref], ["Source title", "https://example.org/article"])]
-    reviewer = Invocation(ctx.owner, ctx.research_id, tools.service.get(ctx.owner, ctx.research_id),
-                          worker_scope={"review": {"facts": {"nodes": {"web": {"evidence_refs": [selected]}}}},
-                                        "review_stage": "independent"})
-    assert tools._resolve_reference(reviewer, selected) == "Specific passage."
-    with pytest.raises(ToolFailure, match="supplied evidence"):
-        tools._resolve_reference(reviewer, ref)
+    later = tools.begin(ctx.owner, ctx.research_id)
+    assert tools._resolve_reference(later, selected) == "Specific passage."
+    assert tools._resolve_reference(later, wrapped.result_ref + "#/data/value") == "Specific passage."

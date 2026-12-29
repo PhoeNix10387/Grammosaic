@@ -32,7 +32,7 @@ def test_history_excerpt_preserves_decimal_comparisons_and_filenames():
     assert _excerpt(text, "next") == "Next result."
 
 
-def test_normal_history_excludes_internal_worker_replies_and_operation_records(clients):
+def test_normal_history_excludes_withdrawn_replies_and_operation_records(clients):
     a, _, _ = clients
     study = create(a)
     database = a.app.state.research.database
@@ -42,10 +42,10 @@ def test_normal_history_excludes_internal_worker_replies_and_operation_records(c
             session,
             record,
             owner=record.owner_id,
-            question="Internal review",
+            question="Withdrawn question",
             resources={},
             origin="host_continuation",
-            extra={"worker": {"purpose": "research"}},
+            extra={"withdrawn": True},
         )
         session.add(
             EventRow(
@@ -54,7 +54,7 @@ def test_normal_history_excludes_internal_worker_replies_and_operation_records(c
                 payload={
                     "kind": "result",
                     "at": "2026-11-17T01:00:00Z",
-                    "data": {"text": "internal-review-only"},
+                    "data": {"text": "withdrawn-reply-only"},
                 },
             )
         )
@@ -79,8 +79,8 @@ def test_normal_history_excludes_internal_worker_replies_and_operation_records(c
     root = "/api/researches/" + study["id"]
     normal = ok(a.get(root + "/history"))
     assert not normal["sources"]
-    assert not ok(a.get(root + "/history/turns", params={"query": "internal-review-only"}))["turns"]
-    assert not ok(a.get(root + "/history", params={"query": "internal-review-only"}))["sources"]
+    assert not ok(a.get(root + "/history/turns", params={"query": "withdrawn-reply-only"}))["turns"]
+    assert not ok(a.get(root + "/history", params={"query": "withdrawn-reply-only"}))["sources"]
     result = ok(a.get(root + "/history", params={"query": "scientific-scope-original"}))
     assert result["sources"][0]["excerpt"] == "scientific-scope-original"
     assert result["sources"][0]["details"]["record_type"] == "reason"

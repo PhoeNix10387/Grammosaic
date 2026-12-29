@@ -340,16 +340,7 @@ export function useAssistant(
   };
   const stopAll = async () => {
     const values = await refresh();
-    for (const task of values.filter(
-      (item) => !item.worker && activeTask(item),
-    ))
-      await command(task, "stop");
-    // Parent stops can already have cancelled children and advanced their generation.
-    const remaining = await refresh();
-    for (const task of remaining.filter(
-      (item) => item.worker && activeTask(item),
-    ))
-      await command(task, "stop");
+    for (const task of values.filter(activeTask)) await command(task, "stop");
     for (const delegation of latestStudy.current.server.delegations ?? []) {
       if (["waiting", "delivering", "needs_input"].includes(delegation.status))
         await request(`/researches/${id}/delegations/${delegation.id}/stop`, {
@@ -511,14 +502,7 @@ export function useAssistant(
     loadingTasks: loadedTaskScope !== id,
     pollTag,
     latestWorkbenchPoll,
-    tasks: tasks.filter((task) => !task.worker),
-    workerTasks: tasks.filter(
-      (task) =>
-        !!task.worker &&
-        !tasks.some(
-          (successor) => successor.worker && successor.parent_id === task.id,
-        ),
-    ),
+    tasks,
     acceptedMessage,
     unconfirmed: unconfirmed && {
       question: unconfirmed.body.question,
@@ -546,8 +530,7 @@ export function useAssistant(
       if (
         value.id !== taskId ||
         value.research_id !== id ||
-        value.kind !== "assistant" ||
-        value.worker
+        value.kind !== "assistant"
       )
         throw new Error("接续任务身份不一致；不会打开其他任务。");
       const visited = new Set<string>();
@@ -560,7 +543,6 @@ export function useAssistant(
         for (const candidate of values.filter(
           (task) =>
             task.parent_id === value.id &&
-            !task.worker &&
             task.research_id === id &&
             task.kind === "assistant",
         )) {

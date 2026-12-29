@@ -16,11 +16,6 @@ from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.tools.handlers.files import ResearchFilesRead, research_files
 from grammosaic.assistant.tools.native_bindings import opening_tools
 from grammosaic.assistant.tools.registry import register_tools
-from grammosaic.assistant.tools.worker_scope import (
-    allowed_worker_tools,
-    review_saved_source_allowed,
-    stage_tools,
-)
 from grammosaic.assistant.workflows.segment_supply import (
     segment_feedback,
 )
@@ -233,7 +228,7 @@ def test_workspace_upload_catalog_matches_context_and_is_not_repeated(monkeypatc
     assert "files" not in feedback["data"]["value"]
 
 
-def test_reader_discovery_and_worker_review_boundaries():
+def test_reader_discovery_and_read_only_instructions():
     # Resolve actual registration without invoking a backend or model.
     class Host:
         tools = None
@@ -247,12 +242,6 @@ def test_reader_discovery_and_worker_review_boundaries():
     tool = host.tools["research.files"]
     assert tool.effect == "read"
     assert "research.files" in opening_tools(host.tools, [{"kind": "upload"}])
-    allowed = allowed_worker_tools(host.tools)
-    assert "research.files" in allowed
-    # Reviewers can inspect an explicitly supplied saved receipt, but cannot browse
-    # arbitrary uploads across their independently bounded evidence selection.
-    assert "research.files" not in stage_tools({"review": {"facts": {"nodes": {}}}}, allowed)
-    assert review_saved_source_allowed({}, "research.files")
     assert "complete_file" in tool.description and "code.execute" in tool.instructions()
     assert "code.execute" not in tool.instructions({"research.files"})
 
@@ -300,8 +289,8 @@ def test_saved_upload_passage_preserves_original_file_and_page_identity():
     assert "Original passage" not in str(reading)
 
 
-def test_reviewer_reads_exact_saved_upload_passage_with_provenance(monkeypatch):
-    from grammosaic.assistant.tasks.reviewers import source_evidence_directory
+def test_saved_upload_passage_retains_provenance_without_copying_text():
+    from grammosaic.assistant.tasks.writing_sources import located_writing_source, source_entries
 
     original = {
         "tool": "research.files",
@@ -328,18 +317,14 @@ def test_reviewer_reads_exact_saved_upload_passage_with_provenance(monkeypatch):
             }
         },
     }
-    monkeypatch.setattr(
-        "grammosaic.research.evidence_readings.read_saved_evidence", lambda *args: original
-    )
     selected = "upload-read#/data/value/text"
-    directory = source_evidence_directory(
-        None, SimpleNamespace(owner="alice", research_id="study-a"), [selected]
-    )
-    assert directory[0]["read"]["arguments"]["result_ref"] == selected
-    assert directory[0]["source"]["sha256"] == "immutable-hash"
-    assert directory[0]["reading"]["location"]["page_start"] == 3
-    assert directory[0]["availability"] == "ok"
-    assert "Original passage" not in str(directory)
+    saved = {"upload-read": original}
+    entry, = source_entries(saved).values()
+    assert entry["source"]["sha256"] == "immutable-hash"
+    assert entry["reading"]["location"]["page_start"] == 3
+    citation = located_writing_source(selected, saved.__getitem__)
+    assert citation["citation"]["source_ref"] == selected
+    assert "Original passage" not in str((entry, citation))
 
 
 def test_report_citation_recovers_upload_through_saved_evidence_wrapper():

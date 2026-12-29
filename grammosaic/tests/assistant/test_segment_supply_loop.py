@@ -268,49 +268,6 @@ def test_workspace_reference_to_call_context_prevents_dangling_handoff(loop_agen
     assert asyncio.run(loop_agent.run(Client(), frame))["text"] == "Checked."
 
 
-def test_worker_retains_complete_feedback_without_segment_projection(loop_agent):
-    agent = loop_agent
-    agent.ctx.worker_scope = {"purpose": "readability"}
-
-    class Observed(Exception):
-        pass
-
-    class Client:
-        count = 0
-
-        async def respond(self, **kwargs):
-            self.count += 1
-            messages = kwargs["input"]
-            if self.count == 1:
-                return {"output": [read("measurement", "measurement.read")]}, {}
-            if self.count == 2:
-                return {
-                    "output": [
-                        read("exploration", "exploration.read"),
-                        read("workspace", "workspace.read"),
-                    ]
-                }, {}
-            feedback = outputs(messages)
-            column = feedback["exploration"]["data"]["value"]["variables"][0]
-            assert column["measurement"] and column["interpretation_summary"]
-            assert "meaning_from" not in column
-            assert "supplied_context_fields" not in feedback["workspace"]
-            assert feedback["workspace"]["data"]["value"]["title"] == agent.ctx.research["title"]
-            scope = feedback["exploration"]["evidence_scope"]
-            assert "saved_columns" in scope and "supplied_in_call" not in scope
-            assert feedback["exploration"]["result_ref"] not in {
-                item["result_ref"] for item in current_frame(messages)["saved_evidence"]
-            }
-            raise Observed
-
-    frame = {
-        "memory_reader": "research.memory",
-        "research_state": {"title": loop_agent.ctx.research["title"]},
-    }
-    with pytest.raises(Observed):
-        asyncio.run(agent.run(Client(), frame))
-
-
 def test_memory_context_reference_survives_stage_boundary_and_expert_update(
     loop_agent, monkeypatch
 ):

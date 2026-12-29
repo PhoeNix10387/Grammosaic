@@ -6,9 +6,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from grammosaic import policy
 from grammosaic.app import reports
-from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tasks.execution import DurableTools
 from grammosaic.assistant.tasks.memory import snapshot
 from grammosaic.assistant.tools.handlers.evidence import EvidenceTools
@@ -24,8 +22,6 @@ from grammosaic.storage.workspace import MemoryRow, ResearchRecord, TaskRow
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
-
-pytestmark = pytest.mark.usefixtures("archived_multi_agent")
 
 
 class Host(WorkspaceTools, EvidenceTools):
@@ -50,56 +46,26 @@ class Host(WorkspaceTools, EvidenceTools):
             if not reports.list_reports(self.service, ctx.owner, ctx.research_id):
                 return draft  # A binding-only unit substitutes report persistence.
             runtime = self.service.actions.runtime
-            review_ctx = Invocation(
+            author = Invocation(
                 ctx.owner,
                 ctx.research_id,
                 self.service.get(ctx.owner, ctx.research_id),
                 task_id=ctx.task_id,
                 task_generation=ctx.task_generation,
             )
-            for child in reviewers.refresh(runtime, review_ctx):
-                if child.get("id") and child["status"] in {"queued", "running"}:
-                    finish_review_with_report_reads(ctx, runtime, child)
-            coordinator = runtime.store.get(ctx.owner, ctx.research_id, ctx.task_id)
+            task = runtime.store.get(ctx.owner, ctx.research_id, ctx.task_id)
             read_delivery(
                 runtime,
-                review_ctx,
-                coordinator,
+                author,
+                task,
                 "workspace.report.read",
                 report_id=report_id,
                 reading="body",
             )
-            for worker_id in reviewers.request_report(runtime, review_ctx, report_id):
-                read_delivery(
-                    runtime, review_ctx, coordinator, "research.worker.read", worker_id=worker_id
-                )
             args = ReportGenerate(
                 complete=True, report_id=report_id, closure_record_id=args.closure_record_id
             )
         return super().workspace_generate_report(ctx, args)
-
-
-def finish_review(runtime, child):
-    runtime.store.write(
-        child["id"],
-        child["generation"],
-        "result",
-        {
-            "worker_output": {
-                "summary": "Synthetic evidence checked.",
-                "actual_read_scope": ["Synthetic report evidence"],
-                "findings": [],
-                "contrary_evidence": [],
-                "limitations": [],
-                "evidence_refs": [],
-                "requests": [],
-                "review_concerns": [],
-            },
-            "disposition": "answer",
-            "status": "answered",
-        },
-        status="succeeded",
-    )
 
 
 def read_delivery(runtime, ctx, task, name, **arguments):
@@ -110,26 +76,6 @@ def read_delivery(runtime, ctx, task, name, **arguments):
         return observed
     finally:
         tools.close()
-
-
-def finish_review_with_report_reads(ctx, runtime, child):
-    task = runtime.store.get(ctx.owner, ctx.research_id, child["id"])
-    informed = Invocation(
-        ctx.owner,
-        ctx.research_id,
-        task["input"],
-        task_id=task["id"],
-        task_generation=task["generation"],
-        worker_scope={**task["worker"], "review_stage": "informed"},
-    )
-    for node in task["worker"]["review"]["nodes"]:
-        if not node.startswith("report:"):
-            continue
-        report_id = node.removeprefix("report:")
-        read_delivery(
-            runtime, informed, task, "workspace.report.read", report_id=report_id, reading="body"
-        )
-    finish_review(runtime, child)
 
 
 @pytest.fixture
@@ -202,19 +148,6 @@ def save_closure(delivery, *, outcome="evidence_limited", related_record_ids=(),
         task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
     )
     ctx.fixture_closure_ids.add(entry.id)
-    if not policy.MULTI_AGENT_ENABLED:
-        return entry
-    runtime = host.service.actions.runtime
-    review_ctx = Invocation(
-        ctx.owner,
-        ctx.research_id,
-        host.service.get(ctx.owner, ctx.research_id),
-        task_id=ctx.task_id,
-        task_generation=ctx.task_generation,
-    )
-    for child in reviewers.refresh(runtime, review_ctx):
-        if child.get("id") and child["status"] in {"queued", "running"}:
-            finish_review_with_report_reads(ctx, runtime, child)
     return entry
 
 
@@ -255,22 +188,13 @@ def test_authored_claim_is_in_report_without_implicitly_saving_a_shared_finding(
     assert work["status"] == "completed"
 
 
-def test_interim_prose_gets_document_review_without_creating_scientific_records(
+def test_interim_edits_do_not_spawn_tasks_or_create_judgments(
     delivery,
 ):
     from grammosaic.research.path import read as read_path
 
     _, host, ctx, _ = delivery
     save_closure(delivery, outcome="incomplete")
-    runtime = host.service.actions.runtime
-    review_ctx = Invocation(
-        ctx.owner,
-        ctx.research_id,
-        host.service.get(ctx.owner, ctx.research_id),
-        task_id=ctx.task_id,
-        task_generation=ctx.task_generation,
-    )
-
     def identities():
         with host.service.database.session() as session:
             memory = set(session.scalars(select(MemoryRow.id)))
@@ -297,14 +221,7 @@ def test_interim_prose_gets_document_review_without_creating_scientific_records(
         finding("other-read#/data/value").model_copy(update={"qualification": "A different scope."})
     )
     latest = host.workspace_generate_report(ctx, ReportGenerate(report=changed))
-    report_reviews = reviewers.refresh(runtime, review_ctx)
-    assert any(child["status"] in {"queued", "running"} for child in report_reviews)
-    for child in report_reviews:
-        if child["status"] in {"queued", "running"}:
-            finish_review(runtime, child)
-    after = identities()
-    assert after[0] == before[0]
-    assert after[2] == before[2]
+    assert identities() == before
     saved = reports.read_report(host.service, ctx.owner, ctx.research_id, first["value"]["id"])
     assert saved.materials.narrative == original.model_dump(mode="json")
     revised = reports.read_report(host.service, ctx.owner, ctx.research_id, latest["value"]["id"])
@@ -330,14 +247,7 @@ def test_interim_prose_gets_document_review_without_creating_scientific_records(
         ),
         task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
     )
-    children = [
-        child
-        for child in reviewers.refresh(runtime, review_ctx)
-        if child["status"] in {"queued", "running"}
-    ]
-    assert len(children) == 1
-    child = runtime.store.get(ctx.owner, ctx.research_id, children[0]["id"])
-    assert f"finding:{entry.id}" in child["worker"]["review"]["nodes"]
+    assert identities()[1] == before[1]
     assert identities()[0] == before[0] | {entry.id}
 
     # A later writing turn reuses that shared judgment without reattributing it,
@@ -345,8 +255,6 @@ def test_interim_prose_gets_document_review_without_creating_scientific_records(
     from grammosaic.assistant.tools.handlers.records import RecordTools, ResearchRecordRead
     from grammosaic.research.delegations import put
 
-    for child in children:
-        finish_review(runtime, child)
     source_task_id = ctx.task_id
     with host.service.database.session() as session:
         source = session.get(TaskRow, source_task_id)
@@ -618,17 +526,13 @@ def test_interim_draft_can_bind_its_review_without_inventing_text_edits(delivery
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_sole_author_recovers_and_checks_mandated_draft_without_review_workers(
-    delivery, monkeypatch, changed,
+def test_sole_author_recovers_and_checks_mandated_draft(
+    delivery, changed,
 ):
-    import sys
-
     from grammosaic.research.report_delivery import confirmed_handover, saved_draft_id
 
     _, host, ctx, _ = delivery
     host.runtime = runtime = host.service.actions.runtime
-    monkeypatch.setattr(policy, "MULTI_AGENT_ENABLED", False)
-    monkeypatch.setitem(sys.modules, "grammosaic.assistant.tasks.reviewers", None)
     closure = save_closure(delivery)
     saved = host.workspace_generate_report(
         ctx, ReportGenerate(closure_record_id=closure.id, report=draft(finding()))
@@ -838,7 +742,6 @@ def test_report_bibliography_survives_evidence_reader_wrappers(reader_tool):
     )
     ctx = SimpleNamespace(
         results=dict(literature=original, first=first, second=second, scalar=scalar),
-        worker_scope=None,
     )
     before = deepcopy(ctx.results)
     host = Host()
@@ -861,13 +764,17 @@ def test_report_bibliography_survives_evidence_reader_wrappers(reader_tool):
     assert ctx.results == before
 
 
-def test_evidence_reader_does_not_turn_worker_source_shaped_text_into_bibliography():
+@pytest.mark.parametrize(
+    ("tool", "origin"),
+    [("code.read", "code.read"), ("tools.discover", "evidence.result")],
+)
+def test_evidence_reader_does_not_turn_generated_text_into_bibliography(tool, origin):
     original = dict(
-        tool="worker.result",
+        tool=tool,
         status="ok",
         data=dict(
             value=dict(
-                source=dict(title="Worker assertion"),
+                source=dict(title="Generated assertion"),
                 text="Unverified generated prose",
             )
         ),
@@ -875,16 +782,16 @@ def test_evidence_reader_does_not_turn_worker_source_shaped_text_into_bibliograp
     wrapper = dict(
         tool="evidence.result",
         status="ok",
-        input=dict(result_ref="worker"),
+        input=dict(result_ref="script"),
         data=dict(value=original),
     )
     ctx = SimpleNamespace(
-        owner="owner", research_id="research", results=dict(worker=original, wrapper=wrapper),
-        worker_scope=None,
+        owner="owner", research_id="research", results=dict(script=original, wrapper=wrapper),
     )
     projected = Host()._report_evidence(ctx, "wrapper#/data/value/data/value")
-    assert projected.tool == "evidence.result"
-    assert projected.value is None
+    assert projected.tool == origin
+    assert projected.value is None and projected.access is None
+    assert "Generated assertion" not in projected.model_dump_json()
 
 
 def test_saved_report_cites_reread_literature_without_retaining_source_body(delivery):

@@ -406,7 +406,7 @@ class ResearchActionService:
         )
         from grammosaic.research.delegations import find, put
 
-        if continuation_reason != "interpretation_review" and delegation is None and source and source.payload.get("delegation_id"):
+        if delegation is None and source and source.payload.get("delegation_id"):
             delegation = find(research, source.payload["delegation_id"])
         if delegation is not None and delegation["status"] in {"completed", "stopped"}:
             raise ConflictError("原委托已结束，不能接续旧交付。")

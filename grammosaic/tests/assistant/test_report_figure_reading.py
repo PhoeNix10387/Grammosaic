@@ -1,7 +1,6 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import pytest
 
 from grammosaic.assistant.tools.handlers.workspace import ReportRead, WorkspaceTools
 from grammosaic.assistant.workflows.report_reading import report_figures
@@ -27,8 +26,7 @@ def test_saved_tables_references_accessibility_and_excluded_unrelated_appendix()
     assert not any(value in str(figure) for value in ("999", "SECRET", "M123", "hidden()"))
 
 
-@pytest.mark.parametrize("scope", [None, {"purpose": "readability"}])
-def test_figure_read_is_same_saved_html_and_never_author_records(monkeypatch, scope):
+def test_figure_read_is_same_saved_html_and_never_author_records(monkeypatch):
     saved = dict(
         id="r",
         html="<figure><svg><text>528</text></svg><figcaption>Caption</figcaption></figure>",
@@ -42,7 +40,7 @@ def test_figure_read_is_same_saved_html_and_never_author_records(monkeypatch, sc
     )
     host = WorkspaceTools()
     host.service = object()
-    ctx = SimpleNamespace(owner="o", research_id="r", worker_scope=scope)
+    ctx = SimpleNamespace(owner="o", research_id="r")
     value = host.workspace_report_read(ctx, ReportRead(report_id="r", reading="figures"))["value"]
     assert value["figures"] == report_figures(saved["html"])
     assert "528" in value["figures"][0]["svg_text"]

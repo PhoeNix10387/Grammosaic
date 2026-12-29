@@ -74,8 +74,6 @@ def update(service, owner, research_id, command, *, task_context=None):
         session.execute(text("BEGIN IMMEDIATE"))
         record = service.owned(session, owner, research_id)
         task = service.check_task(session, research_id, task_context)
-        if task is not None and task.payload.get("worker"):
-            raise InvalidInputError("研究历程由主助手整理，子任务保留原工作归属。")
         receipt = read_receipt(session, owner, command.operation_id, digest)
         if receipt is not None:
             return receipt

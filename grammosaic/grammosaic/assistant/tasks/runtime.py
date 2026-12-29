@@ -9,7 +9,6 @@ from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 
 from sqlalchemy.exc import OperationalError
 
-from grammosaic import policy
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.assistant.tasks.actions import (
     missing_proposals,
@@ -22,7 +21,7 @@ from grammosaic.assistant.tasks.code_continuation import recovery_reads
 from grammosaic.assistant.tasks.context import (
     backend_research,
     read_assistant_operations,
-    worker_context,
+    turn_context,
 )
 from grammosaic.assistant.tasks.execution import (
     DurableTools,
@@ -42,12 +41,11 @@ from grammosaic.assistant.tools.native_bindings import direct_readers, opening_t
 from grammosaic.assistant.tools.types import supports_read
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from grammosaic.config import ResourceConfig
-from grammosaic.errors import ConflictError, diagnostic
+from grammosaic.errors import diagnostic
 from grammosaic.platform.codex_cli import REASONING_EFFORT, CodexClient, ContinuousCodexClient
 from grammosaic.platform.study_queue import StudyQueue
 from grammosaic.research.discussion_contracts import evidence_references
 from grammosaic.research.source_locations import located_source
-from grammosaic.research.task_admission import ACTIVE_TASK_STATES
 
 RESEARCH_TASK_WORKERS = 4
 
@@ -101,15 +99,6 @@ class AssistantRuntime:
 
     def submit(self, owner, research_id, task):
         if task["status"] != "queued":
-            return
-        if not policy.MULTI_AGENT_ENABLED and task.get("worker"):
-            self.store.write(
-                task["id"],
-                task["generation"],
-                "stopped",
-                {"message": "独立助手任务已停用。"},
-                status="stopped",
-            )
             return
         key = (task["id"], task["generation"])
         with self.lock:
@@ -195,7 +184,7 @@ class AssistantRuntime:
                     raise RuntimeError("Earlier attempt awaits failure registration")
                 return
         try:
-            if row.get("worker") or owns_slot:
+            if owns_slot:
                 if self.store.live(row["id"], row["generation"]):
                     with observe_journal(*key):
                         self._work(owner, research_id, row)
@@ -229,12 +218,6 @@ class AssistantRuntime:
             from grammosaic.assistant.tasks.code_continuation import after_turn
 
             after_turn(self, owner, research_id, *key)
-            if policy.MULTI_AGENT_ENABLED:
-                from grammosaic.assistant.tasks.worker_continuation import (
-                    after_turn as worker_after_turn,
-                )
-
-                worker_after_turn(self, owner, research_id, *key)
 
     def _next_question(self, owner, research_id, link):
         from grammosaic.assistant.tasks.store import task_output
@@ -334,13 +317,12 @@ class AssistantRuntime:
             task_generation=generation,
             references=evidence_references(row.get("references", [])),
         )
-        ctx.worker_scope = row.get("worker")
         # Version-compatible read artifacts are reusable, but writes are reconciled through
         # receipts.
         prior_tasks = [row]
         if row.get("parent_id") and row["parent_id"] != row["id"]:
             parent = self.store.inheritable_parent(owner, research_id, row)
-            if parent and (not row.get("worker") or parent["worker"] == row["worker"]):
+            if parent:
                 prior_tasks.append(parent)
         excluded = ACTION_TOOLS | {
             "research.context",
@@ -359,7 +341,7 @@ class AssistantRuntime:
         for prior in prior_tasks:
             identity = prior["id"]
             include = possible
-            if identity == row["id"] and not row.get("worker"):
+            if identity == row["id"]:
                 include = possible | ACTION_WRITES
             artifacts = self.store.artifacts(owner, research_id, identity, reusable_tools=include)
             recovered = {}
@@ -422,8 +404,7 @@ class AssistantRuntime:
                 ctx.cancel()
         try:
             tools.check(ctx)
-            if not row.get("worker"):
-                recover_actions(tools, ctx, row, saved_actions)
+            recover_actions(tools, ctx, row, saved_actions)
             from grammosaic.storage.workspace import TaskRow
 
             with self.store.database.session() as session:
@@ -581,66 +562,12 @@ class AssistantRuntime:
                     ),
                 )
                 bind_research_thread(logged.thread)
-            if row.get("worker"):
-                return await self._assist_worker(tools, ctx, row, emit, logged)
             from grammosaic.research.report_delivery import saved_draft_id
 
             with self.store.database.session() as session:
                 task = self.store.owned(session, ctx.owner, ctx.research_id, ctx.task_id)
                 draft_delivery = saved_draft_id(session, task)
-            report_resume = None
-            if draft_delivery and policy.MULTI_AGENT_ENABLED:
-                from grammosaic.assistant.tasks import reviewers
-
-                report_id = draft_delivery
-                worker_ids = reviewers.request_report(self, ctx, report_id)
-                review_statuses = [
-                    self.store.get(ctx.owner, ctx.research_id, identity)
-                    for identity in worker_ids
-                ]
-                if any(worker["status"] in ACTIVE_TASK_STATES for worker in review_statuses):
-                    return reviewers.wait_for_report(report_id, worker_ids)
-                report_resume = {
-                    "report": {
-                        "tool": "workspace.report.read",
-                        "arguments": {"report_id": report_id, "reading": "body"},
-                    },
-                    "reviews": [
-                        {
-                            "status": worker["status"],
-                            "read": {
-                                "tool": "research.worker.read",
-                                "arguments": {"worker_id": worker["id"]},
-                            },
-                        }
-                        for worker in review_statuses
-                    ],
-                    "instruction": (
-                        "Read this report's rendered body and the returned reviews. Reuse saved "
-                        "scientific work and address consequential concerns within the original "
-                        "request. Record actual treatment with research.review.resolve and an "
-                        "effective linked record. A failed review may be explicitly retried "
-                        "when needed. "
-                        "For report delivery, apply needed edits to the draft and publish the "
-                        "same report_id if it still holds. An unresolved failure leaves the "
-                        "draft available."
-                    ),
-                }
-            review_delivery = None
-            if row.get("origin") == "host_continuation":
-                from grammosaic.storage.workspace import TaskRow
-
-                with self.store.database.session() as session:
-                    review_delivery = session.get(TaskRow, row["id"]).payload.get(
-                        "interpretation_review_id"
-                    )
-                if review_delivery and not policy.MULTI_AGENT_ENABLED:
-                    return {
-                        "text": "独立审阅已停用。",
-                        "status": "answered",
-                        "disposition": "answer",
-                    }
-            request = None if review_delivery else read_user_request(tools, ctx)
+            request = read_user_request(tools, ctx)
             from grammosaic.assistant.tasks.session import recent_history
 
             local_request = request is not None and not any(
@@ -675,7 +602,7 @@ class AssistantRuntime:
                     index_errors=local_request, branch_only=prompt_state is not None,
                 )
 
-            history = [] if report_resume or continuing_thread else read_history()
+            history = [] if continuing_thread else read_history()
             focused_request = local_request and bool(
                 continuing_thread or history or row.get("references")
                 or row.get("screen_focus_at_send")
@@ -697,14 +624,9 @@ class AssistantRuntime:
             actions = getattr(tools.service, "actions", None)
             if actions is not None:
                 state = read_assistant_operations(tools, ctx)
-            if (
-                request is None
-                and not review_delivery
-                and not report_resume
-                and not row.get("background_delivery")
-            ):
+            if request is None and not row.get("background_delivery"):
                 text = selection_request(state or {}, row["id"], ctx.research["question"]) or text
-            discussion = None if report_resume else read_discussion(tools, ctx)
+            discussion = read_discussion(tools, ctx)
             reads = (
                 discussion if isinstance(discussion, list) else [discussion] if discussion else []
             )
@@ -728,18 +650,6 @@ class AssistantRuntime:
             from grammosaic.assistant.tasks.autoresearch import permitted
 
             allowed = permitted(tools.tools, delegation)
-            if review_delivery:
-                allowed = {
-                    name
-                    for name in allowed
-                    if supports_read(tools.tools[name])
-                    or name
-                    in {
-                        "research.record.save",
-                        "research.review.resolve",
-                        "workspace.activity.update",
-                    }
-                }
             research_delegation = delegation is not None
             tools.research_delegation = research_delegation
             background_delivery = bool(row.get("background_delivery") and not research_delegation)
@@ -755,21 +665,6 @@ class AssistantRuntime:
                     or name == "workspace.activity.update"
                     or (name == "workspace.report.generate" and report_request is not None)
                 }
-            if report_resume:
-                allowed = {
-                    name
-                    for name in permitted(tools.tools, delegation)
-                    if supports_read(tools.tools[name])
-                    or name in {
-                        "research.ask",
-                        "research.record.save",
-                        "research.review.request",
-                        "research.review.resolve",
-                        "workspace.activity.update",
-                        "workspace.report.generate",
-                    }
-                }
-                tools.report_review_resume = True
             needs_confirmation = any(
                 run.get("requires_confirmation") for run in row.get("completed_code_runs", [])
             )
@@ -779,9 +674,7 @@ class AssistantRuntime:
                 allowed = set(allowed) - {"code.execute"}
             if logged.pages is None:
                 allowed = set(allowed) - {"evidence.page"}
-            tools.workspace_reads_only = bool(
-                background_delivery or review_delivery or report_resume
-            )
+            tools.workspace_reads_only = background_delivery
             screen_focus = row.get("screen_focus_at_send") if focused_request else None
             references = ctx.references or ([screen_focus] if screen_focus else [])
             initial = set(opening_tools(allowed, references))
@@ -796,7 +689,7 @@ class AssistantRuntime:
                 initial.add("workspace.report.read")
             requirements = TaskRequirements(
                 requested_output=row.get("requested_output"),
-                background_delivery=bool(background_delivery or review_delivery or report_resume),
+                background_delivery=background_delivery,
                 allowed_tools=sorted(initial & allowed),
                 discoverable_tools=sorted(allowed),
             )
@@ -831,12 +724,11 @@ class AssistantRuntime:
 
                 report_group = REPORT_EDITION if draft_delivery else REPORT_DRAFT
                 driver.open_tools(["workspace.report.generate"], groups=[report_group])
-            driver.review_delivery_id = review_delivery
             driver.emit = emit
             driver.on_skill_load = lambda value: emit(
                 "skill_loaded", {k: value[k] for k in ("id", "version", "sha256", "part")}
             )
-            frame = worker_context(
+            frame = turn_context(
                 ctx, row, text, request, state, reads, code_writes=driver.code_writes,
             )
             if row.get("completed_code_runs"):
@@ -853,30 +745,29 @@ class AssistantRuntime:
                         "Use these saved runs from the interrupted request. Read the originals "
                         "and resume unfinished work without repeating completed calculations."
                     )
-            if not row.get("worker"):
-                frame["source_access"] = {
-                    "provider_web_tools": bool(getattr(client, "native_web", False)),
-                    **({"save_public_text": "web.fetch"} if "web.fetch" in allowed else {}),
-                    **(
-                        {"import_public_data": "web.import_data"}
-                        if "web.import_data" in allowed else {}
-                    ),
-                    "code_network": False,
-                    "local_sources": {
-                        purpose: operation for purpose, operation in (
-                            ("database chapters and codebooks", "variables.source"),
-                            ("library", "literature.read"),
-                            ("uploads", "research.files"),
-                            ("saved readings", "evidence.sources"),
-                        ) if operation in allowed
-                    },
-                }
+            frame["source_access"] = {
+                "provider_web_tools": bool(getattr(client, "native_web", False)),
+                **({"save_public_text": "web.fetch"} if "web.fetch" in allowed else {}),
+                **(
+                    {"import_public_data": "web.import_data"}
+                    if "web.import_data" in allowed else {}
+                ),
+                "code_network": False,
+                "local_sources": {
+                    purpose: operation for purpose, operation in (
+                        ("database chapters and codebooks", "variables.source"),
+                        ("library", "literature.read"),
+                        ("uploads", "research.files"),
+                        ("saved readings", "evidence.sources"),
+                    ) if operation in allowed
+                },
+            }
             if requirements.requested_output == "report":
                 frame["requested_output"] = (
                     "Publish a research report in the workbench and hand it over in chat."
                 )
                 driver.activate("reporting", "entry")
-            if draft_delivery and not report_resume:
+            if draft_delivery:
                 frame["saved_report_draft"] = {
                     "report_id": draft_delivery,
                     "instruction": (
@@ -884,9 +775,6 @@ class AssistantRuntime:
                         "revise if needed, and publish the checked edition when requested."
                     ),
                 }
-            if report_resume:
-                frame["report_review_resume"] = report_resume
-                driver.activate("reporting", "entry")
             if link := row.get("interrupted_work"):
                 agreement = driver.interrupted_delegation()
                 frame["interrupted_work"] = {
@@ -946,12 +834,7 @@ class AssistantRuntime:
                     return bool(exchanges)
 
                 driver.before_reading_step = yield_slot
-            if report_resume:
-                frame["background_delivery_scope"] = (
-                    "Continue the original report request using the saved document "
-                    "and independent opinions. Read or document treatment within that scope."
-                )
-            elif background_delivery:
+            if background_delivery:
                 frame["background_delivery_scope"] = (
                     "Read the original saved work. If permitted, save a stage document within "
                     "the original user's request with workspace.report.generate "
@@ -1021,7 +904,6 @@ class AssistantRuntime:
                 frame.get("requested_reads"),
                 frame.get("object_readings"),
                 frame.get("completed_code_runs"),
-                frame.get("report_review_resume"),
                 frame.get("autoresearch"),
                 (frame.get("delegated_request") or {}).get("references"),
             ))
@@ -1107,145 +989,3 @@ class AssistantRuntime:
                 await client.session.release(client.thread_id)
             else:
                 await client.close()
-
-    async def _assist_worker(self, tools, ctx, row, emit, logged):
-        """Use the native domain loop with a fresh, explicitly bounded context."""
-        from grammosaic.assistant.tasks.context import bounded_worker_context
-        from grammosaic.assistant.tasks.reviewers import compact_evidence
-        from grammosaic.assistant.tools.worker_scope import allowed_worker_tools, stage_tools
-
-        scope = row["worker"]
-        allowed = set(scope["allowed_tools"]) & set(
-            allowed_worker_tools(tools.tools, scope["allow_computation"])
-        )
-        allowed = stage_tools(scope, allowed)
-        tools.worker_allowed_tools = allowed
-        requirements = TaskRequirements(
-            background_delivery=True,
-            allowed_tools=opening_tools(allowed, ctx.references),
-            discoverable_tools=sorted(allowed),
-        )
-        driver = ResearchAgent(tools, ctx, requirements, skills=SkillRegistry())
-        driver.emit = emit
-        driver.on_skill_load = lambda value: emit(
-            "skill_loaded", {key: value[key] for key in ("id", "version", "sha256", "part")}
-        )
-        driver.activate("research", "worker")
-        reads = read_discussion(tools, ctx)
-        for observed in reads:
-            self.store.write(
-                row["id"],
-                row["generation"],
-                "reference_read",
-                {"result_ref": observed["result_ref"]},
-                artifact=observed,
-            )
-        frame = bounded_worker_context(ctx, row, reads, code_writes=driver.code_writes)
-        if row.get("completed_code_runs"):
-            frame["completed_code_runs"] = row["completed_code_runs"]
-        if scope.get("review"):
-            # Resolve the stage's actual source readers, never tools mentioned in
-            # a scientific observation, a previous request or an author's text.
-            frame = compact_evidence(frame)
-        driver.open_tools(direct_readers(
-            allowed, frame.get("requested_reads"), frame.get("completed_code_runs"),
-            frame.get("scientific_facts"), frame.get("evidence_directory"),
-        ))
-        result = await driver.run(
-            logged,
-            driver.handles.encode(frame),
-            history=[],
-            thinking=REASONING_EFFORT,
-        )
-        if scope.get("review") and result.get("disposition") != "blocked":
-            initial = result["worker_output"]
-            if not emit("reviewer_initial", initial):
-                raise ConflictError("Review stopped before its second reading")
-            # A second fresh native loop sees concise first observations and the
-            # author's saved explanations, not a transcript of hidden reasoning.
-            from grammosaic.assistant.tasks.reviewers import author_context
-
-            current_author = author_context(self, ctx, scope["review"])
-            ctx.worker_scope = {
-                **scope,
-                "review_stage": "informed",
-                "informed_evidence_refs": [
-                    item["reference"] for item in current_author["evidence"] if "read" in item
-                ],
-            }
-            allowed = stage_tools(
-                ctx.worker_scope,
-                set(scope["allowed_tools"]) & allowed_worker_tools(tools.tools, False),
-            )
-            requirements = TaskRequirements(
-                background_delivery=True,
-                allowed_tools=opening_tools(allowed, ctx.references),
-                discoverable_tools=sorted(allowed),
-            )
-            driver = ResearchAgent(tools, ctx, requirements, skills=SkillRegistry())
-            driver.emit = emit
-            driver.activate("research", "worker")
-            frame = {
-                **frame,
-                "review_stage": "informed",
-                "initial_observations": initial,
-                "coordinator_reasoning": current_author.pop("reasoning"),
-                "current_author_basis": current_author,
-                "instructions": "Reassess your initial concerns against the author's "
-                "current saved choices, handled concerns and evidence. The original "
-                "scientific facts and initial observations retain their original identity; "
-                "current_author_basis identifies changed, replaced or removed nodes. "
-                "New context does not extend the original review coverage. "
-                "When documents are listed, read each exact saved report body through its "
-                "provided reader. Assess whether its actual claims, figures and conclusions "
-                "follow from the evidence you inspected. Include supplied knowledge and expert "
-                "choices when assessing how background, interpretation and conclusion relate "
-                "to the actual analysis. A closure record or the author's "
-                "summary is not the report. Distinguish a computational failure, an unread "
-                "check and an adverse scientific diagnostic; state the consequence for the "
-                "claim rather than requiring every possible test. Use original evidence "
-                "and current readers for status, not a historical running receipt. "
-                "Withdraw already answered or mistaken "
-                "objections. Return only consequential remaining review_concerns, with "
-                "basis, possible_answer_change and minimal_remedy. No issue is a valid "
-                "outcome. Do not require additional fits or unanimous agreement.",
-            }
-            frame = compact_evidence(frame)
-            driver.open_tools(direct_readers(
-                allowed, frame.get("scientific_facts"), frame.get("current_author_basis"),
-                frame["evidence_directory"],
-            ))
-            result = await driver.run(
-                logged,
-                driver.handles.encode(frame),
-                history=[],
-                thinking=REASONING_EFFORT,
-            )
-            documents = {item["report_id"] for item in current_author["documents"]}
-            read_documents = {
-                value["input"]["report_id"]
-                for value in ctx.results.values()
-                if value.get("tool") == "workspace.report.read"
-                and value.get("status") == "ok"
-                and value.get("input", {}).get("reading", "body") in {"body", "details", "html"}
-            }
-            if missing := documents - read_documents:
-                # A completed opinion without reading its document is an incomplete
-                # assignment, not scientific approval or a reason to spin the model loop.
-                output = dict(result["worker_output"])
-                output["limitations"] = [
-                    *output.get("limitations", []),
-                    "Actual saved report body was not read: " + ", ".join(sorted(missing)),
-                ]
-                result = {**result, "disposition": "blocked", "worker_output": output}
-        # Workers deliver opinions through worker_output. Report.proposals contains
-        # references, while persisted TaskResult.proposals contains committed objects.
-        output = {
-            key: value
-            for key, value in result.items()
-            if key in TaskResult.model_fields and key != "proposals"
-        }
-        output["sources"] = [
-            source for value in ctx.results.values() if (source := located_source(value))
-        ]
-        return output

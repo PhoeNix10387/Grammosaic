@@ -1,6 +1,6 @@
 """Host-injected ownership, frozen inputs, validated dispatch and reusable result identities."""
 
-from grammosaic.assistant.tools.types import IssuedObservation, ToolFailure
+from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import NotFoundError
 from grammosaic.research.evidence_readings import original_evidence_location, resolve, resolve_owned
 
@@ -33,39 +33,12 @@ class EvidenceTools:
             return read_saved_evidence(self.service, ctx.owner, ctx.research_id, reference)
 
         artifact = load(root)
-        scope = ctx.worker_scope
         original = artifact
-        if (scope and scope.get("review")) or artifact.get("tool") == "evidence.result":
+        if artifact.get("tool") == "evidence.result":
             try:
                 original, _ = original_evidence_location(artifact, load, root)
             except ValueError as exc:
                 raise ToolFailure("invalid_reference", str(exc)) from exc
-        if scope and scope.get("review"):
-            from grammosaic.assistant.tools.worker_scope import (
-                review_report_ids,
-                review_saved_source_allowed,
-            )
-
-            source_tool = original["tool"]
-            if source_tool == "workspace.reference":
-                # Discussion attachments may wrap the same restricted author readers.
-                attachment = original["data"]["value"]
-                source_tool = {
-                    "report": "workspace.report.read",
-                    "research_path": "workspace.path.read",
-                    "activity": "workspace.activity.read",
-                }.get(attachment["kind"], source_tool)
-            report_id = original.get("input", {}).get("report_id")
-            if original["tool"] == "workspace.reference" and source_tool == "workspace.report.read":
-                report_id = attachment.get("request", {}).get("report_id")
-            if not review_saved_source_allowed(scope, source_tool) or (
-                source_tool == "workspace.report.read" and report_id not in review_report_ids(scope)
-            ):
-                raise ToolFailure(
-                    "invalid_authorization",
-                    "This source is outside the current scientific review reading. "
-                    "Cite the available definition, input, result or review summary.",
-                )
         if original and (original.get("tool") or "").startswith("code.") and self.service:
             from grammosaic.research.code_images import evidence_dependencies
 
@@ -79,33 +52,6 @@ class EvidenceTools:
 
     def _resolve_reference(self, ctx, ref):
         root = ref.partition("#")[0]
-        scope = ctx.worker_scope
-        if scope and scope.get("review"):
-            supplied = [
-                reference
-                for node in scope["review"]["facts"]["nodes"].values()
-                for reference in node.get("evidence_refs", [])
-            ]
-            if scope.get("review_stage") == "informed":
-                supplied.extend(scope.get("informed_evidence_refs", []))
-            # The canonical address of a selection already issued by a permitted
-            # reader grants access to that selection and its descendants only.
-            supplied.extend(
-                reading["object_ref"] for key, reading in ctx.results.items()
-                if isinstance(reading, IssuedObservation) and key not in ctx.loaded_evidence_refs
-                and reading.get("status") == "ok"
-                and reading.get("object_ref") and reading.get("tool") in {"literature.read", "evidence.result"}
-            )
-            issued_here = root in ctx.results and root not in ctx.loaded_evidence_refs
-            if not issued_here and not any(
-                ref == reference or ref.startswith(reference + ("/" if "#" in reference else "#/"))
-                for reference in supplied
-            ):
-                raise ToolFailure(
-                    "invalid_authorization",
-                    "Independent review may read only its supplied evidence locations or "
-                    "receipts issued by its own permitted readers; parent paths are outside scope.",
-                )
         artifact = self.saved_result(ctx, root)
         if artifact["status"] == "no_matches":
             raise ToolFailure(
@@ -126,36 +72,33 @@ class EvidenceTools:
                 lookup=lambda key: self.saved_result(ctx, key),
             )
         except (KeyError, IndexError, ValueError, TypeError) as error:
-            # Point at an existing payload location; never widen a reviewer's scoped grant.
             hint = ""
-            if not (scope and scope.get("review")):
-                pointer = ref.partition("#")[2]
-                # Readers expose either a single value or a collection; write receipts can
-                # retain an authored field only in the original input. Look for the same
-                # suffix at the actual envelope boundaries, not inside unrelated objects.
-                prefix = next((p for p in ("/data/value/", "/data/", "/input/") if pointer.startswith(p)), None)
-                if pointer == "/detail_reads" or pointer.startswith("/detail_reads/"):
-                    from grammosaic.assistant.workflows.tool_feedback import compact
-
-                    if compact(artifact).get("detail_reads"):
-                        hint = (
-                            " detail_reads is a display directory. Use the arguments.result_ref from "
-                            "one of its entries directly, or reopen the original reader to see the links."
-                        )
-                if prefix:
-                    suffix = pointer[len(prefix):]
-                    candidates = []
-                    for base in ("/data/value/", "/data/", "/input/"):
-                        if base == prefix:
-                            continue
-                        candidate = root + "#" + base + suffix
-                        try:
-                            resolve({root: artifact}, candidate)
-                        except (KeyError, IndexError, ValueError, TypeError):
-                            continue
-                        candidates.append(candidate)
-                    if len(candidates) == 1:
-                        hint = f" Exact location: {candidates[0]}."
+            pointer = ref.partition("#")[2]
+            # Readers expose either a single value or a collection; write receipts can
+            # retain an authored field only in the original input. Look for the same
+            # suffix at the actual envelope boundaries, not inside unrelated objects.
+            prefix = next((p for p in ("/data/value/", "/data/", "/input/") if pointer.startswith(p)), None)
+            if pointer == "/detail_reads" or pointer.startswith("/detail_reads/"):
+                from grammosaic.assistant.workflows.tool_feedback import compact
+                if compact(artifact).get("detail_reads"):
+                    hint = (
+                        " detail_reads is a display directory. Use the arguments.result_ref from "
+                        "one of its entries directly, or reopen the original reader to see the links."
+                    )
+            if prefix:
+                suffix = pointer[len(prefix):]
+                candidates = []
+                for base in ("/data/value/", "/data/", "/input/"):
+                    if base == prefix:
+                        continue
+                    candidate = root + "#" + base + suffix
+                    try:
+                        resolve({root: artifact}, candidate)
+                    except (KeyError, IndexError, ValueError, TypeError):
+                        continue
+                    candidates.append(candidate)
+                if len(candidates) == 1:
+                    hint = f" Exact location: {candidates[0]}."
             raise ToolFailure(
                 "invalid_reference",
                 "Original tool evidence exists, but the requested JSON pointer is unavailable. "

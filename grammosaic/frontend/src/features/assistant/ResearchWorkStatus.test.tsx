@@ -381,24 +381,20 @@ it("pairs the blocking question with its answer control without a second announc
   expect(screen.queryByRole("status")).toBeNull();
 });
 
-it("keeps the failed discussion primary while its worker continues", async () => {
-  const failed = task("current", "failed", { error: "数据库暂时繁忙" });
-  const worker = task("review", "running", {
-    parent_id: failed.id,
-    worker: { title: "独立核查", parent_task_id: failed.id },
-  });
+it("keeps a failed discussion primary while its calculation continues", async () => {
+  const failed = task("current", "failed", { error: "回复中断" });
   render(
     <ResearchWorkStatus
       {...props({
         task: failed,
         tasks: [failed],
-        workerTasks: [worker],
+        codeRuns: [run("code", "running")],
       })}
     />,
   );
-  await act(async () => {});
-  expect(screen.getByRole("status").textContent).toBe("任务失败");
-  expect(screen.getByText("研究子任务进行中")).toBeTruthy();
+  expect(await screen.findByText("任务失败")).toBeTruthy();
+  expect(screen.getByText("正在计算")).toBeTruthy();
+  expect(openDetails().getByLabelText("后台工作").textContent).toContain("样本检查");
 });
 
 it("selects the active continuation instead of a stopped predecessor or an old failed discussion", () => {
@@ -478,62 +474,6 @@ it("keeps work status and original discussion without listing internal tool oper
   expect(details.queryByRole("button", { name: "打开对应讨论" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "打开对应讨论" }));
   expect(values.onOpenTask).toHaveBeenCalledWith("current");
-});
-
-it("shows the committed report wait before the task list refreshes and switches on continuation", async () => {
-  readAt("2026-11-19T07:45:00Z");
-  const values = props({ onStopTask: vi.fn() });
-  const at = "2026-11-19T07:45:00Z";
-  const view = render(
-    <ResearchWorkStatus
-      {...values}
-      activity={{
-        ...values.activity,
-        events: [
-          {
-            id: 1,
-            generation: 1,
-            at,
-            kind: "result",
-            data: {
-              disposition: "wait_background",
-              report_review_wait: {
-                report_id: "draft",
-                worker_ids: ["review"],
-              },
-            },
-          },
-        ],
-      }}
-    />,
-  );
-  await act(async () => {});
-  expect(screen.getByRole("status").textContent).toBe(
-    "报告草稿已保存，等待独立审阅",
-  );
-  expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
-  view.rerender(
-    <ResearchWorkStatus
-      {...values}
-      task={task("continuation", "running", { origin: "host_continuation" })}
-      activity={{
-        ...values.activity,
-        events: [
-          {
-            id: 2,
-            generation: 1,
-            at,
-            kind: "tool_started",
-            data: {
-              tool: "research.worker.read",
-            },
-          },
-        ],
-      }}
-    />,
-  );
-  expect(screen.getByRole("status").textContent).toBe("查看分项研究进展");
-  expect(screen.queryByText("报告草稿已保存，等待独立审阅")).toBeNull();
 });
 
 it("renders a shared task and delegation failure reason once", async () => {
@@ -983,117 +923,6 @@ it("lets an optional expert question remain visible while independent work conti
   expect(dialog.queryByText("等待补充回答")).toBeNull();
 });
 
-it("keeps a worker out of the main conversation and exposes its actual background state", async () => {
-  const parent = task("main", "succeeded", {
-    result: { disposition: "wait_background" },
-  });
-  const worker = task("worker", "running", {
-    parent_id: parent.id,
-    created_at: "2026-10-24T12:00:00Z",
-    worker: { title: "核查测量定义", parent_task_id: parent.id },
-  });
-  expect(selectCurrentTask([parent, worker], [])).toBe(parent);
-  const view = render(
-    <ResearchWorkStatus
-      {...props({
-        task: parent,
-        tasks: [parent],
-        workerTasks: [worker],
-        visibleDiscussionId: parent.id,
-      })}
-    />,
-  );
-  expect(screen.getByText("后台 1 项")).toBeTruthy();
-  openDetails();
-  fireEvent.click(screen.getByText("后台子任务"));
-  fireEvent.click(screen.getByRole("button", { name: /核查测量定义 ·/ }));
-  expect(screen.getByLabelText("研究子任务").textContent).toContain(
-    "核查测量定义",
-  );
-  view.rerender(
-    <ResearchWorkStatus
-      {...props({
-        task: parent,
-        tasks: [parent],
-        workerTasks: [
-          { ...worker, status: "failed", error: "一份原文无法读取" },
-        ],
-        visibleDiscussionId: parent.id,
-      })}
-    />,
-  );
-  expect(screen.queryByText(/工作待核查/)).toBeNull();
-  expect(screen.getByText("一份原文无法读取")).toBeTruthy();
-  expect(screen.queryByText("任务失败")).toBeNull();
-});
-
-it("keeps unresolved scientific review visible and shows its actual treatment", () => {
-  const parent = task("main", "succeeded", {
-    result: { disposition: "answer" },
-  });
-  const reviewer = task("review", "succeeded", {
-    worker: {
-      title: "独立科学审阅",
-      review: { nodes: { finding: "current" } },
-    },
-    reviewer_initial: { summary: "需要核对测量定义" },
-    result: {
-      disposition: "answer",
-      worker_output: {
-        summary: "定义限制解释范围。",
-        review_concerns: [
-          {
-            question: "这里测量的是规范吗？",
-            possible_answer_change: "结论只能指向规范。",
-          },
-        ],
-      },
-    },
-  });
-  const view = render(
-    <ResearchWorkStatus
-      {...props({
-        task: parent,
-        tasks: [parent],
-        workerTasks: [
-          reviewer,
-          task("other-worker", "running", {
-            worker: { title: "独立读取", parent_task_id: parent.id },
-            parent_id: parent.id,
-          }),
-        ],
-        visibleDiscussionId: parent.id,
-      })}
-    />,
-  );
-  expect(screen.getByText("后台 1 项")).toBeTruthy();
-  expect(screen.queryByText(/工作待核查/)).toBeNull();
-  expect(screen.getAllByRole("button", { name: "工作详情" })).toHaveLength(1);
-  openDetails();
-  expect(screen.getByLabelText("研究子任务")).toHaveProperty("open", false);
-  expect(screen.queryByText("这里测量的是规范吗？")).toBeNull();
-  fireEvent.click(screen.getByText("后台子任务"));
-  fireEvent.click(screen.getByRole("button", { name: /独立科学审阅 ·/ }));
-  expect(screen.getByText("这里测量的是规范吗？")).toBeTruthy();
-  expect(screen.queryByText("任务失败")).toBeNull();
-  view.rerender(
-    <ResearchWorkStatus
-      {...props({
-        task: parent,
-        tasks: [parent],
-        workerTasks: [
-          {
-            ...reviewer,
-            review_resolution: { summary: "已依据定义收窄结论。" },
-          },
-        ],
-      })}
-    />,
-  );
-  expect(screen.queryByText(/工作待核查/)).toBeNull();
-  expect(screen.getByText("已处理：已依据定义收窄结论。")).toBeTruthy();
-});
-
 it("routes a single question immediately while keeping parallel work visible", async () => {
   questions.mockResolvedValue([question()]);
   const values = props({
@@ -1105,75 +934,6 @@ it("routes a single question immediately while keeping parallel work visible", a
   expect(screen.queryByRole("region", { name: "工作状态" })).toBeNull();
   expect(screen.getByText("正在处理当前讨论")).toBeTruthy();
   expect(screen.getByText("后台 1 项")).toBeTruthy();
-});
-
-it("retires a failed review only through a successful explicit retry or actual resolution", async () => {
-  const failed = task("failed-review", "failed", {
-    worker: { title: "定义核查", review: {} },
-    error: "原读取失败",
-  });
-  const unrelated = task("other", "succeeded", {
-    worker: { title: "定义核查", review: {} },
-  });
-  const retry = task("retry", "succeeded", {
-    worker: { title: "重新读取定义", review: { retry_of: failed.id } },
-  });
-  const values = props({ workerTasks: [failed, unrelated] });
-  const view = render(<ResearchWorkStatus {...values} />);
-  await act(async () => {});
-  expect(screen.queryByText(/工作待核查/)).toBeNull();
-  view.rerender(
-    <ResearchWorkStatus {...values} workerTasks={[failed, unrelated, retry]} />,
-  );
-  expect(screen.queryByText(/工作待核查/)).toBeNull();
-  const details = openDetails();
-  fireEvent.click(details.getByText("后台子任务"));
-  fireEvent.click(
-    within(details.getByLabelText("历史工作与处理")).getByRole("button", {
-      name: /定义核查 ·/,
-    }),
-  );
-  expect(
-    within(details.getByLabelText("历史工作与处理")).getByText("原读取失败"),
-  ).toBeTruthy();
-});
-
-it("counts only the explicit worker continuation and keeps received work in history", async () => {
-  const waiting = task("worker-start", "succeeded", {
-    worker: { title: "样本核查", parent_task_id: "current" },
-    result: { disposition: "wait_background" },
-    worker_continuation_task_id: "worker-next",
-  });
-  const next = task("worker-next", "running", {
-    worker: { title: "样本核查接续", parent_task_id: "current" },
-  });
-  const values = props({ workerTasks: [waiting, next] });
-  const view = render(<ResearchWorkStatus {...values} />);
-  await act(async () => {});
-  expect(screen.getByText("后台 1 项")).toBeTruthy();
-  const details = openDetails();
-  fireEvent.click(details.getByText("后台子任务"));
-  expect(
-    within(details.getByLabelText("历史工作与处理")).getByText(
-      /样本核查 · 已接续计算/,
-    ),
-  ).toBeTruthy();
-  view.rerender(
-    <ResearchWorkStatus
-      {...values}
-      workerTasks={[
-        waiting,
-        {
-          ...next,
-          status: "succeeded",
-          worker_consumed_by: { task_id: "current", generation: 1 },
-        },
-      ]}
-    />,
-  );
-  expect(screen.queryByText("后台 1 项")).toBeNull();
-  expect(screen.getByText(/样本核查接续 · 助手已读取/)).toBeTruthy();
-  expect(screen.queryByText(/已采用/)).toBeNull();
 });
 
 it("keeps submission, accepted queue and active task distinct", async () => {

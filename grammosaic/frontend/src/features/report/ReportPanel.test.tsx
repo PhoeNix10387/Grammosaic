@@ -9,7 +9,6 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  reportDeliveryHtml,
   SavedReportPreview,
   standaloneReportHtml,
 } from "./SavedReportPreview";
@@ -214,7 +213,7 @@ it("reopens cited selections and shows later corrections without changing the sa
       artifact_name: "contrast.science.json",
     },
   });
-  expect(reportDeliveryHtml(report)).toBe(html);
+  expect(report.html).toBe(html);
 });
 it("distinguishes repeated runs and artifacts without changing the saved order or HTML", () => {
   const ref = (id: string, file?: string) => {
@@ -247,7 +246,7 @@ it("distinguishes repeated runs and artifacts without changing the saved order o
     id: "x",
     artifact_name: "pairs.csv",
   });
-  expect(reportDeliveryHtml(report)).toBe(html);
+  expect(report.html).toBe(html);
 });
 
 it("tracks the current report section without running scripts in the document", () => {
@@ -343,7 +342,7 @@ it("opens only unmodified evidence clicks in the workbench and keeps unreadable 
   expect(fireEvent.click(broken)).toBe(false);
   expect(onOriginal).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("alert").textContent).toContain("原件位置已无法打开");
-  expect(reportDeliveryHtml(report)).toBe(report.html);
+  expect(report.html).toContain("data-workbench-object='bad'");
 });
 
 it("expands just this paragraph, preserving two figures and an unavailable source independently", async () => {
@@ -470,7 +469,7 @@ it("keeps the last formal report while a new request is underway", async () => {
   expect(preview.getAttribute("srcdoc")).toBe(old.html);
 });
 
-it("keeps the report button disabled through writing, independent review and revision", async () => {
+it("keeps the report button disabled through writing and a queued continuation", async () => {
   const study = { server: { id: "r" } } as unknown as Study;
   const onGenerate = vi.fn();
   const writing = {
@@ -481,12 +480,10 @@ it("keeps the report button disabled through writing, independent review and rev
     origin: "user",
     status: "running",
   } as Task;
-  const reviewed = {
+  const waiting = {
     ...writing,
     status: "succeeded",
-    result: {
-      report_review_wait: { report_id: "draft", worker_ids: ["reviewer"] },
-    },
+    result: { disposition: "wait_background" },
   } as Task;
   const revision = {
     id: "revision",
@@ -518,15 +515,12 @@ it("keeps the report button disabled through writing, independent review and rev
   );
   expect(screen.getByText("报告已就绪，助手正在整理回复…")).toBeTruthy();
   expect(button).toHaveProperty("disabled", true);
-  view.rerender(panel([reviewed]));
-  expect(screen.getByText("正在独立审阅报告…")).toBeTruthy();
-  expect(button).toHaveProperty("disabled", true);
-  view.rerender(panel([reviewed, revision]));
-  expect(screen.getByText("正在处理审阅意见并核对报告…")).toBeTruthy();
+  view.rerender(panel([waiting, revision]));
+  expect(screen.getByText("助手正在撰写报告…")).toBeTruthy();
   expect(button).toHaveProperty("disabled", true);
   fireEvent.click(button);
   expect(onGenerate).not.toHaveBeenCalled();
-  view.rerender(panel([reviewed, { ...revision, status: "failed" }]));
+  view.rerender(panel([waiting, { ...revision, status: "failed" }]));
   expect(screen.getByText("报告交付已中断，请查看助手中的进展。")).toBeTruthy();
   expect(button).toHaveProperty("disabled", false);
   expect(screen.queryByTitle("研究报告预览")).toBeNull();
@@ -919,48 +913,6 @@ it("keeps a saved report's time, HTML and discussion identity when new guidance 
   expect(onReportChange).toHaveBeenLastCalledWith(original);
 });
 
-it("keeps unresolved review qualifications in preview and export without altering the saved report", async () => {
-  const report = {
-    id: "qualified",
-    research_id: "r",
-    title: "研究报告",
-    created_at: "today",
-    html: "<!doctype html><html><head></head><body><h1>研究报告</h1><p>原结论</p></body></html>",
-    final_review_limitations: [
-      "独立审阅尚未完成。",
-      "<script>not markup</script>",
-    ],
-  } as ProgressReport;
-  const original = report.html;
-  const exported = reportDeliveryHtml(report);
-  const parsed = new DOMParser().parseFromString(exported, "text/html");
-  expect(parsed.querySelector("h1 + section")?.textContent).toContain(
-    "独立审阅尚未完成。",
-  );
-  expect(parsed.querySelector("script")).toBeNull();
-  const withIntro = reportDeliveryHtml({
-    ...report,
-    html: original.replace(
-      "<p>原结论",
-      '<section id="research-introduction">研究背景</section><p>原结论',
-    ),
-  });
-  expect(
-    new DOMParser()
-      .parseFromString(withIntro, "text/html")
-      .querySelector("#research-introduction + #delivery-review-limitations"),
-  ).toBeTruthy();
-  expect(report.html).toBe(original);
-  expect(reportDeliveryHtml({ ...report, final_review_limitations: [] })).toBe(
-    original,
-  );
-  vi.mocked(reportApi.list).mockResolvedValue([report]);
-  vi.mocked(reportApi.read).mockResolvedValue(report);
-  render(<ReportPanel study={{ server: { id: "r" } } as unknown as Study} />);
-  const preview = await screen.findByTitle("研究报告预览");
-  expect(preview.getAttribute("srcdoc")).toContain("独立审阅尚未完成。");
-});
-
 it("keeps a manually read edition when a newer report arrives during a visit to the original", async () => {
   const study = { server: { id: "r" } } as unknown as Study;
   const before = saved("archived");
@@ -1115,7 +1067,7 @@ it("checks the question attached to each passage on return without reloading the
   expect(frame.contentDocument!.querySelector(".report-claim")).toBe(paragraph);
   expect(screen.queryByRole("button", { name: "定位到该段" })).toBeNull();
   expect(reportApi.read).toHaveBeenCalledTimes(1);
-  expect(reportDeliveryHtml(original)).toBe(html);
+  expect(original.html).toBe(html);
 });
 
 it("keeps a later edition free of the previous edition's delayed review even with identical prose", async () => {

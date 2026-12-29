@@ -172,8 +172,6 @@ def test_inline_lookup_requires_the_owned_exact_words_without_a_neighbor_or_inde
     page["original_text"] = {ref: "甲乙丙丁"}
     assert _answer(host, ctx, pos)["citation_status"] == "resolved"
     assert not ctx.loaded_evidence_refs
-    ctx.worker_scope = {"review": {"facts": {"nodes": {}}}}
-    assert _answer(host, ctx, pos)["citation_status"] == "unresolved"
     other = new_study(f)
     foreign = Invocation(f.owner, other.id, {}, results={hit: dict(lookup, research_id=other.id)})
     assert _answer(host, foreign, pos)["citation_status"] == "unresolved"

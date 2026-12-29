@@ -332,11 +332,8 @@ def test_passage_lookup_locates_original_text_only(tool, field, units, suffix):
     assert find(first, "khasi")["searched_units"] == 1
     with pytest.raises(ToolFailure):
         find(f"r#/data/value/{field}/10", "khasi")
-    ctx.worker_scope = {"review": {"facts": {"nodes": {}}}}
     ctx.loaded_evidence_refs.add("r")
-    with pytest.raises(ToolFailure, match="scope") as error:
-        find("r", "khasi")
-    assert error.value.code == "invalid_authorization"
+    assert find(first, "khasi")["matched_passages"] == [first]
 
 
 def test_source_selection_and_condition_remain_visible_from_another_page():

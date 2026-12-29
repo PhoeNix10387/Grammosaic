@@ -1280,15 +1280,9 @@ it.each([false, true])(
       kind: "assistant",
       delegation_id: "research",
     } as Task;
-    const worker = {
-      ...parent,
-      id: "latest-worker",
-      created_at: "2",
-      worker: { role: "worker", parent_task_id: parent.id },
-    } as unknown as Task;
     let body: Record<string, unknown> | undefined;
     mock.mockImplementation(async (_path, options) => {
-      if (!options) return [parent, worker];
+      if (!options) return [parent];
       body = JSON.parse(String(options.body));
       return { ...parent, id: "correction" };
     });
@@ -1318,22 +1312,11 @@ it("starts a follow-up on the chosen discussion even while a different task is w
     status: "succeeded",
     created_at: "0",
   } as Task;
-  const earlierWorker = {
-    ...main,
-    id: "earlier-worker",
-    created_at: "0",
-    worker: { role: "worker", parent_task_id: main.id },
-  } as unknown as Task;
-  const latestWorker = {
-    ...earlierWorker,
-    id: "latest-worker",
-    created_at: "2",
-  };
   const writes: { path: string; body: Record<string, unknown> }[] = [];
   mock.mockImplementation(async (path, options) => {
     if (!options)
       return path.endsWith("/tasks?view=workbench")
-        ? [latestWorker, earlierWorker, main, original]
+        ? [main, original]
         : main;
     writes.push({ path, body: JSON.parse(String(options.body)) });
     return main;
@@ -1366,15 +1349,6 @@ it("follows only continuation chains belonging to the newest request", () => {
   } as Task;
   const next = { id: "c", origin: "host_continuation", parent_id: "b" } as Task;
   expect(currentConversationTask([original, continuation, next])).toBe(next);
-  const worker = {
-    id: "worker",
-    origin: "host_continuation",
-    parent_id: next.id,
-    worker: { role: "review" },
-  } as unknown as Task;
-  expect(currentConversationTask([original, continuation, next, worker])).toBe(
-    next,
-  );
   const unrelated = {
     id: "x",
     origin: "host_continuation",

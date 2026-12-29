@@ -29,7 +29,6 @@ class ReportSummary(BaseModel):
     edition: ReportEdition | None = None
     primary: ReportPreference | None = Field(default=None, exclude_if=lambda v: v is None)
     suggestion: RevisionNotice | None = Field(default=None, exclude_if=lambda v: v is None)
-    final_review_limitations: list[str] = Field(default_factory=list)
 
 
 class ReportRequirement(ResearchRequirement):

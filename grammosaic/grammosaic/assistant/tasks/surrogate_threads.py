@@ -19,7 +19,6 @@ def waiting_thread(session, source, owner):
         source.status != "waiting_for_input"
         or source.kind != "assistant"
         or source.payload.get("owner") != owner
-        or source.payload.get("worker") is not None
         or source.payload.get("origin") not in {"user", "initial_question", "host_continuation"}
         or source.payload.get("withdrawn")
         or source.payload.get("withdrawn_from_generation") is not None
@@ -92,7 +91,6 @@ class ResearchThreadBinding:
             TaskRow.generation,
             TaskRow.kind,
             TaskRow.status,
-            data["worker"].as_string().is_not(None).label("restricted"),
             data["parent_id"].as_string().label("parent_id"),
             data["origin"].as_string().label("origin"),
             context["source"].as_string().label("source"),
@@ -145,7 +143,6 @@ class ResearchThreadBinding:
         if (
             row.generation != 1
             or row.kind != "assistant"
-            or row.restricted
             or not (user_reply or background)
             or not parent_id
             or continuation.get("task_id") != parent_id
@@ -158,7 +155,6 @@ class ResearchThreadBinding:
             or (parent.resolution or {}).get("generation") == parent.generation
             or parent.status not in {"succeeded", "waiting_for_input"}
             or parent.kind != "assistant"
-            or parent.restricted
             or parent.origin not in {"user", "initial_question", "host_continuation"}
         ):
             return None
@@ -191,11 +187,11 @@ class ResearchThreadBinding:
         return state
 
     def _loan_source(self, session, borrower, link):
-        if not link or borrower.kind != "assistant" or borrower.restricted:
+        if not link or borrower.kind != "assistant":
             return None
         parent = self._branch(session, link["task_id"])
         if (
-            parent is None or parent.kind != "assistant" or parent.restricted
+            parent is None or parent.kind != "assistant"
             or parent.generation != link["generation"]
             or parent.status not in {"running", "succeeded"}
             or (parent.resolution or {}).get("generation") == parent.generation
@@ -236,7 +232,7 @@ class ResearchThreadBinding:
             if cursor and cursor.generation == self.generation:
                 if cursor.token:
                     raise ResearchThreadClaimRejected("Surrogate task attempt already claimed")
-                if cursor.consumed or (row.restricted and row.source == "user_request"):
+                if cursor.consumed:
                     raise ResearchThreadClaimRejected(
                         "Surrogate thread is not available to this task"
                     )

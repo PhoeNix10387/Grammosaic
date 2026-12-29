@@ -168,7 +168,7 @@ def test_interjection_borrows_cursor_then_returns_updated_tools_and_addresses(st
 
 
 @pytest.mark.parametrize("restricted", ["borrower", "lender"])
-def test_restricted_task_cannot_share_a_full_discussion_cursor(store, restricted):
+def test_rewritten_task_cannot_share_a_full_discussion_cursor(store, restricted):
     study = create_research(store, "alice")
     parent = start(store, "alice", study)
     set_status(store, parent, "running")
@@ -181,9 +181,13 @@ def test_restricted_task_cannot_share_a_full_discussion_cursor(store, restricted
     with store.database.session() as session:
         affected = child if restricted == "borrower" else parent
         row = session.get(TaskRow, affected["id"])
-        row.payload = {**row.payload, "worker": {"allowed_tools": ["research.history"]}}
+        row.payload = {**row.payload, "withdrawn_from_generation": row.generation}
         session.commit()
     reader = binding(store, "alice", child)
+    if restricted == "borrower":
+        with pytest.raises(ResearchThreadClaimRejected):
+            reader.claim()
+        return
     assert reader.claim() is None and reader.prompt_state == {}
     reader.save("separate")
     assert original.lending(False)["thread_id"] == "full-scope"

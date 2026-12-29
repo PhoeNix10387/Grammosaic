@@ -158,30 +158,6 @@ def choose(o, row, *, outcome="select", text=""):
     return reply
 
 
-def finish_review(runtime, child, *, concerns=None, status="succeeded"):
-    output = dict(
-        summary="Evidence checked.",
-        actual_read_scope=["Original definition"],
-        findings=["The measure concerns norms."],
-        contrary_evidence=[],
-        limitations=[],
-        evidence_refs=[],
-        requests=[],
-        review_concerns=concerns or [],
-    )
-    runtime.store.write(
-        child["id"],
-        child["generation"],
-        "result",
-        {
-            "worker_output": output,
-            "disposition": "answer",
-            "status": "answered",
-        },
-        status=status,
-    )
-
-
 def context(task):
     return ActionContext(task_id=task["id"], generation=task["generation"])
 

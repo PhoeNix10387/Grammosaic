@@ -568,9 +568,7 @@ def replace_artifact(service, owner, research_id, command, *, task_context=None)
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         research = service.owned(session, owner, research_id)
-        task = service.check_task(session, research_id, task_context)
-        if task is not None and task.payload.get("worker"):
-            raise InvalidInputError("只有主助手可以选择替代研究产物。")
+        service.check_task(session, research_id, task_context)
         receipt = read_receipt(session, owner, command.operation_id, digest)
         if receipt is not None:
             return receipt

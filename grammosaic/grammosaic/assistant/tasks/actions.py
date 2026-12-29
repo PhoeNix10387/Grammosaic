@@ -198,15 +198,4 @@ def register_reference(ctx, reference):
 
 def read_discussion(tools, ctx):
     """Deliver every captured attachment without changing its original meaning."""
-    results = []
-    for reference in ctx.references:
-        if (
-            ctx.worker_scope
-            and ctx.worker_scope.get("purpose") == "readability"
-            and reference["kind"] == "report"
-        ):
-            from grammosaic.assistant.tasks.context import reader_report
-
-            reference = {**reference, "value": reader_report(reference["value"])}
-        results.append(register_reference(ctx, reference))
-    return results
+    return [register_reference(ctx, reference) for reference in ctx.references]

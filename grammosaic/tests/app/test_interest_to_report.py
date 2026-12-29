@@ -280,6 +280,6 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
     assert report["materials"]["narrative"]["findings"][0]["claim"]["evidence_refs"]
     assert "Discovered and explored the original materials before counting." in report["html"]
     assert correction.json()["requirements"][0]["origin"]["actor"] == "user"
-    assert all(not row.get("worker") for row in submitted)
+    assert submitted == [initial, final]
     assert [item["id"] for item in f.a.get(f.root + "/reports").json()] == [receipt["id"]]
     f.runtime.close()

@@ -15,28 +15,6 @@ from grammosaic.research.discussion_contracts import ResearchObjectReference
 from grammosaic.research.evidence_readings import original_evidence_location
 
 
-class ReviewConcern(Model):
-    question: str = Field(min_length=1)
-    basis: str = Field(min_length=1, description="Actual evidence or a concrete unavailable source")
-    possible_answer_change: str = Field(min_length=1)
-    minimal_remedy: str = Field(min_length=1)
-
-
-class WorkerOutput(Model):
-    summary: str = Field(min_length=1)
-    actual_read_scope: list[str]
-    findings: list[str]
-    contrary_evidence: list[str]
-    limitations: list[str]
-    evidence_refs: list[str]
-    requests: list[str]
-    review_concerns: list[ReviewConcern] = Field(
-        default_factory=list,
-        description="Consequential independent review concerns after considering the author's "
-        "reasoning; empty when no consequential issue remains. Not a required quota.",
-    )
-
-
 def delivery_text(value: str | None) -> str | None:
     return value if value and value.strip() not in {"", "null"} else None
 
@@ -54,9 +32,6 @@ class Report(Model):
     measurements: list[c.MeasurementAssessment] = Field(default_factory=list)
     literature: list[c.LiteratureSynthesis] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
-    worker_output: WorkerOutput | None = Field(
-        default=None, description="Candidate findings for a bounded Worker task only"
-    )
 
 
 _next_step_reference = TypeAdapter(ResearchObjectReference)
@@ -258,19 +233,6 @@ class ResearchDelivery:
         )
 
     def validate_delivery(self, report):
-        if self.ctx.worker_scope is not None:
-            if report.worker_output is None:
-                raise ValueError("Bounded worker delivery requires worker_output")
-            for reference in report.worker_output.evidence_refs:
-                self.tools.references(self.ctx, [reference])
-            from grammosaic.assistant.workflows.contracts import Delivery
-
-            self.delivery = Delivery(status="complete", items=[])
-            return {
-                **report.model_dump(),
-                "text": report.worker_output.summary,
-                "delivery": self.delivery.model_dump(),
-            }
         for claim in report.claims:
             if claim.reading_title and "knowledge.save" not in self.permitted_routes():
                 claim.reading_title = None
@@ -469,30 +431,6 @@ class ResearchDelivery:
 
         if delivery_change and not (self.current_delegation() or self.interrupted_delegation()):
             raise ValueError("There is no linked mandate to revise in this discussion.")
-        if self.ctx.worker_scope is not None:
-            if disposition == "wait_background":
-                pending = self.pending_background()
-                if not pending:
-                    raise ValueError(
-                        "No worker calculation is currently pending. Recheck current work, "
-                        "read any completed products and continue the assigned work."
-                    )
-                return {
-                    **report.model_dump(),
-                    "disposition": disposition,
-                    "status": "in_progress",
-                    "delivery": {
-                        "status": "partial",
-                        "items": [pending_item(item).model_dump() for item in pending],
-                    },
-                }
-            if disposition not in {"answer", "deliver", "blocked"}:
-                raise ValueError("Worker returns its bounded findings or an actual block")
-            result = self.validate_delivery(report)
-            if disposition == "blocked":
-                result["delivery"]["status"] = "blocked"
-            return {**result, "disposition": disposition, "status": "answered"}
-
         dropping_report = delivery_change and "report" not in delivery_change.requested_outputs
         if (
             getattr(self, "draft_delivery", None)
@@ -555,7 +493,6 @@ class ResearchDelivery:
             and self.current_delegation() is None
             and self.requirements.requested_output != "report"
             and not getattr(self, "draft_delivery", None)
-            and not getattr(self, "review_delivery_id", None)
             and not any(item["blocking"] for item in self.published_questions())
             and not self.pending_background()
         ):

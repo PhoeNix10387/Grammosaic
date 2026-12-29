@@ -54,7 +54,6 @@ def foreground_target(session, research_id, parent):
             .where(
                 TaskRow.research_id == research_id,
                 TaskRow.status.in_(("queued", "running")),
-                func.json_extract(TaskRow.payload, "$.worker").is_(None),
                 func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False),
             )
             .order_by(
@@ -91,7 +90,6 @@ def foreground_target(session, research_id, parent):
         and parent.research_id == research_id
         and (parent.status in {"queued", "running"} or _waiting_on_results(session, parent))
         and not work_ended(parent)
-        and not parent.payload.get("worker")
         and not parent.payload.get("withdrawn")
     ):
         return parent

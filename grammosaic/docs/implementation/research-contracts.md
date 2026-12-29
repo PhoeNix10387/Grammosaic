@@ -407,7 +407,7 @@
 
 [报告请求和恢复](../../grammosaic/research/report_delivery.py)按研究及本次写作请求定位最新稿件。最新稿已发布时不再取同一请求的较早草稿。普通写作任务中断后，只有该请求限于一件作品、最新稿已由本次任务和代次明确交付时，系统才能直接确认交付。委托报告另核对委托是否已由本次任务完成。仅有草稿、仍有其他工作或交付归属不明时，不自动宣布完成。
 
-恢复草稿和[核对科学依据](../../grammosaic/assistant/tasks/record_basis.py)均可独立于角色调度运行。关闭独立审阅时仍须核读交付版本的正文。委托的收束判断或其相关依据有变动时，须据此更新稿件并核读。开启独立审阅后，再按相应职责核对审阅意见。
+[恢复草稿](../../grammosaic/research/report_delivery.py)时按原请求或持续委托定位最新稿件。交付时核对引文、实际产物和[该版正文的读取回执](../../grammosaic/assistant/tasks/report_publication.py)。若同一轮已经核读基版，且修订仅含经过核实的图注更改，可沿用这次核读。委托的收束判断或其[科学依据](../../grammosaic/assistant/tasks/record_basis.py)有变化时，须据此更新稿件并核读。助手的核读不会标记研究者本人已读。
 
 [报告接口](../../grammosaic/app/report_routes.py)在研究内使用 `report_id` 定位确切版本。`edition.work_id` 标识作品，`number` 给出作品内版次，`previous_id` 指向基版。助手按 `revision_of` 选择修订对象，未指定基版的新作独立编号。草稿、待定建议不占用当前成稿的位置。已经交付的内容随版本保存，阅读偏好与现行判断分别查询。
 

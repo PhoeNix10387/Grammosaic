@@ -229,18 +229,6 @@ def test_duplicate_callbacks_skip_delivered_outputs_but_can_recover_a_sibling(co
         assert [item["run_id"] for item in reads] == [sibling]
 
 
-def test_disabled_worker_results_do_not_schedule_delivery_on_every_turn(continuation):
-    runtime, service, owner, study, source, context, pool, submitted, status, run = continuation
-    run()
-    status("succeeded")
-    with service.database.session() as session:
-        row = session.get(TaskRow, source["id"])
-        row.payload = {**row.payload, "worker": {"title": "Archived review"}}
-        session.commit()
-    after_turn(runtime, owner, study["id"], source["id"], source["generation"])
-    assert not pool.jobs and not submitted
-
-
 @pytest.mark.parametrize("continuation", ["user", "initial_question"], indirect=True)
 def test_fast_completion_and_after_turn_deduplicate_and_keep_actual_request(continuation):
     runtime, service, owner, research, source, context, pool, submitted, status, run = continuation

@@ -754,22 +754,10 @@ def judgment_activity_sources(entry, by_id):
 
 
 def activity_readings(session, research_id, *, entries=None):
-    """Project a treated review onto the activity that owns the affected interpretation."""
+    """Show the latest correction in the activity that owns the affected judgment."""
     activities = _stored_activities(session, research_id)
     if not activities:
         return []
-    task = s.TaskRow
-    reviewed = {}
-    for resolution in session.scalars(select(task.payload["review_resolution"]).where(
-        task.research_id == research_id,
-        task.payload["review_resolution"].as_string().is_not(None),
-    ).order_by(task.payload["updated_at"].as_string().desc(), task.id)):
-        if resolution and any(
-            r.get("disposition") == "revised" for r in resolution.get("responses", [])
-        ):
-            for identity in resolution.get("record_ids", []):
-                reviewed.setdefault(identity, resolution.get("summary") or "")
-
     from grammosaic.research.memory_contracts import record_reading
     from grammosaic.research.records import read_records
 
@@ -778,8 +766,7 @@ def activity_readings(session, research_id, *, entries=None):
     by_id = {entry.id: entry for entry in entries}
     candidates = sorted(
         (entry for entry in entries if entry.supersedes in by_id
-         and record_reading(entry) != "history"
-         and (record_reading(entry) in {"current", "pending"} or entry.id in reviewed)),
+         and record_reading(entry) in {"current", "pending"}),
         key=lambda entry: (entry.created_at or "", entry.source_revision or 0, entry.id),
         reverse=True,
     )
@@ -816,7 +803,7 @@ def activity_readings(session, research_id, *, entries=None):
                             title=entry.title or entry.summary or entry.text,
                             previous=prior.summary or prior.text,
                             current=entry.summary or entry.text,
-                            reason=entry.revision_reason or reviewed.get(entry.id) or "",
+                            reason=entry.revision_reason or "",
                             needs_review=record_reading(entry) == "pending",
                         )
                     break

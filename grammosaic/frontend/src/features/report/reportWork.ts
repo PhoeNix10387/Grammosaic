@@ -18,14 +18,11 @@ export function currentReportWork(
   }
   const reports = relevant.filter((task) =>
     task.id === activeReportTaskId ||
-    task.result?.report_review_wait ||
     task.requested_output === "report",
   );
   const progress = [...reports].reverse().map((root) => {
     let task = root;
-    let revising = false;
     for (let next = continuations.get(task.id); next; next = continuations.get(task.id)) {
-      revising ||= Boolean(task.result?.report_review_wait);
       task = next;
     }
     if (task.status === "stopping")
@@ -35,7 +32,7 @@ export function currentReportWork(
         return { pending: true, text: "报告已就绪，助手正在整理回复…" };
       return {
         pending: true,
-        text: revising ? "正在处理审阅意见并核对报告…" : "助手正在撰写报告…",
+        text: "助手正在撰写报告…",
       };
     }
     if (task.status === "waiting_for_input")
@@ -43,8 +40,6 @@ export function currentReportWork(
     if (["stopped", "interrupted", "failed", "stale"].includes(task.status) ||
         task.result?.disposition === "blocked")
       return { pending: false, text: "报告交付已中断，请查看助手中的进展。" };
-    if (task.result?.report_review_wait)
-      return { pending: true, text: "正在独立审阅报告…" };
     return { pending: false, text: "" };
   });
   return progress.find((item) => item.pending) ?? progress[0];
