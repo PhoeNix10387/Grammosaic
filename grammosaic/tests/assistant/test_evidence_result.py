@@ -144,7 +144,8 @@ def test_saved_code_artifact_reads_exact_field_without_reexecution(
     assert result.status == "ok", result
     assert result.data["value"] == '{"languages": 164, "rate": 0.5423}'
     assert root in later.loaded_evidence_refs
-    assert tools.call(begin(tools), "evidence.result", {"result_ref": pointer}).error.code == "not_found"
+    unavailable = tools.call(begin(tools), "evidence.result", {"result_ref": pointer})
+    assert unavailable.error.code == "not_found"
 
 
 def test_wrapped_execution_receipt_preserves_saved_stdout_and_original_location(tools):
@@ -170,7 +171,8 @@ def test_wrapped_execution_receipt_preserves_saved_stdout_and_original_location(
     assert read.object_ref == root + "#/data/value"
     assert tools.call(later, "evidence.result", {"result_ref": read.object_ref}).data == read.data
     for ref in (root, wrapper + "#/data/value"):
-        assert tools.call(begin(tools), "evidence.result", {"result_ref": ref}).error.code == "not_found"
+        unavailable = tools.call(begin(tools), "evidence.result", {"result_ref": ref})
+        assert unavailable.error.code == "not_found"
 
 
 def test_saved_report_receipts_distinguish_the_selected_edition(tools):
@@ -309,7 +311,9 @@ def test_wrapped_source_unit_keeps_original_offset_and_excludes_sibling_text(too
     root = "result:contents"
     artifact(store, author, root, "literature.contents", {"units": units})
     selected = root + "#/data/value/units/0"
-    artifact(store, author, "result:wrapper", "evidence.result", units[0], input={"result_ref": selected})
+    artifact(
+        store, author, "result:wrapper", "evidence.result", units[0], input={"result_ref": selected}
+    )
     later = tools.begin(author.owner, author.research_id)
     ref = "result:wrapper#/data/value"
     read = tools.call(later, "evidence.result", {"result_ref": ref})
@@ -365,7 +369,9 @@ def test_saved_operation_reads_preserve_selected_locations_without_replaying(too
     assert later.loaded_evidence_refs == {root, wrapper, unrelated}
     response = tools.call(later, "evidence.result", {"result_ref": pointer + "/../effect"})
     assert response.status == "error" and response.error.code == "invalid_reference"
-    assert tools.service.get(author.owner, author.research_id)["version"] == author.research["version"]
+    assert (
+        tools.service.get(author.owner, author.research_id)["version"] == author.research["version"]
+    )
 
 
 @pytest.mark.parametrize("source_tool", ["exploration.read", "exploration.compare"])

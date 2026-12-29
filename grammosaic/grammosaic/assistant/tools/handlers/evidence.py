@@ -77,13 +77,16 @@ class EvidenceTools:
             # Readers expose either a single value or a collection; write receipts can
             # retain an authored field only in the original input. Look for the same
             # suffix at the actual envelope boundaries, not inside unrelated objects.
-            prefix = next((p for p in ("/data/value/", "/data/", "/input/") if pointer.startswith(p)), None)
+            prefix = next(
+                (p for p in ("/data/value/", "/data/", "/input/") if pointer.startswith(p)), None
+            )
             if pointer == "/detail_reads" or pointer.startswith("/detail_reads/"):
                 from grammosaic.assistant.workflows.tool_feedback import compact
                 if compact(artifact).get("detail_reads"):
                     hint = (
                         " detail_reads is a display directory. Use the arguments.result_ref from "
-                        "one of its entries directly, or reopen the original reader to see the links."
+                        "one of its entries directly, or reopen the "
+                            "original reader to see the links."
                     )
             if prefix:
                 suffix = pointer[len(prefix):]

@@ -281,6 +281,8 @@ def create_app(
     install_workspace(app, researches, user)
 
     if release_id:
-        app.add_middleware(PublishedRequests, root=config.runtime_root, ready=lambda: not recovering)
+        app.add_middleware(
+            PublishedRequests, root=config.runtime_root, ready=lambda: not recovering
+        )
 
     return app

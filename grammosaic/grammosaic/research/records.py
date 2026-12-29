@@ -940,7 +940,9 @@ def _review_dispositions(checks):
 def _completed_review_triggers(entries, identity):
     return {
         trigger
-        for trigger, outcome in _review_dispositions(current_judgment_checks(entries, identity)).items()
+        for trigger, outcome in _review_dispositions(
+            current_judgment_checks(entries, identity)
+        ).items()
         if outcome != "pending"
     }
 

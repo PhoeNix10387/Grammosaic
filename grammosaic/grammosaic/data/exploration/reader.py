@@ -175,7 +175,8 @@ def _project_products(
                             )
                 else:
                     indexed = {
-                        (r.object_key, r.observation_id or r.ordinal): r for r in product.observations
+                        (r.object_key, r.observation_id or r.ordinal): r
+                        for r in product.observations
                     }
                     if len(indexed) != len(product.observations):
                         raise InvalidInputError("Derived variable repeats original records")

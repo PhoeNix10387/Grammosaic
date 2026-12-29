@@ -185,7 +185,10 @@ def test_recovery_failure_never_admits_writes_or_leaks_workers(tmp_path, monkeyp
     if deferred:
         with publishing(tmp_path), pause_writes(tmp_path, timeout=0):
             mark_transition(tmp_path, pending=True)
-    with pytest.raises(RuntimeError, match="cannot reconcile saved work"), TestClient(app) as client:
+    with (
+        pytest.raises(RuntimeError, match="cannot reconcile saved work"),
+        TestClient(app) as client,
+    ):
         assert deferred
         with publishing(tmp_path), pause_writes(tmp_path, timeout=1):
             mark_transition(tmp_path, pending=False)

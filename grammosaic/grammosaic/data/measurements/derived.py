@@ -46,7 +46,9 @@ def product_dependencies(product, products):
                     if c.use == "product" and c.variable_id == definition.id
                 }
                 if expected != {product_sha256(dependency.model_dump(mode="json"))}:
-                    raise ValueError("Saved product differs from the exact input snapshot used across releases")
+                    raise ValueError(
+                        "Saved product differs from the exact input snapshot used across releases"
+                    )
             visit(dependency)
         visiting.remove(current.variable_id)
         result[current.variable_id] = current

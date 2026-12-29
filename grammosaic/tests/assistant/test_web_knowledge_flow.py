@@ -573,4 +573,6 @@ def test_standalone_passage_can_be_adopted_reviewed_and_cited(tools):
     assert literature_sources([projected]) == [([wrapped.result_ref], ["Source title", "https://example.org/article"])]
     later = tools.begin(ctx.owner, ctx.research_id)
     assert tools._resolve_reference(later, selected) == "Specific passage."
-    assert tools._resolve_reference(later, wrapped.result_ref + "#/data/value") == "Specific passage."
+    assert (
+        tools._resolve_reference(later, wrapped.result_ref + "#/data/value") == "Specific passage."
+    )
