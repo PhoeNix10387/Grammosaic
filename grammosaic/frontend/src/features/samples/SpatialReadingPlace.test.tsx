@@ -155,13 +155,14 @@ it("restores an exploration layout and filtering only for its original material 
   );
   expect(button("取值").getAttribute("aria-pressed")).toBe("true");
   expect(screen.getByLabelText("隐藏缺失值")).toHaveProperty("checked", true);
-  expect(camera()).toBe(view);
+  // D3 applies the viewport in an effect after the map controls mount.
+  await waitFor(() => expect(camera()).toBe(view));
   second.rerender(source("b"));
   await waitFor(() =>
     expect(button("并列").getAttribute("aria-pressed")).toBe("true"),
   );
   expect(screen.getByLabelText("隐藏缺失值")).toHaveProperty("checked", false);
-  expect(camera()).toBe(world);
+  await waitFor(() => expect(camera()).toBe(world));
   expect(publish).not.toHaveBeenCalled();
   expect(JSON.stringify(places)).not.toContain("original:L0");
 });
@@ -457,7 +458,7 @@ it("isolates same-size table subsets and restores their split ratio, map and mem
   expect(
     (await screen.findByRole("separator")).getAttribute("aria-valuenow"),
   ).toBe("50");
-  expect(camera()).toBe(world);
+  await waitFor(() => expect(camera()).toBe(world));
   page.unmount();
   render(table([0, 2]));
   expect(await screen.findByLabelText("查找原行")).toHaveProperty(
