@@ -816,10 +816,15 @@ class AssistantRuntime:
                         ctx,
                         question,
                     )
+                    thread_reset = False
                     if release:
                         cursor = client.refresh_after_interjection() or {}
-                        conversation.surface.restore_cursor(cursor)
-                        driver.handles.restore_addresses(cursor.get("addresses", {}))
+                        if lent and not client.thread_id:
+                            conversation.surface.reset_thread(read_history())
+                            thread_reset = True
+                        else:
+                            conversation.surface.restore_cursor(cursor)
+                            driver.handles.restore_addresses(cursor.get("addresses", {}))
                         if lent and lent == client.thread_id and not cursor.get("compacted"):
                             conversation.surface.shared_replies.update(
                                 item["task_id"] for item in exchanges if item.get("reply_read")
@@ -833,7 +838,9 @@ class AssistantRuntime:
                             "intervening replies and the saved operation receipts.",
                         })
                         resume["answered_followups"].extend(exchanges)
-                    return bool(exchanges)
+                    # Even if a stopped question returned no answer, a new thread
+                    # must receive the parent's receipts and reconsider its decision.
+                    return bool(exchanges) or thread_reset
 
                 driver.before_reading_step = yield_slot
             if background_delivery:

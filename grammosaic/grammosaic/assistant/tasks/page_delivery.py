@@ -199,6 +199,10 @@ class PageDelivery:
 
         return at_dispatch
 
+    def has_unconfirmed_access(self):
+        """Prepared for this dispatch, but absent from the last confirmed cursor."""
+        return bool(self.attached or self.documents)
+
     def delivered(self, metrics):
         scopes = self.documents
         if self.attached and metrics.get("codex_image_count") == len(self.attached):

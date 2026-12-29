@@ -493,6 +493,12 @@ class LoggedClient:
             }
             if isinstance(exc, ModelResponseError) and exc.response_body is not None:
                 failure["response_body"] = exc.response_body
+            if (remember and outcome != "not_sent" and self.pages is not None
+                    and self.pages.has_unconfirmed_access()):
+                # A sent turn may have retained an image or its derived text in
+                # the CLI even when it never returned the matching grant receipt.
+                # Retire the cursor (including any loan) with the failure event.
+                self.thread.discard_projection()
             self.emit("model_failed", failure, **checkpoint)
             raise
         else:

@@ -206,3 +206,38 @@ def test_late_reply_cannot_republish_a_retired_cursor(action_lab, change, tmp_pa
             assert cursor.prompt_state == {"new": True}
             assert cursor.tool_catalog == {}
             assert task(lab, successor["id"])["status"] == "running"
+
+
+@pytest.mark.parametrize("attachment", ["page", "document"])
+def test_failed_turn_with_unconfirmed_visual_evidence_retires_the_cursor(
+    action_lab, monkeypatch, attachment
+):
+    from grammosaic.assistant.tasks.page_delivery import PageDelivery
+
+    lab = action_lab
+    first = start(lab)
+    run(lab, first, Step())
+    row = start(lab, "Check the authorized page.", parent_id=first["id"])
+
+    def loader(self, used):
+        def dispatch():
+            if attachment == "page":
+                self.attached["reading"] = {"upload:a": 1}
+            else:
+                self.documents["upload:a"] = 1
+        return dispatch
+
+    class Failed(Step):
+        async def step(self, *args, **kwargs):
+            assert self.thread_id == "cli"
+            kwargs["image_inputs"]()
+            raise TimeoutError
+
+    monkeypatch.setattr(PageDelivery, "loader", loader)
+    failure, = run(lab, row, Failed())
+    assert failure["kind"] == "model_failed"
+    assert failure["data"]["code"] == "provider_timeout"
+    assert failure["data"]["metrics"]["codex_thread_usage"] == USAGE
+    with lab.runtime.store.database.session() as session:
+        cursor = session.get(TaskThreadRow, row["id"])
+        assert not cursor or (not cursor.thread_id and not cursor.prompt_state)

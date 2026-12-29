@@ -26,6 +26,26 @@ def _digest(value):
     return hashlib.sha256(_json(value).encode()).hexdigest()
 
 
+def _script_receipt(receipt, submitted, previous, state):
+    """A fork can reuse a run's text shown one step ago. Reads always return text."""
+    tool = receipt.get("tool")
+    if tool not in {"code.read", "code.workspace"} or receipt.get("status") != "ok":
+        return receipt
+    value = (receipt.get("data") or {}).get("value")
+    if not isinstance(value, dict) or not isinstance(value.get("text"), str):
+        return receipt
+    if tool == "code.read" and value.get("text_field") == "code" and value.get("run_id"):
+        state.setdefault("script_reads", {})[value["run_id"]] = _digest(value["text"])
+    elif (tool == "code.workspace" and isinstance(submitted, dict)
+          and submitted.get("action") == "fork" and value.get("read")):
+        run = value.get("source_run_id")
+        if run in previous and previous[run] == _digest(value["text"]):
+            fork = {k: v for k, v in value.items() if k != "text"}
+            fork["text_unchanged_from_run"] = run
+            return {**receipt, "data": {**receipt["data"], "value": fork}}
+    return receipt
+
+
 def _signature(value):
     """Remember object structure and content hashes, never prior evidence bodies."""
     if isinstance(value, dict):
@@ -310,14 +330,17 @@ class HostedPrompt(ResearchPrompt):
                 visible.append(entry)
         return super().messages(guidance, skill_materials, visible)
 
-    def recover(self, history):
-        self.state = {}
+    def reset_thread(self, history):
+        """Restore the original question and its owned branch on a fresh thread."""
+        self.restore_cursor({})
         self._judgment_reads.clear()
         self.question_sent = False
-        self.seen_refs.clear()
         self.shared_replies.clear()
         self.handles.register_history(history)
         self.history = self.handles.encode(history)
+
+    def recover(self, history):
+        self.reset_thread(history)
         # These operations have already run. A new thread has no pending native
         # calls; give it their observed outcomes as host evidence.
         outcomes = [
@@ -423,6 +446,7 @@ class HostedPrompt(ResearchPrompt):
                 })
         self.question_sent = True
         page_grants = self.state.get("page_grants")
+        script_reads = {} if compacted else self.state.get("script_reads", {})
         self.state = {"guidance": _digest(guidance), "frame": snapshot}
         if page_grants:
             self.state["page_grants"] = page_grants
@@ -453,6 +477,7 @@ class HostedPrompt(ResearchPrompt):
                 if not compacted:
                     result = reference_code_submission(result, call_id, self.exchanges)
                     result = reference_call_input(result, call_id, item["submitted"])
+                result = _script_receipt(result, item["submitted"], script_reads, self.state)
                 result = present(call_id, result)
                 messages.append({"type": "function_call_output", "call_id": call_id,
                                  "name": item["name"], "call_position": item["call_position"],

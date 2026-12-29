@@ -14,6 +14,42 @@ def render(prompt, state, question="First question"):
     return prompt.render(dict(state), "guidance", question, None)
 
 
+def test_fork_reuses_only_the_matching_script_just_read_on_this_thread():
+    script = "print('estimate')\n"
+    read = {"text_field": "code", "run_id": "source", "text": script, "start_line": 1}
+    copy = {
+        "source_run_id": "source", "name": "copy.py", "revision": "copy-1",
+        "text": script, "start_line": 1, "read": {"tool": "code.workspace"},
+    }
+
+    def deliver(tool, value, **submitted):
+        prompt.extend([{"type": "function_call", "call_id": "c", "name": tool}])
+        prompt.append_output("c", {
+            "tool": tool, "status": "ok", "data": {"value": value},
+        }, submitted=submitted)
+        output, = [m["output"] for m in render(prompt, {}) if "output" in m]
+        return output["data"]["value"]
+
+    prompt = HostedPrompt({}, [], None, {}, EvidenceHandles())
+    assert deliver("code.workspace", copy, action="fork")["text"] == script
+    assert deliver("code.read", read)["text"] == script
+    forked = deliver("code.workspace", copy, action="fork")
+    assert "text" not in forked and forked["text_unchanged_from_run"] == "source"
+    assert forked["revision"] == "copy-1" and forked["read"] == copy["read"]
+    assert copy["text"] == script
+    # Retry in a fresh thread must include the original body, not a dangling reference.
+    prompt.reset_thread([])
+    assert next(m for m in render(prompt, {}) if "output" in m)["output"]["data"]["value"] == copy
+    for changes in ({"text": script + "# edit"}, {"run_id": "different"}, {"text_field": "stdout"}):
+        deliver("code.read", {**read, **changes})
+        assert deliver("code.workspace", copy, action="fork")["text"] == script
+    deliver("code.read", read)
+    assert deliver("code.workspace", copy, action="read")["text"] == script
+    deliver("code.read", read)
+    prompt.state["compacted"] = True
+    assert deliver("code.workspace", copy, action="fork")["text"] == script
+
+
 def test_frozen_reads_relate_to_the_current_question_once_per_sample_without_rewriting_receipts():
     from grammosaic.assistant.tasks.discussion_scope import inquiry_readers
 

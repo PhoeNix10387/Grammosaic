@@ -288,3 +288,56 @@ def test_question_after_saved_tool_runs_before_next_parent_decision(
     assert replies == ["parent", "question"]
     assert task(lab, questions[0]["id"])["result"]["text"] == "Stopped after the reading."
     assert task(lab, original["id"])["status"] == "stopped"
+
+
+@pytest.mark.parametrize("outcome", ["failed", "stopped"])
+def test_unfinished_question_returns_to_original_request_on_a_new_thread(action_lab, outcome):
+    from grammosaic.assistant.tasks.store import TaskCommand
+    from tests.fixtures.workspace import op
+
+    lab = action_lab
+    original = start(lab, "Count the languages in the original table.")
+    sent, followups = [], []
+
+    class HostedClient(ContinuousCodexClient):
+        async def respond(self, **kwargs):
+            sent.append((self.binding.task_id, self.thread_id, kwargs["input"]))
+            if len(sent) == 1:
+                self.thread_id = "shared"
+                self.binding.save(self.thread_id)
+                followups.append(start(lab, "How many are from the same source?"))
+                text = "Initial answer."
+            elif len(sent) == 2:
+                assert self.thread_id == "shared"
+                if outcome == "failed":
+                    raise RuntimeError("reply lost")
+                question = task(lab, followups[0]["id"])
+                lab.runtime.store.command(
+                    lab.owner, lab.research["id"], "stop",
+                    TaskCommand(**op(expected_version=question["version"])), question["id"],
+                )
+                text = "Late reply to a stopped question."
+            else:
+                assert not self.thread_id
+                self.thread_id = "fresh"
+                self.binding.save(self.thread_id)
+                text = "Complete answer from the original table."
+            return response({"step": {
+                "kind": "finish", "disposition": "answer", "text": text,
+            }}), {}
+
+        async def close(self):
+            pass
+
+    lab.runtime.client_factory = HostedClient
+    lab.runtime._execute(lab.owner, lab.research["id"], original)
+    assert [s[:2] for s in sent] == [
+        (original["id"], None), (followups[0]["id"], "shared"), (original["id"], None),
+    ]
+    messages = sent[-1][2]
+    assert [m["content"] for m in messages if m.get("role") == "user"] == [original["question"]]
+    assert "research_context" in json.dumps(messages)
+    assert "original_task_operation_receipts" in json.dumps(messages)
+    assert "Late reply" not in json.dumps(messages)
+    assert task(lab, followups[0]["id"])["status"] == outcome
+    assert task(lab, original["id"])["result"]["text"] == "Complete answer from the original table."

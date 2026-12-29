@@ -369,3 +369,54 @@ def test_formal_reply_and_queued_sibling_cannot_both_acquire_waiting_thread(stor
     assert resumed.prompt_state == ({} if claim_first else {"compacted": True})
     with pytest.raises(ResearchThreadClaimRejected):
         binding(store, "alice", answer).claim()
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+@pytest.mark.parametrize("finish", ["stopped", "failed", "continued"])
+def test_only_a_settled_side_question_returns_its_thread(store, waiting, finish):
+    from grammosaic.storage.workspace import TaskThreadRow
+
+    study = create_research(store, "alice")
+    parent = start(store, "alice", study)
+    set_status(store, parent, "running")
+    original = binding(store, "alice", parent)
+    assert original.claim() is None
+    original.save("shared", prompt_state={"addresses": {"table": "before"}})
+    if waiting:
+        assert store.write(parent["id"], 1, "result", {
+            "disposition": "wait_background", "text": "Checking the source.",
+            "delivery": {"status": "blocked", "items": [
+                {"id": "pending:first", "state": "blocked", "description": "Still running."},
+            ]},
+        }, status="succeeded")
+    else:
+        original.lending(True)
+    question = start(store, "alice", study, parent)
+    set_status(store, question, "running")
+    reader = binding(store, "alice", question)
+    assert reader.claim() == "shared"
+    reader.save("shared", prompt_state={"addresses": {"table": "after"}})
+    if finish == "continued":
+        assert store.write(question["id"], 1, "result", {
+            "disposition": "answer", "text": "The selected row was checked.",
+            "interrupted_work_disposition": "continue",
+        }, status="succeeded")
+    else:
+        if finish == "stopped":
+            store.command(
+                "alice", study, "stop",
+                TaskCommand(operation_id=str(uuid4()), expected_version=question["version"]),
+                question["id"],
+            )
+        else:
+            assert store.write(
+                question["id"], 1, "error", {"message": "Interrupted."}, status="failed",
+            )
+        reader.save("too-late")
+    with store.database.session() as session:
+        source = session.get(TaskThreadRow, parent["id"])
+        if finish == "continued":
+            assert source.thread_id == "shared"
+            assert source.prompt_state["addresses"]["table"] == "after"
+        else:
+            assert source.thread_id is None and not source.prompt_state

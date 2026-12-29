@@ -26,7 +26,11 @@ from sqlalchemy.orm import defer
 
 from grammosaic.app.research.action_contracts import ActionContext
 from grammosaic.assistant.tasks.interjections import InterruptionDisposition, WorkResolution
-from grammosaic.assistant.tasks.surrogate_threads import reserve_reply_thread, waiting_thread
+from grammosaic.assistant.tasks.surrogate_threads import (
+    reserve_reply_thread,
+    retire_unfinished_loan,
+    waiting_thread,
+)
 from grammosaic.assistant.tools.contracts import (
     LiteratureSynthesis,
     MeasurementAssessment,
@@ -970,6 +974,7 @@ class TaskStore:
                         background_work.stop_for_task(
                             s, self.service, research, row.id, row.generation
                         )
+                    retire_unfinished_loan(s, row)
                     row.status = "stopped"
                     row.generation += 1
                     self.event(s, row, "stopped", {})
@@ -1489,6 +1494,8 @@ class TaskStore:
                 from grammosaic.research.turn_changes import record_turn_changes
 
                 record_turn_changes(s, row)
+                if status in {"failed", "interrupted", "stopped"}:
+                    retire_unfinished_loan(s, row)
                 row.status = status
                 row.version += 1
                 row.payload = {**row.payload, "updated_at": utc_now_iso()}
@@ -1696,6 +1703,7 @@ class TaskStore:
                     continue
                 unresolved = any(r.get("requires_confirmation") for r in recovery_reads(s, row))
                 preserve_user_request(s, row)
+                retire_unfinished_loan(s, row)
                 row.status = "interrupted"
                 row.version += 1
                 row.generation += 1

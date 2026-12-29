@@ -63,6 +63,22 @@ def reserve_reply_thread(session, cursor, reply):
         inherit_thread(session, reply.research_id, successor)
 
 
+def retire_unfinished_loan(session, question):
+    """A stopped or failed borrower may already have changed the remote transcript."""
+    link = question.payload.get("interrupted_work")
+    if not link:
+        return
+    loan = session.get(TaskThreadRow, question.id)
+    if not loan or loan.generation != question.generation or loan.borrowed_from != link:
+        return
+    source = session.get(TaskThreadRow, link["task_id"])
+    if source and source.generation == link["generation"] and not source.consumed:
+        # The lender still owns its work. Drop only the unconfirmed CLI cursor.
+        source.thread_id = None
+        source.prompt_state = {}
+        source.tool_catalog = None
+
+
 class ResearchThreadBinding:
     def __init__(self, database, owner, research_id, task_id, generation, *, cwd):
         self.database = database
