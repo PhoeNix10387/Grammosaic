@@ -1194,7 +1194,7 @@ def register_tools(self):
         ),
         (
             "exploration.sample",
-            "Read frozen members and coding notes, cross-tabulate or compare two groups "
+            "Check frozen joint membership and coding notes, cross-tabulate or compare two groups "
             "with traceable contributions.",
             "Use the sample_ref returned by coverage, material exploration or a user selection. "
             "Overview lists sample formation denominators; "

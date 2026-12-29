@@ -226,6 +226,7 @@ def test_discovery_metadata_does_not_change_native_functions_or_permissions():
         ("exploration.form", "without fitting"),
         ("exploration.diagnose", "overlapping exclusions"),
         ("exploration.sample", "joint membership"),
+        ("exploration.sample", "coding notes"),
         ("code.execute", "binary, continuous and ordered"),
         ("code.artifact", "estimates and diagnostics"),
         ("code.read", "exact input provenance"),

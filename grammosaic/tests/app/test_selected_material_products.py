@@ -70,8 +70,12 @@ def test_selected_derivations_survive_an_unrelated_broken_product(journey, tmp_p
     resolve_files(f.service, f.owner, study, [item], tmp_path / "inputs")
     mounted = json.loads((tmp_path / "inputs" / item.name).read_bytes())
     rows, _, adoption, definition = _material(
-        (f.service, f.owner, study), MaterialTable(kind="material", material_id=child["id"])
+        (f.service, f.owner, study),
+        MaterialTable(kind="material", material_id=child["id"]),
+        ["record_key", "record_kind", "value"],
     )
     assert adoption == child["adoption"] and definition.id == child["measurement"]["id"]
+    assert len({r["record_key"] for r in rows}) == len(rows)
+    assert {r["record_kind"] for r in rows} == {"derived"}
     assert [r["value"] for r in rows] == [r["value"] for r in mounted["observations"]]
     assert rows[0]["value"] == 14.5
