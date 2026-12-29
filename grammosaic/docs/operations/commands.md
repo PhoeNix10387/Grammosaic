@@ -11,7 +11,9 @@ export GRAMMOSAIC_SECRETS_FILE=/dev/null
 source grammosaic/scripts/dev/env.sh || exit 1
 cd grammosaic
 task_dir=$(bash scripts/dev/new_experiment.sh my-task) || exit 1
-export GRAMMOSAIC_RUNTIME_ROOT="$task_dir"
+scratch="$task_dir/scratch"
+export TMPDIR="$scratch"
+export GRAMMOSAIC_RUNTIME_ROOT="$scratch/runtime"
 unset GRAMMOSAIC_DATABASE_URL_OVERRIDE
 export GRAMMOSAIC_RESEARCH_DATA_ROOT="${GRAMMOSAIC_RESEARCH_DATA_ROOT:-$HOME/grammosaic-assets/public}"
 export RESEARCH_DATA_ROOT="$GRAMMOSAIC_RESEARCH_DATA_ROOT"
@@ -23,11 +25,13 @@ export CUDA_VISIBLE_DEVICES=-1
 
 `env.sh` 载入本机 `scripts/dev/env.local.sh`，优先采用调用者显式指定的 `GRAMMOSAIC_SECRETS_FILE`。它检查 Conda 环境 `grammosaic` 的 Python 3.12 和 Node 24。R 和扩展包另行准备。上述设置不清除终端已导出的凭据，也不禁用应用目录的 `.env`。开发 API 需要注册时，改用独立的私有配置文件。配置脚本返回失败时应退出该终端，修正后重新载入，避免沿用失败前已导出的部分变量。
 
-下文命令均在应用目录执行。需要空研究库时运行 `python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"`。运行 pytest 时保持 `GRAMMOSAIC_DATABASE_URL_OVERRIDE` 未设置，让每个临时运行目录使用自己的研究库。显式指定同一个数据库会让不同用例重复注册同名测试账户。未安装文献时可改用 `export GRAMMOSAIC_LITERATURE_ROOT="$task_dir/library"`，再运行 `python -m research_literature.commands.empty_library "$GRAMMOSAIC_LITERATURE_ROOT"`。
+任务根目录用来保留[复核依据](../../runtime/README.md#开发任务的留存)。可再生的安装副本、临时库、构建包和中间结果放在 `$scratch`。脚本退出、失败或中断后目录仍在，先保留实际回执和失败线索，再核对临时内容。下文命令均在应用目录执行。
+
+需要空研究库时运行 `python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"`。运行 pytest 时保持 `GRAMMOSAIC_DATABASE_URL_OVERRIDE` 未设置，让每个临时运行目录使用自己的研究库。显式指定同一个数据库会让不同用例重复注册同名测试账户。未安装文献时可改用 `export GRAMMOSAIC_LITERATURE_ROOT="$scratch/library"`，同步设置 `export RESEARCH_LITERATURE_LIBRARY="$GRAMMOSAIC_LITERATURE_ROOT"`，再运行 `python -m research_literature.commands.empty_library "$GRAMMOSAIC_LITERATURE_ROOT"`。
 
 工作台与数据包应读取同一份公开资料。地理关联需要 v2，升级见[独立重建地理关联](../../../research-data/docs/geographic-areas.md#独立重建地理关联)。核对资料身份、等距候选及配套检索索引后，发布时显式选择新安装。已有研究保留原绑定。
 
-变量检索目录须有与当前资料相符的关键词索引。预热和发布检查不创建或替换它。需要独立建库时，先执行 `export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$task_dir/data/foundation-search"`，再运行 `python -m scripts.ops.install_data_assets`。加 `--help` 可只查看用途。
+变量检索目录须有与当前资料相符的关键词索引。预热和发布检查不创建或替换它。需要独立建库时，先执行 `export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$scratch/data/foundation-search"`，再运行 `python -m scripts.ops.install_data_assets`。加 `--help` 可只查看用途。
 
 ### 回归测试与临时资料
 
@@ -49,21 +53,22 @@ python -m scripts.dev.test literature -ra
 
 ### 从干净源码复核
 
-在独立的干净副本中完成上面的隔离设置，准备好[公开资料](../../../research-data/README.md)和共享或空文献库。用应用的锁文件安装四个项目，另行准备 R、Node 和系统库。以下步骤用副本自带的接口契约和前端类型作为对照，因此也适用于尚未提交的候选版本或不带 Git 元数据的源码目录。
+在独立的干净副本中完成上面的隔离设置（若需另建临时源码副本，将四项目放在任务的 `scratch/` 下，进入副本的应用目录，沿用原任务的环境变量），准备好[公开资料](../../../research-data/README.md)和共享或空文献库。用应用的锁文件安装四个项目，另行准备 R、Node 和系统库。以下步骤用副本自带的接口契约和前端类型作为对照，因此也适用于尚未提交的候选版本或不带 Git 元数据的源码目录。
 
 ```bash
 (
 set -e
 unset PYTHONPATH
 uv lock --check
+export UV_PROJECT_ENVIRONMENT="$scratch/venv"
 uv sync --frozen --extra dev --python 3.12
-export PATH="$PWD/.venv/bin:$PATH"
-export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$task_dir/data/foundation-search"
-uv pip check --python "$PWD/.venv/bin/python"
+export PATH="$UV_PROJECT_ENVIRONMENT/bin:$PATH"
+export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$scratch/data/foundation-search"
+uv pip check --python "$UV_PROJECT_ENVIRONMENT/bin/python"
 python -m scripts.check.structure
 python -m scripts.ops.install_data_assets
 npm ci --prefix frontend
-contract=$(mktemp -d "$task_dir/contract-XXXXXXXX")
+contract=$(mktemp -d "$scratch/contract-XXXXXXXX")
 cp frontend/openapi.json frontend/src/shared/api/generated.ts "$contract/"
 python -m scripts.dev.export_openapi
 npm --prefix frontend run generate:api
@@ -85,7 +90,7 @@ done
 
 ```bash
 for project in . ../research-data ../research-literature ../research-methods; do
-    uv build "$project" --out-dir "$task_dir/packages" || exit 1
+    uv build "$project" --out-dir "$scratch/packages" || exit 1
 done
 python -m scripts.check.skill_wheel "$task_dir"/packages/grammosaic-*.whl
 ```

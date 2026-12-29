@@ -13,7 +13,8 @@ source grammosaic/scripts/dev/env.sh
 umask 077
 data="${RESEARCH_DATA_ROOT:-${GRAMMOSAIC_RESEARCH_DATA_ROOT:?请先指定公开资料根目录}}"
 cd grammosaic
-out="$(bash scripts/dev/new_experiment.sh group-recovery)"
+out_task="$(bash scripts/dev/new_experiment.sh group-recovery)"
+out="$out_task/scratch/case"
 python -m scripts.experiments.sample_evaluation.group_recovery "$data" "$out"
 ```
 

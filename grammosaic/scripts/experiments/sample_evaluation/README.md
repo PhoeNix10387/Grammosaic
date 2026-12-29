@@ -9,6 +9,8 @@
 | 已知农业依赖后，增加辅助测量能否改善预测？ | [社会与语言候选](conditional_prediction.md)比较训练范围、书目隔离与逐条回退，[运行命令](#按社会记录遮盖的预测检验)生成逐折原件。 |
 | 一整个语系的社会记录缺席时，婚后迁居方式的比例还能确定到什么程度？ | [整系遮盖](group_recovery.md)分别检查实测范围、补全情景、留出真值和各次供体。 |
 
+命令将可再生结果放在各自任务的 `scratch/`。需要引用实验时，把输入依据、设计和版本校验文件、实际结果与失败记录等留在任务根目录，按[开发任务的留存](../../../runtime/README.md#开发任务的留存)核实复算条件。
+
 ## 社会侧估计、预测与主动补证的模拟
 
 先读[评价约定](registry.md)。运行目录应在开发产物目录内，包含原始行号、模拟真值和完整轨迹。以下命令从四项目仓库根目录运行，依赖已准备的公开资料，使用 Linux 环境。
@@ -20,7 +22,8 @@ source grammosaic/scripts/dev/env.sh
 cd grammosaic
 umask 077
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-out="$(bash scripts/dev/new_experiment.sh society-evaluation)"
+out_task="$(bash scripts/dev/new_experiment.sh society-evaluation)"
+out="$out_task/scratch"
 src=scripts/experiments/sample_evaluation
 module=scripts.experiments.sample_evaluation
 data="${RESEARCH_DATA_ROOT:-${GRAMMOSAIC_RESEARCH_DATA_ROOT:?请先指定公开资料根目录}}"
@@ -58,6 +61,8 @@ echo "$out/report.html"
 [固定设计](dependence.md)单列区间适用条件。先完成上面的名录核对和公开生成实验。开发环境中从应用根目录运行下式，`out` 指向包含 `estimate/dependent` 和 `frame.csv` 的实验目录。新输出目录与旧实验目录分开。
 
 ```bash
+dep_task="$(bash scripts/dev/new_experiment.sh dependence)" || exit 1
+new_output="$dep_task/scratch/case"
 python -m scripts.experiments.sample_evaluation.dependence "$data" "$out" "$new_output"
 ```
 
@@ -76,7 +81,8 @@ source grammosaic/scripts/dev/env.sh
 umask 077
 data="${RESEARCH_DATA_ROOT:-${GRAMMOSAIC_RESEARCH_DATA_ROOT:?请先指定公开资料根目录}}"
 cd grammosaic
-rep="$(bash scripts/dev/new_experiment.sh social-prediction)"
+rep_task="$(bash scripts/dev/new_experiment.sh social-prediction)"
+rep="$rep_task/scratch/case"
 python -m scripts.experiments.sample_evaluation.social_prediction "$data" "$rep"
 ```
 

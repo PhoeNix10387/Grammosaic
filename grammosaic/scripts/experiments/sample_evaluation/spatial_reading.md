@@ -22,7 +22,8 @@ umask 077
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 data="${RESEARCH_DATA_ROOT:-${GRAMMOSAIC_RESEARCH_DATA_ROOT:?请先指定公开资料根目录}}"
 src=grammosaic/scripts/experiments/sample_evaluation
-out="$(bash grammosaic/scripts/dev/new_experiment.sh wals-spatial)"
+out_task="$(bash grammosaic/scripts/dev/new_experiment.sh wals-spatial)"
+out="$out_task/scratch"
 python "$src/wals_spatial.py" "$data" "$out/case"
 Rscript --vanilla "$src/wals_spatial.R" "$out/case"
 ```

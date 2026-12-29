@@ -14,3 +14,11 @@
 | 开发与验收 | `development/<任务>/` | 使用独立数据库。用 `bash scripts/dev/new_experiment.sh NAME` 创建。按需在 `development/project-records/README.md` 登记可复核的结果。 |
 
 目录按需生成。离线验收使用 `--verification-root` 指定尚不存在的目录，避免读取正式研究。独立构建通过后，按[发布步骤](../docs/operations/operations.md)上线。当前资料入口见[数据说明](../data/README.md)。[文献库](../../research-literature/README.md)可独立安装。查找实际使用的资料时，先按 `current-release/deployment.json` [核对资料和检索](../docs/operations/operations.md#核对资料和检索)。处置旧目录前还要查阅研究引用、恢复点和其他保留版本的配置。
+
+## 开发任务的留存
+
+在应用目录执行 `task_dir=$(bash scripts/dev/new_experiment.sh my-task) || exit 1`。每次返回一个新的私有任务目录。把可再生的临时库、安装副本和产物写到已有的 `$task_dir/scratch/`。示例见[隔离开发环境](../docs/operations/commands.md#隔离开发环境)。成组测试仍由 `python -m scripts.dev.test` 管理自己的临时目录，普通测试无需另写报告。
+
+需要复核的任务在根目录记录问题、获准保留的输入或可用出处、代码版本与本地改动、命令、实际回执、用量、结果和局限。保留失败与反例，按需更新本机的 `development/project-records/README.md`。研究内容、截图与日志只向获授权者开放，执行删除和撤回决定。
+
+成功、失败或中断后，先从不含 `scratch/` 的副本确认能核实结论。清理前核对使用者、活动进程、引用、硬链接和未提交改动。仍在使用、归属未明、含唯一依据或需核实权限的条目单独待查。旧目录按同样条件逐项检查，不能凭目录名或索引缺项处置。

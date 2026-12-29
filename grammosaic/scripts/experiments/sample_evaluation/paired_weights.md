@@ -41,7 +41,8 @@ source grammosaic/scripts/dev/env.sh
 umask 077
 data="${RESEARCH_DATA_ROOT:-${GRAMMOSAIC_RESEARCH_DATA_ROOT:?请先指定公开资料根目录}}"
 cd grammosaic
-out="$(bash scripts/dev/new_experiment.sh paired-weights)"
+out_task="$(bash scripts/dev/new_experiment.sh paired-weights)"
+out="$out_task/scratch"
 python -m scripts.experiments.sample_evaluation.paired_weights "$out/case" --data "$data"
 ```
 

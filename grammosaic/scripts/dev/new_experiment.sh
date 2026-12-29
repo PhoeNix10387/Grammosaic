@@ -6,5 +6,8 @@ if [[ $# != 1 || -z $1 || $1 == */* || $1 == .* ]]; then
   exit 2
 fi
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+umask 077
 mkdir -p -- "$app/runtime/development"
-mktemp -d -- "$app/runtime/development/$1-XXXXXXXX"
+task=$(mktemp -d -- "$app/runtime/development/$1-XXXXXXXX")
+mkdir -- "$task/scratch"
+printf '%s\n' "$task"
