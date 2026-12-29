@@ -656,3 +656,29 @@ it("attaches the same group in two views once each without rewriting the sent se
   fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
   expect(send).toHaveBeenCalledWith("保留我的问题", expect.objectContaining({ references: original }));
 });
+
+it("repositions an open question when the domain toolbar moves into the map", async () => {
+  const domain = document.createElement("section");
+  domain.className = "domain-visualization";
+  const bar = document.createElement("div");
+  bar.className = "domain-selection";
+  const trigger = document.createElement("button");
+  bar.append(trigger);
+  domain.append(bar);
+  document.body.append(domain);
+  bar.getBoundingClientRect = () => new DOMRect(80, 600, 420, 50);
+  const view = render(<SelectionQuestion trigger={trigger} mount={() => {}} expand={() => {}} close={() => {}} />);
+  try {
+    const question = screen.getByRole("dialog", { name: "原位提问" });
+    const before = question.style.top;
+    const overlay = document.createElement("div");
+    bar.getBoundingClientRect = () => new DOMRect(80, 40, 420, 50);
+    overlay.append(bar);
+    domain.append(overlay);
+    await waitFor(() => expect(question.style.top).not.toBe(before));
+    expect(parseFloat(question.style.top)).toBeGreaterThan(90);
+  } finally {
+    view.unmount();
+    domain.remove();
+  }
+});

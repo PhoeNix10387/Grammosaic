@@ -158,7 +158,7 @@ it("reads frozen details by stage and material, with original records and pagina
                   a: {
                     object_keys: ["wals:eng"],
                     records: [
-                      { id: "original:37", observation_id: "obs:37", location },
+                      { id: "original:37", observation_id: "obs:37", location, raw_value: "?", raw_code: null },
                       {
                         id: "derived:37",
                         kind: "derived",
@@ -245,6 +245,8 @@ it("reads frozen details by stage and material, with original records and pagina
   const candidate = screen.getByRole("table", { name: "候选总体的成员" });
   fireEvent.click(within(candidate).getByText("查看来源记录"));
   expect(within(candidate).getByText("obs:37")).toBeTruthy();
+  expect(within(candidate).getByText('来源原值："?"')).toBeTruthy();
+  expect(within(candidate).queryByText('原始编码：?')).toBeNull();
   expect(within(candidate).getByText("测量值：0")).toBeTruthy();
   expect(within(candidate).getByText("原始编码：zero")).toBeTruthy();
   fireEvent.click(within(candidate).getByText("查看直接输入"));

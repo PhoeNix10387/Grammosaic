@@ -16,6 +16,7 @@ from pydantic import Field
 from sqlalchemy import (
     JSON,
     Text,
+    case,
     func,
     literal_column,
     select,
@@ -503,6 +504,14 @@ class TaskStore:
         values = func.json_extract(TaskRow.payload, *paths, type_=JSON)
         entries = func.json_each(TaskRow.payload, "$.references").table_valued("value")
         reference = entries.c.value
+        chart_title = func.json_extract(reference, "$.visual_selection.title", type_=Text)
+        mark = func.json_extract(reference, "$.visual_selection.items[0].label", type_=Text)
+        # A link names the frozen mark, never the current revision of its plot.
+        chart_label = case(
+            ((func.json_array_length(reference, "$.visual_selection.items") == 1)
+             & (mark != chart_title) & (mark != ""), chart_title + "，" + mark),
+            else_=chart_title,
+        )
         references = select(
             func.json_group_array(
                 func.json_object(
@@ -512,7 +521,7 @@ class TaskStore:
                     reference_selector(reference),
                     "label",
                     func.coalesce(
-                        func.json_extract(reference, "$.visual_selection.title"),
+                        chart_label,
                         func.json_extract(reference, "$.value.title"),
                         func.json_extract(reference, "$.value.filename"),
                         func.json_extract(reference, "$.value.name"),

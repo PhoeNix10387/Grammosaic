@@ -429,3 +429,52 @@ it("opens the chosen view from a compact discussion when a repeated caption was 
     vi.unstubAllGlobals();
   }
 });
+
+function chartReference(file: string, title: string, id: string, label: string) {
+  return {
+    kind: "code",
+    request: { kind: "code", run_id: "saved", artifact_name: file, selection_ids: [id] },
+    value: { ...predictive.value, title: "运行名称" },
+    visual_selection: { title, items: [{ id, label, unit: "record", sources: [] }] },
+  };
+}
+
+it("labels links with their saved chart and selection and reopens each exact file", () => {
+  const first = chartReference("old.view.json", "按语系", "row:1", "甲组");
+  const second = chartReference("new.view.json", "按语系修订", "row-0", "乙组");
+  const saved = { ...task(first), references: [first, second], result: { text: "回复" } };
+  const resume = vi.fn();
+  render(<DiscussionContext task={saved as unknown as Task} onResume={resume} />);
+  for (const [caption, item] of [["按语系，甲组", first], ["按语系修订，乙组", second]] as const) {
+    fireEvent.click(screen.getByRole("button", { name: "提问时的选区，" + caption }));
+    expect(resume).toHaveBeenLastCalledWith(expect.objectContaining(item.request));
+  }
+  expect(resume).toHaveBeenCalledTimes(2);
+});
+
+it("uses summary captions without fetching old charts and numbers only ambiguous references", () => {
+  const a = chartReference("old.view.json", "图", "x", "南岛");
+  const b = chartReference("new.view.json", "图", "x", "南岛");
+  const other = { ...b.request, selection_ids: ["y", "z"] };
+  const summary = {
+    research_id: "owned", id: "t", result: { text: "完成" },
+    references: [
+      { request: a.request, label: "图，南岛" },
+      { request: a.request, label: "重复" },
+      { request: b.request, label: "图，南岛" },
+      { request: other, label: "另外两组" },
+    ],
+  };
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  try {
+    render(<DiscussionContext task={summary as unknown as Task} onResume={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "引用 1，提问时的选区，图，南岛" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "引用 2，提问时的选区，图，南岛" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "提问时的选区，另外两组，所选 2 个对象" })).toBeTruthy();
+    expect(screen.queryByText(/重复/)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

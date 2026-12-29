@@ -29,6 +29,7 @@ export type FormationRecord = {
   source?: SourceIdentity | null;
   execution_ref?: string | null;
   value?: string | number | null;
+  raw_value?: components["schemas"]["JsonValue"];
   raw_code?: components["schemas"]["JsonValue"];
   inputs?: FormationInput[];
   origins?: {
@@ -42,7 +43,7 @@ export type FormationRecord = {
 
 type FormationInput = Pick<
   FormationRecord,
-  "observation_id" | "location" | "uploaded_file" | "source" | "execution_ref"
+  "observation_id" | "location" | "uploaded_file" | "source" | "execution_ref" | "raw_code" | "raw_value"
 > & { measurement_id: string; object_key: string; roles?: string[] };
 
 type FormationStage = components["schemas"]["SampleFormationStage"];
@@ -164,6 +165,10 @@ export function RecordIdentity({ record }: { record: FormationRecord }) {
             : JSON.stringify(record.raw_code)}
         </span>
       )}
+      {record.raw_value != null && record.raw_value !== record.raw_code &&
+        record.raw_value !== record.value && (
+          <span>来源原值：{JSON.stringify(record.raw_value)}</span>
+        )}
       {(source?.version || !!location?.path.length || executionRef) && (
         <details>
           <summary>版本与定位</summary>

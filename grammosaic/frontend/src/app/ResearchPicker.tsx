@@ -21,8 +21,12 @@ type Action = { kind: "create" | "delete" } | { kind: "select"; id: string };
 
 const normalize = (s: string) => s.normalize("NFKC").trim().toLocaleLowerCase();
 const studyTitle = (item: ResearchSummary) => item.title || "尚未填写研究问题";
-const updated = (item: ResearchSummary) => item.updated_at &&
-  <time dateTime={item.updated_at}>更新于 {new Date(item.updated_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short", hour12: false })}</time>;
+const updatedTime = (item: ResearchSummary, precise: boolean) => item.updated_at &&
+  new Date(item.updated_at).toLocaleString("zh-CN", {
+    dateStyle: "medium", timeStyle: precise ? "medium" : "short", hour12: false,
+  });
+const updated = (item: ResearchSummary, precise: boolean) => item.updated_at &&
+  <time dateTime={item.updated_at}>更新于 {updatedTime(item, precise)}</time>;
 
 // Use only the existing directory summaries. The distinguishing clue must
 // remain the same when a search temporarily hides the other study.
@@ -51,9 +55,23 @@ function duplicateHints(items: ResearchSummary[]) {
       }
       return options;
     });
+    const stamps = group.map(item => updatedTime(item, true));
     group.forEach(({ id }, i) => {
       const unique = [...labels[i]].find(([key]) => owners.get(key) === id);
-      hints.set(id, unique?.[1] ?? "");
+      if (unique) {
+        hints.set(id, unique[1]);
+        return;
+      }
+      const stamp = stamps[i];
+      if (stamp && stamps.indexOf(stamp) === stamps.lastIndexOf(stamp)) {
+        hints.set(id, "");
+        return;
+      }
+      let size = 6;
+      while (size < id.length && group.some(other =>
+        other.id !== id && other.id.slice(-size) === id.slice(-size)
+      )) size++;
+      hints.set(id, "研究编号　" + id.slice(-size));
     });
   }
   return hints;
@@ -158,12 +176,12 @@ function ResearchChoice({
         {matches.map((match) => (
           <span className="picker-match" key={match} title={match}>{match}</span>
         ))}
-        {!matches.length && hint && <span className="picker-hint" title={hint}>{hint}</span>}
+        {hint && !matches.includes(hint) && <span className="picker-hint" title={hint}>{hint}</span>}
         <small>
           {current && <span className="picker-current">当前研究</span>}
           {opening
             ? <span role="status">正在打开…</span>
-            : updated(research)}
+            : updated(research, hint !== undefined)}
         </small>
       </button>
       {notice && <p id={id + "-notice"} className="picker-unavailable" role="note">{notice}</p>}
@@ -606,7 +624,7 @@ export function ResearchPicker({
               <blockquote>{studyTitle(deleting)}</blockquote>
               {hints.has(deleting.id) && <>
                 {hints.get(deleting.id) && <p>{hints.get(deleting.id)}</p>}
-                {updated(deleting)}
+                {updated(deleting, true)}
               </>}
               <p>对话、上传资料、分析结果和报告将一并删除，无法在工作台中恢复。</p>
               <details>

@@ -675,3 +675,17 @@ it("locks an uncertain first question and allows editing or opening the study on
   await waitFor(() => expect(open).toHaveBeenCalledOnce());
   expect(props.create).not.toHaveBeenCalled();
 });
+
+it("uses seconds then a stable distinguishing suffix for namesakes without clues", () => {
+  const items = ["a123456", "b123456", "c123456"].map((id, index) => ({
+    ...studies[index], id, title: "调查", updated_at: "2026-10-08T01:02:0" + (index === 2 ? 5 : 4) + "Z",
+  }));
+  const remove = vi.fn();
+  render(<ResearchPicker {...defaults()} items={items} remove={remove} />);
+  expect(screen.getByRole("button", {name: /调查.*a123456.*:02:04/})).toBeTruthy();
+  expect(screen.getByRole("button", {name: /调查.*b123456.*:02:04/})).toBeTruthy();
+  expect(screen.getByRole("button", {name: /调查更新于 .*:02:05/})).toBeTruthy();
+  fireEvent.click(screen.getAllByRole("button", {name: "删除研究：调查"})[1]);
+  expect(within(screen.getByRole("dialog", {name: "删除研究"})).getByText(/b123456/)).toBeTruthy();
+  expect(remove).not.toHaveBeenCalled();
+});

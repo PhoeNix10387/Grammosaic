@@ -43,11 +43,14 @@ export function SelectionQuestion({ trigger, mount, expand, close }: {
   }, [dialog, close]);
   useLayoutEffect(() => {
     const el = panel.current!;
+    // The domain toolbar moves between the bottom of a table and the map overlay.
+    const domain = trigger?.closest(".domain-visualization");
     const target = selectionBounds(trigger);
     const place = () => {
       const { offsetHeight: h, offsetWidth: w } = el;
       if (moved.current) return position(el, el.offsetLeft, el.offsetTop);
-      const anchor = target?.bottom ? target : { left: 0, right: innerWidth, top: innerHeight - 36, bottom: innerHeight };
+      const selection = domain?.querySelector(".domain-selection")?.getBoundingClientRect() ?? target;
+      const anchor = selection?.bottom ? selection : { left: 0, right: innerWidth, top: innerHeight - 36, bottom: innerHeight };
       const below = innerHeight - anchor.bottom;
       const center = (anchor.left + anchor.right - w) / 2;
       if (Math.max(below, anchor.top) >= h + 20)
@@ -62,9 +65,13 @@ export function SelectionQuestion({ trigger, mount, expand, close }: {
     place();
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(place) : null;
     observer?.observe(el);
+    const toolbarObserver = domain && typeof MutationObserver !== "undefined"
+      ? new MutationObserver(place) : null;
+    if (domain) toolbarObserver?.observe(domain, { childList: true });
     window.addEventListener("resize", place);
     return () => {
       observer?.disconnect();
+      toolbarObserver?.disconnect();
       window.removeEventListener("resize", place);
     };
   }, [trigger]);

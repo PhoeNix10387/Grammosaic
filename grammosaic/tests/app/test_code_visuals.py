@@ -90,6 +90,25 @@ Path('outputs/records.view.json').write_text(json.dumps(payload['manifest']))
     return client, config, research, service, owner, tools, ctx, run, ref, manifest, execute
 
 
+def test_message_labels_distinguish_marks_without_shipping_the_source_table(visual):
+    from grammosaic.assistant.tasks.store import StartTask, TaskStore
+
+    _, config, research, service, owner, _, _, _, ref, _, _ = visual
+    store = TaskStore(service, config)
+    request = StartTask(
+        operation_id="ask-about-marks", expected_version=research["version"],
+        question="Compare the two readings",
+        references=[{**ref, "selection_ids": ["group"]}, ref],
+    )
+    store.command(owner, research["id"], "start", request)
+    summary, = store.summaries(owner, research["id"])
+    assert [r.label for r in summary.references] == [
+        "Synthetic records，Two societies", "Synthetic records",
+    ]
+    assert [r.request for r in summary.references] == request.references
+    assert "plotted_values" not in summary.model_dump_json()
+
+
 def test_visual_objects_groups_and_original_csv_order(visual):
     _, _, research, service, owner, _, _, run, ref, _, _ = visual
     frozen = freeze_reference(service, owner, research["id"], CodeReference(**ref))

@@ -10,6 +10,7 @@ import {
 } from "../../shared/api/visualizations";
 import { CiteSelection, dragSelectedMark, ResearchElement } from "../../shared/ResearchElement";
 import { Modal } from "../../shared/Modal";
+import { ReadingTable } from "../../shared/ReadingTable";
 import { CorrespondenceLens } from "./CorrespondenceLens";
 import { FrozenRecordMap } from "./FrozenRecordMap";
 import { readerPlaceKey, useReaderControls } from "../../shared/readerPlace";
@@ -245,6 +246,12 @@ export function DomainVisualization({
   const selectedMembers = objects.filter((item) =>
     selectedSet.has(item.object_key),
   );
+  const languageRecords = membersOpen ? selectedMembers.filter(
+    (item) => item.unit === "original_language_record",
+  ).length : 0;
+  const societyRecords = membersOpen ? selectedMembers.filter(
+    (item) => item.unit === "original_society_record",
+  ).length : 0;
   const memberPageIndex = Math.min(
     memberPage,
     Math.max(0, Math.ceil(selectedMembers.length / 30) - 1),
@@ -645,61 +652,10 @@ export function DomainVisualization({
         <Modal
           title="所选成员"
           close={() => setMembersOpen(false)}
-          discussionReference={{
-            ...reference,
-            object_keys: selected,
-            coverage: selectedCoverage,
-          }}
-        >
-          <p>
-            {
-              selectedMembers.filter(
-                (item) => item.unit === "original_language_record",
-              ).length
-            }{" "}
-            条语言记录 ·{" "}
-            {
-              selectedMembers.filter(
-                (item) => item.unit === "original_society_record",
-              ).length
-            }{" "}
-            条社会记录
-          </p>
-          {selectedMembers.length < selected.length && (
-            <p>
-              另有 {selected.length - selectedMembers.length}{" "}
-              个所选对象未提供名称资料，原选择保持不变。
-            </p>
-          )}
-          <table className="domain-member-table">
-            <thead>
-              <tr>
-                <th>原对象</th>
-                <th>单位</th>
-                <th>语系／Area</th>
-              </tr>
-            </thead>
-            <tbody>
-              {selectedMembers
-                .slice(memberPageIndex * 30, memberPageIndex * 30 + 30)
-                .map((item) => (
-                  <tr key={item.object_key}>
-                    <td>{item.name ?? item.object_id}</td>
-                    <td>
-                      {item.unit === "original_language_record"
-                        ? "语言"
-                        : "社会"}
-                    </td>
-                    <td>
-                      {item.unit === "original_language_record"
-                        ? (item.family_name ?? "未知语系")
-                        : (item.society_area ?? "未知 Area")}
-                    </td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-          {selectedMembers.length > 30 && (
+          layout="reading"
+          className="research-detail-window domain-members"
+          discussionReference={currentSelection}
+          footer={selectedMembers.length > 30 && (
             <nav aria-label="所选成员分页">
               <button
                 disabled={memberPageIndex === 0}
@@ -718,6 +674,52 @@ export function DomainVisualization({
               </button>
             </nav>
           )}
+        >
+          {selectionLabel && (selectedCoverage || selectedPattern) && (
+            <p>{selectionLabel}。同一对象可对应多条来源记录。</p>
+          )}
+          <p>
+            {[
+              languageRecords ? languageRecords + " 条语言记录" : "",
+              societyRecords ? societyRecords + " 条社会记录" : "",
+            ].filter(Boolean).join("，")}
+          </p>
+          {selectedMembers.length < selected.length && (
+            <p>
+              另有 {selected.length - selectedMembers.length}{" "}
+              个所选对象未提供名称资料，原选择保持不变。
+            </p>
+          )}
+          <ReadingTable className="domain-member-table" page={memberPageIndex} label="选区关联的来源记录">
+            <thead>
+              <tr>
+                <th>原对象</th>
+                <th>来源记录标识</th>
+                <th>单位</th>
+                <th>语系／Area</th>
+              </tr>
+            </thead>
+            <tbody>
+              {selectedMembers
+                .slice(memberPageIndex * 30, memberPageIndex * 30 + 30)
+                .map((item) => (
+                  <tr key={item.object_key}>
+                    <td>{item.name ?? item.object_id}</td>
+                    <td><code>{item.object_key}</code></td>
+                    <td>
+                      {item.unit === "original_language_record"
+                        ? "语言"
+                        : "社会"}
+                    </td>
+                    <td>
+                      {item.unit === "original_language_record"
+                        ? (item.family_name ?? "未知语系")
+                        : (item.society_area ?? "未知 Area")}
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </ReadingTable>
         </Modal>
       )}
       {inspectedLanguage && (

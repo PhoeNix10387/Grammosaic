@@ -175,17 +175,39 @@ export function hasDiscussionReference(request: ResearchObjectReference) {
   );
 }
 
-function discussionTargets<T extends { request: ResearchObjectReference }>(refs: T[]) {
+type SummaryReference = components["schemas"]["TaskSummary"]["references"][number];
+
+function discussionTargets<T extends Snapshot | SummaryReference>(refs: T[]) {
   const seen = new Set<string>();
   // Keep the original index so a summary opens the same captured reference.
-  return refs.flatMap((item, index) => {
+  const counts = new Map<string, number>();
+  const targets = refs.flatMap((item, index) => {
     const ref = item.request;
     if (ref.kind === "variable" || !hasDiscussionReference(ref)) return [];
     const key = researchReferenceKey(ref);
     if (seen.has(key)) return [];
     seen.add(key);
-    return [{ item, index }];
+    const caption = "label" in item ? item.label : capturedCaption(item);
+    const label = originalFigureLabel(ref, caption);
+    if (label) counts.set(label, (counts.get(label) ?? 0) + 1);
+    return [{ item, index, label }];
   });
+  // A search or a revision can reuse a title. Number references, not editions.
+  return targets.map((target, i) => {
+    const { label } = target;
+    return label && (counts.get(label) ?? 0) > 1
+      ? { ...target, label: `引用 ${i + 1}，${label}` }
+      : target;
+  });
+}
+
+function capturedCaption(snapshot: Snapshot) {
+  if (snapshot.kind === "visualization") return snapshot.value.title;
+  if (snapshot.kind !== "code") return;
+  const visual = snapshot.visual_selection;
+  const title = visual?.title || ("title" in snapshot.value ? snapshot.value.title : undefined);
+  const item = visual?.items.length === 1 ? visual.items[0].label : undefined;
+  return item && item !== title ? [title, item].filter(Boolean).join("，") : title;
 }
 
 function selectedLabel(ref: Extract<ResearchObjectReference, {kind:"code"}>) {
@@ -197,23 +219,28 @@ function selectedLabel(ref: Extract<ResearchObjectReference, {kind:"code"}>) {
 function originalFigureLabel(ref: ResearchObjectReference, title?: string) {
   if (ref.kind === "visualization")
     return "回到原图，" + viewLabel(ref, { title });
-  if (ref.kind === "code" && ref.selection_ids?.length)
-    return "提问时的选区，" + selectedLabel(ref);
-  if (ref.kind === "code" && ref.artifact_name?.endsWith(".view.json"))
-    return "查看提问时的图";
+  if (ref.kind !== "code") return;
+  const caption = title && title !== ref.artifact_name ? title : undefined;
+  if (ref.selection_ids?.length) {
+    const detail = ref.member_focus || ref.selection_ids.length > 1 || !caption
+      ? selectedLabel(ref) : undefined;
+    return "提问时的选区，" + [caption, detail].filter(Boolean).join("，");
+  }
+  if (ref.artifact_name?.endsWith(".view.json"))
+    return caption ? "提问时的图，" + caption : "查看提问时的图";
 }
 
 function OriginalFigureLink({
   research,
   reference,
   snapshot,
-  title,
+  label,
   onResume,
 }: {
   research: string;
   reference: ResearchObjectReference;
   snapshot?: Snapshot;
-  title?: string;
+  label: string;
   onResume: (position: ReadingPosition) => void;
 }) {
   const [error, setError] = useState("");
@@ -252,7 +279,7 @@ function OriginalFigureLink({
           }
         }}
       >
-        {originalFigureLabel(reference, snapshot?.kind === "visualization" ? snapshot.value.title : title)}
+        {label}
         <span aria-hidden="true">↗</span>
       </button>
       {error && <span role="alert">{error}</span>}
@@ -281,7 +308,7 @@ function FullDiscussionContext({
 }) {
   return (
     <>
-      {task && discussionTargets(task.references).map(({ item: snapshot, index }) =>
+      {task && discussionTargets(task.references).map(({ item: snapshot, index, label }) =>
         snapshot.kind === "common_sample" ? (
           <SampleHistory
             key={index}
@@ -290,11 +317,12 @@ function FullDiscussionContext({
           />
         ) : onResume &&
           task.result?.text &&
-          originalFigureLabel(snapshot.request) ? (
+          label ? (
           <OriginalFigureLink
             key={index}
             research={task.research_id}
             reference={snapshot.request}
+            label={label}
             snapshot={snapshot}
             onResume={onResume}
           />
@@ -398,8 +426,9 @@ export function DiscussionContext(props: DiscussionProps) {
     if (!reading || !hasDiscussionReference(reading) || !task.references.every(ref => isMessageCitation(ref.request))) return null;
     if (reading.kind === "common_sample")
       return <SampleHistory study={task.research_id} reference={reading} />;
-    if (props.onResume && originalFigureLabel(reading))
-      return <OriginalFigureLink research={task.research_id} reference={reading} onResume={props.onResume} />;
+    const label = originalFigureLabel(reading);
+    if (props.onResume && label)
+      return <OriginalFigureLink label={label} research={task.research_id} reference={reading} onResume={props.onResume} />;
     return (
       <AssistantDetail title={`提问时的${reading.kind === "exploration" || reading.kind === "visualization"
         ? viewLabel(reading) : discussionLabel(reading.kind)}`}
@@ -470,7 +499,7 @@ function LazyDiscussionContext({
     );
   return (
     <>
-      {discussionTargets(task.references).map(({ item: reference, index }) =>
+      {discussionTargets(task.references).map(({ item: reference, index, label }) =>
         reference.request.kind === "common_sample" ? (
           <SampleHistory
             key={index}
@@ -479,12 +508,12 @@ function LazyDiscussionContext({
           />
         ) : props.onResume &&
           task.result?.text &&
-          originalFigureLabel(reference.request) ? (
+          label ? (
           <OriginalFigureLink
             key={index}
             research={task.research_id}
             reference={reference.request}
-            title={reference.label}
+            label={label}
             onResume={props.onResume}
           />
         ) : (

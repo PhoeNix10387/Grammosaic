@@ -99,6 +99,12 @@ def test_original_cells_are_counted_separately_within_a_decoded_code(exploration
     ]
     assert source_code_counts([], definition) == []
 
+    from grammosaic.data.exploration.formation import _record
+
+    records = [_record(result.variables[0], item) for item in (unknown, empty, null)]
+    assert [r["raw_value"] for r in records] == ["?", "", None]
+    assert all(r["raw_code"] is None for r in records)
+
 
 def test_multiple_measurements_read_source_tables_once(exploration, monkeypatch):
     from collections import Counter

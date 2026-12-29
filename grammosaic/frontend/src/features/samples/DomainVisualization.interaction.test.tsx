@@ -385,6 +385,9 @@ it("keeps the missing combination exact while restoring joint coverage in spatia
   fireEvent.click(screen.getByRole("button", { name: "查看所选成员" }));
   const members = screen.getByRole("dialog", { name: "所选成员" });
   expect(members.textContent).toContain("Society one");
+  expect(members.textContent).toContain("同一对象可对应多条来源记录");
+  expect(within(members).getByText("来源记录标识")).toBeTruthy();
+  expect(within(members).getByText("S1")).toBeTruthy();
   expect(members.textContent).not.toContain("Society two");
   fireEvent.click(within(members).getByRole("button", { name: "关闭窗口" }));
   expect(onReference.mock.calls.at(-1)?.[0].object_keys).toEqual(["L", "S1"]);

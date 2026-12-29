@@ -129,12 +129,36 @@
   }
 }
 
+.domain-members .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.domain-members .modal-body p {
+  margin: 0;
+}
+.domain-members .modal-footer nav {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-inline-start: auto;
+}
 .domain-member-table {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.domain-member-table table {
   width: 100%;
   border-collapse: collapse;
 }
+.domain-member-table th {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface);
+}
 .domain-member-table :is(th, td) {
   text-align: left;
+  overflow-wrap: anywhere;
   padding: 7px 10px;
   border-bottom: 1px solid var(--color-border);
 }

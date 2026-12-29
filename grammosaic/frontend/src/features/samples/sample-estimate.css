@@ -203,3 +203,29 @@
     min-width: 37rem;
   }
 }
+
+/* Keep the two independent reading panes as the only vertical scroll areas. */
+.paired-originals:not(.paired-compact) .sample-estimate {
+  gap: 6px;
+}
+.paired-originals:not(.paired-compact) .estimate-rows .sample-scroll {
+  max-block-size: none;
+  overflow: visible;
+}
+@container estimate (36rem < width <= 55rem) {
+  .estimate-figure {
+    gap: 4px;
+    padding-block: 5px;
+  }
+  .estimate-side {
+    grid-template-columns: minmax(0, 1fr) 6rem minmax(14rem, 0.9fr);
+    padding-block: 3px;
+  }
+  .estimate-intro > span {
+    line-height: 1.4;
+  }
+  .estimate-rows :is(th, td) {
+    padding: 5px;
+    vertical-align: top;
+  }
+}

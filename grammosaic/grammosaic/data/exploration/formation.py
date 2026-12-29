@@ -114,6 +114,7 @@ def _record(card, row):
                     **({"roles": roles[key]} if roles[key] else {}),
                     object_key=original.object_key,
                     observation_id=original.observation_id,
+                    **original.model_dump(mode="json", include={"raw_code", "raw_value"}),
                     **_observation_metadata(original),
                     source=dict(source=original.source, version=original.source_version),
                     location=item.location.model_dump(mode="json") if item.location else None,
@@ -134,7 +135,7 @@ def _record(card, row):
         **_observation_metadata(row),
         **({"transform_reason": row.transform_reason} if row.transform_reason else {}),
         value=row.value,
-        raw_code=row.model_dump(mode="json", include={"raw_code"})["raw_code"],
+        **row.model_dump(mode="json", include={"raw_code", "raw_value"}),
         selection_eligible=row.selection_eligible,
         inputs=direct,
         **(
