@@ -87,19 +87,28 @@ class Services:
     def states(self):
         return {name: info["status"] for name, info in self._checked().items()}
 
-    def saved(self, *, required=False):
+    def saved(self, *, required=False, sync=False):
         home = Path(self.env.get("PM2_HOME") or Path(self.env["HOME"]) / ".pm2")
         result = []
         for filename in ("dump.pm2", "dump.pm2.bak"):
             path = home / filename
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise RuntimeError(f"Invalid PM2 recovery file: {filename}")
-            if required or path.exists():
+            if required or sync or path.exists():
                 try:
-                    rows = json.loads(path.read_bytes())
-                    result.append(self._owned(rows))
+                    with path.open("rb") as stream:
+                        result.append(self._owned(json.load(stream)))
+                        if sync:
+                            os.fsync(stream.fileno())
                 except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                     raise RuntimeError(f"Invalid PM2 recovery file: {filename}") from exc
+        if sync:
+            # A successful `pm2 save` need not flush either file or its directory.
+            fd = os.open(home, os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         return result
 
     def persist(self, expected):
@@ -123,7 +132,7 @@ class Services:
                 for name, item in entries.items()
             }
 
-        for snapshot in [*self.saved(required=True), self._checked()]:
+        for snapshot in [*self.saved(sync=True), self._checked()]:
             if launch_settings(snapshot) != launch_settings(current):
                 raise RuntimeError("Saved PM2 configuration differs from the live services")
 

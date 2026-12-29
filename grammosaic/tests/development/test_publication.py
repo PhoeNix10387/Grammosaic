@@ -547,6 +547,25 @@ def test_pm2_cold_configuration_preserves_absence_and_checks_backup(publication,
     assert service.saved(required=True) == [{}, {}]
 
 
+def test_pm2_flushes_both_recovery_files_and_their_directory(publication, monkeypatch):
+    service = service_processes.Services(
+        publication.config.runtime_root, service_processes.process_environment(),
+    )
+    home = Path(os.environ["PM2_HOME"])
+    written = []
+    flush = os.fsync
+
+    def track(fd):
+        path = Path(f"/proc/self/fd/{fd}").resolve()
+        if path.is_relative_to(home):
+            written.append(path)
+        flush(fd)
+
+    monkeypatch.setattr(os, "fsync", track)
+    service.persist(publication.states)
+    assert written == [home / "dump.pm2", home / "dump.pm2.bak", home]
+
+
 def test_real_pm2_cwd_must_follow_the_running_pid(publication, monkeypatch):
     root = publication.config.runtime_root
     old = root / "old"
