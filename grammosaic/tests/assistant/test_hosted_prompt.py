@@ -448,15 +448,18 @@ def test_new_question_needs_no_menu_and_ordinary_lookup_loads_no_judgment_forms(
         agent.close_stage_contracts()
         assert _hosted_menu(agent)["finish"] == compact
     agent.discussion_objects.add("visualization")
+    assert _hosted_menu(agent)["finish"] == compact
+    agent.discussion_objects.add("analysis")
     assert _hosted_menu(agent)["finish"] == full
 
 
-def test_research_reply_can_organize_findings_without_a_menu_or_a_second_round():
+def test_linked_analysis_can_organize_findings_without_a_menu_or_a_second_round():
     agent = driver()
     agent.brief_delivery = True
     agent.requirements.discoverable_tools.extend(
         ["workspace.inquiry.save", "workspace.judgment.save"]
     )
+    agent.discussion_objects.add("analysis")
     for _ in range(2):
         finish = _hosted_menu(agent)["finish"]
         assert {"direction", "report"} <= finish["properties"].keys()
@@ -1111,3 +1114,72 @@ def test_interrupted_feedback_cannot_confirm_guide_delivery():
         render(resumed, {"active_skills": []})
         if not skills:
             assert guide["content"] in str(render(resumed, active))
+
+
+def test_explicit_source_names_and_cited_scripts_offer_scoped_operations_only():
+    from grammosaic.assistant.tools.native_bindings import addressed_readers
+
+    def message(text):
+        return {"source": "actual_user_message", "text": text}
+
+    for name in ("WALS", "Grambank", "EDGE", "D-PLACE", "Glottolog", "Autotyp"):
+        assert addressed_readers(message(f"想核对{name}原表")) == {"data.source_schema"}
+    assert addressed_readers(message("Define the edge of an area, walsis or 10.3/n")) == set()
+    assert addressed_readers({"source": "host_continuation", "text": "WALS"}) == set()
+    agent = driver()
+    agent.requirements.allowed_tools = []
+    agent.offer_opening_inputs({"current_request": message("WALS 和 doi:10.12345/example")})
+    menu = _hosted_menu(agent)
+    assert {"literature__catalogue", "data__source_schema"} <= menu.keys()
+    assert not {"code__execute", "code__workspace"} & menu.keys()
+    agent.requirements.discoverable_tools += ["code.execute", "code.workspace", "code.edit"]
+    frame = {"previous_subject": {"readers": [{"tool": "code.read", "arguments": {"run_id": "r"}}]}}
+    agent.offer_opening_inputs(frame)
+    menu = _hosted_menu(agent)
+    assert {"code__read", "code__artifact", "code__execute"} <= menu.keys()
+    assert "inherit_inputs_from_run_id" in menu["code__execute"]["properties"]
+    assert "assessment" not in menu["code__execute"]["properties"]
+    agent.close_stage_contracts()
+    agent.offer_opening_inputs({"current_request": message("重新计算")})
+    assert "code__execute" not in _hosted_menu(agent)
+    agent.requirements.discoverable_tools = ["research.files"]
+    agent.offer_opening_inputs({**frame, "current_request": message("WALS 10.12345/x")})
+    forbidden = {"data__source_schema", "literature__catalogue", "code__execute"}
+    assert not forbidden & _hosted_menu(agent).keys()
+
+
+def test_adopted_table_identity_and_output_limits_reach_the_next_executor():
+    from grammosaic.assistant.tools.native_bindings import receipt_inputs
+
+    table = {"complete_file": {"kind": "knowledge", "adoption_id": "exact"}}
+    views = {
+        "knowledge.choices": {"questions": [{"uses": [table]}]},
+        "knowledge.read": {"table": table}, "knowledge.rows": table, "knowledge.adopt": table,
+    }
+    for name, item in views.items():
+        receipt = {"status": "ok", "tool": name, "data": {"value": item}}
+        assert receipt_inputs(receipt) == {"knowledge"}
+        assert receipt_inputs({**receipt, "status": "error"}) == set()
+        assert receipt_inputs({**receipt, "data": {"value": {"rows": [item]}}}) == set()
+    agent = driver()
+    agent.requirements.discoverable_tools.append("code.execute")
+    for kind in ("knowledge", "script", "artifact", "common_sample", "source_table"):
+        agent.offer_execution(kind)
+        executor, = [item for item in agent.native_surface(hosted=True)[0]
+                     if item["name"] == "code__execute"]
+        if kind == "knowledge":
+            assert "KnowledgeInput" in executor["parameters"]["$defs"]
+            assert "knowledge.choices" in executor["description"]
+        for limit in ("16 MiB", "256 MiB", "save_arrays", "code.artifact"):
+            assert limit in executor["description"]
+        agent.close_stage_contracts()
+
+
+def test_only_a_current_delegation_can_offer_mandate_closure_on_a_report():
+    agent = driver()
+    assert "closure_record_id" not in agent.tool_schema("workspace.report.generate")["properties"]
+    agent.ctx.task_id = "this"
+    agent.ctx.research["delegations"] = [{"task_id": "other", "status": "active"}]
+    assert "closure_record_id" not in agent.tool_schema("workspace.report.generate")["properties"]
+    agent.ctx.research["delegations"][0]["task_id"] = "this"
+    assert "closure_record_id" in agent.tool_schema("workspace.report.generate")["properties"]

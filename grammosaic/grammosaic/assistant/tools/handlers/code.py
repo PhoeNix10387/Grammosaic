@@ -192,7 +192,9 @@ class CodeExecute(Model):
     assessment: PredictionStudy | None = Field(
         default=None,
         description="Optional fold isolation. Use materials/assessment-code for the design and "
-        "fit/predict contract. Exactly one original-unit file stays with the scorer.",
+        "fit/predict contract. Exactly one original-unit file stays with the scorer. "
+        "For Python run_worker, fit(rows, task) ends with return model, selected, decisions "
+        "(three values, selected is a list of field names).",
     )
     science_choices: CodeScienceChoices | None = Field(
         default=None,

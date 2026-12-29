@@ -1,6 +1,7 @@
 """Native tool contracts bind issued scientific identities at the tool boundary."""
 
 import json
+import re
 from dataclasses import replace
 from uuid import NAMESPACE_URL, uuid5
 
@@ -17,6 +18,8 @@ from grammosaic.assistant.workflows.tabular_feedback import complete_upload_page
 RECEIPT_READERS = frozenset().union(
     *OBJECT_READERS.values(),
     {
+        "knowledge.choices",
+        "data.source_schema",
         "exploration.form",
         "exploration.diagnose",
         "exploration.pairing",
@@ -38,6 +41,28 @@ RECEIPT_READERS = frozenset().union(
         "workspace.requirement.read",
     },
 )
+
+
+def addressed_readers(request):
+    """Offer readers for explicit identifiers. No retrieval, selection or consent from prose."""
+    from research_data.source_catalog import PUBLIC_SOURCES
+
+    if request.get("source") != "actual_user_message":
+        return set()
+    text = request.get("text") or ""
+    readers = set()
+    if re.search(r"(?<![A-Za-z0-9])10\.\d{4,9}/[^\s<>]+", text):
+        readers.add("literature.catalogue")
+    # Data source identifiers next to non-Latin text are still explicit.
+    # EDGE is also an ordinary English word.
+    for name in re.findall(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)?", text):
+        source = name.lower()
+        if source == "d-place":
+            source = "dplace"
+        if source in PUBLIC_SOURCES and (source != "edge" or name == "EDGE"):
+            readers.add("data.source_schema")
+            break
+    return readers
 
 
 def opening_tools(permitted, references=()):
@@ -98,6 +123,7 @@ def computation_inputs(reading):
             if not mount["artifact_name"].lower().endswith((".csv", ".tsv", ".xlsx")):
                 continue
         elif kind not in (
+            "knowledge",
             "artifact",
             "chart_members",
             "run_input",
@@ -136,6 +162,21 @@ def receipt_inputs(receipt, *, defer_upload=False):
             for link in trace.get("inputs", ()):
                 kinds.update(computation_inputs(link))
             return kinds
+    if receipt.get("status") == "ok" and receipt.get("tool") in {
+        "knowledge.choices", "knowledge.read", "knowledge.rows", "knowledge.adopt",
+    }:
+        value = (receipt.get("data") or {}).get("value") or {}
+        if receipt["tool"] == "knowledge.choices":
+            tables = (
+                use for q in value.get("questions", []) for use in q.get("uses", [])
+            )
+        elif receipt["tool"] == "knowledge.read":
+            tables = [value.get("table") or {}]
+        else:
+            tables = [value]
+        if any((table.get("complete_file") or {}).get("kind") == "knowledge" for table in tables):
+            return {"knowledge"}
+        return set()
     if receipt.get("tool") not in {
         "workspace.reference", "code.artifact", "research.files", "code.read", "exploration.sample",
         "web.import_data",
@@ -148,8 +189,11 @@ def receipt_inputs(receipt, *, defer_upload=False):
     ):
         return set()
     kinds = computation_inputs(value)
-    if receipt.get("tool") == "code.read" and receipt.get("table_mounts"):
-        kinds.add("artifact")
+    if receipt.get("tool") == "code.read":
+        if receipt.get("table_mounts"):
+            kinds.add("artifact")
+        if isinstance(value, dict) and value.get("workspace_import"):
+            kinds.add("script")
     return kinds
 
 
@@ -165,7 +209,8 @@ _VIEW_GROUPS = frozenset({
     "source_details", "sections", "documents",
     "active_work", "completed_code_runs", "current_work", "index", "references",
     "memory", "reports", "readings", "analyses", "visualizations", "evidence_uses",
-    "adopted", "pairings", "sample_checks", "material_uses", "working_materials",
+    "adopted", "knowledge_choices", "pairings", "sample_checks", "material_uses",
+    "working_materials",
 })
 _ACTION_SLOTS = frozenset({
     "read", "read_match", "next_search", "workspace_import", "other_saved_runs",
@@ -293,6 +338,8 @@ def direct_readers(permitted, *projections, selected=None):
         data = view.get("data") or {}
         if not isinstance(data, dict):
             continue
+        if tool in {"variables.read", "data.assets"} and view.get("status") == "ok":
+            names.add("data.source_schema")
         if tool == "knowledge.find":
             names.add("knowledge.read")
         if tool == "knowledge.read" and (data.get("value") or {}).get("table"):
@@ -348,7 +395,21 @@ class NativeBindings:
     def model_tool(self, name):
         """Use the same permissions for the unopened index and the opened contract."""
         tool = self.tools.tools[name]
-        if name != "code.workspace" or not self.workspace_read_only:
+        if not self.workspace_read_only:
+            return tool
+        if name == "exploration.form":
+            return replace(
+                tool, discovery_summary="Reopen the original sample design.",
+                description="Read a frozen design by design_ref and mode=read. "
+                "Use exploration.sample for each saved selection.",
+            )
+        if name == "exploration.imputation":
+            return replace(
+                tool, discovery_summary="Inspect auxiliary coverage on an existing sample.",
+                description="Read support, work overlap and coding notes on the frozen sample "
+                "before intersection. To read prior estimates use their original receipt.",
+            )
+        if name != "code.workspace":
             return tool
         return replace(
             tool,
@@ -456,6 +517,18 @@ class NativeBindings:
             arguments["properties"]["action"]["enum"] = list(CODE_WORKSPACE_READ_ACTIONS)
             for field in ("text", "from_run_id"):
                 arguments["properties"].pop(field)
+        if name == "workspace.report.generate" and not self.current_delegation():
+            arguments["properties"].pop("closure_record_id")
+        if self.workspace_read_only and name in {"exploration.form", "exploration.imputation"}:
+            design = name == "exploration.form"
+            keys = ("mode", "design_ref") if design else (
+                "mode", "sample_ref", "target_column", "predictor_columns"
+            )
+            fields = {k: arguments["properties"][k] for k in keys}
+            fields["mode"] = {"type": "string", "const": "read" if design else "coverage"}
+            arguments["properties"] = fields
+            if design:
+                arguments["required"] = list(keys)
         if name == "research.ask":
             arguments["required"] = list(
                 dict.fromkeys([*arguments["required"], "options", "evidence_refs", "gaps"])

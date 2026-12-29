@@ -255,6 +255,13 @@ def test_live_delegation_is_distinct_from_progress_request_and_nonce_is_private(
     ("name", "args"),
     [
         ("workspace.proposal.create", {}),
+        ("exploration.form", {"mode": "freeze"}),
+        ("exploration.form", {}),
+        ("exploration.pairing_compare", {"exact_only": True}),
+        ("exploration.sensitivity", {"bootstrap_replicates": 0}),
+        ("exploration.masked_prediction", {}),
+        ("exploration.imputation", {"mode": "analyze"}),
+        ("workspace.report.generate", {"complete": False, "closure_record_id": "review"}),
         ("code.execute", {"language": "python"}),
         ("code.execute", {"repeat_run_id": "saved"}),
         ("code.workspace", {"action": "write"}),
@@ -877,3 +884,30 @@ def test_scoped_material_counts_retain_study_scope_and_distinguish_absence():
     assert scoped["study_counts"] == {"materials": 2, "bag": 1, "files": 0}
     assert scoped_state(scoped, set())["study_counts"] == scoped["study_counts"]
     assert "study_counts" not in scoped_state({}, set())
+
+
+def test_background_readers_can_open_frozen_design_and_coverage_only(tools):
+    from grammosaic.assistant.tools.native_bindings import NativeBindings
+    from grammosaic.assistant.tools.types import background_operation, background_reader
+
+    binding = NativeBindings()
+    binding.tools = tools
+    binding.requirements = SimpleNamespace(background_delivery=True)
+    for name, mode, fields in [
+        ("exploration.form", "read", {"design_ref"}),
+        ("exploration.imputation", "coverage", {
+            "sample_ref", "target_column", "predictor_columns",
+        }),
+    ]:
+        schema = binding.tool_schema(name)
+        assert background_reader(tools.tools[name])
+        assert background_operation(tools.tools[name], {"mode": mode})
+        assert set(schema["properties"]) == {"mode"} | fields
+        assert schema["properties"]["mode"]["const"] == mode
+        assert set(schema["required"]) >= fields
+    for name in (
+        "exploration.sensitivity", "exploration.pairing_compare", "exploration.masked_prediction",
+    ):
+        assert not background_reader(tools.tools[name])
+    binding.requirements.background_delivery = False
+    assert "imputations" in binding.tool_schema("exploration.imputation")["properties"]

@@ -20,7 +20,7 @@ To compare pairings on common eligible originals, mount a separate `population=e
 
 Use one script for all folds. In Python import `run_worker` from `grammosaic.research.prediction_worker` and call `run_worker(fit, predict)`.
 
-- `fit(rows, task)` returns a JSON model, selected names (all released names if fixed) and an audit of decisions. Training rows contain local `id`, `x`, `y` and anonymized `groups` for audit fields. `task` supplies kind, levels, seed, strategy and candidates with kind and group.
+- End Python `fit(rows, task)` with `return model, selected, decisions` (three values). Use a JSON-serializable model, a list of selected names (all released names if fixed) and an audit of decisions. Training rows contain local `id`, `x`, `y` and anonymized `groups` for audit fields. `task` supplies kind, levels, seed, strategy and candidates with kind and group.
 - `predict(model, rows, task)` receives fresh local IDs and selected `x` only for each row. Return predictions keyed by those IDs, with a number, probabilities in level order summing to one or `{"reason":"..."}` for unsupported cases. IDs belong to one phase. The scorer retains the mapping. The model seed is independent of row order.
 
 In R use `source(Sys.getenv("WORKBENCH_PREDICTION_R"))` and `run_worker(fit, predict)`. Return `list(model=..., selected=character_vector, decisions=...)` from fit and a list named by local IDs from predict. For native model files, read `input.json` (phase, rows, seed, task). Fit writes `outputs/model` as bytes and `outputs/training.json` with selected and decisions. Predict reads `files/model` and writes `outputs/predictions.json`.

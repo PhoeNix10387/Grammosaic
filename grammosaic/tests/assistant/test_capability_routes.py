@@ -325,7 +325,6 @@ def test_focused_read_can_open_execution_and_search_without_executing():
     assert set(receipt["opened_tools"]) == {
         "code.execute",
         "search_variables",
-        "data.source_schema",
     }
     assert {"code__execute", "search_variables"} <= agent.native_surface()[2].keys()
     repeat = agent.apply(

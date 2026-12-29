@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from grammosaic.assistant.retrieval_metrics import measure
 from grammosaic.assistant.tools.dispatcher import ResearchTools, ToolFailure
-from grammosaic.assistant.tools.types import IssuedObservation, tool_effect
+from grammosaic.assistant.tools.types import IssuedObservation, background_operation, tool_effect
 from grammosaic.research.evidence_readings import reading_target
 
 
@@ -85,18 +85,14 @@ class DurableTools(ResearchTools):
         if (
             self.row.get("background_delivery")
             and not getattr(self, "research_delegation", False)
-            and effect != "read"
-            and name != "research.ask"
-            and name != "workspace.activity.update"
+            and not background_operation(tool, arguments)
         ):
             from grammosaic.assistant.tasks.autoresearch import background_report_request
 
             if not (
                 name == "workspace.report.generate"
-                and (
-                    not arguments.get("complete")
-                    or (arguments.get("report_id") and not arguments.get("closure_record_id"))
-                )
+                and not arguments.get("closure_record_id")
+                and (not arguments.get("complete") or arguments.get("report_id"))
                 and background_report_request(self.service, ctx) is not None
             ):
                 raise ToolFailure(

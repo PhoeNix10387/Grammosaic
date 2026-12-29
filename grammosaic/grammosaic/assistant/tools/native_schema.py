@@ -76,6 +76,8 @@ def opening_question(parameters):
 
 def execution_parameters(schema, profile):
     """Project the same executor onto the active bindings, without changing validation."""
+    from grammosaic.assistant.tools.registry import output_instructions
+
     fields = schema["properties"]
     for name in ("assessment", "cases", "case_keys"):
         fields.pop(name)
@@ -99,6 +101,11 @@ def execution_parameters(schema, profile):
                 "complete_file mounts the whole upload. Respect selected sheets or rows. "
                 "For grouping, inspect actual levels and their meaning or report groups as "
                 "file labels. A list of guessed missing codes cannot establish membership."
+            )
+        if "knowledge" in kinds:
+            instructions.append(
+                "Use complete_file from knowledge.choices to bind the current adoption for its "
+                "question and purpose, or from knowledge.read for that edition alone."
             )
         if "source_table" in kinds:
             instructions.append(
@@ -146,6 +153,7 @@ def execution_parameters(schema, profile):
     return " ".join([
         "Run Python or R on the current material. Save artifacts with provenance. "
         "research_methods supports Bernoulli, Gaussian and ordinal regression.",
+        output_instructions(),
         *instructions,
         "For other inputs, variants, or isolated prediction assessment, expand this same "
         "operation with tools(names=['code.execute']).",

@@ -442,15 +442,32 @@ def previous_subject(task, parent, *, session):
             refs = [page]
     if task.payload.get("inquiry_id") != (inquiry or parent.payload.get("inquiry_id")):
         return None
-    if not refs and generation == parent.generation:
-        return (parent.payload.get("session_context") or {}).get("previous_subject")
+    # Script reuse follows the delivered file, not an arbitrary recent run.
+    # Keep the original question's attachments and exact selections independent.
+    scripts = []
+    if generation == parent.generation:
+        from grammosaic.research.delivery import cited_script_runs
+
+        scripts = [
+            {"tool": "code.read", "arguments": {"run_id": run}}
+            for run in cited_script_runs(
+                session, parent.research_id, parent.payload.get("result") or {},
+            )
+        ]
+        if not refs:
+            prior = (parent.payload.get("session_context") or {}).get("previous_subject")
+            if not scripts:
+                return prior
+            if prior:
+                attachments = [r for r in prior.get("readers", []) if r["tool"] != "code.read"]
+                return {**prior, "readers": [*attachments, *scripts]}
     targets, records = discussion_targets(refs)
     sheets = [
         {"file_id": req["file_id"], "sheet": req["sheet"]}
         for ref in refs
         if ref["kind"] == "upload" and (req := ref.get("request", ref)).get("sheet")
     ]
-    readers = []
+    readers = scripts
     for reader in _prior_product_readers(refs, targets, snapshot, question):
         if reader not in readers:
             readers.append(reader)

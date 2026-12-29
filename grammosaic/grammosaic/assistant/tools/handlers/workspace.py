@@ -223,21 +223,22 @@ class ReportGenerate(Model):
     report_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Saved draft to revise with text_edits, citation_edits or a closure_record_id, "
+        description="Saved draft to revise with text_edits or citation_edits, "
         "or the exact checked report to publish with complete=true.",
     )
     closure_record_id: str | None = Field(
         default=None,
         description="For a mandated final report, select the current scientific closure_review "
-        "when saving the draft, then publish that reviewed edition with the same ID. "
+        "when saving the draft, then publish that reviewed edition with the same ID "
+        "to complete the mandate. To bind a saved draft submit just report_id and "
+        "closure_record_id with complete=false. "
         "Save the review with research.record.save first. "
         "Use related_record_ids there to link the findings, concerns and guidance reviewed. "
         "An incomplete review belongs to an interim report, not final completion.",
     )
     complete: bool = Field(
         default=False,
-        description="True publishes the latest reviewed report_id for the current request "
-        "and completes its whole-study mandate if applicable. "
+        description="True publishes the latest reviewed report_id for the current request. "
         "False saves a private draft for your own evidence and readability check.",
     )
 

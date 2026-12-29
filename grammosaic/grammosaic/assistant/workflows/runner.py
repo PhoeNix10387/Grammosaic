@@ -349,13 +349,12 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             "workspace.inquiry.save", "workspace.judgment.save", "research.record.save",
         }:
             return True
-        if (self.reference_kinds | self.discussion_objects | self._stage_objects) & {
-            "analysis", "chart", "visualization", "code", "exploration", "common_sample",
-        }:
+        # A selected cell or file is a reading, not in itself a judgment to edit.
+        if "analysis" in self.reference_kinds | self.discussion_objects | self._stage_objects:
             return True
         return any(
             item.get("status") == "ok" and item.get("tool") in {
-                "code.artifact", "exploration.read", "workspace.analysis.save", "chart.save",
+                "workspace.analysis.save", "chart.save",
                 "research.record.save", "workspace.inquiry.save", "workspace.judgment.save",
             }
             for item in self.ctx.results.values()
@@ -991,18 +990,10 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         """Expose permitted schemas; model discovery can report partial success."""
         from grammosaic.assistant.tasks.autoresearch import RESEARCH_ONLY
 
-        permitted = set(self.requirements.discoverable_tools)
-        permitted.update(self.requirements.allowed_tools or [])
-        if self.requirements.allowed_tools is None:
-            permitted.update(self.tools.tools)
+        permitted = self.permitted_routes()
         # Accept registry and provider spellings even when reporting a rejected name.
         native_names = {name.replace(".", "__"): name for name in self.tools.tools}
         names = {native_names.get(name, name) for name in names}
-        if discovery and self.ctx.unknown_operations:
-            permitted = {
-                name for name in permitted
-                if self.tools.tools[name].effect != "research_action"
-            }
         rejected = names - permitted
         requested = names & permitted
         names = set(requested)
@@ -1060,11 +1051,6 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                     self._tool_profiles.pop(name, None)
             if visible and previous != mode:
                 expanded.add(name)
-        if "code.execute" in names:
-            if not self._execution_profile or "script" in self._execution_profile:
-                names.update({"code.workspace"} & permitted)
-            if not self._execution_profile or "source_table" in self._execution_profile:
-                names.update({"data.source_schema"} & permitted)
         if "code.edit" in names:
             names.update({"code.workspace"} & permitted)
         if "code.workspace" in names and not self.workspace_read_only:
@@ -1137,7 +1123,18 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
 
     def offer_opening_inputs(self, frame):
         """An ordinary whole-table question can start with a read or a joint read and run."""
+        from grammosaic.assistant.tools.native_bindings import addressed_readers
+
         bindings = set()
+        names = addressed_readers(frame.get("current_request") or {})
+        # Follow a linked output, not every unrelated run present in the study.
+        prior = frame.get("previous_subject") or {}
+        if (any(target.get("kind") == "code" for target in prior.get("targets", []))
+                or any(item.get("tool") == "code.read" for item in prior.get("readers", []))):
+            names.update(("code.read", "code.artifact"))
+            bindings.add("script")
+        if names:
+            self.open_tools(names & self.permitted_routes())
         for receipt in frame.get("requested_reads", ()):
             bindings.update(receipt_inputs(receipt))
         for reading in frame.get("object_readings", ()):
@@ -1185,17 +1182,12 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             self._native_order = [name for name in self._native_order if name not in expired_native]
 
     def discoverable_native_tool(self, native_name):
-        permitted = set(self.requirements.discoverable_tools)
-        permitted.update(self.requirements.allowed_tools or [])
-        if self.requirements.allowed_tools is None:
-            permitted.update(self.tools.tools)
+        permitted = self.permitted_routes()
         return next(
             (
                 name
-                for name, tool in self.tools.tools.items()
-                if name.replace(".", "__") == native_name
-                and name in permitted
-                and not (self.ctx.unknown_operations and tool.effect == "research_action")
+                for name in self.tools.tools
+                if name in permitted and name.replace(".", "__") == native_name
             ),
             None,
         )

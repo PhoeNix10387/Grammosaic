@@ -208,3 +208,69 @@ def test_previous_report_body_and_reduction_component(clients):
                 assert value["id"] == identity and "The saved source describes" in str(value)
     finally:
         tools.close()
+
+
+def test_cited_script_survives_followup_without_a_page_or_replaying_prior_runs():
+    def target(run):
+        return {
+            "kind": "evidence", "id": run,
+            "location": {"kind": "code", "id": run, "artifact_name": "table.csv"},
+        }
+
+    result = {
+        "text": "对照 [原表](E5.file1) 与 [同一版](E5.file2)。",
+        "inline_links": {
+            "E5.file1": target("cited"), "E5.file2": target("cited"),
+            "E1.file1": target("not-cited"),
+        },
+    }
+    parent = SimpleNamespace(
+        id="previous", research_id="study", generation=1,
+        payload={"owner": "reader", "result": result, "inquiry_id": "q"},
+    )
+    child = SimpleNamespace(research_id="study", payload={"owner": "reader", "inquiry_id": "q"})
+    prior = previous_subject(child, parent, session=None)
+    assert prior_readers(prior) == [{"tool": "code.read", "arguments": {"run_id": "cited"}}]
+    assert prior["targets"] == []  # no new screen selection or change of research focus
+    upload = {"tool": "research.files", "arguments": {"file_id": "survey"}}
+    prior["readers"].append(upload)
+    parent.payload["session_context"] = {"previous_subject": prior}
+    parent.payload["result"] = {
+        "text": "见 [改版](E2.file1)。", "inline_links": {"E2.file1": target("corrected")},
+    }
+    revised = previous_subject(child, parent, session=None)
+    assert prior_readers(revised) == [upload, {
+        "tool": "code.read", "arguments": {"run_id": "corrected"},
+    }]
+    assert prior_readers(prior)[0]["arguments"]["run_id"] == "cited"
+    for changes in ({"owner": "other"}, {"inquiry_id": "other"},
+                    {"parent_turn": {"generation": 0}}):
+        other = SimpleNamespace(research_id="study", payload={**child.payload, **changes})
+        assert previous_subject(other, parent, session=None) is None
+    parent.payload.update(withdrawn=True)
+    assert previous_subject(child, parent, session=None) is None
+
+
+def test_previous_download_reopens_only_a_real_visible_output_in_this_study(saved_csv):
+    from grammosaic.storage.workspace import CodeRunRow
+
+    _, service, owner, study, run, _ = saved_csv
+    url = f"/api/researches/{study}/code-runs/{run.id}/files/data.csv"
+    with service.database.session() as session:
+        source = session.get(CodeRunRow, run.id)
+        file = {**source.payload["artifacts"][0], "url": url}
+        source.payload = {**source.payload, "artifacts": [file]}
+        session.flush()
+        parent = SimpleNamespace(
+            id="previous", research_id=study, generation=1,
+            payload={"owner": owner, "result": {"text": f"[表]({url}#download)"}},
+        )
+        child = SimpleNamespace(research_id=study, payload={"owner": owner})
+        assert previous_subject(child, parent, session=session)["readers"] == [
+            {"tool": "code.read", "arguments": {"run_id": run.id}},
+        ]
+        for link in (url.replace(study, "other"), url + ".other", url.replace(run.id, "unknown")):
+            parent.payload["result"]["text"] = f"[表]({link})"
+            assert previous_subject(child, parent, session=session) is None
+        parent.payload["result"]["text"] = f"`[表]({url})`"
+        assert previous_subject(child, parent, session=session) is None

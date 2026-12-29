@@ -221,6 +221,19 @@ def test_error_in_one_fold_retains_every_held_out_unit(experiment):
     assert any("失败" in d.message for d in item.diagnostics)
 
 
+def test_fit_returning_mapping_diagnoses_the_call_instead_of_using_keys(experiment):
+    ctx, execute = experiment
+    failed = execute(code=SCRIPT.replace(
+        'return {"selected":pick},[pick],dict(training_rows=len(rows),candidates=correct)',
+        'return dict(model={}, selected=[pick], decisions={})',
+    ))
+    assert failed.status == "failed"
+    assert "return model, selected, decisions" in failed.stderr
+    assert "training.json must" not in failed.error
+    path, _ = code.read_artifact(*ctx, failed.id, "assessment-1.json")
+    assert all(fold["failure"] for fold in json.loads(path.read_bytes())["folds"])
+
+
 def test_selection_cannot_restore_a_blocked_candidate(experiment):
     ctx, execute = experiment
     failed = execute(code=SCRIPT.replace("},[pick],", "},['later'],"))

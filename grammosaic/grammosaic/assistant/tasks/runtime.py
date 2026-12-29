@@ -38,7 +38,7 @@ from grammosaic.assistant.tasks.surrogate_threads import (
 from grammosaic.assistant.tools.dispatcher import REUSABLE_READS, Invocation, ToolFailure
 from grammosaic.assistant.tools.handlers.actions import ACTION_TOOLS, ACTION_WRITES
 from grammosaic.assistant.tools.native_bindings import direct_readers, opening_tools
-from grammosaic.assistant.tools.types import supports_read
+from grammosaic.assistant.tools.types import background_reader
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from grammosaic.config import ResourceConfig
 from grammosaic.errors import diagnostic
@@ -662,7 +662,7 @@ class AssistantRuntime:
                 allowed = {
                     name
                     for name in allowed
-                    if supports_read(tools.tools[name])
+                    if background_reader(tools.tools[name])
                     or name == "research.ask"
                     or name == "workspace.activity.update"
                     or (name == "workspace.report.generate" and report_request is not None)

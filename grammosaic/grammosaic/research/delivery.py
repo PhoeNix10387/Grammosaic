@@ -227,6 +227,48 @@ def saved_visualization_readings(session, research_id):
     ).all())
 
 
+def _current_task(tasks, task, generation):
+    row = tasks.get(task)
+    if row is None:
+        return True
+    return not row.withdrawn and (
+        row.threshold is None or (generation is not None and generation < row.threshold)
+    )
+
+
+def cited_script_runs(session, research_id, result):
+    """Resolve links as for the workbench, looking up only runs named in this reply."""
+    text = result.get("text") or ""
+    if not text or "[" not in text:
+        return []
+    files = {}
+    if "/files/" in text:
+        prefix = f"/api/researches/{research_id}/code-runs/"
+        candidates = set()
+        for link, _ in reply_citations(text):
+            url = link.lstrip("\u200b\ufeff")
+            if url.startswith(prefix):
+                run, marker, _ = url[len(prefix):].partition("/files/")
+                if run and marker and "/" not in run:
+                    candidates.add(run)
+        if candidates:
+            outputs = list(_code_directory(
+                session, research_id, require_task=False, include_readable_files=True,
+                run_ids=candidates,
+            ))
+            origins = delivery_origins(session, research_id, task_ids={row[1] for row in outputs})
+            for run, task, _, artifacts, _, generation in outputs:
+                if not _current_task(origins, task, generation):
+                    continue
+                for item in artifacts or []:
+                    if item["url"] and _code_product_label(item):
+                        files[unquote(item["url"])] = PathTarget(
+                            kind="code", id=run, artifact_name=item["name"],
+                        )
+    products = ResearchDeliveries({}, files)._product_references(result)
+    return sorted({identity for kind, identity, _ in products if kind == "code"})
+
+
 @dataclass
 class ResearchDeliveries:
     by_task: dict[str, list[DeliveryArtifact]]
@@ -260,6 +302,7 @@ class ResearchDeliveries:
             if target and target.kind in {"code", "visualization"}:
                 cited.add((target.kind, target.id, target.artifact_name))
         return cited
+
 
     def requested_products(self, kinds, tasks, result, *, stages=(), narrative=None):
         """Resolve actual handoffs before falling back to unambiguous new work."""
@@ -310,14 +353,14 @@ class ResearchDeliveries:
         return chosen
 
 
-def delivery_origins(session, research_id):
+def delivery_origins(session, research_id, *, task_ids=None):
     """One projection of lineage for activities, withdrawals and background handoffs."""
     context = TaskRow.payload["session_context"]
     follow = context["continuation_from"]
     background = (context["source"].as_string() == "host_continuation") & (
         follow["reason"].as_string().in_(["background_work", "background_delivery"])
     )
-    rows = session.execute(select(
+    query = select(
         TaskRow.id,
         TaskRow.generation,
         TaskRow.payload["parent_id"].as_string().label("parent_id"),
@@ -325,8 +368,10 @@ def delivery_origins(session, research_id):
         TaskRow.payload["withdrawn_from_generation"].as_integer().label("threshold"),
         case((background, follow["task_id"].as_string())).label("continued_id"),
         follow["generation"].as_integer().label("continued_generation"),
-    ).where(TaskRow.research_id == research_id))
-    return {row.id: row for row in rows}
+    ).where(TaskRow.research_id == research_id)
+    if task_ids is not None:
+        query = query.where(TaskRow.id.in_(task_ids))
+    return {row.id: row for row in session.execute(query)}
 
 
 def research_deliveries(
@@ -340,12 +385,7 @@ def research_deliveries(
     tasks = origins if origins is not None else delivery_origins(session, research_id)
 
     def current_task(task, generation):
-        row = tasks.get(task)
-        if row is None:
-            return True
-        return not row.withdrawn and (
-            row.threshold is None or (generation is not None and generation < row.threshold)
-        )
+        return _current_task(tasks, task, generation)
 
     def add(
         task, label, kind, identity, artifact_name=None, *,

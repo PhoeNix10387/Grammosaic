@@ -41,6 +41,30 @@ def supports_read(tool):
     return tool.effect == "read" or getattr(tool, "name", None) == "code.workspace"
 
 
+# A read may produce evidence without changing adopted objects. Some such
+# operations start fresh analyses, which an automatic delivery cannot initiate.
+_NEW_ANALYSES = frozenset({
+    "exploration.pairing_compare", "exploration.sensitivity", "exploration.masked_prediction",
+})
+
+
+def background_reader(tool):
+    return supports_read(tool) and tool.name not in _NEW_ANALYSES
+
+
+def background_operation(tool, arguments):
+    """Read the original work, including its design, without rerunning an analysis."""
+    if tool.name in {"research.ask", "workspace.activity.update"}:
+        return True
+    if not background_reader(tool) or tool_effect(tool, arguments) != "read":
+        return False
+    if tool.name == "exploration.form":
+        return arguments.get("mode") == "read"
+    if tool.name == "exploration.imputation":
+        return arguments.get("mode", "coverage") == "coverage"
+    return True
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
