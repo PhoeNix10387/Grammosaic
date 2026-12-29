@@ -197,7 +197,9 @@ def test_catalogues_have_own_connections_and_survive_failed_sibling_and_calculat
     calls = [
         (SimpleNamespace(step=SimpleNamespace(kind="tool", name=name, arguments=args)), key)
         for key, name, args in [
-            ("first", "literature.catalogue", {"query": "Order of Adposition"}),
+            # Holdings read the thread's SQLite catalogue and remain reusable even
+            # in an empty library. A title search can return an uncached no_matches.
+            ("first", "literature.catalogue", {}),
             ("failure", "literature.catalogue", {"query": "unavailable"}),
             ("counts", "code.execute",
              {"language": "python", "title": "Count", "code": "print(440+457)"}),
@@ -269,7 +271,8 @@ def test_catalogues_have_own_connections_and_survive_failed_sibling_and_calculat
         assert list(receipts) == ["first", "failure", "counts"]
         success, failure, result = [entry[1] for entry in receipts.values()]
         assert result.status == "ok", result.error
-        assert success.status in {"ok", "no_matches"}, success.error
+        assert success.status == "ok", success.error
+        assert success.data["holdings"] is not None
         assert success.result_ref in ctx.results
         assert failure.error.code == "not_found"
         assert [item["arguments"] for item in ctx.trace] == [p[0] for p in receipts.values()]
