@@ -92,7 +92,7 @@ done
 for project in . ../research-data ../research-literature ../research-methods; do
     uv build "$project" --out-dir "$scratch/packages" || exit 1
 done
-python -m scripts.check.skill_wheel "$task_dir"/packages/grammosaic-*.whl
+python -m scripts.check.skill_wheel "$scratch"/packages/grammosaic-*.whl
 ```
 
 新增运行资源时同步核对所属项目的 `pyproject.toml` 与[发布入口](../../scripts/ops/publish_internal.py)。不要将原件、模型或安装密钥放进包目录。前端 `public/` 中的文件可以按原名被浏览器访问，需逐项确认可以公开。
@@ -121,7 +121,7 @@ python -m scripts.check.skill_wheel "$task_dir"/packages/grammosaic-*.whl
 
 ## 助手行为验收
 
-网页验收使用工作台的 CLI 登录与独立研究库。分别核对首问、普通追问、中途追问、重启恢复和禁用搜索时的行为。用 CLI 完成事件检查真实检索次数，按线程用量差计入所在模型请求。手工查证、独立对照接口与工作台各自记录，不能把测试者的查证当作工作台读到的证据。[服务配置及研究许可](operations.md#模型连接)
+网页验收使用工作台的 CLI 登录与独立研究库。分别核对首问、普通追问、中途追问、重启恢复和禁用搜索时的行为。用 CLI 完成事件检查真实检索次数，按线程用量差核对每次 CLI 执行。原生工具回调与整次执行的计数范围见[用量检查](../../scripts/check/README.md)。手工查证、独立对照接口与工作台各自记录，不能把测试者的查证当作工作台读到的证据。[服务配置及研究许可](operations.md#模型连接)
 
 涉及上下文、证据读取或接续的改动，选一段能触发该行为的真实研究流程，优先在隔离环境复用保存材料和结果。验证跨阶段记忆时，沿用同一研究的 CLI 线程，核对追问、压缩或重启后能否找到原件并沿用最新判断。需要单独检验当前输入是否充分时，另开独立会话盲读，只提供系统实际装配的上下文和工具反馈。两组均由助手自行选工具，测试者不额外补材料或提示读取路径。
 
