@@ -95,7 +95,11 @@ class Services:
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise RuntimeError(f"Invalid PM2 recovery file: {filename}")
             if required or path.exists():
-                result.append(self._owned(json.loads(path.read_bytes())))
+                try:
+                    rows = json.loads(path.read_bytes())
+                    result.append(self._owned(rows))
+                except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                    raise RuntimeError(f"Invalid PM2 recovery file: {filename}") from exc
         return result
 
     def persist(self, expected):

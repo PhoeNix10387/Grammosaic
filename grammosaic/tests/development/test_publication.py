@@ -502,6 +502,7 @@ def test_publication_failure_preserves_original_service(publication, monkeypatch
     assert definition.read_bytes() == original_definition
     assert publication.states == previous
     assert not (root / "next-release").exists()
+    assert not (root / "release-pending").exists()
     if failure in {"backup", "manifest", "definition"}:
         assert ["pm2", "stop", publish_internal.NAME] not in publication.commands
         return
@@ -559,6 +560,35 @@ def test_real_pm2_cwd_must_follow_the_running_pid(publication, monkeypatch):
     publish_internal.point_to(root / "current-release", root / "new")
     with pytest.raises(RuntimeError, match="wrong release"):
         service.states()
+
+
+@pytest.mark.parametrize("interrupted_save", [1, 2])
+def test_unverified_rollback_cannot_open_writes(publication, monkeypatch, interrupted_save):
+    from grammosaic.platform.handover import accepting_writes
+
+    root = publication.config.runtime_root
+    dump = Path(os.environ["PM2_HOME"]) / "dump.pm2"
+    original = service_processes.Services.run
+    saves = 0
+
+    def truncate(service, *command):
+        nonlocal saves
+        result = original(service, *command)
+        if command[0] == "save":
+            saves += 1
+            if saves == interrupted_save:
+                dump.write_bytes(b"[{")
+                raise OSError("Interrupted while writing PM2 dump")
+        return result
+
+    monkeypatch.setattr(service_processes.Services, "run", truncate)
+    with pytest.raises(RuntimeError, match="Invalid PM2 recovery file"):
+        publish_internal.main()
+    assert saves == interrupted_save
+    assert not accepting_writes(root)
+    assert not publication.states
+    assert not (root / "current-release").exists()
+    assert dump.read_bytes() == b"[{"
 
 
 def test_publication_backs_up_the_same_file_it_pins_with_connection_options(

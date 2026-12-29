@@ -4,7 +4,7 @@ import asyncio
 import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +13,7 @@ from starlette.responses import PlainTextResponse
 
 from grammosaic.app.http import PublishedRequests, create_app
 from grammosaic.config import ResourceConfig
-from grammosaic.platform.handover import accepting_writes, pause_writes, publishing
+from grammosaic.platform.handover import accepting_writes, mark_transition, pause_writes, publishing
 from scripts.ops import service_processes
 from scripts.ops.initialize_workspace import initialize_schema
 
@@ -79,6 +79,25 @@ def test_failed_publisher_releases_admission_and_blocks_competing_switches(tmp_p
         raise KeyboardInterrupt
     with publishing(tmp_path), pause_writes(tmp_path, timeout=0):
         pass
+
+
+def test_unverified_switch_stays_readable_but_closed_across_worker_restarts(tmp_path):
+    async def service(scope, receive, send):
+        await PlainTextResponse("ok")(scope, receive, send)
+
+    with publishing(tmp_path), pause_writes(tmp_path, timeout=0):
+        mark_transition(tmp_path, pending=True)
+    # All file descriptors have closed, as after a publisher crash.
+    for _ in range(2):
+        with closing(TestClient(PublishedRequests(service, tmp_path))) as client:
+            assert client.get("/study").text == "ok"
+            assert client.patch("/study").status_code == 503
+    with publishing(tmp_path), pause_writes(tmp_path, timeout=0):
+        with pytest.raises(SystemExit, match="interrupted release"):
+            mark_transition(tmp_path, pending=True)
+        mark_transition(tmp_path, pending=False)
+        assert not accepting_writes(tmp_path)
+    assert accepting_writes(tmp_path)
 
 
 def test_open_tab_can_use_its_login_but_not_a_revoked_origin_or_session(tmp_path):

@@ -1,6 +1,7 @@
 """Single-host coordination for the API, publication and workspace maintenance."""
 
 import fcntl
+import os
 import time
 from contextlib import ExitStack, contextmanager
 
@@ -40,6 +41,23 @@ def publishing(root, *, create=True):
         yield
 
 
+def mark_transition(root, *, pending):
+    """Under the publication and drain locks, fence writes across publisher death."""
+    marker = root / "release-pending"
+    if pending:
+        try:
+            marker.mkdir(mode=0o700)
+        except FileExistsError:
+            raise SystemExit("Verify the interrupted release before publishing again") from None
+    else:
+        marker.rmdir()
+    fd = os.open(root, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 @contextmanager
 def pause_writes(root, *, timeout):
     with _lock(root / "admission.lock", fcntl.LOCK_EX, timeout) as paused:
@@ -72,7 +90,7 @@ def service_lifetime(root, *, database=None, offline=False):
 
 def accepting_writes(root):
     with _lock(root / "admission.lock", fcntl.LOCK_SH) as admitted:
-        return admitted
+        return admitted and not os.path.lexists(root / "release-pending")
 
 
 @contextmanager

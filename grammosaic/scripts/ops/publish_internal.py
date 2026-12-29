@@ -24,7 +24,7 @@ import grammosaic
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.config import PROJECT_ROOT, ResourceConfig, variable_search_root
 from grammosaic.platform.database import sqlite_file
-from grammosaic.platform.handover import pause_writes, publishing, service_lifetime
+from grammosaic.platform.handover import mark_transition, pause_writes, publishing, service_lifetime
 from scripts.ops.initialize_workspace import initialize_schema
 from scripts.ops.service_processes import (
     APPS,
@@ -558,6 +558,7 @@ def replacing(services, existing, previous, previous_definition, scratch, args):
     current = services.root / "current-release"
     definition = services.definition
     stopped = False
+    mark_transition(services.root, pending=True)
     try:
         services.stop(existing)
         if services.states() != dict.fromkeys(existing, "stopped"):
@@ -589,7 +590,10 @@ def replacing(services, existing, previous, previous_definition, scratch, args):
                 int(env.get("GRAMMOSAIC_BACKEND_PORT", args.backend_port)),
                 active=active,
             )
+        mark_transition(services.root, pending=False)
         raise
+    else:
+        mark_transition(services.root, pending=False)
 
 
 def save_release(release, destination, path, hashes, assistant_runtime, *, service=None):
