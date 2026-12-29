@@ -26,18 +26,23 @@ def with_pairs(monkeypatch, assets, language, societies):
     installed = assets.connections.decisions
     calls = []
 
-    def decide(source, collection):
+    def decide(source, collection, *, object_ids=None):
         calls.append((source, collection))
         saved = installed(source, collection)
-        return {
-            **saved,
-            "matches": [
-                {**m, "state": "matched", "language_object_id": language}
-                if m["society_object_id"] in societies
-                else m
-                for m in saved["matches"]
-            ],
-        }
+        matches = [
+            {**m, "state": "matched", "language_object_id": language}
+            if m["society_object_id"] in societies
+            else m
+            for m in saved["matches"]
+        ]
+        if object_ids is not None:
+            # Filtering the original profile could omit a newly assigned language.
+            keys = set(object_ids)
+            matches = [
+                m for m in matches
+                if m["society_object_id"] in keys or m["language_object_id"] in keys
+            ]
+        return {**saved, "matches": matches}
 
     monkeypatch.setattr(assets.connections, "decisions", decide)
     return calls

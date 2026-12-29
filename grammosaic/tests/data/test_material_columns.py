@@ -96,13 +96,18 @@ def test_duplicate_language_and_society_columns_do_not_multiply_fixed_links(
         SimpleNamespace(
             variables=columns,
             observations=rows,
-            topology=SimpleNamespace(nodes=[], languages=[]),
+            topology=population.topology,
             formation_source_rows={},
         ),
         sample,
     )
     matches = ledger["actual_correspondence"]
-    assert len(matches) == len(fixed.connections.decisions("grambank", "sample")["matches"]) == 3
+    decisions = fixed.connections.decisions
+    profile = decisions("grambank", "sample")["matches"]
+    assert len(matches) == len(profile) == 3
+    assert decisions("grambank", "sample", object_ids=[language])["matches"] == profile
+    society = profile[0]["society_object_id"]
+    assert decisions("grambank", "sample", object_ids=[society])["matches"] == profile[:1]
     assert len({row["id"] for row in matches}) == len(matches)
     assert len({row["society_key"] for row in matches}) == len(matches)
     assert {row["language_key"] for row in matches} == {language}
@@ -189,7 +194,7 @@ def test_formation_retains_source_scope_placeholders_and_overlapping_exclusions(
     population = SimpleNamespace(
         variables=columns,
         observations=rows,
-        topology=SimpleNamespace(nodes=[], languages=[]),
+        topology=explore_data(*exploration, {"variables": ["grambank:Y1"]}).topology,
         formation_source_rows=source,
     )
 
