@@ -2,11 +2,30 @@
 
 from __future__ import annotations
 
+import configparser
+
 from .access import _quote, _TableReader
 
 
 class GlottologReader(_TableReader):
     database = "glottolog"
+
+    def pseudo_roots(self) -> set[str] | None:
+        """Return configured pseudo-family IDs, or None without a configuration attachment."""
+        attachment = self.metadata["source"].get("attachments", {}).get("config")
+        if not attachment:
+            return None
+        directory = (self.path.parent / attachment).resolve()
+        config = directory / "language_types.ini"
+        if not config.is_file():
+            raise FileNotFoundError(f"Glottolog language type configuration is missing: {config}")
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read(config)
+        return {
+            parser[s]["pseudo_family_id"].strip()
+            for s in parser.sections()
+            if parser[s].get("pseudo_family_id", "").strip()
+        }
 
     def catalog(self) -> dict:
         return {

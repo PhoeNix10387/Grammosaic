@@ -116,6 +116,7 @@ def rule_fields(service, owner, study, sample_ref):
     for name in (
         "wals_family",
         "wals_genus",
+        "wals_parent_id",
         "wals_macroarea",
         "family_root",
         "language_area",

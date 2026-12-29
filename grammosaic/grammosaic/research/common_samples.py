@@ -16,6 +16,7 @@ from grammosaic.data.exploration.sampling import contribution_weights
 from grammosaic.data.exploration.types import SampleMatchingBinding
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.data.measurements.store import content_reference
+from grammosaic.data.samples.identity import SourceIdentity
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.comparison_binding import resolve_selection
@@ -193,6 +194,7 @@ class SampleFormationStages(Model):
     version: str
     weighting: str
     stages: list[SampleFormationStage]
+    glottolog_source: SourceIdentity | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class CommonSampleView(Model):

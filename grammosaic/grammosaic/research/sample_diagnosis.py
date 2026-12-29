@@ -28,6 +28,7 @@ GROUP_SOURCES = {
     "wals_family": "WALS languages.csv Family",
     "wals_macroarea": "WALS languages.csv Macroarea",
     "wals_genus": "WALS languages.csv Genus",
+    "wals_parent_id": "WALS languages.csv Parent_ID (immediate parent, check its level)",
 }
 MISSING = {"no_observation", "source_missing", "unknown", "empty_value", "null_value"}
 
@@ -103,7 +104,7 @@ def _attributes(row, columns, endpoints):
         "language_key": language,
         "source": " + ".join(sorted(sources)) or None,
     }
-    for field in ("family", "macroarea", "genus"):
+    for field in ("family", "macroarea", "genus", "parent_id"):
         groups["wals_" + field] = _one(
             (e.get("source_groups") or {}).get("wals.languages." + field)
             for e in languages.values()
@@ -116,9 +117,11 @@ def _attributes(row, columns, endpoints):
             if lon is not None and lat is not None:
                 coords[name] = [lon, lat]
     paths = [e["classification_path"] for e in points if e.get("classification_path")]
+    path = paths[0] if paths and all(p == paths[0] for p in paths) else []
     attrs = {
         "language_object_level": language_object_level(anchor or row) if language else None,
-        "classification_path": paths[0] if paths and all(p == paths[0] for p in paths) else [],
+        "classification_path": path,
+        "glottolog_pseudo_root_id": path[0]["id"] if path and path[0].get("pseudo_root") else None,
         "family": groups["family_root"],
         "family_name": _one(e.get("family_name") for e in points),
         "language_area": groups["language_area"],
@@ -582,6 +585,7 @@ def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, at
         if audit.base != "candidates" or not sample["matching"]
         else "pairs_and_unpaired_endpoints",
         "read_assets_id": sample["read_assets_id"],
+        "glottolog_source": sample["formation"].get("glottolog_source"),
         "shared_measurements": _dependencies(rows, sample["columns"]),
         "columns": {
             k: {"name": c["name"], "measurement_id": c["measurement_id"], "unit": c["unit"]}
@@ -628,6 +632,7 @@ def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, at
                 "society_key",
                 "positions",
                 "classification_path",
+                "glottolog_pseudo_root_id",
                 "family",
                 "family_name",
                 "language_area",

@@ -48,6 +48,7 @@ Grouping = Literal[
     "wals_family",
     "wals_macroarea",
     "wals_genus",
+    "wals_parent_id",
 ]
 
 

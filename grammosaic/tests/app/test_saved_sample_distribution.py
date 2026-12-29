@@ -24,6 +24,7 @@ def saved_table(monkeypatch, tmp_path):
             for code in ("aaaa1234", "bbbb1234")
         ]
         yield SimpleNamespace(
+            pseudo_roots=lambda: None,
             metadata={"source": {"snapshot_commit": "release"}}, nodes=lambda **kwargs: nodes
         )
 

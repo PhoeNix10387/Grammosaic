@@ -98,6 +98,7 @@ class GlottologTests(unittest.TestCase):
             output = Path(temp) / "prepared"
             prepare(source, output)
             with GlottologReader(output / "data.sqlite") as db:
+                self.assertIsNone(db.pseudo_roots())
                 self.assertEqual(db.node("chil1234")["source_text"], text)
                 self.assertEqual(
                     db.node("chil1234")["sections"]["extra"]["unknown"], "preserved"

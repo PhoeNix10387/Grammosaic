@@ -12,7 +12,8 @@ import { loadTables, type SavedSample } from "./tableInputs";
 type Axis = NonNullable<ListRule["audit"]["by"]>[number];
 const names: Partial<Record<Axis, string>> = {
   wals_family: "WALS 语系",
-  wals_genus: "WALS 语支",
+  wals_genus: "WALS 语属名",
+  wals_parent_id: "WALS 上级节点编号",
   wals_macroarea: "WALS 大区",
   family_root: "Glottolog 语系",
   language_area: "语言所在地区",

@@ -2,6 +2,8 @@
 
 from typing import Literal
 
+from pydantic import Field
+
 from grammosaic.platform.contracts import Model
 
 VERSION = "glottolog-classification-topology-v1"
@@ -14,6 +16,11 @@ class ClassificationNode(Model):
     name: str | None
     level: str | None
     ancestor_only: bool
+    pseudo_root: bool | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="For a root with a known Glottolog language_types.ini, is it a pseudo-family?",
+    )
 
 
 class ClassificationEdge(Model):
@@ -35,7 +42,7 @@ def _id(code):
     return "glottolog:" + code
 
 
-def classification_closure(nodes, language_objects):
+def classification_closure(nodes, language_objects, *, pseudo_roots=None):
     """Actual source-node closure for identity-bearing original language records."""
     languages, included, targets, missing = [], set(), set(), set()
     for lid, obj in sorted(language_objects.items()):
@@ -84,6 +91,9 @@ def classification_closure(nodes, language_objects):
                 name=core.get("name", node.get("name")),
                 level=core.get("level", node.get("level")),
                 ancestor_only=code not in targets,
+                pseudo_root=code in pseudo_roots
+                if parent is None and pseudo_roots is not None
+                else None,
             )
         )
         if parent in included:

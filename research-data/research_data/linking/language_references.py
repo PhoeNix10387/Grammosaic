@@ -6,7 +6,6 @@ not source corrections, measurement transformations, or fitted relationships.
 
 from __future__ import annotations
 
-import configparser
 import json
 import os
 import sqlite3
@@ -44,24 +43,6 @@ def _source_objects(root):
                 yield source, row
 
 
-def _pseudo_roots(reader):
-    """Use the fixed Glottolog snapshot's own language-type configuration."""
-    attachment = reader.metadata["source"].get("attachments", {}).get("config")
-    if not attachment:
-        return set()
-    directory = (reader.path.parent / attachment).resolve()
-    config = directory / "language_types.ini"
-    if not config.is_file():
-        raise FileNotFoundError(f"Glottolog language type configuration is missing: {config}")
-    parser = configparser.ConfigParser(interpolation=None)
-    parser.read(config)
-    return {
-        parser[s]["pseudo_family_id"].strip()
-        for s in parser.sections()
-        if parser[s].get("pseudo_family_id", "").strip()
-    }
-
-
 def _dump(value):
     return json.dumps(value, ensure_ascii=False, default=str)
 
@@ -90,7 +71,7 @@ def prepare(root, output=None, tree_id="STATE_0") -> Path:
                 columns=["glottocode", "name", "level", "parent_id", "root_id", "ancestors"]
             )
         }
-        pseudo = _pseudo_roots(reader)
+        pseudo = reader.pseudo_roots() or set()
     with open_database("edge", root=root) as reader:
         tree = reader.tree(tree_id)
         languages = {r["language_id"]: r for r in reader.languages()}

@@ -74,6 +74,27 @@ Positions are distinct zero-based integers in the original frame. An empty selec
 
 The whole-unit weight follows inverse cluster size as in [Williamson, Datta & Satten (2003)](https://doi.org/10.1111/1541-0420.00005). The within-group weight uses the inverse count at a particular level in a cluster, as in [Huang & Leroux (2011), equation 3](https://doi.org/10.1111/j.1541-0420.2010.01542.x). This implementation applies those weights to observed rows for descriptive summaries. It fits no model, estimates no unobserved unit–group combinations and assigns no probabilities to competing links.
 
+### Equal shares for groups on the same records
+
+Keep one stable `unit_key` per description, even when two descriptions point to one catalogue entry. To compare classifications, first restrict to one explicit set of eligible records and repeat the allocation for each grouping field. Keep unassigned records visible in the coverage accounting. If a grouping requires changing eligibility, report that change separately.
+
+```python
+from research_methods import WeightedContingency
+from research_methods.contributions import allocate_contributions
+
+rows = [
+    dict(unit_key=k, group=g, value=v)
+    for k, g, v in [("a", "A", 1), ("b", "A", 0), ("c", "B", 0)]
+]
+members = allocate_contributions(rows, unit="group")["members"]
+table = WeightedContingency((m["group"], m["value"], m["weight"]) for m in members)
+mean_share = table.column_totals.get(1, 0) / table.total
+rates = [table.cell(g, 1)["row_proportion"] for g in table.row_totals]
+majorities = sum(r > 0.5 for r in rates)
+```
+
+A contributes one half, B zero. The equal-group mean is 1/4. Neither group has a strict majority. Use all represented groups as the majority denominator and record ties explicitly. A plurality among several codes asks a separate question. For exact ties with equal weights inside each group, compare integer counts. `table.indices(row="B")` recovers the denominator even when `table.indices(row="B", column=1)` is empty. If no eligible groups remain, the mean is undefined. Equal total weight per group makes no claim of independence.
+
 ## A fixed statistic on aligned records
 
 `research_methods.sensitivity.compare_sensitivity` compares a baseline with named alternatives using one fixed target. It estimates a weighted mean or the weighted proportion of a fixed category code. An optional two-group contrast subtracts the reference group's estimate from the comparison group's estimate. Every scenario uses the same statistic, category code, and group codes. Scenario estimates and differences are descriptive and conditional on the supplied observations, assignments, and weights.

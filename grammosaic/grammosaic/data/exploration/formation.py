@@ -15,7 +15,7 @@ from grammosaic.data.exploration.observation_evidence import (
 from grammosaic.data.exploration.sampling import has_source_record, reason
 from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 
-FORMATION_VERSION = "sample-formation-v3"
+FORMATION_VERSION = "sample-formation-v4"
 
 
 def pair_coverage(sample):
@@ -221,7 +221,10 @@ def _classification_paths(topology):
         node = nodes.get(language.node_id)
         branch = []
         while node:
-            branch.append({"id": node.glottocode, "name": node.name or node.glottocode})
+            item = dict(id=node.glottocode, name=node.name or node.glottocode, level=node.level)
+            if node.pseudo_root is not None:
+                item["pseudo_root"] = node.pseudo_root
+            branch.append(item)
             node = nodes.get(node.parent_id)
         paths[language.object_key] = list(reversed(branch))
     return paths
@@ -370,6 +373,9 @@ def build_sample_formation(population, sample):
         stages.append(_stage(stage, unit, ledger[stage]))
     return dict(
         version=FORMATION_VERSION,
+        glottolog_source=population.topology.glottolog_source.model_dump(mode="json")
+        if population.topology.glottolog_source
+        else None,
         weighting=sample["basis"],
         stages=stages,
     ), ledger

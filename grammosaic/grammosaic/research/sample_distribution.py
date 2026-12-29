@@ -40,6 +40,7 @@ def project_members(data_root, members):
     with open_database("glottolog", root=data_root) as reader:
         nodes = {item["glottocode"]: item for item in reader.nodes(columns=fields)}
         release = reader.metadata["source"]["snapshot_commit"]
+        pseudo_roots = reader.pseudo_roots()
     languages, points = {}, {}
     records = unidentified = 0
     for index, language, code, name, site, site_name, lat, lon in members:
@@ -72,7 +73,7 @@ def project_members(data_root, members):
             read_assets_id=release,
             glottolog_source=dict(snapshot=release, version=None),
             glottolog_table_content_id=None,
-            **classification_closure(nodes, languages),
+            **classification_closure(nodes, languages, pseudo_roots=pseudo_roots),
         ),
     )
 

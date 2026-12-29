@@ -116,6 +116,13 @@ def synthetic(tmp_path, monkeypatch):
     return root
 
 
+def test_snapshot_identifies_pseudo_families_without_removing_members(synthetic):
+    with open_database("glottolog", root=synthetic) as db:
+        assert db.pseudo_roots() == {"book1242"}
+        assert db.node("pseu0001")["root_id"] == "book1242"
+        assert db.node("isol0001")["level"] == "language"
+
+
 @pytest.fixture(scope="module")
 def real_reference_path(tmp_path_factory):
     if not all(

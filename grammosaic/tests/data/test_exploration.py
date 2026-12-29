@@ -515,9 +515,9 @@ def test_full_population_reads_once_with_the_same_scientific_summaries(explorati
         calls["describe"] += 1
         return describe(*args, **kwargs)
 
-    def counted_topology(*args):
+    def counted_topology(*args, **kwargs):
         calls["topology"] += 1
-        return topology(*args)
+        return topology(*args, **kwargs)
 
     monkeypatch.setattr(reader, "describe", counted_describe)
     monkeypatch.setattr(foundation_reading, "classification_closure", counted_topology)

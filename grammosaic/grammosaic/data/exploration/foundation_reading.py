@@ -86,6 +86,7 @@ def read_population(
         raise InvalidInputError("Unknown Area in installed catalog")
     with data.open("glottolog") as reader:
         metadata = reader.metadata["source"]
+        pseudo_roots = reader.pseudo_roots()
         glottolog_source = SourceIdentity(
             snapshot=metadata["snapshot_commit"],
             version=source_version(reader),
@@ -177,7 +178,7 @@ def read_population(
                 published_groups[database] = {
                     item["language_id"]: {
                         f"{database}.languages.{field}": item[field]
-                        for field in ("family", "macroarea", "genus")
+                        for field in ("family", "macroarea", "genus", "parent_id")
                         if item.get(field)
                     }
                     for item in reader.table("languages", raw=True)
@@ -366,7 +367,7 @@ def read_population(
             read_assets_id=data.id,
             glottolog_source=glottolog_source,
             glottolog_table_content_id=connections.classification_content_id,
-            **classification_closure(nodes, language_objects),
+            **classification_closure(nodes, language_objects, pseudo_roots=pseudo_roots),
         ),
         conditions=[
             "Original duplicates and absent observations remain explicit.",

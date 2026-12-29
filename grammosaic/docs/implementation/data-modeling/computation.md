@@ -27,6 +27,14 @@
 
 诊断中的 `pattern.connection` 说明列之间的对应关系，`unavailable` 列出该对应中不能用于分析的列。只有一列时使用 `single`。同一语言的两列能按对象对齐时使用 `connected`，即使其中一列没有观察值。进入明细时沿用概览给出的完整模式，避免把已有对应中的缺值和找不到对应对象混在一起。
 
+### 分开核对来源记录和分组
+
+以 WALS 语序为例，`exploration.diagnose` 的 `view=records` 或挂载诊断样本中的 `language_key` 定位 WALS 条目。保留 `original` 里的证据位置和来源版本。即使共享 Glottocode，两份描写也可能对语序有不同记录。按来源统计时分别保留。若要改为按语言、变体或配对计数，先明确对应关系和每份描写的贡献。
+
+`groups.wals_genus` 为语属名，`groups.wals_parent_id` 为直接上级编号，`groups.wals_family` 为来源语系标签。跨库可另读 `groups.family_root`。对照 `glottolog_source` 的快照、`classification_path` 首末节点的 `level` 和根的 `pseudo_root`。语言级根与某组在样本中只有一条记录含义不同。无路径、无层级或无配置时保留未知。旧样本未冻结的字段不会用现行分类补写。需使用新增分组时重新冻结并核对成员差异。
+
+固定成员后，在每套分类内重算各条权重。按[组内比例等权](../../../../research-methods/docs/sensitivity.md#equal-shares-for-groups-on-the-same-records)时，每条权重为所在组记录数的倒数。统计严格过半组时，分母是有观察的全部组，恰好一半及零分子组也在其中。若问相对最多，需另查其他类别和并列。保存每个方案的来源键、分类及层级、组别、结果与权重，按相同成员核对图表与报告。可按[语序同名单复算](../../plans/discussion-references.md#语序分组的同名单复算)重现三种分组及各自的适用边界。
+
 ## 从研究对象进入脚本
 
 [计算输入](../../../grammosaic/research/code_inputs.py)根据声明的角色解析读取范围。每个挂载名在一次运行中标识一份文件。研究身份和读取权限由宿主解析。脚本只使用实际挂载的资料和运行时允许的软件。
