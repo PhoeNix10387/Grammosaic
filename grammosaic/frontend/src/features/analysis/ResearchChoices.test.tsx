@@ -464,15 +464,17 @@ it("keeps outdated suggestions collapsed and opens the original measurement",asy
     <ResearchChoices
       study={study}
       beforeAdopt={beforeAdopt}
+      cards={[{id:"GB030", sha256:"new", name:"今天同编号的变量", database:"Grambank", path:"", description:""}]}
       onInspectVariable={onInspectVariable}
     />,
   );
   const reason = await screen.findByText("范围覆盖目标语言");
   expect(reason.closest("details")?.open).toBe(false);
+  expect(screen.queryByText("今天同编号的变量")).toBeNull();
   fireEvent.click(
     screen.getByRole("button", { name:/GB030/, hidden: true }),
   );
-  expect(onInspectVariable).toHaveBeenCalledWith("GB030");
+  expect(onInspectVariable).toHaveBeenCalledWith(proposal.measurements[0]);
 });
 it("does not report adoption when refreshing the study fails", async () => {
   const { study, onAdopted } = setup();
@@ -511,7 +513,7 @@ it("shows named original variable objects with inspect and drag identity", async
   );
   const chip = await screen.findByRole("button", { name: /性别区分/ });
   fireEvent.click(chip);
-  expect(onInspectVariable).toHaveBeenCalledWith("GB030");
+  expect(onInspectVariable).toHaveBeenCalledWith(proposal.measurements[0]);
   const setData = vi.fn();
   fireEvent.dragStart(chip, { dataTransfer: { setData } });
   expect(setData).toHaveBeenCalledWith(

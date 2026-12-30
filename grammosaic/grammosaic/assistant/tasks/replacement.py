@@ -541,6 +541,7 @@ def replace_message(store, owner, research_id, command):
         latest_research_user_event,
         user_message_from_event,
     )
+    from grammosaic.research.variable_references import save_definitions
 
     body = command.model_dump(mode="json")
     digest = hashlib.sha256(
@@ -572,18 +573,22 @@ def replace_message(store, owner, research_id, command):
             raise ConflictError("这条消息早于工作撤回记录，无法安全替换。")
         original = user_message_from_event(event)
     references = []
+    definitions = {}
     for reference in command.references:
         existing = next((item for item in original.references if item.request == reference), None)
         references.append(
             existing.model_dump(mode="json")
-            if existing is not None
-            else freeze_reference(store.service, owner, research_id, reference)
+            if existing is not None and reference.kind != "variable"
+            else freeze_reference(
+                store.service, owner, research_id, reference, definitions=definitions
+            )
         )
     with store.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         research = store.service.owned(session, owner, research_id)
         if value := previous(session):
             return value, set()
+        save_definitions(session, definitions)
         if latest_research_user_event(session, research_id) != command.event_id:
             raise ConflictError("只有研究中最新一条实际用户消息可以修改。")
         event = session.get(rows.EventRow, command.event_id)
@@ -605,6 +610,8 @@ def replace_message(store, owner, research_id, command):
         )
         for reference in references:
             request = reference["request"]
+            if request["kind"] == "variable" and request["measurement"]["id"] in dependent:
+                raise ConflictError("修改后的消息不能引用即将撤回的加工变量。")
             if request["kind"] == "literature" and request.get("source_ref"):
                 root = request["source_ref"].partition("#")[0]
                 if root in dependent:

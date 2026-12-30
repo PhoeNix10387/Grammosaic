@@ -16,6 +16,7 @@ from grammosaic.data.exploration.types import (
     ReductionFit,
     TransformComparison,
 )
+from grammosaic.data.measurements.models import ContentReference
 from grammosaic.platform.contracts import Model
 from grammosaic.research.activities import Activity, ActivitySourceRef
 from grammosaic.research.code import CodeRun
@@ -286,6 +287,9 @@ class VariableSnapshot(Model):
     kind: Literal["variable"] = "variable"
     request: VariableReference
     value: Measurement
+    original_definition: ContentReference | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
 
 class CoverageSelectionDetail(Model):

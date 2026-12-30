@@ -281,12 +281,9 @@ export function OriginalContent({
           ) : (
             <p>这项内容保存在原工作对象中。</p>
           )}
-          {!!message.references.length &&
-            (inline ? (
-              <Attachments references={message.references} research={research} version={version} />
-            ) : (
-              <p className="history-source-meta">附有 {message.references.length} 项研究对象</p>
-            ))}
+          {!!message.references.length && (
+            <Attachments references={message.references} research={research} version={version} />
+          )}
           {onOpen && source.kind !== "message" && <button onClick={onOpen}>打开原成果</button>}
         </>
       )}

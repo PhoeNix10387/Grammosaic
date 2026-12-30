@@ -9,5 +9,5 @@ app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 umask 077
 mkdir -p -- "$app/runtime/development"
 task=$(mktemp -d -- "$app/runtime/development/$1-XXXXXXXX")
-mkdir -- "$task/scratch"
+mkdir -- "$task/scratch" "$task/experiments"
 printf '%s\n' "$task"

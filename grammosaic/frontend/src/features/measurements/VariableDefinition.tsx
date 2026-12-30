@@ -47,6 +47,64 @@ const scaleNames: Record<string, string> = {
   nominal: "无序类别", ordinal: "有序类别", categorical: "分类",
   continuous: "连续量", binary: "二分类", count: "计数",
 };
+export function DefinitionFacts({recordUnit, valueUnit, sourceScale}: {
+  recordUnit?: string; valueUnit?: string | null; sourceScale?: string | null;
+}) {
+  if (recordUnit == null && valueUnit == null && sourceScale == null) return null;
+  return (
+    <dl className="variable-definition-facts">
+      {recordUnit != null && (
+        <div>
+          <dt>记录单位</dt>
+          <dd>{recordUnitNames[asText(recordUnit)] ?? asText(recordUnit)}</dd>
+        </div>
+      )}
+      {valueUnit != null && (
+        <div>
+          <dt>取值单位</dt>
+          <dd>{asText(valueUnit)}</dd>
+        </div>
+      )}
+      {sourceScale != null && (
+        <div>
+          <dt>来源尺度</dt>
+          <dd>{scaleNames[sourceScale] ?? sourceScale}</dd>
+        </div>
+      )}
+    </dl>
+  );
+}
+
+export function CodeTable({codes}: {
+  codes: { id: unknown; name?: string | null; description?: string | null }[];
+}) {
+  return (
+    <table className="variable-codes">
+      <thead>
+        <tr>
+          <th scope="col">原始代码</th>
+          <th scope="col">含义</th>
+        </tr>
+      </thead>
+      <tbody>
+        {codes.map(({ id, name, description }, index) => (
+          <tr key={index}>
+            <td>
+              <code>{asText(id)}</code>
+            </td>
+            <td>
+              {asText(name ?? description)}
+              {name != null && description != null && description !== name && (
+                <p className="code-description">{asText(description)}</p>
+              )}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 type Reading = "definition" | "codes" | "sources" | "assessment" | "comparison";
 type CardReading = components["schemas"]["SourceMeasurementReading"] &
   Pick<components["schemas"]["MeasurementReading"], "material" | "scope_labels">;
@@ -446,33 +504,6 @@ export function Card({
   const valueUnit = binding?.source.source === "dplace" && unitText === "(blank)" ? null : unitText;
   const sourceScale = definitionValue.value_domain.declared_scale;
   const scale = scaleNames[asText(sourceScale)] ?? asText(sourceScale);
-  const hasProperties =
-    recordUnit != null || valueUnit != null || sourceScale != null;
-  const codeTable = (
-    <table className="variable-codes">
-      <thead>
-        <tr>
-          <th scope="col">原始代码</th>
-          <th scope="col">含义</th>
-        </tr>
-      </thead>
-      <tbody>
-        {codes.map(({ id, name, description }, index) => (
-          <tr key={index}>
-            <td>
-              <code>{asText(id)}</code>
-            </td>
-            <td>
-              {asText(name ?? description)}
-              {name != null && description != null && description !== name && (
-                <p className="code-description">{asText(description)}</p>
-              )}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
   const expertInterpretations = (value.interpretations ?? []).filter(
     (item) => item.author !== "deterministic-source-reader" && item.author !== "explicit-measurement-derivation",
   );
@@ -598,28 +629,7 @@ export function Card({
               <div
                 className="variable-definition-layout"
               >
-                    {hasProperties && (
-                      <dl className="variable-definition-facts">
-                        {recordUnit != null && (
-                          <div>
-                            <dt>记录单位</dt>
-                            <dd>{recordUnitNames[asText(recordUnit)] ?? asText(recordUnit)}</dd>
-                          </div>
-                        )}
-                        {valueUnit != null && (
-                          <div>
-                            <dt>取值单位</dt>
-                            <dd>{asText(valueUnit)}</dd>
-                          </div>
-                        )}
-                        {sourceScale != null && (
-                          <div>
-                            <dt>来源尺度</dt>
-                            <dd>{scale}</dd>
-                          </div>
-                        )}
-                      </dl>
-                    )}
+                <DefinitionFacts recordUnit={recordUnit} valueUnit={valueUnit} sourceScale={sourceScale} />
                 {coverage?.length ? <SourceCoverage rows={coverage} /> : null}
                 {typeof codingReference.variable_id === "string" && (
                   <p className="variable-coding-reference" title={asText(codingReference.source_note)}>
@@ -690,7 +700,7 @@ export function Card({
                   )}
                 </dl>
               )}
-              {codes.length ? codeTable : <p>来源未声明类别编码。</p>}
+              {codes.length ? <CodeTable codes={codes} /> : <p>来源未声明类别编码。</p>}
               {derivedRules.length > 0 && (
                 <section className="variable-source-interpretation">
                   <h3>加工编码解释</h3>

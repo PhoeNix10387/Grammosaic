@@ -72,7 +72,8 @@ def _requested(query):
 
 
 def _read_projection(
-    read_assets, catalog, query, *, products, interpretations=None, measurement_definitions=None
+    read_assets, catalog, query, *, products, interpretations=None, measurement_definitions=None,
+    object_keys=None,
 ):
     """Project inputs after checking their ancestors, without rechecking the whole chain."""
     derived_requested = _requested(query)
@@ -105,6 +106,13 @@ def _read_projection(
         measurement_definitions=measurement_definitions,
         saved_sources=uploaded_source_populations(products, derived_requested),
     )
+    if object_keys is not None:
+        # A fixed contribution does not require its saved parent to provide
+        # outputs for objects newly added outside that contribution.
+        population.observations = [
+            row for row in population.observations if row.object_key in object_keys
+        ]
+        allowed = {key: objects & object_keys for key, objects in allowed.items()}
     variables, rows = _project_products(
         read_assets,
         population.variables,

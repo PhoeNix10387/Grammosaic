@@ -94,7 +94,7 @@ def test_same_descriptions_contribute_once_to_each_classification(foundation_app
 def test_root_flags_follow_actual_nodes_after_union_and_restriction():
     from types import SimpleNamespace
 
-    from grammosaic.data.exploration.list_membership import _topology as restrict
+    from grammosaic.data.exploration.list_membership import topology_for_objects
     from grammosaic.data.exploration.types import ExplorationClassificationTopology
     from grammosaic.data.samples.classification_topology import classification_closure
     from grammosaic.research.material_description import _topology as combine
@@ -124,5 +124,5 @@ def test_root_flags_follow_actual_nodes_after_union_and_restriction():
         "special": True,
         "entry": None,
     }
-    assert restrict(merged, {"single"}) == population("single").topology
-    assert restrict(merged, {"entry"}) == population("entry").topology
+    assert topology_for_objects(merged, {"single"}) == population("single").topology
+    assert topology_for_objects(merged, {"entry"}) == population("entry").topology

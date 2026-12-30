@@ -10,6 +10,13 @@ from grammosaic.errors import ConflictError
 def test_synthetic_descriptor_hash_and_search(tmp_path, monkeypatch):
 
     class Reader:
+        missing = [""]
+        datatype = "string"
+
+        def schema(self, name):
+            assert name == "observations"
+            return {"columns": {"value_raw": {"null": self.missing, "datatype": self.datatype}}}
+
         def __init__(self, database):
             self.database = database
             self.path = tmp_path / (database + ".sqlite")
@@ -23,7 +30,7 @@ def test_synthetic_descriptor_hash_and_search(tmp_path, monkeypatch):
         def __exit__(self, *args):
             pass
 
-        def table(self, name):
+        def table(self, name, *, raw=False):
             if name in {"datasets", "chapters", "topics"}:
                 return iter([])
             if name == "codes":
@@ -55,10 +62,18 @@ def test_synthetic_descriptor_hash_and_search(tmp_path, monkeypatch):
             if kind == "sections" and self.source.database == "wals":
                 yield {"section_id": "wals:section:1", "text": "UniqueChapterTerminology"}
 
-    monkeypatch.setattr(FoundationData, "open_discovery", lambda self, database: Discovery(database))
+    monkeypatch.setattr(
+        FoundationData, "open_discovery", lambda self, database: Discovery(database)
+    )
     catalog = FoundationCatalog(tmp_path)
     other = FoundationCatalog(tmp_path)
     assert catalog.cards == other.cards
+    with monkeypatch.context() as patch:
+        patch.setattr(Reader, "missing", ["", "NA"])
+        assert FoundationCatalog(tmp_path).cards != catalog.cards
+    with monkeypatch.context() as patch:
+        patch.setattr(Reader, "datatype", "integer")
+        assert FoundationCatalog(tmp_path).cards != catalog.cards
     card = catalog.card("grambank:same")
     assert "parameter" not in card and "context" not in card
     assert catalog.cards[card["id"]]["sha256"] == card_sha256(card)
@@ -114,5 +129,6 @@ def test_literal_mentions_preserve_source_identity_and_code_boundaries():
     catalogue = FoundationCatalog.__new__(FoundationCatalog)
     catalogue.cards = {i: {} for i in ("wals:81A", "grambank:GB051", "dplace:GB051",
                                         "dplace:CARNEIRO4_001", "dplace:K1")}
-    assert catalogue.mentioned_ids("比较 wals:81a、gb051 和 CARNEIRO4_001，另查K1") == set(catalogue.cards)
+    text = "比较 wals:81a、gb051 和 CARNEIRO4_001，另查K1"
+    assert catalogue.mentioned_ids(text) == set(catalogue.cards)
     assert catalogue.mentioned_ids("811A GB0510 xCARNEIRO4_001 K12") == set()

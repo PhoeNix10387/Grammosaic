@@ -215,7 +215,7 @@ def read(
         return saved
 
 
-def _source_reading(definition, readings):
+def definition_reading(definition, readings):
     return SourceMeasurementReading(
         measurement=definition,
         measurement_ref=content_reference(definition),
@@ -233,7 +233,7 @@ def source_read(service, identifier):
             if value.author != "deterministic-source-reader"
         ]
     # A current shared reading is a starting point, not a mutation of an adoption.
-    return _source_reading(definition, [default_interpretation(definition), *shared])
+    return definition_reading(definition, [default_interpretation(definition), *shared])
 
 
 def save(service, owner, research_id, material_id, command, *, task_context=None):
@@ -328,7 +328,7 @@ def register_product(session, record, product):
 
 
 def product_reading(product):
-    return _source_reading(product.definition, [product.interpretation])
+    return definition_reading(product.definition, [product.interpretation])
 
 
 def saved_product_readings(session, research_id, identities):
@@ -350,7 +350,7 @@ def saved_product_readings(session, research_id, identities):
     )
     readings = {}
     for identity, definition, interpretation in rows:
-        reading = _source_reading(
+        reading = definition_reading(
             MeasurementDefinition.model_validate(definition),
             [Interpretation.model_validate(interpretation)],
         )

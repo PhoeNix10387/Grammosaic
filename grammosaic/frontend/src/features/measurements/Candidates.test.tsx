@@ -1409,3 +1409,24 @@ it("uses the latest explicit correspondence for this question and reopens each p
   expect(screen.queryByRole("heading", { name: "其他检索线索" })).toBeNull();
   expect(screen.queryByText("只涵盖一个子类。")).toBeNull();
 });
+
+it("previews the earlier candidate without reading a new card by id", async () => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const study = makeStudy();
+  study.server.id = "r";
+  const later = { ...catalogueCard, sha256: "new", name: "Later meaning" };
+  vi.mocked(request).mockResolvedValue({
+    status: "unverified", original: null, current: null, current_measurement: null,
+  });
+  render(<Candidates study={study} task={task} cards={[later]} />);
+  fireEvent.click(screen.getByRole("button", {name: "预览 Alienability"}));
+  expect(reading().getByText("Original language definition")).toBeTruthy();
+  expect(reading().queryByText("Later meaning")).toBeNull();
+  expect(httpAdapter.measurement).not.toHaveBeenCalled();
+  fireEvent.click(reading().getByRole("button", {name: "查看变量定义"}));
+  await screen.findByText(/无法核实引用时的定义/);
+  expect(request).toHaveBeenCalledWith("/researches/r/references/variable", expect.objectContaining({
+    readOnly: true, body: JSON.stringify({ measurement: language.measurement }),
+  }), undefined);
+});

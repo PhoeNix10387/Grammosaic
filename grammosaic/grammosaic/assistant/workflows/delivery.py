@@ -139,7 +139,10 @@ class ResearchDelivery:
             ):
                 continue
             value = observed["data"]["value"]
-            if value.get("publication") != "published" or reference in self.ctx.loaded_evidence_refs:
+            if (
+                value.get("publication") != "published"
+                or reference in self.ctx.loaded_evidence_refs
+            ):
                 continue
             read_items.append(
                 DeliveryItem(
@@ -242,6 +245,10 @@ class ResearchDelivery:
             service = self.tools.service
             with service.database.session() as session:
                 research = service.owned(session, self.ctx.owner, self.ctx.research_id)
+                adopted = {
+                    (m["measurement"]["id"], m["measurement"]["sha256"])
+                    for m in research.payload["materials"] if m.get("adoption")
+                }
                 for index, item in enumerate(report.measurements):
                     for field, identities in (
                         ("measurement", [item.measurement.model_dump()]),
@@ -249,6 +256,12 @@ class ResearchDelivery:
                             value.model_dump() for value in item.proposed_measurements
                         ]),
                     ):
+                        # An assessment can discuss the exact material as saved, even after
+                        # a source revision. New candidates still require a current identity.
+                        if field == "measurement" and (
+                            item.measurement.id, item.measurement.sha256
+                        ) in adopted:
+                            continue
                         try:
                             service.validate_measurements(research, identities)
                         except ConflictError as error:

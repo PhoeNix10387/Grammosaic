@@ -15,6 +15,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { Study } from "../../shared/study";
 import type { TaskDetail as Task } from "./taskState";
+import { workspaceApi } from "../../shared/api/workspace";
 import { DiscussionContext } from "./DiscussionContext";
 import { discussionPosition } from "./discussionPosition";
 
@@ -43,8 +44,10 @@ it.each(["from:c:to:a","first:second","second:first","family-1"])("keeps a direc
  const original={kind:"code",run_id:"saved",artifact_name:"check.view.json",selection_ids:[id]};
  expect(discussionPosition(task({kind:"code",request:original}))).toEqual({...original,row_indices:null,scroll:0});
 });
-it("does not append a redundant variable title after the answer", () => {
-  const openCard = vi.fn();
+it.each(["snapshot", "summary", "viewing"])("opens the attached variable using its own fingerprint from %s", async kind => {
+  const lookup = vi.spyOn(workspaceApi, "variableDefinition").mockResolvedValue({
+    status: "unverified", original: null, current: null, current_measurement: null,
+  });
   const snapshot = {
     kind: "variable",
     request: {
@@ -52,18 +55,23 @@ it("does not append a redundant variable title after the answer", () => {
       measurement: { id: "dplace:derived_saved", sha256: "original-sha" },
       concept: "生计",
     },
-    value: { id: "dplace:derived_saved", sha256: "original-sha" },
+    value: { id: "dplace:derived_saved", sha256: "new-sha" },
   };
-  render(
-    <DiscussionContext
-      task={task(snapshot)}
-      variableNames={{ "dplace:derived_saved": "合并后的生计方式" }}
-      openCard={openCard}
-    />,
-  );
-  expect(screen.queryByText("合并后的生计方式")).toBeNull();
-  expect(openCard).not.toHaveBeenCalled();
-  expect(snapshot.value.sha256).toBe("original-sha");
+  const full = task(snapshot);
+  const {input: _input, ...base} = full;
+  const summary = {...base, references:[{kind:"variable", request:snapshot.request, label:"现库名"}]};
+  const viewing = {...full, references:[], viewing:snapshot.request};
+  const selected = kind === "snapshot" ? full : kind === "summary" ? summary : viewing;
+  try {
+    render(<DiscussionContext task={selected as Task} variableNames={{ "dplace:derived_saved": "现库名" }} />);
+    expect(screen.queryByText(/现库名/)).toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", {name:/查看变量定义/}));
+    await screen.findByText(/无法核实引用时的定义/);
+    expect(lookup).toHaveBeenCalledExactlyOnceWith("owned", {measurement:snapshot.request.measurement}, expect.any(AbortSignal));
+  } finally {
+    lookup.mockRestore();
+  }
 });
 
 function discussionDock() {

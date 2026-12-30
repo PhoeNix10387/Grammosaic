@@ -242,9 +242,6 @@ vi.mock("../features/assistant/useAssistant", () => ({
     return { tasks: state.tasks, stopAll: state.stop };
   },
 }));
-vi.mock("../shared/useObjectRead", () => ({
-  useObjectRead: () => ({ pending: false }),
-}));
 vi.mock("../features/code/useCodeRuns", () => ({
   useCodeRuns: () => ({
     runs: state.runs,
@@ -329,7 +326,8 @@ vi.mock("../features/report/ReportPanel", () => ({
     );
   },
 }));
-vi.mock("../features/measurements/VariableDefinition", () => ({
+vi.mock("../features/measurements/VariableDefinition", async (original) => ({
+  ...await original<typeof import("../features/measurements/VariableDefinition")>(),
   Card: () => <div>变量原始定义</div>,
 }));
 vi.mock("../features/sources/SourceReader", () => ({
@@ -438,14 +436,17 @@ vi.mock("../features/analysis/ResearchChoices", () => ({
     onInspectVariable,
     open,
   }: {
-    onInspectVariable: (id: string) => void;
+    onInspectVariable: (measurement: Material["measurement"]) => void;
     onAdopted: (proposal: Proposal) => void;
     open?: boolean;
   }) =>
     open ? (
       <>
-        <button onClick={() => onInspectVariable("dplace:derived")}>
+        <button onClick={() => onInspectVariable({ id: "dplace:derived", sha256: "product-sha" })}>
           查看建议产物
+        </button>
+        <button onClick={() => onInspectVariable({ id: "grambank:GB001", sha256: "previous" })}>
+          查看原建议
         </button>
         <button
           onClick={() =>
@@ -2915,6 +2916,56 @@ it("does not present a completed calculation as a completed research delivery", 
   render(<View analyses={[codeAnalysis]} />);
   expect(state.delivery).not.toHaveBeenCalled();
   expect(screen.queryByRole("region", { name: "研究报告" })).toBeNull();
+});
+
+it.each(["history", "desk", "bag", "proposal"])("checks a retained %s before opening a current card", async entry => {
+  const previous = { ...measurement, sha256: "previous" };
+  const adoption = { id: observedMaterial.id, digest: "a".repeat(64) };
+  const saved = { ...observedMaterial, measurement: previous, adoption };
+  const path = pathFixture();
+  path.nodes.push({
+    ...path.nodes[0], id: "saved-material", title: "保存的范围",
+    target: { kind: "material", id: saved.id, version: adoption.digest },
+  });
+  state.navigationFixture = path;
+  const lookup = vi.spyOn(workspaceApi, "variableDefinition").mockResolvedValue({
+    status: "unverified", original: null, current_measurement: measurement,
+    current: {
+      measurement_ref: {id: measurement.id, digest: "b".repeat(64)},
+      measurement: {id: measurement.id, name:"现库的变量", value_domain:{}, observation_unit:"language", object_kind:"language"},
+      interpretations: [], interpretation_refs: [],
+    },
+  });
+  try {
+    render(<View materials={[saved]} />);
+    if (entry === "history") {
+      fireEvent.click(await openHistory().findByRole("button", { name: "打开保存的范围" }));
+    } else if (entry === "desk") {
+      fireEvent.click(screen.getByRole("button", { name: /^研究材料/ }));
+      fireEvent.click(within(screen.getByRole("region", { name: "材料视图" })).getByTitle("变量一"));
+    } else if (entry === "bag") {
+      fireEvent.click(screen.getByRole("button", { name: "全部材料" }));
+      fireEvent.click(screen.getByRole("button", { name: "查看 变量一 的定义" }));
+    } else {
+      selectWorkPage("保存分析");
+      fireEvent.click(screen.getByRole("button", { name: "查看方法" }));
+      fireEvent.click(screen.getByRole("button", { name: "研究目标、指导与建议" }));
+      fireEvent.click(screen.getByRole("button", { name: "查看原建议" }));
+    }
+    await screen.findByText(/无法核实引用时的定义/);
+    expect(lookup).toHaveBeenCalledExactlyOnceWith("r", {
+      measurement: previous, ...(entry === "proposal" ? {} : {adoption}),
+    }, expect.any(AbortSignal));
+    expect(screen.queryByText("变量原始定义")).toBeNull();
+    expect(screen.getByText("现库的变量")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "打开现库变量卡" }));
+    await screen.findByText("变量原始定义");
+    expect(JSON.parse(screen.getByLabelText("窗口讨论对象").textContent!)).toMatchObject({
+      kind: "variable", measurement,
+    });
+  } finally {
+    lookup.mockRestore();
+  }
 });
 
 it("pins a history link even if that saved material is still current when opened", async () => {

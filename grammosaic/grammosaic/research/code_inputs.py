@@ -745,12 +745,6 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                             "Code inputs require saved materials from this research"
                         )
                     materials = [saved[mid] for mid in item.material_ids]
-                    service.validate_measurements(
-                        record,
-                        list(
-                            {m["measurement"]["id"]: m["measurement"] for m in materials}.values()
-                        ),
-                    )
                     requested = ResearchExplorationQuery(
                         variables=item.material_ids,
                         society_collection_id=item.society_collection_id,

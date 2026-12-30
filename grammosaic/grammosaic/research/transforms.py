@@ -198,7 +198,6 @@ def execute(service, owner, research_id, command, *, task_context=None):
             session, record, command.input_variable_ids, command.input_materials
         )
         inputs = [material for material, _ in columns]
-        service.validate_measurements(record, [item["measurement"] for item in inputs])
         products = saved_products(session, research_id, columns)
     definitions = {reading.measurement.id: reading.measurement for _, reading in columns}
     interpretations = {reading.measurement.id: reading.interpretations for _, reading in columns}

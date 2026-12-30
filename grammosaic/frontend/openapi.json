@@ -2249,6 +2249,55 @@
         }
       }
     },
+    "/api/researches/{identity}/references/variable": {
+      "post": {
+        "summary": "Variable Definition",
+        "operationId": "variable_definition_api_researches__identity__references_variable_post",
+        "parameters": [
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Identity"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VariableDefinitionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariableDefinitionComparison"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{identity}/literature": {
       "post": {
         "summary": "Add Literature",
@@ -48646,6 +48695,92 @@
         "type": "object",
         "title": "ValueDomain"
       },
+      "VariableDefinitionComparison": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "equivalent",
+              "changed",
+              "unverified"
+            ],
+            "title": "Status"
+          },
+          "original": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceMeasurementReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceMeasurementReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "current_measurement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Measurement"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "original",
+          "current",
+          "current_measurement"
+        ],
+        "title": "VariableDefinitionComparison"
+      },
+      "VariableDefinitionRequest": {
+        "properties": {
+          "measurement": {
+            "$ref": "#/components/schemas/Measurement"
+          },
+          "adoption": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContentReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "definition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContentReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "measurement"
+        ],
+        "title": "VariableDefinitionRequest"
+      },
       "VariableReference": {
         "properties": {
           "kind": {
@@ -48689,6 +48824,16 @@
           },
           "value": {
             "$ref": "#/components/schemas/Measurement"
+          },
+          "original_definition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContentReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,

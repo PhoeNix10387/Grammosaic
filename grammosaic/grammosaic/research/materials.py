@@ -78,7 +78,12 @@ def excluded(exclusion, material):
 
 
 def require_available(payload, materials):
-    """Check explicit exclusions independently of display or shelf membership."""
+    """Products are immutable. Public columns are checked against the source when read."""
+    products = {p["measurement"]["id"]: p["measurement"] for p in payload.get("products", ())}
+    for item in materials:
+        card = item["measurement"]
+        if card["id"] in products and products[card["id"]] != card:
+            raise ConflictError("加工产物身份不一致")
     if any(
         excluded(entry, value)
         for value in materials

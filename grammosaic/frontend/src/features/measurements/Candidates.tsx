@@ -11,12 +11,14 @@ import {
   useState,
   type ReactNode,
   type CSSProperties,
+  type ComponentProps,
 } from "react";
 import { candidateGroupsForTask, type Task } from "../assistant/taskState";
 import type { components } from "../../shared/api/generated";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import type { CardRef } from "../../shared/contracts";
 import type { Study } from "../../shared/study";
+import { ReferencedDefinition, variableLabel } from "./ReferencedDefinition";
 import { Card, type DefinitionSource } from "./VariableDefinition";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import { Icon } from "../../shared/Icon";
@@ -103,12 +105,43 @@ const candidateExcerpt = (candidate: Candidate) => {
   }
 };
 
+// A candidate can outlive its catalogue card. Keep its own evidence and
+// assessment together, without asking the current catalogue for a substitute.
+function CandidateCard({ saved, research, ...props }: ComponentProps<typeof Card> & {
+  saved?: Candidate; research: string;
+}) {
+  if (!saved) return <Card {...props} />;
+  const text = saved.measurement_definition?.definition || saved.definition;
+  return (
+    <section className="variable-reading" aria-label="查找时的候选">
+      <header className="variable-reading-heading">
+        <div>
+          <p className="variable-reading-identity">查找时的候选　{variableLabel(saved.measurement.id)}</p>
+          <h1>{saved.name}</h1>
+        </div>
+        <ReferencedDefinition research={research}
+          basis={{ measurement: saved.measurement, definition: saved.measurement_ref }} />
+      </header>
+      <div className="card-reader" hidden={!!props.sourcePreview}>
+        {text && <MarkdownReading text={text} />}
+        {props.relatedContent}
+        {props.assessmentContent}
+        {props.assessmentAction}
+      </div>
+      {props.sourcePreview && <>
+        <button type="button" onClick={props.closeSource}>返回候选</button>
+        {props.sourcePreview}
+      </>}
+    </section>
+  );
+}
+
 export function Candidates({
   study,
   task,
   requestedGroup,
   tasks = [],
-  cards = [],
+  cards: catalogue,
   readings,
   openCard,
   openSource,
@@ -135,6 +168,7 @@ export function Candidates({
   save?: (measurements: Measurement[]) => Promise<void>;
   retry?: (description: string, supplement: boolean) => Promise<void>;
 }) {
+  const cards = catalogue ?? [];
   const draft = study.context.candidates;
   const { groups, groupIds, history } = useMemo(() => {
     const saved = new Map<string, CandidateGroup>();
@@ -487,13 +521,10 @@ export function Candidates({
       {error || status}
     </span>
   );
+  const exact = current && cards.find(card =>
+    card.id === current.measurement.id && card.sha256 === current.measurement.sha256);
   const reference: CardRef | undefined =
-    current &&
-    (cards.find(
-      (card) =>
-        card.id === current.measurement.id &&
-        card.sha256 === current.measurement.sha256,
-    ) ?? {
+    current && (exact ?? {
       ...current.measurement,
       name: current.name,
       database: current.database,
@@ -926,8 +957,10 @@ export function Candidates({
               </details>
             )}
             {current && reference && (
-              <Card
+              <CandidateCard
                 key={`${currentIdentity}:${readingRequest}`}
+                research={study.server.id}
+                saved={catalogue && !exact ? current : undefined}
                 reference={reference}
                 initialValue={current.card}
                 definitionOverview={{

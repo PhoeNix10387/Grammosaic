@@ -61,6 +61,7 @@ class FoundationCatalog:
 
 
     def __init__(self, root):
+        from grammosaic.data.measurements.foundation import FoundationMeasurementSource
         from grammosaic.data.sources.foundation import (
             VARIABLE_DATABASES,
             FoundationData,
@@ -75,13 +76,14 @@ class FoundationCatalog:
         for database in VARIABLE_DATABASES:
             with self.data.open_discovery(database) as discovery:
                 reader = discovery.source
+                source = FoundationMeasurementSource(reader)
                 supplement = discovery.discovery_path.resolve()
                 self._dependencies[supplement] = signature(supplement)
                 path = reader.path.resolve()
                 stamp = signature(path)
                 self._dependencies[path] = stamp
                 codes = {}
-                for code in reader.table("codes"):
+                for code in reader.table("codes", raw=True):
                     codes.setdefault(code["variable_id"], []).append(code)
                 datasets = (
                     {row["contribution_id"]: row for row in reader.table("datasets")}
@@ -98,7 +100,8 @@ class FoundationCatalog:
                     if database == "wals"
                     else {}
                 )
-                for variable in reader.table("variables"):
+                # Hash the same cells used by FoundationMeasurementSource.definition.
+                for variable in reader.table("variables", raw=True):
                     native = variable["variable_id"]
                     identity = f"{database}:{native}"
                     descriptor = {
@@ -110,6 +113,10 @@ class FoundationCatalog:
                         "description": variable.get("description") or "",
                         "object_kind": "society" if database == "dplace" else "language",
                         "codes": codes.get(native, []),
+                        # Column defaults can change without a change in the variable row.
+                        "value_domain": source.value_domain(variable).model_dump(
+                            mode="json", exclude={"categories", "category_order"}
+                        ),
                         "source_version": source_version(reader),
                         "dataset": datasets.get(variable.get("dataset_id")),
                     }

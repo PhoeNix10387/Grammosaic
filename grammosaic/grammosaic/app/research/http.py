@@ -8,6 +8,11 @@ from grammosaic.research.discussion_contracts import (
     ResearchObjectSnapshot,
 )
 from grammosaic.research.objects import AddLiterature
+from grammosaic.research.variable_references import (
+    VariableDefinitionComparison,
+    VariableDefinitionRequest,
+    compare_variable,
+)
 from grammosaic.research.workbench.processing_drafts import save_processing_draft
 from grammosaic.research.workbench.state import (
     CreateResearch,
@@ -29,6 +34,13 @@ def install_routes(app, auth, researches, evidence, runtime, config, user):
     @app.post("/api/researches/{identity}/references/read", response_model=ResearchObjectSnapshot)
     def reference_read(identity: str, body: ResearchObjectReference, current: CurrentUser):
         return freeze_reference(researches, current.id, identity, body)
+
+    @app.post(
+        "/api/researches/{identity}/references/variable",
+        response_model=VariableDefinitionComparison,
+    )
+    def variable_definition(identity: str, body: VariableDefinitionRequest, current: CurrentUser):
+        return compare_variable(researches, current.id, identity, body)
 
     @app.post("/api/researches/{identity}/literature", response_model=ResearchOut)
     def add_literature(identity: str, body: AddLiterature, current: CurrentUser):

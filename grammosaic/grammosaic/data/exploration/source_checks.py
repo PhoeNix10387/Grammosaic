@@ -2,39 +2,33 @@
 
 from collections import defaultdict
 
-from grammosaic.data.exploration.types import ExplorationQuery, InputCheck
+from grammosaic.data.exploration.types import ExplorationObservation, ExplorationQuery, InputCheck
 from grammosaic.data.measurements.derived import product_dependencies, product_sha256
+from grammosaic.data.measurements.semantics import declaration, same_declaration
 from grammosaic.data.measurements.store import content_reference
 from grammosaic.errors import ConflictError, InvalidInputError
 
 
-def declaration(definition):
-    """Compare a published variable independently of row positions and release labels."""
-    content = definition.model_dump(mode="json", exclude={"evidence"})
-    for binding in content["bindings"]:
-        binding["source"].pop("version")
-    for item in content["value_domain"]["categories"]:
-        item.pop("evidence")
-    return content
-
-
 def installed_reading(published, saved, readings):
     """Bind the chosen interpretation to the actual definition without editing the adoption."""
-    if saved is None or published == saved:
+    if saved is None or published is saved:
         return published, readings
-    if saved.model_copy(update={"name": published.name}) == published:
+    original, current = content_reference(saved), content_reference(published)
+    if original == current:
+        return published, readings
+    if saved.name != published.name and content_reference(
+        saved.model_copy(update={"name": published.name})
+    ) == current:
         # Labels can be local, without changing any definition or binding.
         return saved, readings
-    if declaration(saved) != declaration(published):
+    if not same_declaration(saved, published):
         raise ConflictError(f"{published.id} 的来源定义或类别已变，请先核对原来的解释。")
-    original = content_reference(saved)
     if any(r.measurement != original for r in readings):
         raise InvalidInputError("采用的判读与原定义不符。")
-    current = content_reference(published)
     return published, [r.model_copy(update={"measurement": current}) for r in readings]
 
 
-def _records(rows, check):
+def _selected_rows(rows, check):
     """Distinguish the complete selection from an explicitly fixed list of records."""
     objects, records = set(check.objects), set(check.records)
     for row in rows:
@@ -46,6 +40,11 @@ def _records(rows, check):
             and row.observation_id not in records
         ):
             continue
+        yield row
+
+
+def _records(rows, check):
+    for row in rows:
         # Preserve multiplicity and distinguish absence, an empty cell and a negative value.
         record = [
             row.object_key,
@@ -77,13 +76,27 @@ def _records(rows, check):
         yield record
 
 
-def _fingerprint(rows, check):
+def _fingerprint(rows, check, topology=None):
     # A script can choose the first observation. For arithmetic only the
     # multiset matters, including repeated records. Filter the scope first.
-    entries = [product_sha256(r) for r in _records(rows, check)]
+    selected = list(_selected_rows(rows, check))
+    entries = [product_sha256(r) for r in _records(selected, check)]
     if check.use != "code":
-        entries.sort()
-    return product_sha256(entries)
+        return product_sha256(sorted(entries))
+
+    from grammosaic.data.exploration.list_membership import topology_for_objects
+
+    # Read the mounted forest, not the global Glottolog release. A materials file
+    # unions several columns in mount order; compare each column's paths by ID.
+    tree = topology_for_objects(topology, {row.object_key for row in selected})
+    return product_sha256(
+        {
+            "rows": entries,
+            "languages": {v.object_key: v.model_dump(mode="json") for v in tree.languages},
+            "nodes": {v.id: v.model_dump(mode="json") for v in tree.nodes},
+            "edges": sorted((v.parent_id, v.child_id) for v in tree.edges),
+        }
+    )
 
 
 def input_checks(population, *, source=None, code=None, estimate=False):
@@ -151,7 +164,7 @@ def input_checks(population, *, source=None, code=None, estimate=False):
             records=records,
             definition_sha256=product_sha256(declaration(measurement)),
         )
-        check.sha256 = _fingerprint(population.observations, check)
+        check.sha256 = _fingerprint(population.observations, check, population.topology)
         checks.append(check)
     return checks
 
@@ -194,55 +207,115 @@ def reduction_checks(data, full, estimate, sample):
     return checks
 
 
+def _pointwise_checks(product, uses):
+    """Map a union of selected outputs to their saved direct input rows."""
+    if not uses or any(not (c.objects or c.records) for c in uses):
+        return product.input_checks
+    objects = {k for c in uses for k in c.objects}
+    records = {r for c in uses for r in c.records}
+    selected = [
+        row for row in product.observations
+        if row.object_key in objects or row.observation_id in records
+    ]
+    # A formula aggregates all observations per object, including absent or
+    # ambiguous operands. A unary conversion can instead use one exact record.
+    grouped = product.command.method.kind in {"formula", "composite"}
+    checks = []
+    for check in product.input_checks:
+        inputs, keys, ids = [], set(objects), set()
+        for row in selected:
+            direct = row.raw_record["inputs"][check.variable_id]
+            if grouped or row.object_key in keys or not direct[0]["observation_id"]:
+                keys.add(row.object_key)
+            else:
+                ids.add(direct[0]["observation_id"])
+            inputs.extend(direct)
+        scoped = check.model_copy(update={"objects": sorted(keys), "records": sorted(ids)})
+        if check.use == "values":
+            frozen = (ExplorationObservation.model_validate(r) for r in inputs)
+            scoped.sha256 = _fingerprint(frozen, scoped)
+        checks.append(scoped)
+    return checks
+
+
+def _checks_by_product(dependencies, requested):
+    """Accumulate all consumers before narrowing a shared ancestor's input scope."""
+    uses, checks = defaultdict(list), {}
+    for key, product in reversed(dependencies.items()):
+        kind = product.command.method.kind
+        direct = product.input_checks
+        if key not in requested and kind in {
+            "binary", "category_score", "category_order", "category_merge",
+            "affine", "numeric", "bin", "formula", "composite",
+        }:
+            direct = _pointwise_checks(product, uses[key])
+        checks[key] = direct
+        # Code records its own contributions. Its product hash alone only
+        # establishes file identity. A fitted component needs the full input.
+        dependency = "code" if kind == "code" else "product"
+        for check in direct:
+            if check.use == dependency:
+                uses[check.variable_id].append(check)
+    return checks
+
+
 def verify_inputs(data, catalog, products, requested, *, reread):
     """Original products stay immutable. Only revalidate dependencies on a version change."""
-    checked = set()
-    populations = {}
+    dependencies = {}
     for variable in requested:
-        if variable not in products:
+        if variable in products:
+            dependencies.update(product_dependencies(products[variable], products, used_only=True))
+    if all(p.read_assets_id == data.id for p in dependencies.values()):
+        data.check()
+        return
+    checks = _checks_by_product(dependencies, requested)
+    populations = {}
+    for key, product in dependencies.items():
+        if product.read_assets_id == data.id:
             continue
-        for key, product in product_dependencies(
-            products[variable], products, used_only=True
-        ).items():
-            if key in checked:
+        expected = {
+            d.id
+            for d in product.input_definitions
+            if d.derivation or any(b.source.source != "uploaded" for b in d.bindings)
+        }
+        if expected - {c.variable_id for c in product.input_checks}:
+            raise ConflictError(f"{key} 没有足够的输入依据来核对新版资料。原结果仍可查阅。")
+        for check in checks[key]:
+            identity = check.variable_id
+            if check.use == "unused":
                 continue
-            checked.add(key)
-            if product.read_assets_id == data.id:
-                continue
-            expected = {
-                d.id
-                for d in product.input_definitions
-                if d.derivation or any(b.source.source != "uploaded" for b in d.bindings)
-            }
-            if expected - {c.variable_id for c in product.input_checks}:
-                raise ConflictError(f"{key} 没有足够的输入依据来核对新版资料。原结果仍可查阅。")
-            for check in product.input_checks:
-                identity = check.variable_id
-                if check.use == "unused":
-                    continue
-                if check.use == "product":
-                    parent = products.get(identity)
-                    if parent is None or check.sha256 != product_sha256(
-                        parent.model_dump(mode="json")
-                    ):
-                        raise ConflictError(f"无法核对用于加工的原产物 {identity}。")
-                    continue
-                if check.use == "matching":
-                    if check.sha256 != _links(data, check.scope, check.objects):
-                        raise ConflictError("用于确定估计样本的配对已变，请重新核对成员。")
-                    continue
-                query = ExplorationQuery(variables=[identity], **check.scope)
-                entry = query.model_dump_json()
-                if entry not in populations:
-                    populations[entry] = reread(data, catalog, query, products=products)
-                current = populations[entry]
-                if check.definition_sha256 != product_sha256(
-                    declaration(current.variables[0].measurement)
+            if check.use == "product":
+                parent = products.get(identity)
+                if parent is None or check.sha256 != product_sha256(
+                    parent.model_dump(mode="json")
                 ):
-                    raise ConflictError(f"{identity} 的来源定义或类别已变，请核对后重新加工。")
-                if check.sha256 != _fingerprint(current.observations, check):
-                    raise ConflictError(
-                        f"{identity} 用于加工的记录、数值或候选范围已变。"
-                        "原结果仍可查阅，如要采用新版资料，请重新加工。"
+                    raise ConflictError(f"无法核对用于加工的原产物 {identity}。")
+                continue
+            if check.use == "matching":
+                if check.sha256 != _links(data, check.scope, check.objects):
+                    raise ConflictError("用于确定估计样本的配对已变，请重新核对成员。")
+                continue
+            query = ExplorationQuery(variables=[identity], **check.scope)
+            keys = None
+            if identity in products and (check.objects or check.records):
+                keys = frozenset(check.objects)
+                if check.records:
+                    keys = keys.union(
+                        r.object_key for r in _selected_rows(products[identity].observations, check)
                     )
+            entry = query.model_dump_json(), keys
+            if entry not in populations:
+                populations[entry] = reread(
+                    data, catalog, query, products=products, object_keys=keys
+                )
+            current = populations[entry]
+            if check.definition_sha256 != product_sha256(
+                declaration(current.variables[0].measurement)
+            ):
+                raise ConflictError(f"{identity} 的来源定义或类别已变，请核对后重新加工。")
+            if check.sha256 != _fingerprint(current.observations, check, current.topology):
+                raise ConflictError(
+                    f"{identity} 用于加工的记录、数值、分类路径或候选范围已变。"
+                    "原结果仍可查阅，如要采用新版资料，请重新加工。"
+                )
     data.check()

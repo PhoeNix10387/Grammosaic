@@ -7,6 +7,7 @@ Resolve them against the exact source snapshot used to define the measurement.
 from __future__ import annotations
 
 import json
+from functools import cached_property
 
 from grammosaic.data.measurements.models import (
     Category,
@@ -74,9 +75,13 @@ class FoundationMeasurementSource:
             return None
         raise ValueError(f"Invalid ColumnSpec for {variable['variable_id']}")
 
+    @cached_property
+    def _value_column(self):
+        return self.database.schema("observations")["columns"]["value_raw"]
+
     def value_domain(self, variable, *, categories=()):
         """Resolve the effective source declarations for an already read variable."""
-        column = self.database.schema("observations")["columns"]["value_raw"]
+        column = self._value_column
         nulls = column.get("null", [""])
         return ValueDomain(
             datatype=self._datatype(variable, column),

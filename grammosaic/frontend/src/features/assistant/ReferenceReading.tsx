@@ -1,3 +1,4 @@
+import { ReferencedDefinition, materialBasis, variableLabel } from "../measurements/ReferencedDefinition";
 import { materialScopeText } from "../../shared/materials";
 import { formatNumber } from "../../shared/formatNumber";
 import { memberFocusLabel, sameUpload, uploadReference } from "../code/chartMemberTables";
@@ -41,7 +42,6 @@ type Props = {
   onResearchChanged?: () => Promise<void> | void;
   measurementVersion?: string;
   variableNames?: Record<string, string>;
-  openCard?: (id: string) => void;
   openSource?: (source: { document_id: string; release: string; identity?: string | null }) => void;
   onExplore?: OpenExploration;
 };
@@ -56,8 +56,13 @@ function UploadRows({ research, source }: { research: string; source: UploadRefe
 export function PendingReferenceReading({
   reference,
   retained = false,
+  openCard,
   ...props
-}: Props & { reference: ResearchObjectReference; retained?: boolean }) {
+}: Props & {
+  reference: ResearchObjectReference;
+  retained?: boolean;
+  openCard?: (measurement: components["schemas"]["Measurement"]) => void;
+}) {
   const [snapshot, setSnapshot] = useState<ReferenceSnapshot>();
   const [error, setError] = useState("");
   const identity = JSON.stringify(reference);
@@ -79,15 +84,12 @@ export function PendingReferenceReading({
   }, [props.research, identity, props.measurementVersion]);
   if (reference.kind === "upload" && reference.row_indices)
     return <UploadRows research={props.research} source={reference} />;
-  if (reference.kind === "variable")
-    return (
-      <button
-        type="button"
-        onClick={() => props.openCard?.(reference.measurement.id)}
-      >
-        查看变量定义
-      </button>
-    );
+  if (reference.kind === "variable") {
+    const { measurement } = reference;
+    if (!retained && openCard && props.variableNames?.[`${measurement.id}@${measurement.sha256}`])
+      return <button type="button" onClick={() => openCard(measurement)}>查看变量定义</button>;
+    return <ReferencedDefinition research={props.research} basis={{ measurement }} />;
+  }
   if (error) return <p role="alert">无法读取原对象：{error}</p>;
   return snapshot ? (
     <ReferenceReading {...props} snapshot={snapshot} retained={retained} />
@@ -455,7 +457,6 @@ export function ReferenceReading({
   snapshot,
   research,
   variableNames: providedNames = {},
-  openCard,
   openSource,
   onExplore,
   onResearchChanged,
@@ -500,20 +501,17 @@ export function ReferenceReading({
       explorationMaterials.map((item) => [item.id, item.name]),
     ),
   };
-  const definitionId = (id: string) =>
-    explorationMaterials.find((item) => item.id === id)?.measurement.id ?? id;
   const coverage = snapshot.kind === "exploration" && snapshot.members?.coverage;
   const bucket = coverage && coverageBucketLabel(
     { ...coverage, group: coverage.group_label }, coverage.selection, id => variableNames[id] ?? id,
   );
-  const variable = (id: string | null) =>
-    id ? (
-      <button type="button" onClick={() => openCard?.(definitionId(id))}>
-        {variableNames[id] ?? id}
-      </button>
-    ) : (
-      "未设置"
-    );
+  const variable = (id: string | null) => {
+    if (!id) return "未设置";
+    const material = explorationMaterials.find(item => item.id === id);
+    if (!material || snapshot.kind !== "exploration") return variableNames[id] ?? id;
+    return <ReferencedDefinition research={research} label={material.name}
+      basis={materialBasis(material, snapshot.measurement_readings?.[id])} />;
+  };
   return (
     <div
       className={`reference-reading${snapshot.kind === "report" ? " reference-reading-report" : ""}`}
@@ -645,7 +643,9 @@ export function ReferenceReading({
           <ul>
             {draft.variables.map((item) => (
               <li key={item.id}>
-                {item.name} · {variable(item.measurement.id)}
+                {item.name} · <ReferencedDefinition research={research}
+                  label={variableLabel(item.measurement.id)}
+                  basis={materialBasis(item, processing?.measurement_readings?.[item.id])} />
                 {draft.focus.variable_ids.includes(item.id) &&
                   " · 发送时所选"}
                 <Scope material={item} />
@@ -763,22 +763,16 @@ export function ReferenceReading({
       )}
       {snapshot.kind === "variable" && (
         <>
-          <p>{variableNames[snapshot.value.id] ?? snapshot.value.id}</p>
-          <button type="button" onClick={() => openCard?.(snapshot.value.id)}>
-            查看变量定义
-          </button>
+          <p>{variableLabel(snapshot.request.measurement.id)}</p>
+          <ReferencedDefinition research={research} basis={{ measurement: snapshot.request.measurement }} />
         </>
       )}
       {snapshot.kind === "material" && (
         <>
           <h3>{snapshot.value.name}</h3>
           <Scope material={snapshot.value} />
-          <button
-            type="button"
-            onClick={() => openCard?.(snapshot.value.measurement.id)}
-          >
-            查看变量定义
-          </button>
+          <ReferencedDefinition research={research}
+            basis={materialBasis(snapshot.value, snapshot.measurement_reading)} />
         </>
       )}
       {snapshot.kind === "exploration" && (

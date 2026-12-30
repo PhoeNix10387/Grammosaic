@@ -44,7 +44,7 @@ import {
   type SharedAssistantActivity,
 } from "./AssistantActivity";
 import type { Assistance } from "./useAssistant";
-import type { PathTarget, ResearchObjectReference } from "../../shared/api/workspace";
+import type { Measurement, PathTarget, ResearchObjectReference } from "../../shared/api/workspace";
 import {
   hasResearchElementDrag,
   readResearchElementsDrop,
@@ -178,7 +178,7 @@ export function Assistant({
   onNewDiscussionChange?: (value: boolean) => void;
   openCandidates?: (task: Task) => void;
   assistance: Assistance;
-  openCard: (id: string) => void;
+  openCard?: (measurement: Measurement) => void;
   openSource?: (source: { document_id: string; release: string }) => void;
   onExplore?: OpenExploration;
   prompt: string;
@@ -1036,9 +1036,9 @@ export function Assistant({
       ? (study.server.materials?.find((item) => item.id === value.material_id)
           ?.name ?? "研究材料")
       : value.kind === "variable"
-        ? (variableNames[value.measurement.id] ??
+        ? (variableNames[`${value.measurement.id}@${value.measurement.sha256}`] ??
           study.server.products?.find(
-            (product) => product.measurement.id === value.measurement.id,
+            (product) => product.measurement.id === value.measurement.id && product.measurement.sha256 === value.measurement.sha256,
           )?.name ??
           value.measurement.id)
         : value.kind === "literature"
@@ -1175,7 +1175,6 @@ export function Assistant({
             study={study}
             onResume={onResumePosition}
             variableNames={variableNames}
-            openCard={openCard}
             openSource={openSource}
             onExplore={onExplore}
             onOpenDelivery={onOpenDelivery}
@@ -1231,7 +1230,6 @@ export function Assistant({
               study={study}
               onResume={onResumePosition}
               variableNames={variableNames}
-              openCard={openCard}
               openSource={openSource}
               onExplore={onExplore}
             />

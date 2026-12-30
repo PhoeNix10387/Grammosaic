@@ -230,7 +230,7 @@ it("names derived attachments without replacing the submitted measurement identi
       setPrompt={vi.fn()}
       openCard={vi.fn()}
       references={[derived]}
-      variableNames={{ "dplace:derived_saved": "主要生计方式 · 合并农业类别" }}
+      variableNames={{ "dplace:derived_saved@saved-content": "主要生计方式 · 合并农业类别" }}
     />,
   );
   const label = screen.getByText("主要生计方式 · 合并农业类别");
@@ -260,6 +260,7 @@ it("keeps attachment overflow in a window and preserves draft, exact objects and
       prompt="保留附件草稿"
       setPrompt={vi.fn()}
       openCard={openCard}
+      variableNames={{ "GB:3@third": "GB:3" }}
       references={refs}
       removeReference={remove}
     />,
@@ -281,7 +282,7 @@ it("keeps attachment overflow in a window and preserves draft, exact objects and
     )!,
   );
   fireEvent.click(screen.getByRole("button", { name: "查看变量定义" }));
-  expect(openCard).toHaveBeenCalledWith("GB:3");
+  expect(openCard).toHaveBeenCalledWith({ id: "GB:3", sha256: "third" });
   expect((screen.getByLabelText("助手消息") as HTMLTextAreaElement).value).toBe(
     "保留附件草稿",
   );

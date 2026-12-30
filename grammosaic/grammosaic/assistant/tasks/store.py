@@ -797,10 +797,14 @@ class TaskStore:
                 return saved_response(previous_session, previous)
 
         from grammosaic.app.research.discussions import freeze_reference
+        from grammosaic.research.variable_references import save_definitions
 
+        definitions = {}
         references = (
             [
-                freeze_reference(self.service, owner, research_id, reference)
+                freeze_reference(
+                    self.service, owner, research_id, reference, definitions=definitions
+                )
                 for reference in (request.references or [])
             ]
             if action == "start" or action == "reply" and request.references is not None
@@ -814,6 +818,7 @@ class TaskStore:
             receipt = s.get(ReceiptRecord, (owner, body["operation_id"]))
             if receipt:
                 return saved_response(s, receipt)
+            save_definitions(s, definitions)
             if view := body.get("viewing"):
                 body["viewing"] = _pin_viewing(view, research)
                 if body["viewing"] is None:

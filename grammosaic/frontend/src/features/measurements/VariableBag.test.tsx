@@ -314,7 +314,7 @@ it("filters sources and processed materials while keeping names separate from co
   fireEvent.click(variable);
   expect(screen.queryByRole("button", { name: "查看 生计合并 的加工依据" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "查看 生计合并 的定义与加工前后" }));
-  expect(openCard).toHaveBeenCalledWith(cards[2], study.server.materials[2].id);
+  expect(openCard).toHaveBeenCalledWith(study.server.materials[2]);
   expect(study.context.active_analysis_id).toBe("analysis");
   view.rerender(<VariableBag {...props} cards={cards.slice(0, 2)} />);
   fireEvent.click(screen.getByRole("button", { name: "查看 生计合并 的加工依据" }));
@@ -670,7 +670,7 @@ it("explores scoped material IDs and leaves selection and definition opening ind
   fireEvent.click(
     screen.getByRole("button", { name: "查看 另一谱系材料 的定义" }),
   );
-  expect(openCard).toHaveBeenCalledWith(props.cards[0], second.id);
+  expect(openCard).toHaveBeenCalledWith(second);
   expect(onExplore).toHaveBeenCalledTimes(2);
   expect(study.flush).not.toHaveBeenCalled();
 });
@@ -686,7 +686,7 @@ it("finds a renamed material by either its adopted name or its source name", () 
     expect(screen.getByRole("checkbox", { name: "选择 本研究的读法" })).toBeTruthy();
   }
   fireEvent.click(screen.getByRole("button", { name: "查看 本研究的读法 的定义" }));
-  expect(openCard).toHaveBeenCalledWith(props.cards[0], adopted.id);
+  expect(openCard).toHaveBeenCalledWith(adopted);
 });
 
 it("adds items without notices or changing the current search and selection", () => {
@@ -926,7 +926,7 @@ it("identifies same-name readings by scope, interpretation and basis and cites t
   expect(other.getByText("排除可选形式")).toBeTruthy();
   expect(document.body.textContent).not.toContain("scientific-version");
   fireEvent.click(other.getByRole("button", { name: "查看 语言现象 的定义" }));
-  expect(openCard).toHaveBeenCalledWith(props.cards[0], second.id);
+  expect(openCard).toHaveBeenCalledWith(second);
   fireEvent.click(other.getByRole("button", { name: "查看 语言现象 的用途" }));
   expect(onLocate).toHaveBeenCalledWith(second);
   for (const row of rows) fireEvent.click(within(row).getByRole("checkbox"));

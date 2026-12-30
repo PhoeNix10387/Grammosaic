@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+HTMLDialogElement.prototype.close = function () { this.open = false; };
 import {
   cleanup,
   fireEvent,
@@ -35,7 +37,7 @@ vi.mock("../samples/LazyDomainVisualization", () => ({
   ),
 }));
 vi.mock("../../shared/api/workspace", () => ({
-  workspaceApi: { readReference: vi.fn() },
+  workspaceApi: { readReference: vi.fn(), variableDefinition: vi.fn() },
 }));
 vi.mock("../code/CodeRunsPanel", () => ({
   CodeRunReading: ({
@@ -207,17 +209,20 @@ it("reads a pending original only when its reader mounts, with the exact attachm
   expect(screen.getAllByText("语系：语系甲")).toHaveLength(2);
 });
 it("keeps submitted variable content from its snapshot and opens the original definition", () => {
-  const openCard = vi.fn();
+  vi.mocked(workspaceApi.variableDefinition).mockResolvedValue({
+    status: "unverified", original: null, current: null, current_measurement: null,
+  });
   render(
     <ReferenceReading
       research="r"
       snapshot={exploration(["old"])}
       variableNames={{ old: "原变量", new: "今天变量" }}
-      openCard={openCard}
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: "原变量" }));
-  expect(openCard).toHaveBeenCalledWith("old");
+  expect(workspaceApi.variableDefinition).toHaveBeenCalledWith("r", {
+    measurement: { id: "old", sha256: "original" }, adoption: { id: "material-old", digest: "a".repeat(64) },
+  }, expect.any(AbortSignal));
   expect(screen.queryByText("今天变量")).toBeNull();
   expect(workspaceApi.readReference).not.toHaveBeenCalled();
 });
@@ -253,11 +258,12 @@ it("uses the existing variable definition entry without resolving an attachment"
         kind: "variable",
         measurement: { id: "original", sha256: "sha" },
       }}
+      variableNames={{ "original@sha": "原变量" }}
       openCard={openCard}
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: "查看变量定义" }));
-  expect(openCard).toHaveBeenCalledWith("original");
+  expect(openCard).toHaveBeenCalledWith({ id: "original", sha256: "sha" });
   expect(workspaceApi.readReference).not.toHaveBeenCalled();
 });
 it("opens the attached paper by its saved document and does not claim unread bibliography as text", () => {
@@ -724,14 +730,15 @@ const parallelSnapshot = (): Extract<
 it("reads parallel frozen materials with their own names and scopes and reopens the original column B", () => {
   const snapshot = parallelSnapshot();
   const onExplore = vi.fn();
-  const openCard = vi.fn();
+  vi.mocked(workspaceApi.variableDefinition).mockResolvedValue({
+    status: "unverified", original: null, current: null, current_measurement: null,
+  });
   render(
     <ReferenceReading
       research="r"
       snapshot={snapshot}
       variableNames={{ "source:Y": "同一来源变量" }}
       onExplore={onExplore}
-      openCard={openCard}
     />,
   );
   const materials = screen.getByLabelText("讨论时的材料与范围");
@@ -754,7 +761,11 @@ it("reads parallel frozen materials with their own names and scopes and reopens 
   fireEvent.click(
     within(materials).getByRole("button", { name: "另一个范围解释" }),
   );
-  expect(openCard).toHaveBeenCalledExactlyOnceWith("source:Y");
+  expect(workspaceApi.variableDefinition).toHaveBeenCalledExactlyOnceWith("r", {
+    measurement: { id: "source:Y", sha256: "measurement" },
+    adoption: { id: "original:B", digest: "b".repeat(64) },
+  }, expect.any(AbortSignal));
+  fireEvent.click(screen.getByRole("button", {name: "关闭窗口"}));
   fireEvent.click(screen.getByRole("button", { name: "在工作区查看" }));
   expect(onExplore).toHaveBeenCalledExactlyOnceWith({
     ...snapshot.request,

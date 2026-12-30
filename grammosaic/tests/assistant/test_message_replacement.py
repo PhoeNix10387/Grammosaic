@@ -9,6 +9,8 @@ from grammosaic.assistant.tasks.store import ReplaceUserMessage
 from grammosaic.errors import ConflictError
 from grammosaic.storage.workspace import ResearchActivityRow, TaskRow
 from tests.fixtures.assistant.actions import action_lab, clients, start  # noqa: F401
+from tests.fixtures.data.code_foundation import code_foundation
+from tests.fixtures.research_journey import journey
 from tests.fixtures.workspace import op
 
 
@@ -475,9 +477,13 @@ def test_edit_message_restores_previous_working_script(action_lab):
     with store.database.session() as session:
         session.get(TaskRow, task["id"]).status = "running"
         session.commit()
-    revision = save_file(*scope, "model.py", base_revision=initial["revision"], old_text="1", new_text="2",
-                         task_context={"task_id": task["id"], "generation": task["generation"]})
-    latest = next(item.editable_message for item in store.summaries(lab.owner, rid) if item.id == task["id"])
+    revision = save_file(
+        *scope, "model.py", base_revision=initial["revision"], old_text="1", new_text="2",
+        task_context={"task_id": task["id"], "generation": task["generation"]},
+    )
+    latest = next(
+        item.editable_message for item in store.summaries(lab.owner, rid) if item.id == task["id"]
+    )
     replace_message(store, lab.owner, rid, edit(lab, latest.event_id))
     assert read_file(*scope, "model.py")["revision"] == initial["revision"]
     assert read_file(*scope, "model.py", revision["revision"])["text"] == "x = 2"
@@ -499,7 +505,8 @@ def test_replacing_resolving_reply_reopens_its_parent_with_new_generation(
     }, status="succeeded")
     rid = lab.research["id"]
     summaries = {item.id: item for item in store.summaries(lab.owner, rid)}
-    updated, _ = replace_message(store, lab.owner, rid, edit(lab, summaries[reply["id"]].editable_message.event_id))
+    latest = summaries[reply["id"]].editable_message
+    updated, _ = replace_message(store, lab.owner, rid, edit(lab, latest.event_id))
     reopened = store.get(lab.owner, rid, parent["id"])
     assert reopened["status"] == "queued"
     assert not reopened.get("work_resolution")
@@ -598,3 +605,47 @@ def test_replaced_question_with_same_script_discards_its_working_inputs(
         queued.run()
     assert not root.exists()
     assert lab.a.get(lab.root + "/code-runs/" + before.id).status_code == 404
+
+
+def test_replacement_cannot_attach_a_variable_created_by_the_withdrawn_turn(journey):
+    from grammosaic.research.objects import TransformMaterials
+    from tests.fixtures.assistant.actions import finish
+
+    lab = journey
+    lab.runtime = lab.a.app.state.assistant
+    store = lab.runtime.store
+    scope = lab.owner, lab.research["id"]
+    source = {"id": "dplace:X1", "sha256": lab.variables.cards["dplace:X1"]["sha256"]}
+    bag = lab.a.post(lab.root + "/bag", json={"variables": [source]}).raise_for_status().json()
+    task = start(lab, "把这列逐值加 3")
+    with store.database.session() as session:
+        session.get(TaskRow, task["id"]).status = "running"
+        session.commit()
+    result = lab.service.transform_materials(
+        *scope,
+        TransformMaterials(
+            **op(
+                input_variable_ids=[bag["materials"][0]["id"]],
+                method={"kind": "affine", "offset": 3, "unit": "score"},
+            )
+        ),
+        task_context={"task_id": task["id"], "generation": task["generation"]},
+    )
+    finish(lab, task)
+    card = result["product"]["measurement"]
+    product = lab.service.transform(*scope, card["id"])
+    assert next(r.value for r in product.observations if r.object_id == "s3") == 6
+    before = lab.service.get(*scope)
+    (original,) = store.summaries(*scope)
+    request = op(
+        event_id=original.editable_message.event_id,
+        text="请解释加工后的变量",
+        references=[{"kind": "variable", "measurement": card}],
+    )
+    response = lab.a.post(lab.root + "/messages/replace", json=request)
+    assert response.status_code == 409, response.text
+    assert "即将撤回的加工变量" in response.text
+    assert not lab.queued
+    assert store.summaries(*scope) == [original]
+    assert lab.service.get(*scope) == before
+    assert lab.service.transform(*scope, card["id"]) == product

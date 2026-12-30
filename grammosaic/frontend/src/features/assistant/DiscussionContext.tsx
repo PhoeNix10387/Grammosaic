@@ -1,3 +1,4 @@
+import { ReferencedDefinition, variableLabel } from "../measurements/ReferencedDefinition";
 import { isMessageCitation, researchReferenceKey } from "../../shared/ResearchElement";
 import { viewLabel } from "../samples/readingLabels";
 import { quoteCaption } from "../../shared/MessageDiscussion";
@@ -73,7 +74,6 @@ function SingleDiscussionContext({
   snapshot,
   onResume,
   variableNames,
-  openCard,
   initiallyOpen = false,
 }: {
   task?: TaskDetail;
@@ -81,7 +81,6 @@ function SingleDiscussionContext({
   snapshot: Snapshot;
   initiallyOpen?: boolean;
   variableNames?: Record<string, string>;
-  openCard?: (id: string) => void;
   onResume?: (position: ReadingPosition) => void;
 }) {
   const target =
@@ -161,7 +160,6 @@ function SingleDiscussionContext({
             onResearchChanged={study ? () => study.refresh() : undefined}
             research={study?.server.id ?? task?.research_id ?? ""}
             variableNames={variableNames}
-            openCard={openCard}
           />
         </>
       )}
@@ -183,7 +181,7 @@ function discussionTargets<T extends Snapshot | SummaryReference>(refs: T[]) {
   const counts = new Map<string, number>();
   const targets = refs.flatMap((item, index) => {
     const ref = item.request;
-    if (ref.kind === "variable" || !hasDiscussionReference(ref)) return [];
+    if (!hasDiscussionReference(ref)) return [];
     const key = researchReferenceKey(ref);
     if (seen.has(key)) return [];
     seen.add(key);
@@ -287,12 +285,23 @@ function OriginalFigureLink({
   );
 }
 
+function ReferencedVariable({research, measurement}: {
+  research: string;
+  measurement: components["schemas"]["Measurement"];
+}) {
+  return (
+    <div className="assistant-detail discussion-context">
+      <ReferencedDefinition research={research} basis={{measurement}} className="assistant-detail-trigger"
+        label={"查看变量定义　" + variableLabel(measurement.id)} />
+    </div>
+  );
+}
+
 function FullDiscussionContext({
   task,
   study,
   onResume,
   variableNames = {},
-  openCard,
   openSource,
   onExplore,
   openReferenceIndex,
@@ -301,7 +310,6 @@ function FullDiscussionContext({
   study?: Study;
   onResume?: (position: ReadingPosition) => void;
   variableNames?: Record<string, string>;
-  openCard?: (id: string) => void;
   openSource?: (source: { document_id: string; release: string }) => void;
   onExplore?: OpenExploration;
   openReferenceIndex?: number;
@@ -309,7 +317,9 @@ function FullDiscussionContext({
   return (
     <>
       {task && discussionTargets(task.references).map(({ item: snapshot, index, label }) =>
-        snapshot.kind === "common_sample" ? (
+        snapshot.kind === "variable" ? (
+          <ReferencedVariable key={index} research={task.research_id} measurement={snapshot.request.measurement} />
+        ) : snapshot.kind === "common_sample" ? (
           <SampleHistory
             key={index}
             study={task.research_id}
@@ -378,7 +388,6 @@ function FullDiscussionContext({
                 onResearchChanged={study ? () => study.refresh() : undefined}
                 research={study?.server.id ?? task?.research_id ?? ""}
                 variableNames={variableNames}
-                openCard={openCard}
                 openSource={openSource}
                 onExplore={
                   onExplore &&
@@ -399,7 +408,6 @@ function FullDiscussionContext({
             study={study}
             onResume={onResume}
             variableNames={variableNames}
-            openCard={openCard}
           />
         ),
       )}
@@ -424,6 +432,8 @@ export function DiscussionContext(props: DiscussionProps) {
   const reading = task.viewing;
   const originalReading = () => {
     if (!reading || !hasDiscussionReference(reading) || !task.references.every(ref => isMessageCitation(ref.request))) return null;
+    if (reading.kind === "variable")
+      return <ReferencedVariable research={task.research_id} measurement={reading.measurement} />;
     if (reading.kind === "common_sample")
       return <SampleHistory study={task.research_id} reference={reading} />;
     const label = originalFigureLabel(reading);
@@ -435,7 +445,7 @@ export function DiscussionContext(props: DiscussionProps) {
         className="discussion-context" discussionReference={reading}>
         {(close) => (
           <PendingReferenceReading retained research={task.research_id} reference={reading}
-            variableNames={props.variableNames} openCard={props.openCard}
+            variableNames={props.variableNames}
             openSource={props.openSource} onExplore={props.onExplore && (reference => {
               close();
               props.onExplore?.(reference);
@@ -500,7 +510,9 @@ function LazyDiscussionContext({
   return (
     <>
       {discussionTargets(task.references).map(({ item: reference, index, label }) =>
-        reference.request.kind === "common_sample" ? (
+        reference.request.kind === "variable" ? (
+          <ReferencedVariable key={index} research={task.research_id} measurement={reference.request.measurement} />
+        ) : reference.request.kind === "common_sample" ? (
           <SampleHistory
             key={index}
             study={task.research_id}

@@ -1,6 +1,6 @@
 import { createContext } from "react";
 import type { ResearchFile } from "../../shared/api/files";
-import type { InquiryOverview, PathTarget } from "../../shared/api/workspace";
+import type { InquiryOverview, Measurement, PathTarget } from "../../shared/api/workspace";
 import type { Task } from "./taskState";
 import type { CitedRow } from "../evidence/SourceReadings";
 
@@ -16,6 +16,7 @@ export const ReplyReading = createContext<
       openTable: (value: UploadReading) => void;
       openMessage?: (id: string) => void;
       openTarget: (target: PathTarget) => void;
+      currentVariable?: (measurement: Measurement) => (() => void) | undefined;
     }
   | undefined
 >(undefined);

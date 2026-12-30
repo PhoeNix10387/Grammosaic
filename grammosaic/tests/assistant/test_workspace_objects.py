@@ -23,7 +23,7 @@ from tests.fixtures.workspace import op
 
 
 class Evidence:
-    cards = {}
+    cards = {"grambank:GB001": {"id": "grambank:GB001", "sha256": "one"}}
     manifest_bytes = b"synthetic"
 
     def mentioned_ids(self, text):
@@ -176,6 +176,7 @@ def test_multiple_attachments_capture_original_semantics_and_user_text(workspace
         "exploration",
     ]
     assert [ref["value"]["activity"]["title"] for ref in task["references"][:2]] == ["A", "B"]
+    assert task["references"][2]["original_definition"]["id"] == "grambank:GB001"
     activity(w, "Changed A", a["id"])
     original = w.store.get(w.owner, w.research["id"], task["id"])
     assert original["references"][0]["value"]["activity"]["title"] == "A"

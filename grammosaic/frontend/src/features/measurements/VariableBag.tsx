@@ -62,7 +62,7 @@ const naturalOrder = new Intl.Collator("en", {
 type Props = {
   study: Study;
   cards: CardRef[];
-  openCard: (card: CardRef, materialId: string) => void;
+  openCard: (material: Material) => void;
   onExplore?: (materialIds: string[]) => void;
   onAddToExploration?: (materials: Material[]) => void;
   onProcess?: (materialIds: string[]) => void;
@@ -544,14 +544,14 @@ function MaterialsBrowser({
           </span>
         </button>
         <div className="bag-row-actions">
-          {card && (
+          {(!product || card) && (
             <button
               type="button"
               className="text-button"
               title={`查看${inspection}`}
               aria-label={`查看 ${name} 的${inspection}`}
               aria-describedby={descriptionId}
-              onClick={() => openCard(card, measurement.id)}
+              onClick={() => openCard(measurement)}
             >
               <Icon name="book" size={15} />
             </button>

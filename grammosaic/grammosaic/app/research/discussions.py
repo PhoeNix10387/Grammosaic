@@ -394,12 +394,9 @@ def coverage_members(data, request):
     )
 
 
-def freeze_reference(researches, owner, research_id, request):
+def freeze_reference(researches, owner, research_id, request, *, definitions=None):
     """Capture message semantics once; browser state never supplies its referent."""
-    from grammosaic.research.discussion_contracts import (
-        ExplorationSnapshot,
-        VariableSnapshot,
-    )
+    from grammosaic.research.discussion_contracts import ExplorationSnapshot
 
     if request.kind in {"exploration", "visualization"} and (
         request.selection_mode or request.site_indices
@@ -741,10 +738,9 @@ def freeze_reference(researches, owner, research_id, request):
                 **_processing_attachment(record, draft),
             ).model_dump(mode="json")
     if request.kind == "variable":
-        with researches.database.session() as session:
-            record = researches.owned(session, owner, research_id)
-            researches.validate_measurements(record, [request.measurement.model_dump(mode="json")])
-        return VariableSnapshot(request=request, value=request.measurement).model_dump(mode="json")
+        from grammosaic.research.variable_references import variable_snapshot
+
+        return variable_snapshot(researches, owner, research_id, request, definitions)
     if request.kind == "exploration":
         with researches.database.session() as session:
             record = researches.owned(session, owner, research_id)

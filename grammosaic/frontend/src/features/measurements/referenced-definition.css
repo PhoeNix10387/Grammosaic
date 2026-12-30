@@ -1,0 +1,40 @@
+.modal.modal-reading.definition-window:not(.modal-with-assistant):has(.referenced-definition + .referenced-definition) {
+  width: 1080px;
+}
+.definition-verdict {
+  margin: 0 auto 20px;
+  max-width: 78rem;
+  line-height: 1.7;
+}
+.definition-editions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  max-width: 78rem;
+  margin: 0 auto;
+  gap: 24px;
+}
+.referenced-definition {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  line-height: 1.6;
+}
+.referenced-definition:only-child {
+  max-width: 78ch;
+}
+.referenced-definition header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  align-items: baseline;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+.referenced-definition header span {
+  font-size: var(--text-small);
+  color: var(--color-text-secondary);
+}
+.referenced-definition :is(h3, p) { margin: 0; }
+.referenced-definition .variable-codes :is(th, td):first-child { width: 7.5rem; }
+.referenced-definition .code-description { color: var(--color-text-secondary); }

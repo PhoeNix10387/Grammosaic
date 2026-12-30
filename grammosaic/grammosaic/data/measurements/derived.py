@@ -23,7 +23,7 @@ def direct_input_record(row):
 
 
 def product_dependencies(product, products, *, used_only=False):
-    """Resolve exact saved direct inputs once; never replace frozen definitions by current ones."""
+    """Resolve each exact saved input once, in dependency order (parents before consumers)."""
     result, visiting = {}, set()
 
     def visit(current):

@@ -497,7 +497,10 @@ class ResearchActionService:
 
     def reply_user(self, owner, research_id, command):
         """HTTP user input only. Do not register this method as a model tool."""
+        from grammosaic.research.variable_references import save_definitions
+
         frozen_references = None
+        definitions = {}
         resources = None
         measurement_readings = {}
 
@@ -527,7 +530,9 @@ class ResearchActionService:
                 )
             if command.references is not None:
                 frozen_references = [
-                    freeze_reference(self.research, owner, research_id, reference)
+                    freeze_reference(
+                        self.research, owner, research_id, reference, definitions=definitions
+                    )
                     for reference in command.references
                 ]
             resources = self.tasks.resources()
@@ -535,6 +540,7 @@ class ResearchActionService:
         def write(session):
             from grammosaic.research import background_work
 
+            save_definitions(session, definitions)
             question = self._load(session, owner, research_id, command.question_id, "question")
             if question.consumed_by:
                 raise ConflictError("该问题已经保存回复，请读取原回执。")

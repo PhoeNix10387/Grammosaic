@@ -116,6 +116,7 @@ import {
 import {
   workspaceApi,
   type Material,
+  type Measurement,
   type ResearchObjectReference,
   type ResearchAnalysis,
   type PathNode,
@@ -123,6 +124,7 @@ import {
   type ResearchDelivery,
 } from "../shared/api/workspace";
 import { Card } from "../features/measurements/VariableDefinition";
+import { DefinitionDialog, materialBasis } from "../features/measurements/ReferencedDefinition";
 import { Modal } from "../shared/Modal";
 import { WorkspacePanel } from "../shared/WorkspacePanel";
 import {
@@ -765,6 +767,21 @@ export function Workspace({
         : {}),
     });
   };
+  const [definitionSubject, setDefinitionSubject] = useState<Material | Measurement>();
+  const exactCard = ({ id, sha256 }: Measurement) =>
+    variableCards.find(item => item.id === id && item.sha256 === sha256);
+  const inspectVariable = (subject: Material | Measurement) => {
+    const material = "measurement" in subject ? subject : undefined;
+    const match = exactCard("measurement" in subject ? subject.measurement : subject);
+    if (match && !card) setCard(match, material?.id, material?.adoption?.digest);
+    else setDefinitionSubject(subject);
+  };
+  const currentVariable = (measurement: Measurement) => {
+    const match = exactCard(measurement);
+    // An already open card would stay behind the active reading dialog.
+    if (!match || card) return;
+    return () => setCard(match);
+  };
   const adjustProduct = async () => {
     if (!product || !card) return;
     const original = card;
@@ -1081,11 +1098,7 @@ export function Workspace({
             }
             if (!saved || saved.id !== id || saved.adoption?.digest !== version)
               throw new Error("无法读取这次保存的材料版本。");
-            const measurement = saved.measurement;
-            const variable = variableCards.find(c =>
-              c.id === measurement.id && c.sha256 === measurement.sha256);
-            if (!variable) throw new Error("无法读取这次保存的材料版本。");
-            setCard(variable, id, version);
+            inspectVariable(saved);
           });
         } else setCommandError("找不到这份材料。");
         break;
@@ -1669,7 +1682,7 @@ export function Workspace({
             }
           : undefined
       }
-      openCard={(id) => setCard(findVariable(id))}
+      openCard={inspectVariable}
       openSource={openSource}
       prompt={prompt}
       recommendationDraft={recommendationDraft}
@@ -2360,6 +2373,7 @@ export function Workspace({
       <ReplyReading.Provider value={{
         research: study.server.id, files: study.server.files, tasks: assistance.tasks, inquiry,
         openTarget: openReplyTarget,
+        currentVariable,
         openMessage: (id) => {
           pauseFollowing();
                 setReturnReader(undefined);
@@ -2457,7 +2471,7 @@ export function Workspace({
             onClose={() => setChoicesOpen(false)}
             onExplore={openExploration}
             cards={data.manifest.cards}
-            onInspectVariable={(id) => setCard(findVariable(id))}
+            onInspectVariable={inspectVariable}
             onAdopted={(proposal) => {
               if (proposal.kind !== "measurements") return;
               const selected = bagMaterials(study.snapshot()).filter(
@@ -3279,11 +3293,7 @@ export function Workspace({
                   setCommandError((e as Error).message);
                 }
               }}
-              onRead={material => {
-                const card = variableCards.find(c => c.id === material.measurement.id && c.sha256 === material.measurement.sha256);
-                if (card) setCard(card, material.id, material.adoption?.digest);
-                else setCommandError("这份材料的测量定义暂时无法打开。");
-              }}
+              onRead={inspectVariable}
               onExplore={materials => {
                 const ref = materialExploration(materials.map(m => m.id));
                 openExploration({...ref, query:{...ref.query,input_materials:materials}},false);
@@ -3305,7 +3315,7 @@ export function Workspace({
                 study={study}
                 focusMaterials={shelfFocus}
                 cards={variableCards}
-                openCard={(card, id) => setCard(card, id, registered.find(m => m.id === id)?.adoption?.digest)}
+                openCard={inspectVariable}
                 discover={() => {
                   pauseFollowing();
                   setMaterialsOpen(false);
@@ -3401,6 +3411,12 @@ export function Workspace({
               close={() => setCommonSample(undefined)}
             />
             </ReaderPlaceProvider>
+          )}
+          {definitionSubject && (
+            <DefinitionDialog research={study.server.id}
+              basis={"measurement" in definitionSubject ? materialBasis(definitionSubject) : { measurement: definitionSubject }}
+              material={"measurement" in definitionSubject ? definitionSubject : undefined}
+              close={() => setDefinitionSubject(undefined)} />
           )}
           {card && (
             <Modal

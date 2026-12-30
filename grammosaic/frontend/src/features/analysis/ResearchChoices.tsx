@@ -18,7 +18,8 @@ import {
   type OpenExploration,
   PendingReferenceReading,
 } from "../assistant/ReferenceReading";
-import type { ResearchObjectReference } from "../../shared/api/workspace";
+import { variableLabel } from "../measurements/ReferencedDefinition";
+import type { Measurement, ResearchObjectReference } from "../../shared/api/workspace";
 
 type Requirement = NonNullable<Study["server"]["requirements"]>[number];
 type Target = Requirement["targets"][number];
@@ -311,7 +312,7 @@ export function ResearchChoices({
   onClose?: () => void;
   beforeAdopt: () => Promise<void>;
   cards?: CardRef[];
-  onInspectVariable?: (id: string) => void;
+  onInspectVariable?: (measurement: Measurement) => void;
   onExplore?: OpenExploration;
   onAdopted?: (proposal: Proposal) => void;
 }) {
@@ -461,41 +462,17 @@ export function ResearchChoices({
         : undefined,
     );
   };
-  const variableName = (id: string) => {
-    const card = cards.find((item) => item.id === id);
-    return card ? card.name : id;
-  };
-  const variableElement = ({
-    id,
-    proposal,
-  }: {
-    id: string;
-    proposal: Proposal;
-  }) => {
-    const measurement =
-      proposal.measurements?.find((item) => item.id === id) ??
-      cards.find((item) => item.id === id);
-    return (
-      <ResearchElement
-        key={id}
-        researchId={study.server.id}
-        reference={
-          measurement
-            ? {
-                kind: "variable",
-                measurement: { id, sha256: measurement.sha256 },
-              }
-            : null
-        }
-        label={variableName(id)}
-        onOpen={
-          onInspectVariable
-            ? () => inspect(() => onInspectVariable(id))
-            : undefined
-        }
-      />
-    );
-  };
+  const variableName = ({id, sha256}: Measurement) =>
+    cards.find(item => item.id === id && item.sha256 === sha256)?.name ?? variableLabel(id);
+  const variableElement = (measurement: Measurement) => (
+    <ResearchElement
+      key={measurement.id}
+      researchId={study.server.id}
+      reference={{ kind: "variable", measurement }}
+      label={variableName(measurement)}
+      onOpen={onInspectVariable ? () => inspect(() => onInspectVariable(measurement)) : undefined}
+    />
+  );
   const renderProposal = (proposal: Proposal) => (
     <article
       className="research-suggestion"
@@ -507,7 +484,7 @@ export function ResearchChoices({
         <strong>变量建议</strong>
         <div className="suggestion-targets">
           <small>加入变量背包</small>
-          {proposal.measurements?.map(({id}) => variableElement({id,proposal}))}
+          {proposal.measurements?.map(variableElement)}
         </div>
         <span>
           {
@@ -683,7 +660,7 @@ export function ResearchChoices({
           ) && <p>暂无待选建议。</p>}
         {adopted && (
           <p role="status" className="suggestion-adopted">
-            已加入变量背包　{adopted.measurements?.map(({id}) => variableName(id)).join("、")}
+            已加入变量背包　{adopted.measurements?.map(variableName).join("、")}
           </p>
         )}
         {!!proposals.value?.some(

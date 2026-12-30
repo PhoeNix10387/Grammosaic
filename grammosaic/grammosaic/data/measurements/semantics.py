@@ -21,6 +21,21 @@ def code_key(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
+def declaration(definition: MeasurementDefinition):
+    """Scientific inputs shared by source references, adoptions and calculations."""
+    content = definition.model_dump(mode="json", exclude={"evidence"})
+    for binding in content["bindings"]:
+        binding["source"].pop("version")
+    for item in content["value_domain"]["categories"]:
+        item.pop("evidence")
+    return content
+
+
+def same_declaration(left: MeasurementDefinition, right: MeasurementDefinition):
+    """Source coordinates may move. A change in binding, domain or code type matters."""
+    return code_key(declaration(left)) == code_key(declaration(right))
+
+
 # Whole declarations only. In particular, 'Missing /p/' is a measured category.
 _DECLARATIONS = {
     "unknown": "unknown",

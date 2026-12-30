@@ -1,5 +1,6 @@
 """Cross-release checks should follow the operation's scientific inputs."""
 
+import json
 from functools import cache
 
 import pytest
@@ -12,12 +13,15 @@ from grammosaic.data.exploration.sampling import select_population_sample
 from grammosaic.data.exploration.transforms import execute_transform
 from grammosaic.data.exploration.types import ListMember
 from grammosaic.errors import ConflictError, InvalidInputError
+from grammosaic.research.code_inputs import MaterialsInput, resolve_files
 from grammosaic.research.exploration_inputs import exploration_inputs
 from grammosaic.research.material_description import read_material_population
 from grammosaic.research.objects import ResearchExplorationQuery
 from tests.fixtures.data import code_foundation as sources
 from tests.fixtures.data.code_measurements import build, declaration, frozen
+from tests.fixtures.parallel_materials import adopt
 from tests.fixtures.research_journey import journey as journey
+from tests.fixtures.workspace import op
 
 
 @pytest.fixture(scope="module")
@@ -25,7 +29,7 @@ def release(tmp_path_factory):
     """Rebuild complete independent installations, including their association tables."""
 
     @cache
-    def prepare(change):
+    def prepare(change, *, next_release=False):
         cldf = sources.cldf
         classify = glottolog.prepare
 
@@ -56,12 +60,24 @@ def release(tmp_path_factory):
                         ["s7", "New", "society", "sample", "lang0004", 5, 5, "xd7", ""]
                     )
                     tables["data.csv"][1].append(["x7", "s7", "X1", "7", ""])
-            return cldf(path, tables)
+            result = cldf(path, tables)
+            if path.name == "native-dplace" and next_release:
+                (path / "provenance.json").write_text(json.dumps({"commit": "synthetic-next"}))
+            return result
 
         def tree(path, output):
             if change == "classification":
                 root = path / "languoids/tree"
                 (root / "fami0001/lang0001").rename(root / "lang0001")
+            family = path / "languoids/tree/fami0001"
+            if change == "branch":
+                branch = family / "bran0001"
+                branch.mkdir()
+                (branch / "md.ini").write_text("[core]\nname = Branch\nlevel = family\n")
+                (family / "lang0001").rename(branch / "lang0001")
+            if change == "level":
+                node = family / "lang0001/md.ini"
+                node.write_text(node.read_text().replace("level = language", "level = dialect"))
             return classify(path, output)
 
         with pytest.MonkeyPatch.context() as patch:
@@ -203,6 +219,43 @@ def test_saved_public_definition_cannot_mask_different_meaning(code_foundation, 
     saved = read_observations(*code_foundation, query).variables[0].measurement
     with pytest.raises(ConflictError, match="来源定义"):
         read_observations(*release("definition"), query, measurement_definitions={saved.id: saved})
+
+
+@pytest.mark.parametrize("change", ["other_column", "value", "definition"])
+def test_saved_material_binds_the_new_read_at_mount_and_transform(
+    journey, release, change, tmp_path, monkeypatch
+):
+    f = journey
+    material = adopt(f, "dplace:X1")
+    _, catalog = release(change, next_release=True)
+    old_card = material["measurement"]
+    assert old_card["sha256"] != catalog.cards[old_card["id"]]["sha256"]
+    monkeypatch.setattr(f.service, "evidence", catalog)
+    ids = [material["id"]]
+    files = [MaterialsInput(name="input", kind="materials", material_ids=ids)]
+    folder = tmp_path / "work"
+
+    def mount():
+        resolve_files(f.service, f.owner, f.research["id"], files, folder)
+        return json.loads((folder / "input").read_text())["observations"]
+
+    command = op(
+        input_variable_ids=ids, method={"kind": "affine", "offset": 5, "unit": "score"}
+    )
+    result = f.a.post(f.root + "/materials/transform", json=command)
+    if change == "definition":
+        with pytest.raises(ConflictError, match="来源定义"):
+            mount()
+        assert result.status_code == 409 and "来源定义" in result.text
+        assert not f.a.get(f.root).json()["products"]
+    else:
+        assert result.status_code == 200, result.text
+        expected = 13.5 if change == "value" else 12.5
+        assert float(mount()[0]["raw_value"]) == expected
+        product = result.json()["product"]["measurement"]["id"]
+        saved = f.a.get(f.root + "/transforms/" + product).raise_for_status().json()
+        assert saved["observations"][0]["value"] == expected + 5
+    assert f.a.get(f.root).json()["materials"][0] == material
 
 
 def test_changed_snapshot_can_be_used_as_new_child_without_rewriting_parents(
@@ -505,3 +558,159 @@ def test_script_only_checks_projected_rows_within_the_contribution(
                 {"variables": [child.variable_id, parent.variable_id]},
                 products={**parents, child.variable_id: child},
             )
+
+
+@pytest.mark.parametrize("change", ["branch", "level"])
+def test_script_compares_mounted_paths_within_the_same_family(release, code_foundation, change):
+    updated = release(change)
+    key = "grambank:Y1"
+
+    def measure(installation, *, fixed=False):
+        pop = read_observations(*installation, {"variables": [key]})
+        if fixed:
+            member = ListMember(label="L2", language_keys=["grambank:l2"], society_key=None)
+            pop = restrict_to_list(installation[0], pop, "list:2", "L2", [member])
+        nodes = {n.id: n for n in pop.topology.nodes}
+        values = []
+        for language in pop.topology.languages:
+            node = nodes[language.node_id]
+            score = int(node.level == "language")
+            while node.parent_id:
+                node = nodes[node.parent_id]
+                score += 1
+            values.append(dict(object_key=language.object_key, value=score))
+        return pop, build(declaration(pop, values=values), pop)
+
+    def read(installation, product):
+        result = read_observations(
+            *installation,
+            {"variables": [product.variable_id]},
+            products={product.variable_id: product},
+        )
+        return {r.object_key: r.value for r in result.observations if r.status == "usable"}
+
+    before, saved = measure(code_foundation)
+    after, fresh = measure(updated)
+    assert before.observations == after.observations
+    assert read(code_foundation, saved)["grambank:l1"] != read(updated, fresh)["grambank:l1"]
+    with pytest.raises(ConflictError, match=key):
+        read(updated, saved)
+    _, fixed = measure(code_foundation, fixed=True)
+    assert read(updated, fixed) == {"grambank:l2": 2}
+    # A society may have the same Glottocode, but its file contains no language tree.
+    society = _products(code_foundation, "dplace:X1")
+    assert _read(updated, society) == _read(code_foundation, society)
+
+
+def _script_using(installation, parents, column, subject, *, selector="object_keys", omit=False):
+    anchor = "grambank:Y1"
+    ids = [anchor, column]
+    pop = read_observations(*installation, {"variables": ids}, products=parents)
+    chosen = next(r for r in pop.observations if r.variable_id == column and r.object_id == subject)
+    record = chosen.object_key if selector == "object_keys" else chosen.observation_id
+    use = {"file": "materials.json", "variable_id": column, selector: [record]}
+    values = [
+        dict(object_key=r.object_key, value=chosen.value or 0, sources=[use])
+        for r in pop.observations
+        if r.variable_id == anchor
+    ]
+    if omit:
+        del values[-1]["sources"]
+    return build_code_measurement(
+        declaration(pop, input_variable_ids=ids, values=values),
+        {"materials.json": frozen(pop)},
+        variable_id="derived:context-" + subject,
+        run_id="context",
+        artifact_name="context.json",
+        artifact_sha256="f" * 64,
+        product_sources={key: p.source_variable_ids for key, p in parents.items()},
+    )
+
+
+def _scores(installation, parents, *columns):
+    products = {**parents, **{p.variable_id: p for p in columns}}
+    result = read_observations(
+        *installation, {"variables": [p.variable_id for p in columns]}, products=products
+    )
+    return [r.value for r in result.observations]
+
+
+@pytest.mark.parametrize("selector", ["object_keys", "observation_ids"])
+def test_only_used_observations_propagate_through_pointwise_chains(
+    code_foundation, release, selector
+):
+    parent = _pointwise(code_foundation)
+    parents = {parent.variable_id: parent}
+    second = execute_transform(
+        *code_foundation,
+        dict(
+            input_variable_ids=[parent.variable_id],
+            output_variable_id="derived:twice",
+            method=dict(kind="affine", multiplier=2, unit="score"),
+        ),
+        products=parents,
+    )
+    parents[second.variable_id] = second
+    key = second.variable_id
+    third = _script_using(code_foundation, parents, key, "s3", selector=selector)
+    first = _script_using(code_foundation, parents, key, "s1", selector=selector)
+    partial = _script_using(code_foundation, parents, key, "s3", selector=selector, omit=True)
+    frozen = [p.model_dump_json() for p in parents.values()]
+    changed = release("value")
+    assert _scores(changed, parents, third) == [12] * 4
+    assert _scores(release("new_candidate"), parents, third) == [12] * 4
+    for request in [(first,), (partial,), (third, first), (first, third), (third, parent)]:
+        with pytest.raises(ConflictError, match="dplace:X1"):
+            _scores(changed, parents, *request)
+    with pytest.raises(ConflictError, match="dplace:X1"):
+        _scores(release("definition"), parents, third)
+    assert [p.model_dump_json() for p in parents.values()] == frozen
+
+
+def test_component_used_once_still_depends_on_its_fitting_sample(code_foundation, release):
+    from grammosaic.data.exploration.reductions import component_product, fit_reduction
+
+    fit = fit_reduction(
+        *code_foundation,
+        dict(
+            input_variable_ids=["dplace:X1", "dplace:Xcat"],
+            method=dict(kind="reduction", algorithm="famd"),
+        ),
+        calculation_id="component",
+    )
+    component = component_product(fit, 1, "derived:component")
+    parents = {component.variable_id: component}
+    child = _script_using(code_foundation, parents, component.variable_id, "s3")
+    assert _scores(release("unrelated"), parents, child)
+    with pytest.raises(ConflictError, match="dplace:X1"):
+        _scores(release("value"), parents, child)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [dict(kind="formula", expression="x1 + x2", unit="score"), dict(kind="composite", mode="sum")],
+)
+def test_same_object_combination_needs_every_operand(code_foundation, release, method):
+    combined = execute_transform(
+        *code_foundation,
+        dict(
+            input_variable_ids=["dplace:X1", "dplace:X2"],
+            output_variable_id="derived:sum",
+            method=method,
+        ),
+    )
+    # Both objects have one missing operand, on opposite sides of the sum.
+    # The script uses the status of s2, whose second input changes.
+    parents = {combined.variable_id: combined}
+    second = _script_using(code_foundation, parents, combined.variable_id, "s2")
+    assert _scores(release("value"), parents, second) == [0] * 4
+    with pytest.raises(ConflictError, match="dplace:X2"):
+        _scores(release("other_column"), parents, second)
+
+
+def test_script_parent_is_not_a_pointwise_conversion(code_foundation, release):
+    parents = _products(code_foundation, "dplace:X1")
+    third = _script_using(code_foundation, parents, "derived:plus", "s3")
+    assert _scores(release("unrelated"), parents, third) == [7] * 4
+    with pytest.raises(ConflictError, match="dplace:X1"):
+        _scores(release("value"), parents, third)

@@ -70,7 +70,8 @@ def match_list(members, sites, *, has_languages, has_societies, sources):
     return mapped, unmatched
 
 
-def _topology(topology, keys):
+def topology_for_objects(topology, keys):
+    """Keep the mounted language bindings and their paths to the displayed roots."""
     languages = [v for v in topology.languages if v.object_key in keys]
     nodes = {n.id: n for n in topology.nodes}
     present = {v.node_id for v in languages if v.node_id is not None}
@@ -155,6 +156,6 @@ def restrict_to_list(assets, population, ref, title, members):
                 col: [o for o in rows if o.object_key in keys]
                 for col, rows in population.formation_source_rows.items()
             },
-            "topology": _topology(population.topology, keys),
+            "topology": topology_for_objects(population.topology, keys),
         }
     )

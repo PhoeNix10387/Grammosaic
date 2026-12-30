@@ -25,13 +25,37 @@ export CUDA_VISIBLE_DEVICES=-1
 
 `env.sh` 载入本机 `scripts/dev/env.local.sh`，优先采用调用者显式指定的 `GRAMMOSAIC_SECRETS_FILE`。它检查 Conda 环境 `grammosaic` 的 Python 3.12 和 Node 24。R 和扩展包另行准备。上述设置不清除终端已导出的凭据，也不禁用应用目录的 `.env`。开发 API 需要注册时，改用独立的私有配置文件。配置脚本返回失败时应退出该终端，修正后重新载入，避免沿用失败前已导出的部分变量。
 
-任务根目录用来保留[复核依据](../../runtime/README.md#开发任务的留存)。可再生的安装副本、临时库、构建包和中间结果放在 `$scratch`。脚本退出、失败或中断后目录仍在，先保留实际回执和失败线索，再核对临时内容。下文命令均在应用目录执行。
+任务的 `experiments/` 用来保留[复核依据](../../runtime/README.md#开发任务的留存)。可再生的安装副本、临时库、构建包和中间结果放在 `$scratch`。脚本退出、失败或中断后目录仍在，先保留实际回执和失败线索，再核对临时内容。下文命令均在应用目录执行。
 
 需要空研究库时运行 `python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"`。运行 pytest 时保持 `GRAMMOSAIC_DATABASE_URL_OVERRIDE` 未设置，让每个临时运行目录使用自己的研究库。显式指定同一个数据库会让不同用例重复注册同名测试账户。未安装文献时可改用 `export GRAMMOSAIC_LITERATURE_ROOT="$scratch/library"`，同步设置 `export RESEARCH_LITERATURE_LIBRARY="$GRAMMOSAIC_LITERATURE_ROOT"`，再运行 `python -m research_literature.commands.empty_library "$GRAMMOSAIC_LITERATURE_ROOT"`。
 
 工作台与数据包应读取同一份公开资料。地理关联需要 v2，升级见[独立重建地理关联](../../../research-data/docs/geographic-areas.md#独立重建地理关联)。核对资料身份、等距候选及配套检索索引后，发布时显式选择新安装。已有研究保留原绑定。
 
 变量检索目录须有与当前资料相符的关键词索引。预热和发布检查不创建或替换它。需要独立建库时，先执行 `export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$scratch/data/foundation-search"`，再运行 `python -m scripts.ops.install_data_assets`。加 `--help` 可只查看用途。
+
+变量卡的原始字段、类别或观测列的默认缺失标记和类型会参与目录指纹。变更[卡片生成规则](../../grammosaic/data/variables/catalog.py)后，即使公共资料没有更新，也要用候选程序在目标检索目录执行上述安装命令。命令先核对六个来源及关联资料，再按指纹选择或新建索引。发布前确认输出的 `keyword_index` 与候选程序的读取位置相符。索引只用于检索，不能据此判断研究中的既有结果是否可复用，见[资料换版后的判断](../implementation/research-object-boundaries.md#资料换版后能否继续使用原结果)。
+
+### 保存实验和独立复核
+
+需要保留对照结果时，在上述任务中用[实验入口](../../scripts/dev/experiment.py)运行命令。下例用合成计数示范。正式实验把所需输入或授权出处、程序版本与本地改动、核查脚本和实际回执写入 `$GRAMMOSAIC_EVIDENCE_DIR`，再记录结论和局限。普通测试仍走下节的测试入口。
+
+```bash
+python -m scripts.dev.experiment run "$task_dir" counts bash -ec '
+    printf "%s\n" 1 0 1 > sample
+    cp sample "$GRAMMOSAIC_EVIDENCE_DIR/"
+    grep -cx 1 sample > "$GRAMMOSAIC_EVIDENCE_DIR/observed"
+'
+python -m scripts.dev.experiment check "$task_dir" counts bash -ec '
+    cd "$GRAMMOSAIC_EVIDENCE_DIR"
+    sum=0
+    while read -r value; do sum=$((sum + value)); done < sample
+    test "$sum" = "$(cat observed)"
+'
+```
+
+`run` 在 `$task_dir/experiments/counts/` 留依据，同名实验拒绝覆盖。`check` 只复制该项依据到全新的工作目录，拒绝链接、特殊文件和嵌套的 `scratch`。核查时 `$GRAMMOSAIC_EVIDENCE_DIR` 指向副本。每次命令都在 `$task_dir/scratch/experiments/counts/` 下独立运行，当前目录、临时文件、测试研究库和 CLI 主目录都与上一次分开。指定外部程序或资料时须用绝对路径。入口不收集命令参数、凭据或日志，退出状态沿用原命令。
+
+这是对受信任脚本的复核，仍能访问本机其他路径。检查脚本也须核实没有从绝对路径或环境变量读回旧临时库。复核副本按原件的权限与撤回要求处理。
 
 ### 回归测试与临时资料
 
@@ -49,7 +73,7 @@ python -m scripts.dev.test literature -ra
 
 失败详情显示在终端。`runtime/development/test-failures/` 下的私有清单记录项目、退出码和复查位置。pytest 保留模块、类和去掉参数值的用例名。Vitest 的标题可能插入实例内容，清单只保留测试文件名。未生成完整测试报告时，清单中的位置可能为空。
 
-单独开发科研包时也可直接运行 `python -m pytest`。四个项目都启用 `tmp_path_retention_policy = "failed"`，让 pytest 尝试移除成功用例的临时目录。会话共享夹具、只读目录和自行指定的临时根可能保留，成组验收使用上面的入口。需长期复核的实验在 `new_experiment.sh` 创建的任务目录中单独保存问题、脚本、输入依据和结果。
+单独开发科研包时也可直接运行 `python -m pytest`。四个项目都启用 `tmp_path_retention_policy = "failed"`，让 pytest 尝试移除成功用例的临时目录。会话共享夹具、只读目录和自行指定的临时根可能保留，成组验收使用上面的入口。
 
 ### 从干净源码复核
 

@@ -621,6 +621,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/researches/{identity}/references/variable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Variable Definition */
+        post: operations["variable_definition_api_researches__identity__references_variable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/researches/{identity}/literature": {
         parameters: {
             query?: never;
@@ -14822,6 +14839,23 @@ export interface components {
             /** Missing Markers */
             missing_markers?: components["schemas"]["JsonValue"][];
         };
+        /** VariableDefinitionComparison */
+        VariableDefinitionComparison: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "exact" | "equivalent" | "changed" | "unverified";
+            original: components["schemas"]["SourceMeasurementReading"] | null;
+            current: components["schemas"]["SourceMeasurementReading"] | null;
+            current_measurement: components["schemas"]["Measurement"] | null;
+        };
+        /** VariableDefinitionRequest */
+        VariableDefinitionRequest: {
+            measurement: components["schemas"]["Measurement"];
+            adoption?: components["schemas"]["ContentReference"] | null;
+            definition?: components["schemas"]["ContentReference"] | null;
+        };
         /** VariableReference */
         VariableReference: {
             /**
@@ -14842,6 +14876,7 @@ export interface components {
             kind: "variable";
             request: components["schemas"]["VariableReference"];
             value: components["schemas"]["Measurement"];
+            original_definition?: components["schemas"]["ContentReference"] | null;
         };
         /** ViewChart */
         ViewChart: {
@@ -16854,6 +16889,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ActivitySnapshot"] | components["schemas"]["CommonSampleSnapshot"] | components["schemas"]["ResearchPathSnapshot"] | components["schemas"]["VisualizationSnapshot"] | components["schemas"]["CodeSnapshot"] | components["schemas"]["UploadSnapshot"] | components["schemas"]["ReportSnapshot"] | components["schemas"]["ReductionSnapshot"] | components["schemas"]["TransformSnapshot"] | components["schemas"]["LiteratureSnapshot"] | components["schemas"]["VariableSnapshot"] | components["schemas"]["MaterialSnapshot"] | components["schemas"]["ProcessingDraftSnapshot"] | components["schemas"]["ExplorationSnapshot"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    variable_definition_api_researches__identity__references_variable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identity: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VariableDefinitionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VariableDefinitionComparison"];
                 };
             };
             /** @description Validation Error */

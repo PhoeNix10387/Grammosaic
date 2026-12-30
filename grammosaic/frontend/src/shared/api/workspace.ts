@@ -47,6 +47,8 @@ const root = (research: string) =>
 const post = <T>(path: string, body: unknown) =>
   request<T>(path, { method: "POST", body: JSON.stringify(body) });
 export const workspaceApi = {
+  variableDefinition: (research: string, basis: S["VariableDefinitionRequest"], signal?: AbortSignal) =>
+    readQuery<S["VariableDefinitionComparison"]>(`${root(research)}/references/variable`, basis, signal),
   materialReadings: (research: string, references: S["ContentReference"][], signal?: AbortSignal) =>
     request<S["MaterialReadingSummary"][]>(`${root(research)}/materials/readings`, {
       method: "POST", body: JSON.stringify(references), signal, readOnly:true,

@@ -610,3 +610,83 @@ it("notices an additional answer in an existing turn only once", async () => {
   await waitFor(() => expect(history).toHaveBeenCalledTimes(3));
   expect(screen.queryByRole("button", { name: /条记录有更新/ })).toBeNull();
 });
+
+HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+HTMLDialogElement.prototype.close = function () { this.open = false; };
+
+const cited = { id: "dplace:EA043", sha256: "a".repeat(64) };
+const currentCard = { ...cited, sha256: "b".repeat(64) };
+function edition(version: string, label: string) {
+  return {
+    measurement: {
+      id: cited.id, name: "继嗣类型", definition: "按继嗣原则分类",
+      observation_unit: "society", object_kind: "society",
+      value_domain: { categories: [{ code: 1, label }] },
+      bindings: [{
+        source: { source: "dplace", version }, table: "observations",
+        object_fields: ["id"], object_table: "societies", object_key_fields: ["id"], value_path: ["code"],
+      }],
+    },
+    measurement_ref: { id: cited.id, digest: version.repeat(64) },
+    interpretations: [], interpretation_refs: [],
+  };
+}
+
+it.each([true, false])("compares a message attachment by its cited card in history (inline %s)", async inline => {
+  const request = { kind: "variable", measurement: cited };
+  vi.spyOn(workspaceApi, "historySource").mockResolvedValue({
+    kind: "message", data: { role: "user", text: "原先的提问", references: [
+      { kind: "variable", request, value: currentCard },
+    ] },
+  });
+  const lookup = vi.spyOn(workspaceApi, "variableDefinition").mockResolvedValue({
+    status: "changed", original: edition("1", "原类别"), current: edition("2", "新类别"), current_measurement: currentCard,
+  });
+  render(<OriginalContent inline={inline} research="r" version="v" source={{ kind: "message", id: "3" }} />);
+  fireEvent.click(await screen.findByText("查看当时引用的研究对象（1）"));
+  const open = await screen.findByRole("button", { name: "查看变量定义" });
+  expect(lookup).not.toHaveBeenCalled();
+  fireEvent.click(open);
+  await screen.findByText(/变量定义已变更/);
+  expect(lookup).toHaveBeenCalledExactlyOnceWith("r", { measurement: cited }, expect.any(AbortSignal));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(within(dialog.getByRole("region", { name: "引用时的定义" })).getByText("原类别")).toBeTruthy();
+  expect(within(dialog.getByRole("region", { name: "现库定义" })).getByText("新类别")).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "关闭窗口" }));
+  expect(screen.getByText("原先的提问")).toBeTruthy();
+});
+
+it("keeps the material adoption and definition together when reading a newer equivalent edition", async () => {
+  const adoption = { id: "saved", digest: "d".repeat(64) };
+  const original = edition("1", "原类别");
+  vi.spyOn(workspaceApi, "historySource").mockResolvedValue({
+    kind: "message", data: { role: "user", text: "当时的材料", references: [{
+      kind: "material", request: {kind: "material", material_id: adoption.id},
+      value: { id: adoption.id, name: "引用的材料", measurement: cited, adoption, scope: {kind: "society"} },
+      measurement_reading: { measurement: original.measurement_ref },
+    }] },
+  });
+  const lookup = vi.spyOn(workspaceApi, "variableDefinition")
+    .mockRejectedValueOnce(new Error("暂时离线"))
+    .mockResolvedValue({ status: "equivalent", original, current: edition("2", "原类别"), current_measurement: currentCard });
+  const open = vi.fn();
+  const currentVariable = vi.fn(() => open);
+  render(<ReplyReading.Provider value={{research:"r", tasks:[], openTarget:vi.fn(), openTable:vi.fn(), currentVariable}}>
+    <OriginalContent inline research="r" version="v" source={{ kind: "message", id: "5" }} />
+  </ReplyReading.Provider>);
+  fireEvent.click(await screen.findByText("查看当时引用的研究对象（1）"));
+  fireEvent.click(await screen.findByRole("button", { name: "查看变量定义" }));
+  fireEvent.click(await screen.findByRole("button", { name: "重试读取" }));
+  await screen.findByText(/已核对两版定义一致/);
+  expect(lookup).toHaveBeenLastCalledWith("r", {
+    measurement: cited, adoption, definition: original.measurement_ref,
+  }, expect.any(AbortSignal));
+  expect(screen.getByText("D-PLACE 1")).toBeTruthy();
+  expect(screen.getByText("D-PLACE 2")).toBeTruthy();
+  expect(screen.getAllByText("原类别")).toHaveLength(2);
+  expect(currentVariable).toHaveBeenCalledWith(currentCard);
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "打开现库变量卡" }));
+  expect(open).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
