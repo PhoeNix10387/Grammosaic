@@ -4,6 +4,7 @@ import { afterEach, it, expect, vi } from "vitest";
 import { codeApi, type CodeRun } from "../../shared/api/code";
 import { RESEARCH_ATTACHMENT_EVENT } from "../../shared/ResearchElement";
 import { SavedSampleDistribution } from "./SavedSampleDistribution";
+import { RecordReading } from "./SampleReading";
 import { verifiedPairs, type SampleTable } from "./sampleRecords";
 import { classificationFixture } from "./__fixtures__/classification";
 import referenceBasemap from "./__fixtures__/reference-basemap.json";
@@ -106,6 +107,16 @@ it("distinguishes missing identifiers from shared identifiers without dropping s
   expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [0, 1, 2, 3] }));
 });
 
+it("preserves the current page when clicking the active member filter again", () => {
+  const indices = Array.from({length:101}, (_,i) => i);
+  render(<RecordReading placeKey="sample" source={source} selected={new Set()} selectRows={vi.fn()}
+    initialFilter="all" indices={indices} missing={new Set()} incomplete={new Set()} classification={() => ""}
+    data={{columns:["language"], rows:indices.map(i => [String(i)])}} />);
+  fireEvent.click(screen.getByLabelText("下一页记录"));
+  fireEvent.click(screen.getByRole("button", {name:"全部 101"}));
+  expect(screen.getByLabelText("选择第 101 条记录")).toBeTruthy();
+});
+
 it("distinguishes no location from incomplete classification and references only visible original rows", async () => {
   serve({L0:[1], L4:[3], L6:[4], L1:[5]});
   const onReference = vi.fn();
@@ -114,7 +125,8 @@ it("distinguishes no location from incomplete classification and references only
     onReference={onReference} back={vi.fn()}/>);
   fireEvent.click(await screen.findByRole("button",{name:"分类不全 2 条"}));
   const table = await screen.findByRole("table");
-  expect(screen.getByRole("button",{name:"未定位 3 条"})).toBeTruthy();
+  expect(screen.getAllByRole("button",{name:/^未定位/})).toHaveLength(1);
+  expect(screen.getAllByRole("button",{name:/^分类不全/})).toHaveLength(1);
   expect(within(table).getAllByRole("checkbox")).toHaveLength(2);
   expect(within(table).getByText("祖先路径不完整")).toBeTruthy();
   expect(within(table).getByText("分类节点未找到")).toBeTruthy();
@@ -122,6 +134,7 @@ it("distinguishes no location from incomplete classification and references only
   fireEvent.click(screen.getByRole("button",{name:"选取筛选结果（2 条）"}));
   expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[3,4]}));
   fireEvent.click(screen.getByRole("button",{name:"未定位 3"}));
+  fireEvent.click(screen.getByRole("button",{name:"成员"}));
   expect(within(table).getAllByRole("checkbox")).toHaveLength(3);
   expect(within(table).getByText("Four")).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:"全部列"}));

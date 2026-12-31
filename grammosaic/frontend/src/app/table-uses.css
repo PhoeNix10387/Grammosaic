@@ -15,7 +15,7 @@
   grid-column: 1 / -1;
   min-width: 0;
   padding: 6px 12px;
-  border-inline-start: 2px solid var(--color-primary);
+  border-radius: var(--radius-control);
   background: var(--color-surface-soft);
   font-size: var(--text-control);
   font-variant-numeric: tabular-nums;

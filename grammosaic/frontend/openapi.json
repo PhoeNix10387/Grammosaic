@@ -3968,6 +3968,16 @@
               "type": "string",
               "title": "Name"
             }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Preview"
+            }
           }
         ],
         "responses": {
@@ -22250,6 +22260,10 @@
           },
           "reference": {
             "$ref": "#/components/schemas/ExplorationReference"
+          },
+          "selection_snapshot": {
+            "type": "boolean",
+            "title": "Selection Snapshot"
           }
         },
         "additionalProperties": false,
@@ -37246,6 +37260,16 @@
           "title": {
             "type": "string",
             "title": "Title"
+          },
+          "title_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChoiceOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "question": {
             "type": "string",

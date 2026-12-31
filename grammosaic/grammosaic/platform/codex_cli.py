@@ -27,6 +27,7 @@ _REPLY_SCHEMA = {
     "additionalProperties": False,
     "properties": {
         "text": {"type": "string"},
+        "research_title": {"type": ["string", "null"], "description": "Null unless requested."},
         "calls": {
             "type": "array",
             "items": {
@@ -37,7 +38,7 @@ _REPLY_SCHEMA = {
             },
         },
     },
-    "required": ["text", "calls"],
+    "required": ["text", "calls", "research_title"],
 }
 
 # A schema change can invalidate a warm prefix of the entire CLI thread. Keep
@@ -88,6 +89,12 @@ _OPENING_INSTRUCTIONS = (
     "about what they will see or decide. No internal steps, assumed findings or optional extras. "
     "On later operations use it only if new evidence changes the next check, to explain how "
     "it affects the answer."
+)
+_TITLE_INSTRUCTIONS = (
+    "In this reply only, draft a short, neutral research_title in the researcher's language. "
+    "Use at most 80 characters. Name the topic without copying the question or implying findings. "
+    "Use null if the topic is unclear. Keep it at the top level, outside text and calls. "
+    "Take no extra action to name the study."
 )
 _CATALOG_INSTRUCTIONS = (
     "The tools array initializes the allowed catalog for action steps. Later tools objects "
@@ -195,7 +202,7 @@ class CodexClient:
     async def respond(
         self, *, owner_id, input, tools=None, schema=None, name="research_step",
         thinking=REASONING_EFFORT, timeout=300, native=None, prepared=None,
-        image_inputs: ImageLoader | None = None,
+        image_inputs: ImageLoader | None = None, draft_title=False,
     ):
         if not self.executable:
             raise ModelResponseError("Codex CLI not installed", code="model_unavailable")
@@ -249,6 +256,9 @@ class CodexClient:
             output_schema = ACTION_SCHEMA
         if native is not None:
             output_schema = TERMINAL_SCHEMA
+        draft_title = opening and draft_title
+        if draft_title:
+            instructions += " " + _TITLE_INSTRUCTIONS
         options = {"native": native} if native is not None else {}
         if image_inputs is not None:
             options["image_inputs"] = image_inputs
@@ -308,6 +318,8 @@ class CodexClient:
             response["web_calls"] = sources
         if tool_step and isinstance(intent := body.get("work_intent"), str) and intent.strip():
             response["work_intent"] = intent.strip()
+        if draft_title and isinstance(title := body.get("research_title"), str) and title.strip():
+            response["research_title"] = title.strip()
         return response, metrics
 
     def _project_response(self, body, tool_step):

@@ -33,7 +33,6 @@ export type ResearchStart = {
   create: {
     operation_id: string;
     question: string;
-    title?: string;
     web_search_enabled: boolean;
     start_discussion: boolean;
   };
@@ -50,7 +49,6 @@ export function startRequest(question: string, web: boolean, files: StagedFile[]
       question: question.trim(),
       web_search_enabled: web,
       start_discussion: !files.length && !!question.trim(),
-      ...(!question.trim() && files.length ? { title: files[0].name.slice(0, 200) } : {}),
     },
     files,
   };
@@ -95,7 +93,7 @@ export async function beginResearch(
     let skipped = 0;
     for (const [i, file] of plan.files.entries()) {
       if (file.saved || !file.file) continue;
-      status("正在保存 " + file.name);
+      status("正在上传 " + file.name);
       let next: StagedFile;
       try {
         const receipt = await uploadOriginal(plan.id!, file.file, file.purpose, file.operation);

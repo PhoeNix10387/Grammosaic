@@ -14,7 +14,6 @@ import {
   GraphDirectory,
   graphDirectory,
   type DirectoryPlace,
-  type Section,
 } from "../features/research-history/GraphDirectory";
 import { InquiryMap, type InquiryFocus } from "../features/research-history/InquiryMap";
 import type { GraphChange } from "../features/research-history/graphChanges";
@@ -65,8 +64,6 @@ type Props = {
   onHistory: (place: HistorySelection) => void;
   onEvidence: Open;
   onOpen: (target: PathTarget) => void;
-  onResume?: () => void;
-  onDiscussion?: () => void;
   onDelivery?: () => void;
 };
 
@@ -97,8 +94,6 @@ export function ResearchOverview({
   onInspect,
   onEvidence,
   onOpen,
-  onResume,
-  onDiscussion,
   onDelivery,
 }: Props) {
   const directory = useMemo(
@@ -120,35 +115,12 @@ export function ResearchOverview({
     return () => onDirectoryChange?.(false);
   }, [showingDirectory, onDirectoryChange]);
   const current = showingDirectory ? (place?.section === section ? place : { section }) : undefined;
-  const read = (section: Section) => {
-    onNavigate?.();
-    setPlace({ section });
-  };
-  const totals = directory.counts;
-  const shortcut = (key: Section, label: string) =>
-    totals[key] ? (
-      <button type="button" data-evidence={key} onClick={() => read(key)}>
-        <Icon
-          name={key === "activities" ? "history" : key === "unassigned" ? "chart" : "overview"}
-          size={15}
-        />
-        {label}
-        <span className="graph-count">{totals[key]}</span>
-      </button>
-    ) : null;
   const answer = onDelivery && (
     <button type="button" onClick={onDelivery}>
       <Icon name="chat" size={15} />
       阅读委托答复
     </button>
   );
-  const resume =
-    onResume && !initialSection ? (
-      <button type="button" onClick={onResume}>
-        <Icon name="undock" size={15} />
-        打开最近成果
-      </button>
-    ) : null;
   return (
     <ReadingSurface key={current?.section ?? "map"} reader={reader} directory={current}>
       {error && (
@@ -172,9 +144,7 @@ export function ResearchOverview({
           onEvidence={onEvidence}
           onOpen={onOpen}
           onHistory={onHistory}
-          onResume={onResume}
-          onDiscussion={onDiscussion}
-          onDelivery={onDelivery}
+          onDelivery={inquiry ? undefined : onDelivery}
           back={inquiry ? () => setPlace(undefined) : undefined}
           navigate={setPlace}
         />
@@ -204,7 +174,10 @@ export function ResearchOverview({
                 type="button"
                 className="graph-contents"
                 data-evidence="directory"
-                onClick={() => read(initialSection)}
+                onClick={() => {
+                  onNavigate?.();
+                  setPlace({ section: initialSection });
+                }}
               >
                 <Icon name="folder" size={16} />
                 成果目录
@@ -214,11 +187,7 @@ export function ResearchOverview({
           shortcuts={
             <>
               {answer}
-              {shortcut("unassigned", "未关联问题的分析")}
-              {shortcut("findings", "其他判断")}
-              {shortcut("activities", "研究活动")}
               {research && <WebReadings research={research} literature={literature} version={version} />}
-              {resume}
             </>
           }
         />
@@ -226,7 +195,6 @@ export function ResearchOverview({
         <section className="graph-waiting">
           <h1>{catalog?.research_path?.question || question}</h1>
           {answer}
-          {resume}
         </section>
       )}
     </ReadingSurface>

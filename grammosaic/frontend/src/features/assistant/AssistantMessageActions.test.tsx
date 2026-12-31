@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AssistantMessageActions } from "./AssistantMessageActions";
@@ -9,6 +9,7 @@ const originalCommand = Object.getOwnPropertyDescriptor(document, "execCommand")
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
   else Reflect.deleteProperty(navigator, "clipboard");
   if (originalCommand) Object.defineProperty(document, "execCommand", originalCommand);
@@ -34,6 +35,11 @@ it("exposes the edit trigger for restoring keyboard focus", () => {
   expect(onEdit).toHaveBeenCalledTimes(1);
 });
 
+it("does not show message actions for an empty utterance", () => {
+  render(<AssistantMessageActions text="  " taskId="empty" commands={{ onContinue: vi.fn() }} />);
+  expect(screen.queryByRole("group", { name: "消息操作" })).toBeNull();
+});
+
 it("copies the exact message through the browser clipboard", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
@@ -45,6 +51,26 @@ it("copies the exact message through the browser clipboard", async () => {
   fireEvent.click(screen.getByRole("button", { name: "复制" }));
   expect(await screen.findByText("已复制")).toBeTruthy();
   expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
+});
+
+it("clears copy feedback without moving focus or marking a later message as copied", async () => {
+  vi.useFakeTimers();
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn().mockResolvedValue(undefined) },
+  });
+  const view = render(<AssistantMessageActions text="原消息" commands={{}} />);
+  const button = screen.getByRole("button", { name: "复制" });
+  button.focus();
+  await act(async () => { fireEvent.click(button); });
+  expect(button.title).toBe("已复制");
+  act(() => { vi.advanceTimersByTime(3000); });
+  expect(button.title).toBe("复制");
+  expect(document.activeElement).toBe(button);
+  await act(async () => { fireEvent.click(button); });
+  view.rerender(<AssistantMessageActions text="下一条消息" commands={{}} />);
+  expect(button.title).toBe("复制");
+  expect(screen.queryByText("已复制")).toBeNull();
 });
 
 it("copies on an HTTP origin and restores the draft focus and selection", async () => {

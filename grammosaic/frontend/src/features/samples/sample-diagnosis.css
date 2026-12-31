@@ -18,7 +18,7 @@
 .audit-patterns button, .audit-lineages button { border:0; background:none; color:inherit; font-size:var(--text-small); cursor:pointer; }
 .audit-patterns button { display:grid; align-items:center; grid-template-columns:minmax(10rem,1.7fr) minmax(2rem,1fr) 3.2rem; gap: .5rem; text-align:left; padding:.32rem .52rem; border-radius:.4rem; }
 .audit-patterns button:hover,.audit-lineages button:hover { background: var(--color-surface-soft); color:var(--color-accent); }
-.audit-patterns button[data-includes-selection] { background: var(--color-selected-surface); box-shadow: inset 3px 0 var(--color-emphasis); }
+.audit-patterns button[data-includes-selection] { background: var(--color-selected-surface); }
 .audit-patterns button b {text-align:right}
 .audit-patterns i { display:block; background:var(--color-plot-grid); height: .42rem; border-radius:.25rem; overflow:hidden; }
 .audit-patterns i span {display:block; min-width:2px; height:100%;background:var(--color-data-primary);}

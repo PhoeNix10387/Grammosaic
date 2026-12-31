@@ -13,7 +13,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { NativeCodeView } from "./NativeCodeView";
 import { FigureComparison } from "./figureComparison";
-import { ReaderPlaceProvider, type ReaderPlaces } from "../../shared/readerPlace";
+import { ReaderPlaceProvider, VisitTableProvider, type ReaderPlaces } from "../../shared/readerPlace";
 import { RESEARCH_ATTACHMENT_EVENT, RESEARCH_ELEMENT_MIME } from "../../shared/ResearchElement";
 import { categoryColor } from "../../shared/scientificVisuals";
 import * as client from "../../shared/api/client";
@@ -310,6 +310,61 @@ it("keeps the exact series when the shared name or coincident points require a c
   fireEvent.click(within(overlap).getByText(/one/));
   expect(screen.getByRole("button", {name:/one: 0.4/}).getAttribute("aria-pressed")).toBe("true");
   expect(top.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("returns to the exact table, member rows and checks while a fresh citation opens the figure", async () => {
+  const mark = value.selections![0];
+  const group = {run_id:"survey", artifact_name:"people.csv", row_indices:[0,2]};
+  vi.mocked(codeApi.view).mockResolvedValue({...value, selections:[{
+    ...mark, sources: [...mark.sources, {...group, sample_members:true}],
+  }]});
+  vi.mocked(codeApi.read).mockImplementation(async (_research, id) => ({
+    artifacts: [{name:id === "survey" ? group.artifact_name : "data.csv", url:"/" + id, sha256:id}],
+  }) as CodeRun);
+  vi.mocked(codeApi.text).mockImplementation(async url => url === "/survey"
+    ? "name\nAlpha\nBeta\nGamma" : "id\n0\n1\n2\n3\n4\n5\n6\n7");
+  const onReference = vi.fn();
+  const snapshots: (string | undefined)[] = [];
+  const reader = (places: ReaderPlaces, request = {}, version = artifact.sha256) => (
+    <ReaderPlaceProvider value={places}>
+      <VisitTableProvider value={() => snapshots.push(places.figureTable?.file)}>
+        <NativeCodeView run={run} artifact={{...artifact, sha256:version}} activeReader
+          selectionIds={[mark.id]} memberFocus={{...group,role:"records"}} selectionRequest={request}
+          onReference={onReference} />
+      </VisitTableProvider>
+    </ReaderPlaceProvider>
+  );
+  const places: ReaderPlaces = {};
+  let ui = render(reader(places));
+  fireEvent.click(await screen.findByRole("button", {name:"查看所选成员（2 条）"}));
+  fireEvent.click(await screen.findByRole("checkbox", {name:"选择第 3 条记录"}));
+  expect(snapshots).toEqual([undefined]);
+  ui.unmount();
+  const back: ReaderPlaces = structuredClone(places);
+  ui = render(reader(back));
+  expect((await screen.findByRole("checkbox", {name:"选择第 3 条记录"}) as HTMLInputElement).checked).toBe(true);
+  expect(screen.queryByText("Beta")).toBeNull();
+  expect(onReference.mock.lastCall?.[0].member_focus).toMatchObject({...group, row_indices:[2]});
+  fireEvent.change(screen.getByLabelText("核对的数表"), {target:{value:"plot"}});
+  await screen.findByRole("table", {name:"数表：data.csv"});
+  ui.unmount();
+  const plot: ReaderPlaces = structuredClone(back);
+  ui = render(reader(plot));
+  expect((await screen.findByRole("checkbox", {name:"选择第 8 条记录"}) as HTMLInputElement).checked).toBe(true);
+  expect(snapshots).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", {name:"返回图表"}));
+  expect(snapshots).toEqual([undefined, artifact.name]);
+  expect(plot.figureTable).toBeUndefined();
+  fireEvent.click(screen.getByRole("button", {name:"查看所选成员（2 条）"}));
+  expect((await screen.findByRole("checkbox", {name:"选择第 3 条记录"}) as HTMLInputElement).checked).toBe(false);
+  delete plot.figureTable;
+  ui.rerender(reader(plot));
+  expect(await screen.findByRole("figure")).toBeTruthy();
+  expect(screen.queryByRole("table")).toBeNull();
+  ui.unmount();
+  render(reader(places, {}, "other-version"));
+  expect(await screen.findByRole("figure")).toBeTruthy();
+  expect(screen.queryByRole("table")).toBeNull();
 });
 
 it("shares a plot and its table only in the active reader with the exact pinned artifact", async () => {
@@ -906,6 +961,43 @@ it.each(["point_interval", "scatter", "line"] as const)(
     expect(point.getAttribute("r")).toBe(radius);
   },
 );
+it("reveals a cited mark and the return from its table without scrolling on local selection or stealing input focus", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue(value);
+  vi.mocked(codeApi.read).mockResolvedValue({
+    artifacts: [{ name: "data.csv", url: "/table" }],
+  } as CodeRun);
+  vi.mocked(codeApi.text).mockResolvedValue("id\n0\n1\n2\n3\n4\n5\n6\n7");
+  const page = (request?: object) => <div data-testid="outer">
+    <textarea aria-label="未发送的问题"/>
+    <div className="pinned-content" style={{overflowY:"auto"}}>
+      <NativeCodeView run={run} artifact={artifact} selectionIds={request ? ["original"] : undefined}
+        selectionRequest={request}/>
+    </div>
+  </div>;
+  const ui = render(page());
+  const mark = await screen.findByRole("button", {name:"A，two: 0.75"});
+  const frame = mark.closest<HTMLElement>(".pinned-content")!;
+  Object.defineProperties(frame, {scrollHeight:{value:2200}, clientHeight:{value:600}});
+  vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+  vi.spyOn(mark, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 1000, 600, 40));
+  fireEvent.click(mark);
+  await new Promise(requestAnimationFrame);
+  expect(frame.scrollTop).toBe(0);
+  const input = screen.getByRole("textbox");
+  input.focus();
+  ui.rerender(page({kind:"code"}));
+  await waitFor(() => expect(frame.scrollTop).toBeGreaterThan(0));
+  expect(document.activeElement).toBe(input);
+  frame.scrollTop = 0;
+  fireEvent.click(screen.getByRole("button", {name:"查看原始数表"}));
+  await screen.findByRole("table");
+  expect(document.activeElement).toBe(input);
+  fireEvent.click(screen.getByRole("button", {name:"返回图表"}));
+  await waitFor(() => expect(frame.scrollTop).toBeGreaterThan(0));
+  expect(document.activeElement).toBe(input);
+  expect(screen.getByTestId("outer").scrollTop).toBe(0);
+});
+
 it("keeps one interactive legend visible on long categorical plots without moving its export", async () => {
   vi.mocked(codeApi.view).mockResolvedValue(value);
   const view = render(

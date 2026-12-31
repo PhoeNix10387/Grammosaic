@@ -133,7 +133,53 @@ it("leaves the work surface clear before the first task and shows its first subm
   );
 });
 
-it("announces a readable table from the HUD while the discussion is closed", async () => {
+it("retires the status button after delivery without closing an open panel or hiding questions", async () => {
+  const running = props();
+  running.study.server.delegations = [];
+  const view = render(<ResearchWorkStatus {...running} />);
+  await act(async () => {});
+  openDetails();
+  const done = task("current", "succeeded");
+  const finished = { ...running, task: done, tasks: [done], visibleDiscussionId: done.id };
+  view.rerender(<ResearchWorkStatus {...finished} />);
+  await act(async () => {});
+  fireEvent.click(screen.getByRole("button", {name: "收起工作详情"}));
+  expect(screen.queryByRole("button", {name: "工作详情"})).toBeNull();
+  questions.mockResolvedValue([question()]);
+  view.rerender(<ResearchWorkStatus {...finished} task={{...done, generation: 2}}
+    tasks={[{...done, generation: 2}]} />);
+  await act(async () => {});
+  expect(openDetails().getByRole("button", {name: "回答此问题"})).toBeTruthy();
+});
+
+it("does not announce a saved answer as new when switching to its study", async () => {
+  const empty = props({task: undefined, tasks: []});
+  empty.study.server.delegations = [];
+  const view = render(<ResearchWorkStatus {...empty} />);
+  await act(async () => {});
+  const done = task("earlier", "succeeded");
+  view.rerender(<ResearchWorkStatus {...empty} task={done} tasks={[done]} />);
+  await act(async () => {});
+  expect(screen.queryByRole("button", {name: "工作详情"})).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("keeps only a short notice for an answer delivered away from the discussion", async () => {
+  const running = props();
+  running.study.server.delegations = [];
+  const view = render(<ResearchWorkStatus {...running} />);
+  await act(async () => {});
+  const done = task("current", "succeeded");
+  view.rerender(<ResearchWorkStatus {...running} task={done} tasks={[done]} />);
+  await act(async () => {});
+  expect(screen.getByRole("status").textContent).toContain("本段已完成");
+  expect(screen.queryByRole("button", {name: "工作详情"})).toBeNull();
+  view.rerender(<ResearchWorkStatus {...running} task={done} tasks={[done]}
+    codeRuns={[run("remaining", "running")]} />);
+  expect(openDetails().getByLabelText("后台工作")).toBeTruthy();
+});
+
+it("announces a readable table from the work status while the discussion is closed", async () => {
   const current = task("current", "running", {
     products: [
       {
@@ -149,6 +195,7 @@ it("announces a readable table from the HUD while the discussion is closed", asy
   );
   await act(async () => {});
   expect(screen.getByRole("status").textContent).toBe("1 张数表可查看");
+  openDetails();
   fireEvent.click(screen.getByRole("button", { name: "打开对应讨论" }));
   expect(options.onOpenTask).toHaveBeenCalled();
   view.rerender(<ResearchWorkStatus {...options} visibleDiscussionId={current.id} />);
@@ -200,7 +247,7 @@ it("keeps the last research receipt distinct from repeated model heartbeats and 
   ];
   const view = render(<ResearchWorkStatus {...values} activity={{ ...values.activity, events }} />);
   await act(async () => {});
-  expect(screen.getByText(/完成计算$/).querySelector("time")?.dateTime).toBe(time(10));
+
   const details = openDetails();
   expect(details.getByText(/^完成计算/).querySelector("time")?.dateTime).toBe(time(10));
   expect(details.getByText(/最近连接记录/).querySelector("time")?.dateTime).toBe(time(850));
@@ -233,7 +280,7 @@ it("keeps the source population reachable from work details when the conversatio
   expect(screen.queryByRole("region", { name: "工作状态" })).toBeNull();
 });
 
-it("stops announcing ongoing work as soon as the final event reaches the HUD", async () => {
+it("stops announcing ongoing work as soon as the final event reaches the work status", async () => {
   const values = props({ visibleDiscussionId: "current" });
   const events = [
     { id: 1, generation: 1, at: "2026-10-24T10:00:00Z", kind: "progress", data: { disposition: "continue", text: "已完成取样。" } },
@@ -249,7 +296,7 @@ it("stops announcing ongoing work as soon as the final event reaches the HUD", a
   expect(details.getByText("还需排除同一社会的重复记录。")).toBeTruthy();
 });
 
-it("distinguishes a quiet connection and a readable interrupted result in the HUD", async () => {
+it("distinguishes a quiet connection and a readable interrupted result in the work status", async () => {
   const current = task("current", "running", {
     products: [{ label: "成员", artifact_category: "table", target: {kind: "code", id: "run", artifact_name: "members.csv"} }],
   });
@@ -269,7 +316,7 @@ it("distinguishes a quiet connection and a readable interrupted result in the HU
   expect(screen.getByRole("status").textContent).toContain("本轮已中断，1 张数表仍可查看");
 });
 
-it("shows confirmed model retry and script edit in the HUD with the discussion closed", async () => {
+it("shows confirmed model retry and script edit in the work status with the discussion closed", async () => {
   const current = task("current", "running", {
     products: [
       {
@@ -316,7 +363,7 @@ it("shows confirmed model retry and script edit in the HUD with the discussion c
   );
 });
 
-it("resumes the stopped research delegation from the HUD", async () => {
+it("resumes the stopped research delegation from the work status", async () => {
   const stopped = task("current", "stopped", {
     generation: 2,
     delegation_id: "delegation",
@@ -332,6 +379,11 @@ it("resumes the stopped research delegation from the HUD", async () => {
   });
   config.study.server.delegations = [delegation({ status: "stopped" })];
   render(<ResearchWorkStatus {...config} />);
+  const panel = openDetails();
+  fireEvent.click(panel.getByText("委托与交付"));
+  await panel.findByText("研究社会环境与语言结构");
+  expect(panel.queryByRole("button", { name: "继续研究" })).toBeNull();
+  expect(panel.queryByRole("button", { name: "查看原工作与交付" })).toBeNull();
   await act(async () =>
     fireEvent.click(screen.getByRole("button", { name: "继续" })),
   );
@@ -339,18 +391,37 @@ it("resumes the stopped research delegation from the HUD", async () => {
   expect(onContinueTask).not.toHaveBeenCalled();
 });
 
+it("shows a single control per active delegation and keeps another discussion reachable", async () => {
+  const values = props({ onStopTask: vi.fn() });
+  values.study.server.delegations!.push(delegation({
+    id: "other", task_id: "different", status: "waiting", request: "核查另一批语言",
+  }));
+  render(<ResearchWorkStatus {...values} />);
+  const panel = openDetails();
+  fireEvent.click(panel.getByText("委托与交付"));
+  await panel.findByText("核查另一批语言");
+  expect(panel.getByRole("button", { name: "停止" }).title).toContain("停止此委托及其后台计算");
+  const other = panel.getByText("核查另一批语言").closest(".delegation-item") as HTMLElement;
+  expect(panel.getByRole("button", { name: "停止此委托" })).toBe(within(other).getByRole("button", { name: "停止此委托" }));
+  fireEvent.click(panel.getByRole("button", { name: "查看原工作与交付" }));
+  expect(values.onOpenTask).toHaveBeenCalledExactlyOnceWith("different");
+});
+
 it("leaves the live phase to the visible discussion and retains controls and unresolved states", async () => {
   const view = render(
     <ResearchWorkStatus {...props({ visibleDiscussionId: "current" })} />,
   );
   await act(async () => {});
-  const hud = within(screen.getByRole("region", { name: "当前研究工作" }));
-  expect(hud.getByText("本轮处理中")).toBeTruthy();
-  expect(hud.getByText(/发起$/).getAttribute("datetime")).toBe("2026-10-24T10:00:00Z");
-  expect(hud.queryByRole("status")).toBeNull();
-  expect(hud.queryByText("核对实际材料并解释")).toBeNull();
-  expect(hud.getByRole("button", { name: "工作详情" })).toBeTruthy();
-  expect(hud.queryByRole("button", { name: "打开对应讨论" })).toBeNull();
+  const work = within(screen.getByRole("region", { name: "当前研究工作" }));
+  expect(work.getByText("本轮处理中")).toBeTruthy();
+  expect(work.queryByText(/发起$/)).toBeNull();
+  expect(work.queryByRole("status")).toBeNull();
+  expect(work.queryByText("核对实际材料并解释")).toBeNull();
+  expect(work.getByRole("button", { name: "工作详情" })).toBeTruthy();
+  expect(work.queryByRole("button", { name: "打开对应讨论" })).toBeNull();
+  const details = openDetails();
+  expect(details.getByText(/^发起/).querySelector("time")?.dateTime).toBe("2026-10-24T10:00:00Z");
+  fireEvent.click(details.getByRole("button", {name: "收起工作详情"}));
   view.rerender(
     <ResearchWorkStatus
       {...props({
@@ -376,9 +447,11 @@ it("pairs the blocking question with its answer control without a second announc
   const current = task("original", "waiting_for_input", { generation: 2 });
   questions.mockResolvedValue([question()]);
   render(<ResearchWorkStatus {...props({ task: current, tasks: [current], visibleDiscussionId: current.id })} />);
-  await screen.findByRole("button", { name: "有 1 项待回答" });
-  expect(screen.getByText(question().question)).toBeTruthy();
-  expect(screen.queryByRole("status")).toBeNull();
+  await screen.findByText("有 1 项待回答");
+  expect(screen.queryByText(question().question)).toBeNull();
+  const details = openDetails();
+  expect(details.getByText(question().question)).toBeTruthy();
+  expect(details.getByRole("button", { name: "回答此问题" })).toBeTruthy();
 });
 
 it("keeps a failed discussion primary while its calculation continues", async () => {
@@ -461,9 +534,8 @@ it("keeps work status and original discussion without listing internal tool oper
   expect(details.getByText("已完成定义核对，接下来检查覆盖。")).toBeTruthy();
   expect(screen.queryByText("先读定义。")).toBeNull();
   expect(details.getByText("核查测量定义")).toBeTruthy();
-  expect(
-    view.container.querySelector(".research-work-line")?.textContent,
-  ).toContain("核查测量定义");
+  expect(view.container.querySelector(".research-work-line")).toBeNull();
+
   expect(screen.queryByText(/PRIVATE/)).toBeNull();
   expect(screen.queryByText(/操作记录/)).toBeNull();
   expect(screen.queryByText("研究社会环境与语言结构")).toBeNull();
@@ -471,7 +543,7 @@ it("keeps work status and original discussion without listing internal tool oper
   expect(screen.getAllByRole("button", { name: "打开对应讨论" })).toHaveLength(
     1,
   );
-  expect(details.queryByRole("button", { name: "打开对应讨论" })).toBeNull();
+  expect(details.getByRole("button", { name: "打开对应讨论" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "打开对应讨论" }));
   expect(values.onOpenTask).toHaveBeenCalledWith("current");
 });
@@ -499,33 +571,37 @@ it("renders a shared task and delegation failure reason once", async () => {
     screen
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label") ?? button.textContent),
-  ).toEqual(["收起工作状态", "打开对应讨论", "工作详情"]);
+  ).toEqual(["工作详情"]);
   const details = openDetails();
   expect(details.getAllByRole("alert")).toHaveLength(1);
   expect(details.getByRole("alert").textContent).toBe("保存操作记录失败");
+  fireEvent.click(details.getByText("委托与交付"));
+  await details.findByText("研究社会环境与语言结构");
+  expect(details.getAllByText("保存操作记录失败")).toHaveLength(1);
 });
 
-it("retries a failed task beside the HUD status and preserves a rejected recovery", async () => {
+it("retries a failed task from work details and preserves a rejected recovery", async () => {
   const failed = task("current", "failed", { error: "保存操作记录失败" });
   const onContinueTask = vi.fn().mockRejectedValueOnce(new Error("稍后再试"));
   const view = render(
     <ResearchWorkStatus {...props({ task: failed, onContinueTask })} />,
   );
   await act(async () => {});
-  const statusRow = screen.getByRole("status").parentElement!;
-  const retry = within(statusRow).getByRole("button", { name: "重试" });
+  const details = openDetails();
+  const retry = details.getByRole("button", { name: "重试" });
+
   fireEvent.click(retry);
   expect(retry).toHaveProperty("disabled", true);
   fireEvent.click(retry);
   await act(async () => {});
   expect(onContinueTask).toHaveBeenCalledExactlyOnceWith(failed);
-  expect(screen.getByRole("alert").textContent).toBe("重试失败");
-  expect(openDetails().getByText("重试失败。稍后再试")).toBeTruthy();
+  expect(details.getByText("重试失败。稍后再试")).toBeTruthy();
+
   const stopped = task("current", "stopped", { generation: 2 });
   view.rerender(
     <ResearchWorkStatus {...props({ task: stopped, onContinueTask })} />,
   );
-  fireEvent.click(within(statusRow).getByRole("button", { name: "继续" }));
+  fireEvent.click(details.getByRole("button", { name: "继续" }));
   await act(async () => {});
   expect(onContinueTask).toHaveBeenLastCalledWith(stopped);
 });
@@ -637,7 +713,7 @@ it("does not carry stale failure feedback into a task now waiting for a reply", 
     } as unknown as Study,
   });
   render(<ResearchWorkStatus {...p} />);
-  await screen.findByRole("button", { name: "有 1 项待回答" });
+  await screen.findByText("有 1 项待回答");
   openDetails();
   expect(screen.queryByText("之前的保存失败")).toBeNull();
   expect(
@@ -779,11 +855,11 @@ it("keeps multiple questions and full messages out of the bar while preserving e
     screen
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label") ?? button.textContent),
-  ).toEqual(["收起工作状态", "有 2 项待回答", "打开对应讨论", "工作详情"]);
+  ).toEqual(["工作详情"]);
   expect(screen.getByText("后台 1 项")).toBeTruthy();
   expect(screen.queryByText(first.question)).toBeNull();
   expect(screen.queryByLabelText("最新助手说明")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "有 2 项待回答" }));
+  openDetails();
   const details = within(screen.getByRole("region", { name: "工作状态" }));
   expect(details.getByLabelText("最新助手说明").textContent).toBe(
     "完整说明".repeat(100),
@@ -831,14 +907,14 @@ it.each([
     codeRuns: [run("run", status, "样本核查", reason)],
   });
   render(<ResearchWorkStatus {...values} />);
-  await screen.findByRole("button", { name: "有 1 项待回答" });
+  await screen.findByText("有 1 项待回答");
   expect(screen.queryByText((text) => text.includes(reason))).toBeNull();
   expect(screen.getByText("后台计算未成功")).toBeTruthy();
   expect(
     screen
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label") ?? button.textContent),
-  ).toEqual(["收起工作状态", "有 1 项待回答", "打开对应讨论", "工作详情"]);
+  ).toEqual(["工作详情"]);
   const details = openDetails();
   const results = within(details.getByLabelText("本次等待的计算结果"));
   expect(results.getByText("样本核查")).toBeTruthy();
@@ -866,7 +942,7 @@ it("keeps a stopped calculation and a separate pending question visible together
     codeRuns: [run("run", "stopped")],
   });
   render(<ResearchWorkStatus {...values} />);
-  await screen.findByRole("button", { name: "有 1 项待回答" });
+  await screen.findByText("有 1 项待回答");
   expect(screen.getByText("后台计算已停止")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "后台计算已停止" })).toBeNull();
   const dialog = openDetails();
@@ -929,7 +1005,8 @@ it("routes a single question immediately while keeping parallel work visible", a
     codeRuns: [run("parallel", "running")],
   });
   render(<ResearchWorkStatus {...values} />);
-  fireEvent.click(await screen.findByRole("button", { name: "有 1 项待回答" }));
+  await screen.findByText("有 1 项待回答");
+  fireEvent.click(openDetails().getByRole("button", { name: "回答此问题" }));
   expect(values.onOpenTask).toHaveBeenCalledWith("original", "question");
   expect(screen.queryByRole("region", { name: "工作状态" })).toBeNull();
   expect(screen.getByText("正在处理当前讨论")).toBeTruthy();
@@ -968,6 +1045,7 @@ it("stops the exact current task and distinguishes failed acknowledgement, stopp
   const onStopTask = vi.fn().mockRejectedValueOnce(new Error("停止回执未读到"));
   const values = props({ onStopTask, visibleDiscussionId: "current" });
   const view = render(<ResearchWorkStatus {...values} />);
+  openDetails();
   fireEvent.click(screen.getByRole("button", { name: "停止" }));
   expect(onStopTask).toHaveBeenCalledWith(values.task);
   expect(
@@ -976,9 +1054,10 @@ it("stops the exact current task and distinguishes failed acknowledgement, stopp
   ).toBe(true);
   expect(await screen.findByRole("alert")).toHaveProperty(
     "textContent",
-    "停止未确认",
+    "停止未确认。停止回执未读到",
   );
-  const details = openDetails();
+  const details = within(screen.getByRole("region", { name: "工作状态" }));
+
   expect(details.getByText("停止未确认。停止回执未读到")).toBeTruthy();
   fireEvent.click(details.getByRole("button", { name: "收起工作详情" }));
   const stopping = task("current", "stopping");
@@ -1083,12 +1162,12 @@ it("keeps a confirmed pending question actionable while task status is disconnec
   questions.mockResolvedValue([question()]);
   const values = props({ connectionError: "任务状态读取断开" });
   render(<ResearchWorkStatus {...values} />);
-  const pending = await screen.findByRole("button", { name: "有 1 项待回答" });
+  await screen.findByText("有 1 项待回答");
   expect(screen.getByRole("status").textContent).toContain(
     "暂时无法确认工作状态",
   );
   expect(screen.queryByText("正在处理当前讨论")).toBeNull();
-  fireEvent.click(pending);
+  fireEvent.click(openDetails().getByRole("button", { name: "回答此问题" }));
   expect(values.onOpenTask).toHaveBeenCalledWith("original", "question");
 });
 
@@ -1098,7 +1177,7 @@ it("keeps the last question available for reading when a later check cannot conf
     .mockRejectedValueOnce(new Error("offline"));
   const values = props();
   const view = render(<ResearchWorkStatus {...values} />);
-  await screen.findByRole("button", { name: "有 1 项待回答" });
+  await screen.findByText("有 1 项待回答");
   view.rerender(
     <ResearchWorkStatus
       {...values}
@@ -1125,19 +1204,23 @@ it("separates the original task control from the visible question, by study and 
   const view = render(panel([queued]));
   await act(async () => {});
   expect(screen.getByRole("status").textContent).not.toContain("已排队");
+  openDetails();
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "停止原任务" })));
   expect(stop).toHaveBeenCalledExactlyOnceWith(original);
+  fireEvent.keyDown(screen.getByRole("region", { name: "工作状态" }), { key: "Escape" });
   view.rerender(panel([queued], original.id));
   expect(screen.getByRole("status").textContent).toBe("追问已排队");
   const stale = { ...queued, interrupted_work: {task_id: original.id, generation: 0} };
   view.rerender(panel([stale, { ...queued, research_id: "other" }]));
-  expect(screen.getByRole("button", { name: "停止当前任务" })).toBeTruthy();
+  const details = openDetails();
+  expect(details.getByRole("button", { name: "停止当前任务" })).toBeTruthy();
   view.rerender(panel([stale, { ...queued, id: "newer" }]));
   expect(screen.getByRole("button", { name: "停止原任务" })).toBeTruthy();
+  fireEvent.click(details.getByRole("button", { name: "收起工作详情" }));
   expect(screen.getByRole("status").textContent).toContain("另有 2 条消息排队中");
 });
 
-it("shows the running fit explanation and the queued question in the same HUD line", async () => {
+it("shows the running fit explanation and the queued question in the same work status line", async () => {
   const explaining = task("explanation", "running", {
     origin: "host_continuation",
     background_delivery: true,
@@ -1158,9 +1241,8 @@ it("shows the running fit explanation and the queued question in the same HUD li
   expect(screen.getByRole("status").textContent).toBe(
     "正在整理后台计算结果，下一条消息已排队",
   );
-  const button = screen.getByRole("button", { name: "打开对应讨论" });
-  openDetails();
-  expect(screen.getByRole("button", { name: "打开对应讨论" })).toBe(button);
+  const button = openDetails().getByRole("button", { name: "打开对应讨论" });
+
   fireEvent.click(button);
   expect(values.onOpenTask).toHaveBeenCalledWith(explaining.id);
 });
@@ -1178,7 +1260,7 @@ it("keeps the provider failure visible and leaves retry to the researcher", asyn
   expect(onContinueTask).toHaveBeenCalledExactlyOnceWith(failed);
 });
 
-it("shows the confirmed schema reading in the closed discussion HUD during the next model call", async () => {
+it("shows the confirmed schema reading in the closed discussion work status during the next model call", async () => {
   const options = props();
   const at = "2026-12-11T04:19:35Z";
   readAt(at);
@@ -1215,4 +1297,34 @@ it("shows the confirmed schema reading in the closed discussion HUD during the n
   expect(screen.getByRole("status").textContent).toBe(
     "已读取 WALS 的表和字段目录，正在准备下一步",
   );
+});
+
+it("dismisses a transient result without losing access to work or storing layout", async () => {
+  vi.useFakeTimers();
+  try {
+    const values = props();
+    const view = render(<ResearchWorkStatus {...values} />);
+    await act(async () => {});
+    const button = screen.getByRole("button", { name: "工作详情" });
+    const notice = () => view.container.querySelector(".research-work-notice");
+    expect(notice()).toBeNull();
+    const failed = task("current", "failed", { error: "无法继续" });
+    view.rerender(<ResearchWorkStatus {...values} task={failed} tasks={[failed]} />);
+    await act(async () => {});
+    expect(notice()?.textContent).toContain("任务失败");
+    act(() => vi.advanceTimersByTime(5000));
+    expect(notice()).toBeNull();
+    expect(button.title).toContain("任务失败");
+    const panel = openDetails();
+    expect(panel.getByText("无法继续")).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    openDetails();
+    fireEvent.pointerDown(document.body);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(localStorage.length).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

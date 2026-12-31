@@ -54,7 +54,7 @@ import {
 } from "../../shared/ResearchElement";
 import type { CodeRunSummary } from "../../shared/api/code";
 import { useResearchActions } from "./useResearchActions";
-import { unansweredQuestions, ResearchActions } from "./ResearchActions";
+import { AttachFile, unansweredQuestions, ResearchActions } from "./ResearchActions";
 import { AssistantDetail, DiscussionContext } from "./DiscussionContext";
 import { DraftReadingNotice, withDiscussion, readingKey, type DraftReading } from "./DraftReading";
 import { AssistantSources } from "./AssistantSources";
@@ -64,7 +64,6 @@ import type {
   ReadingPosition,
 } from "../sources/evidenceNavigation";
 import { fileTitle, selectedFile, type DraftAddition } from "../files/discussionFiles";
-import { DiscussionFiles } from "../files/DiscussionFiles";
 import { RecommendationInput } from "./RecommendationInput";
 import type { DiscussionSurface } from "./DiscussionSketch";
 
@@ -135,18 +134,12 @@ export function Assistant({
   onResearchAction,
   variableNames = {},
   activityNames = {},
-  onExpand,
-  embeddedHeader,
-  expanded = false,
   sharedActivity,
   workStatusManaged = false,
 }: {
   sharedActivity?: SharedAssistantActivity;
   discussionSurface?: DiscussionSurface;
   workStatusManaged?: boolean;
-  onExpand?: () => void;
-  embeddedHeader?: boolean;
-  expanded?: boolean;
   study: Study;
   webSearchAvailable?: boolean;
   variableNames?: Record<string, string>;
@@ -208,7 +201,6 @@ export function Assistant({
   const [dismissedDelivery, setDismissedDelivery] = useState<string>();
   const [acceptedTaskId, setAcceptedTaskId] = useState<string>();
   const [draftReading, setDraftReading] = useState<DraftReading | undefined>(restored?.reading);
-  const [choosingFile, setChoosingFile] = useState(false);
   const [scopeUndo, setScopeUndo] = useState<{
     reading: DraftReading;
     references: ResearchObjectReference[];
@@ -533,9 +525,7 @@ export function Assistant({
     ? "提交中…"
     : replyQuestion
       ? "提交回答"
-      : submittedReferences.length || separateDiscussion
-        ? "发送并讨论"
-        : "发送";
+      : "发送";
   const composerText = answerDraft?.text ?? prompt;
   const outgoingText = prompt;
   const messageTooLong = composerText.length > 20000;
@@ -557,7 +547,7 @@ export function Assistant({
         const prior = drafts[key] ?? emptyQuestionDraft;
         return {...drafts, [key]: {
           references: appendReferences(prior.references, addition.references),
-          text: [prior.text, addition.text].filter(Boolean).join("\n"),
+          text: prior.text,
         }};
       });
     }
@@ -735,8 +725,7 @@ export function Assistant({
     : "关闭并保存后，从下一次请求起禁用网页搜索。已发出的请求无法撤回。";
   const replyLocked =
     busy || researchActions.unknown || !researchActions.state?.applicable;
-  const composerLocked = busy ||
-    (!!replyQuestion && (replyLocked || !replyQuestion.free_response));
+  const composerLocked = replyQuestion ? replyLocked : busy;
   const replyText = answerDraft && !composerText.trim() &&
       answerDraft.references.some(r => r.kind === "upload")
     ? "请使用这条回答所附的文件。" : composerText;
@@ -745,7 +734,7 @@ export function Assistant({
   const sendDisabled = missingUpload || changedWeb || assistance.loadingTasks || composerLocked || !replyText.trim() || messageTooLong ||
     !!assistance.unconfirmed;
   const reply = async () => {
-    if (!replyQuestion || replyLocked || !replyQuestion.free_response || !replyText.trim()) return;
+    if (!replyQuestion || replyLocked || !replyText.trim()) return;
     try {
       await researchActions.reply({
         question_id: replyQuestion.id,
@@ -1032,10 +1021,13 @@ export function Assistant({
       if (value.source?.kind === "record") return "所选记录原文";
       return value.activity_id ? activityNames[value.activity_id] || "研究活动" : "研究记录";
     }
-    return value.kind === "material"
-      ? (study.server.materials?.find((item) => item.id === value.material_id)
-          ?.name ?? "研究材料")
-      : value.kind === "variable"
+    if (value.kind === "material") {
+      const material = study.server.materials?.find((item) => item.id === value.material_id);
+      if (value.adoption_digest && material?.adoption?.digest !== value.adoption_digest)
+        return "引用时的材料";
+      return material?.name ?? "研究材料";
+    }
+    return value.kind === "variable"
         ? (variableNames[`${value.measurement.id}@${value.measurement.sha256}`] ??
           study.server.products?.find(
             (product) => product.measurement.id === value.measurement.id && product.measurement.sha256 === value.measurement.sha256,
@@ -1094,27 +1086,10 @@ export function Assistant({
   return (
     <section
       className="assistant-panel"
-      data-expanded={(!inModal && expanded) || undefined}
       aria-label="研究助手"
     >
       <div className="assistant-chrome">
-        {(!embeddedHeader || inModal) && (
-          <header className="assistant-toolbar">
-            <strong>
-              研究助手
-            </strong>
-            {onExpand && !inModal && (
-              <button
-                type="button"
-                aria-label={expanded ? "缩小阅读" : "放大阅读"}
-                title={expanded ? "缩小阅读" : "放大阅读"}
-                onClick={onExpand}
-              >
-                <Icon name={expanded ? "contract" : "expand"} size={16} />
-              </button>
-            )}
-          </header>
-        )}
+        {inModal && <header className="assistant-toolbar">研究助手</header>}
         {/* Looking back in the current discussion already has a return action.
             A late continuation must not add another toolbar above the reader. */}
         {replacedReading && <button className="assistant-return-current" type="button"
@@ -1212,27 +1187,28 @@ export function Assistant({
                 />
               ) : <>
                 <div className="user-question">{editableMessage?.text ?? userMessage.text}</div>
-              <AssistantMessageActions
-                key={`${task.id}:${task.generation}:user`}
-                editButtonRef={editButtonRef}
-                text={editableMessage?.text ?? userMessage.text}
-                commands={commands} taskId={originalQuestion.source.id}
-                eventId={editableMessage?.event_id ?? userMessage.eventId} researcher
-                onEdit={!messageEdit && editableMessage && assistance.replaceMessage
-                  ? () => setMessageEdit(editableMessage)
-                  : undefined}
-              />
+                <DiscussionContext
+                  task={originalQuestion.source}
+                  runsById={runsById}
+                  study={study}
+                  onResume={onResumePosition}
+                  variableNames={variableNames}
+                  openSource={openSource}
+                  onExplore={onExplore}
+                />
+                <AssistantMessageActions
+                  key={`${task.id}:${task.generation}:user`}
+                  editButtonRef={editButtonRef}
+                  text={editableMessage?.text ?? userMessage.text}
+                  commands={commands} taskId={originalQuestion.source.id}
+                  eventId={editableMessage?.event_id ?? userMessage.eventId} researcher
+                  onEdit={!messageEdit && editableMessage && assistance.replaceMessage
+                    ? () => setMessageEdit(editableMessage)
+                    : undefined}
+                />
               </>}
             </div>
             {!editingMessage && <>
-            <DiscussionContext
-              task={task}
-              study={study}
-              onResume={onResumePosition}
-              variableNames={variableNames}
-              openSource={openSource}
-              onExplore={onExplore}
-            />
             {showActivity && !(hasWorkDetails && formalQuestions.length && task.status === "waiting_for_input" &&
               !activity.error && !assistance.connectionError) && (
               <AssistantActivity
@@ -1289,7 +1265,6 @@ export function Assistant({
                 <AssistantMessageActions
                   key={`${task.id}:${task.generation}:answer`}
                   text={answerText}
-                  onAttach={!replyQuestion && canDropReference ? () => setChoosingFile(true) : undefined}
                   commands={commands} taskId={task.id} eventId={assistantMessageId(task, activity.events)}
                 />
               </div>
@@ -1575,9 +1550,7 @@ export function Assistant({
           aria-label="助手消息"
           placeholder={
             replyQuestion
-              ? replyQuestion.free_response
-                ? "填写你的回答…"
-                : "请选择上方建议"
+              ? "填写你的回答…"
               : task?.status === "running" && !newDiscussion
                 ? "向助手追问…"
                 : "讨论研究问题…"
@@ -1643,19 +1616,12 @@ export function Assistant({
           </small>
         )}
         <div className="compose-actions">
-          {canDropReference && <button type="button" aria-label="附文件或粘贴示例" title="附文件或粘贴示例"
-            className="attach-message" disabled={busy} onClick={() => setChoosingFile(true)}>
-            <Icon name="clip" size={17} />
-          </button>}
-          {choosingFile && <DiscussionFiles study={study} answering={!!replyQuestion} host={composerRef.current?.ownerDocument.body}
+          {canDropReference && <AttachFile key={replyKey || study.server.id}
+            study={study} target={replyQuestion ? "answer" : "message"} disabled={composerLocked}
             onAdd={addition => {
-              if (replyQuestion) writeReply(replyQuestion.id, addition);
-              else {
-                addOrdinaryReferences(addition.references);
-                if (addition.text) setComposerText([prompt,addition.text].filter(Boolean).join("\n"));
-                requestAnimationFrame(() => composerRef.current?.focus({preventScroll:true}));
-              }
-            }} close={() => setChoosingFile(false)} />}
+              addComposerReferences(addition.references);
+              requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+            }} />}
           <WebSearchPermission enabled={study.server.web_search_enabled} available={webSearchAvailable}
             locked={webLocked} notice={webNotice}
             saving={study.draft?.web_search_enabled !== study.server.web_search_enabled && !study.error}
@@ -1664,12 +1630,15 @@ export function Assistant({
               study.edit({ web_search_enabled: enabled });
               void study.flush().catch(() => {}); // The workbench owns save errors and retry.
             }} />
-          <small className="compose-shortcut">⌘ / Ctrl ↵</small>
-          {stopTask && !workStatusManaged && (
+          {stopTask && stopTask.status !== "stopping" && (!workStatusManaged || (matchingActivity && task === stopTask)) && (
             <button
               type="button"
+              className="stop-task"
               aria-label="停止"
-              title="停止"
+              title={stopTask.delegation_id && study.server.delegations?.some(value =>
+                value.id === stopTask.delegation_id && value.task_id === stopTask.id)
+                ? "停止此委托及其后台计算，保留已保存的成果"
+                : "停止本轮及其后台计算，保留已保存的成果"}
               disabled={busy || researchActions.unknown}
               onClick={() => {
                 void assistance.command(stopTask, "stop").catch(() => {});
@@ -1678,6 +1647,7 @@ export function Assistant({
               <Icon name="stop" size={15} />
             </button>
           )}
+          <small className="compose-shortcut">⌘ / Ctrl ↵</small>
           <button
             type="submit"
             title={`${submitLabel}（Ctrl / ⌘ Enter）`}

@@ -97,11 +97,14 @@ export function turnParts(turn: HistoryTurn) {
   if (!labels.length)
     labels.push(alternative ? noteLabel(alternative) : products.length ? "研究成果" : "讨论");
   const main = lead ?? (saved ? undefined : alternative);
+  // The question filter selects whole turns. A shared save can include
+  // materials for other questions, so its first item cannot name the batch.
+  const batch = products.length > 1 && products.every(s => s.ref.kind === "material");
   const title =
     question?.excerpt ||
     main?.question_at_time ||
     main?.text ||
-    products[0]?.title ||
+    (batch ? "一同保存的 " + products.length + " 项材料" : products[0]?.title) ||
     messages[0]?.excerpt ||
     labels[0];
   const subtitle = main?.question_at_time ? main.reason || main.text : main?.reason || main?.links?.[0]?.purpose;

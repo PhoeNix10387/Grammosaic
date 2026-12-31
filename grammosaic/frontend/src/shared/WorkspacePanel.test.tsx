@@ -217,7 +217,7 @@ it("persists dock side and divider width, without adding a collapsed handle", ()
   fireEvent.click(screen.getByRole("button", { name: "左侧固定研究助手" }));
   const divider = screen.getByRole("separator", { name: "调整研究助手宽度" });
   fireEvent.keyDown(divider, { key: "ArrowRight" });
-  expect(divider.getAttribute("aria-valuenow")).toBe("364");
+  expect(divider.getAttribute("aria-valuenow")).toBe("330");
   collapse();
   expect(document.querySelector(".workspace-panel-launcher")).toBeNull();
   expect(screen.queryByRole("separator")).toBeNull();
@@ -229,12 +229,12 @@ it("persists dock side and divider width, without adding a collapsed handle", ()
       .parentElement?.getAttribute("data-placement"),
   ).toBe("left");
   expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe(
-    "364",
+    "330",
   );
   fireEvent.click(screen.getByRole("button", { name: "右侧固定研究助手" }));
   fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowRight" });
   expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe(
-    "344",
+    "310",
   );
 });
 
@@ -247,12 +247,12 @@ it("resizes a docked panel using its divider", () => {
   fireEvent.pointerDown(divider, { button: 0, clientX: 700, pointerId: 1 });
   fireEvent.pointerMove(divider, { clientX: 640, pointerId: 1 });
   fireEvent.pointerUp(divider, { pointerId: 1 });
-  expect(divider.getAttribute("aria-valuenow")).toBe("404");
+  expect(divider.getAttribute("aria-valuenow")).toBe("370");
   expect(
     screen
       .getByRole("complementary")
       .parentElement?.style.getPropertyValue("--aux-width"),
-  ).toBe("404px");
+  ).toBe("370px");
 });
 
 it("keeps space for the canvas with the assistant on either side of a 1366px workspace", () => {
@@ -278,7 +278,7 @@ it("stores only changed dimensions, leaving placement to the workbench and other
   localStorage.setItem(key, JSON.stringify({ width: 387, floatingWidth: 505 }));
   fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowUp" });
   expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
-    width: 387, floatingWidth: 505, bottomHeight: 244,
+    width: 387, floatingWidth: 505, bottomHeight: 222,
   });
 });
 
@@ -327,7 +327,7 @@ it("keeps a draft across bottom docking, folding and keyboard resizing", () => {
   const divider = screen.getByRole("separator", {name:"调整研究助手高度"});
   expect(divider.getAttribute("aria-orientation")).toBe("horizontal");
   fireEvent.keyDown(divider, {key:"ArrowUp"});
-  expect(divider.getAttribute("aria-valuenow")).toBe("244");
+  expect(divider.getAttribute("aria-valuenow")).toBe("222");
   fireEvent.click(screen.getByRole("button", {name:"折叠研究助手"}));
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.getByText("草稿 · 我的草稿")).toBeTruthy();
@@ -336,7 +336,7 @@ it("keeps a draft across bottom docking, folding and keyboard resizing", () => {
   expect(mounted).toHaveBeenCalledOnce();
   view.unmount();
   render(panel);
-  expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("244");
+  expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("222");
 });
 
 it("preserves a wide dock preference through a smaller viewport", () => {

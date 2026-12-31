@@ -24,7 +24,7 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  font-size: 17px;
+  font-size: 15.5px;
   font-weight: 550;
   line-height: 1.4;
   margin: 0 0 5px;
@@ -42,7 +42,7 @@
   flex-wrap: wrap;
   gap: 6px 15px;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .scope-trail > span {
   display: inline-flex;
@@ -116,7 +116,7 @@
   border: 1px solid var(--color-decoration-line);
   background: var(--color-selected-surface);
   border-radius: var(--radius-control);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .exploration-selection-bar > button:not(.icon-button) {
   display: inline-flex;
@@ -124,7 +124,7 @@
   gap: 5px;
   min-height: 30px;
   padding: 4px 8px;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .source-exploration-display > .exploration-selection-bar {
   margin: 6px 0 0;
@@ -175,7 +175,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--text-body);
   margin-bottom: 10px;
 }
 .observation-heading > span:first-child {
@@ -184,7 +184,7 @@
 }
 .observation-unit-note {
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--text-body);
   margin-bottom: 8px;
 }
 .observation-heading > button:not(.icon-button) {
@@ -210,7 +210,7 @@
   min-width: 790px;
   border-spacing: 0;
   border-collapse: separate;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .exploration-observations th,
 .exploration-observations td {
@@ -389,7 +389,7 @@
 }
 .exploration-sides > section > header strong {
   color: var(--color-plot-ink);
-  font-size: 15px;
+  font-size: var(--text-prose);
 }
 .exploration-sides > section > header button { margin-left: auto; }
 .exploration-sides .description-display { min-height: 330px; }

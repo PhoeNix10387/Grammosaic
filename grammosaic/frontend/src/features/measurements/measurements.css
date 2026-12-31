@@ -79,7 +79,7 @@
   gap: 8px;
   padding: 10px 16px;
   flex: 0 0 auto;
-  font-size: 13px;
+  font-size: var(--text-body);
   background: var(--color-page);
 }
 .candidate-list-heading > span:not(.action-hint) {
@@ -200,7 +200,7 @@
   flex: 0 0 auto;
   padding: 8px 16px;
   border-top: 1px solid var(--color-border);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .candidate-context p {
   margin: 6px 0;
@@ -253,7 +253,7 @@
   border: 0;
   border-radius: 16px;
   background: var(--color-selected-surface);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .candidate-selection-tag > span:first-child {
   min-width: 0;
@@ -274,7 +274,7 @@
 }
 .modal.measurement-definition-window .modal-heading h2 {
   font-family: var(--research-reading-title-font);
-  font-size: clamp(17px, 1.45vw, 23px);
+  font-size: clamp(15.5px, 1.45vw, 21px);
   font-weight: 550;
   line-height: 1.32;
 }
@@ -368,8 +368,8 @@
   outline-offset: -2px;
 }
 .card-reader .saved-material-scope {
-  border-inline-start: 2px solid var(--color-primary);
-  padding-inline-start: 12px;
+  background: var(--color-surface-soft);
+  padding: 8px 12px;
   margin: 0 0 16px;
   font-size: var(--text-body);
   line-height: 1.65;
@@ -681,7 +681,7 @@
 }
 .candidate-supplement label {
   flex-basis: 100%;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .candidate-supplement textarea {
   flex: 1 1 180px;

@@ -16,14 +16,14 @@
 }
 .member-explorer-heading h3 {
   color: var(--color-text);
-  font-size: 17px;
+  font-size: 15.5px;
   margin: 0;
 }
 .member-explorer-heading > span,
 .member-legend,
 .member-explorer small {
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .member-explorer-tools {
   margin-bottom: 12px;
@@ -126,7 +126,7 @@
   max-width: 320px;
   background: var(--color-surface);
   padding: 8px;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .member-map-overlap {
   position: absolute;
@@ -180,7 +180,7 @@
 }
 .member-map-sidebar-header button {
   min-height: 34px;
-  font-size: 13px;
+  font-size: var(--text-body);
   padding: 5px 8px;
   border: 0;
   background: transparent;
@@ -270,7 +270,7 @@
   background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
   z-index: 2;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .language-map-toolbar label {
   display: flex;
@@ -311,7 +311,7 @@
 .member-explorer table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .member-explorer caption {
   text-align: left;
@@ -355,7 +355,7 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--color-text);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .member-legend button[aria-pressed="true"] {
   border-color: var(--color-primary);

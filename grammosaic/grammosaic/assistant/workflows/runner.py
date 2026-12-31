@@ -45,6 +45,7 @@ from grammosaic.research.activity_organization import ActivityUpdate
 from grammosaic.research.delegations import DeliveryChange
 from grammosaic.research.discussion import DirectionReceipt, DiscussionUpdate
 from grammosaic.research.evidence_readings import reading_target
+from grammosaic.research.naming import needs_title
 
 _WORKSPACE_FUNCTIONS = {
     "code__workspace", "code__edit", "code__execute", "code.workspace", "code.edit", "code.execute",
@@ -1280,6 +1281,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             thinking=thinking, saved=saved, check_active=lambda: self.tools.check(self.ctx),
         ) as conversation:
             conversation.opening = user_turn
+            conversation.draft_title = user_turn and needs_title(self.ctx.research)
             return await self._run_conversation(conversation, initial_actions)
 
     async def _run_conversation(self, conversation, initial_actions):

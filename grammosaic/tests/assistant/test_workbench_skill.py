@@ -61,7 +61,10 @@ def test_workbench_directions_distinguish_graph_and_record_search():
 def test_workbench_directions_locate_resources_and_distinguish_material_actions():
     directions = SkillRegistry().load("workbench", "operations")["content"]
     for labels in (
-        ("先进入工作台", "查找与导入", "查找变量", "上传文件", "查看文献", "研究笔记", "全部材料"),
+        (
+            "先进入工作台", "查找与导入", "查找变量", "上传文件", "附文件",
+            "已收藏文献", "浏览文献目录", "研究笔记", "全部材料",
+        ),
         ("加入研究", "不再固定", "固定所选", "不考虑这份范围材料", "不考虑整个测量", "解除排除"),
         ("问题材料", "整理用途", "关联材料", "采用", "备选", "候选", "一起探索"),
     ):

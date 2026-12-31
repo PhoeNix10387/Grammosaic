@@ -532,6 +532,7 @@ export function Candidates({
       path: "",
     });
   function openConcept(groupId: string) {
+    if (groupId === group?.branch.id) return;
     setConcept(groupId);
     setPage(0);
     setActive("");

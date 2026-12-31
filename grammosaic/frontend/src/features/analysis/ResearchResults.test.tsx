@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -30,14 +31,14 @@ vi.mock("../../shared/api/visualizations", () => ({
 vi.mock("../samples/LazyDomainVisualization", () => ({
   DomainVisualizationReading: ({
     id,
-    objectKeys,
+    opening,
     onReference,
   }: {
     id: string;
-    objectKeys?: string[];
+    opening?: {object_keys?: string[]};
     onReference?: (reference: ResearchObjectReference | null) => void;
   }) => {
-    const [currentKeys, setCurrentKeys] = useState(objectKeys ?? []);
+    const [currentKeys, setCurrentKeys] = useState(opening?.object_keys ?? []);
     return (
       <div>
         领域图 {id}
@@ -233,6 +234,39 @@ it("shows the exact analysis interpretation and keeps unrelated questions out of
   );
 });
 
+it("shows an identical cited fact once and retains each original discussion, scope and review", async () => {
+  const original = {
+    ...claim, id: "first", summary: "共同样本有 26 种语言",
+    origin: { actor: "assistant" as const, task_id: "original-task" },
+    claim: { ...claim.claim, basis: "program_fact" as const, evidence_refs: ["table-one"] },
+    cited_code_targets: [{ kind: "code" as const, id: "current", artifact_name: "counts.csv", row_indices: [3] }],
+  };
+  const repeated = {
+    ...original, id: "again", source_task: "repeated-task", created_at: "2026-10-23",
+    origin: { actor: "assistant" as const, task_id: "repeated-task" },
+  };
+  vi.mocked(codeApi.findings).mockResolvedValue([
+    original, repeated,
+    { ...original, id: "new-scope", cited_code_targets: [{ ...original.cited_code_targets[0], row_indices: [6] }] },
+    { ...original, id: "other-source", claim: { ...original.claim, evidence_refs: ["table-two"] } },
+    { ...original, id: "first-unresolved", status: "needs_review" },
+    { ...repeated, id: "also-unresolved", status: "needs_review" },
+  ]);
+  render(<ResearchResults {...props} reading={{run_id: "current", artifact_name: "counts.csv"}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "引用此文件的判断 6" }));
+  const list = within(screen.getByRole("region", { name: "引用此文件的判断" }));
+  expect(list.getAllByText(original.summary)).toHaveLength(5);
+  expect(list.getAllByText("待核实")).toHaveLength(2);
+  const sources = list.getByText("2 次引用，查看原讨论");
+  fireEvent.click(sources);
+  const buttons = within(sources.closest("details")!).getAllByRole("button");
+  expect(buttons).toHaveLength(2);
+  buttons.forEach((button, i) => {
+    fireEvent.click(button);
+    expect(props.onDiscussion).toHaveBeenLastCalledWith([original, repeated][i].source_task);
+  });
+});
+
 it("shows judgments citing the selected original table without presenting them as figure findings", async () => {
   const table = {
     kind: "code" as const,
@@ -280,7 +314,9 @@ it("shows judgments citing the selected original table without presenting them a
       reading={{ run_id: "current", artifact_name: "counts.csv" }}
     />,
   );
-  fireEvent.click(await screen.findByRole("button", { name: /^引用此文件的判断 / }));
+  const toggle = await screen.findByRole("button", { name: "引用此文件的判断 3", expanded: false });
+  expect(screen.queryByRole("button", { name: /展开[图表]下解读/ })).toBeNull();
+  fireEvent.click(toggle);
   const section = await screen.findByRole("region", {
     name: "引用此文件的判断",
   });
@@ -291,6 +327,9 @@ it("shows judgments citing the selected original table without presenting them a
   expect(screen.getAllByText("运行判断引用原表")).toHaveLength(1);
   expect(screen.queryByRole("heading", { name: "图中发现" })).toBeNull();
   expect(screen.queryByText("另一次运行的判断")).toBeNull();
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(toggle);
+  expect(screen.queryByRole("region", { name: "引用此文件的判断" })).toBeNull();
 
   view.rerender(
     <ResearchResults
@@ -496,6 +535,7 @@ it("keeps synthesis across original runs separate from the exact figure finding"
   const expected = render(<Icon name="chevron-up" size={16} />);
   expect(fold.querySelector("svg")?.isEqualNode(expected.container.firstChild)).toBe(true);
   fireEvent.click(fold);
+  expect(screen.queryByRole("button", { name: "图中发现" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "结束定位" }));
   expect(locate.getAttribute("aria-pressed")).toBe("false");
   const expand = screen.getByRole("button", { name: "展开图下解读" });
@@ -514,6 +554,32 @@ it("keeps synthesis across original runs separate from the exact figure finding"
   expect(
     screen.getByRole("region", { name: "跨图综合" }).textContent,
   ).toContain("两份图的科学综合");
+});
+
+it("presents the chart finding and observed counts before scope, then shows the question it supports", async () => {
+  const file = "current.view.json";
+  const count = "其中 23 种语言使用后置词。";
+  const scope = "限于两项都有记录的语言。";
+  const item = {
+    ...claim, title: "共同样本中后置词较常见", summary: count,
+    claim: { ...claim.claim, text: count, qualification: scope },
+    limitations: [scope, count, "不代表各语系内部的差异。", "不代表各语系内部的差异。"],
+    code_targets: [{ kind: "code" as const, id: "current", artifact_name: file, selection_ids: ["one"] }],
+    question_uses: [{
+      record_id: claim.id, scope_basis: "frozen" as const, decision_id: "adopt",
+      decision: "adopt", researcher_confirmed: true, origin: { actor: "user" as const },
+      reason: "原样本没有变化。", question_id: "q", question: "共同样本的分布如何？", status: "current" as const,
+    }],
+  };
+  vi.mocked(codeApi.findings).mockResolvedValue([item]);
+  render(<ResearchResults {...props} reading={{run_id: "current", artifact_name: file}} />);
+  const result = within(await screen.findByRole("region", { name: "对应解读" }));
+  const title = result.getByRole("heading", { name: item.title });
+  expect(result.getByRole("button", { name: /在图中定位/ }).nextElementSibling).toBe(title);
+  const ordered = [title, result.getByText(count), result.getByText(scope),
+    result.getByText("不代表各语系内部的差异。"), result.getByText(item.question_uses[0].question)];
+  ordered.slice(1).forEach((element, i) =>
+    expect(ordered[i].compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy());
 });
 
 it("keeps a chart summary and its qualification in view while checking the saved comparison", async () => {
@@ -704,9 +770,15 @@ it("offers every saved domain view in the full analysis and does not pick one by
   expect(memoryApi.findings).not.toHaveBeenCalled();
   view.rerender(<ResearchResults {...index} visualizations={[other, map]} />);
   expect(screen.queryByText(/领域图 /)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "另一个范围" }));
+  expect(screen.queryByRole("combobox", { name: "结果内容" })).toBeNull();
+  const open = screen.getByRole("button", { name: "另一个范围" });
+  fireEvent.click(open);
   expect(await screen.findByText("领域图 map2")).toBeTruthy();
-  fireEvent.change(screen.getByRole("combobox", { name: "结果内容" }), { target: { value: "code" } });
+  const picker = screen.getByRole("combobox", { name: "结果内容" });
+  expect(document.activeElement).toBe(picker);
+  fireEvent.change(picker, { target: { value: "code" } });
+  expect(document.activeElement).toBe(open);
+  expect(screen.queryByRole("combobox", { name: "结果内容" })).toBeNull();
   expect(screen.getByText("完整目录").closest("[hidden]")).toBeNull();
   expect(screen.getByText("领域图 map2").closest("[hidden]")).toBeTruthy();
   expect(props.onOpen).not.toHaveBeenCalled();
@@ -1055,6 +1127,7 @@ it("loads findings for the actual domain view and clears them on a different vie
       ? [
           {
             ...claim,
+            title: "原范围图中的发现",
             claim: { ...claim.claim, text: "原地图范围的专业限定" },
           } as ResearchFinding,
         ]
@@ -1062,6 +1135,8 @@ it("loads findings for the actual domain view and clears them on a different vie
   );
   const view = render(<ResearchResults {...props} reading={undefined} />);
   await screen.findByText("原地图范围的专业限定");
+  expect(screen.getByRole("heading", { name: "原范围图中的发现" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /在图中定位/ })).toBeNull();
   expect(
     screen
       .getByRole("region", { name: "对应解读" })
@@ -1192,9 +1267,12 @@ it("shares one collapsible reading area between direct findings and other judgme
   expect(screen.queryByRole("button", { name: "结束定位" })).toBeNull();
   expect(cited()?.textContent).toContain("跨图结论");
   expect(screen.queryByRole("region", { name: "对应解读" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "收起图下解读" }));
+  const citations = screen.getByRole("button", { name: "引用此文件的判断 1", expanded: true });
+  expect(screen.queryByRole("button", { name: "收起图下解读" })).toBeNull();
+  fireEvent.click(citations);
   expect(cited()).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "展开图下解读" }));
+  expect(citations.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(citations);
   expect(cited()?.textContent).toContain("跨图结论");
 });
 

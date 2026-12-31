@@ -3,6 +3,7 @@ import {
   type ResearchQuestion,
 } from "../../shared/api/researchActions";
 import { ReadFeedback } from "../../shared/ReadFeedback";
+import { Icon } from "../../shared/Icon";
 import type { Study } from "../../shared/study";
 import { activeTask, type Task } from "./taskState";
 import type { ResearchActions as Actions } from "./useResearchActions";
@@ -11,6 +12,29 @@ import { DiscussionFiles } from "../files/DiscussionFiles";
 import type { DraftAddition } from "../files/discussionFiles";
 
 type WriteReply = (id: string, addition?: DraftAddition) => void;
+
+export function AttachFile({
+  study, target, disabled, onAdd,
+}: {
+  study: Study;
+  target: "message" | "answer" | "question";
+  disabled: boolean;
+  onAdd: (addition: DraftAddition) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const inQuestion = target === "question";
+  return <>
+    <button ref={trigger} type="button" disabled={disabled} onClick={() => setOpen(true)}
+      className={inQuestion ? undefined : "attach-message"}
+      aria-label={inQuestion ? undefined : "附文件"}
+      title={inQuestion ? undefined : target === "answer" ? "给这条回答附文件" : "给这条消息附文件"}>
+      {inQuestion ? "上传或选择文件" : <Icon name="clip" size={17} />}
+    </button>
+    {open && <DiscussionFiles study={study} answering={target !== "message"}
+      host={trigger.current?.ownerDocument.body} onAdd={onAdd} close={() => setOpen(false)} />}
+  </>;
+}
 
 export function unansweredQuestions(state: Actions["state"], task?: Task) {
   if (!task || !state) return [];
@@ -34,8 +58,6 @@ function QuestionCard({
   answering: boolean;
   onWriteReply?: WriteReply;
 }) {
-  const [fileChoice, setFileChoice] = useState<"choose"|"paste">();
-  const fileTrigger = useRef<HTMLButtonElement>(null);
   const answered = actions.state?.choices.find(
     (choice) => choice.question_id === question.id,
   );
@@ -70,7 +92,6 @@ function QuestionCard({
   const submit = async (
     answer:
       | { outcome: "select"; option_id: string }
-      | { outcome: "free_text"; text: string }
       | { outcome: "refuse" },
   ) => {
     if (locked) return;
@@ -171,7 +192,7 @@ function QuestionCard({
             不采用此方案
           </button>
         )}
-        {question.free_response && onWriteReply && !answering && (
+        {enabled && onWriteReply && !answering && <>
           <button
             type="button"
             disabled={locked}
@@ -179,21 +200,13 @@ function QuestionCard({
           >
             填写回答
           </button>
-        )}
-        {question.researcher_action === "upload_file" && onWriteReply && (
-          <>
-            <button ref={fileTrigger} type="button" disabled={locked} onClick={() => setFileChoice("choose")}>
-              上传或选择文件
-            </button>
-            <button type="button" disabled={locked} onClick={() => setFileChoice("paste")}>
-              粘贴几行
-            </button>
-            {fileChoice && <DiscussionFiles study={study} answering host={fileTrigger.current?.ownerDocument.body} initialPaste={fileChoice === "paste"}
-              onAdd={addition => onWriteReply(question.id, addition)} close={() => setFileChoice(undefined)} />}
-          </>
-        )}
+          {question.researcher_action === "upload_file" && (
+            <AttachFile study={study} target="question" disabled={locked}
+              onAdd={addition => onWriteReply(question.id, addition)} />
+          )}
+        </>}
       </div>
-      {!enabled && <small>原背景已变化，回复草稿保留。</small>}
+      {!enabled && answering && <small>原背景已变化，回复草稿保留。</small>}
     </section>
   );
 }
@@ -271,6 +284,8 @@ export function ResearchActions({
   const pending = actions.state?.applicable ? unanswered : [];
   const archived = questions.filter(question => !answeredIds.has(question.id) && !unanswered.includes(question));
   const blocking = pending.find(question => question.blocking);
+  const loading = actions.loading && !activeTask(task);
+  if (!questions.length && !loading && !actions.readError && !error && !actions.unknown) return null;
   const renderQuestion = (question: ResearchQuestion) => (
     <QuestionCard
       key={question.id}
@@ -288,12 +303,12 @@ export function ResearchActions({
   );
   return (
     <section className="research-actions" aria-label="研究选择与动作">
-      <ReadFeedback
+      {(loading || actions.readError) && <ReadFeedback
         label="原任务的建议与动作"
-        pending={actions.loading && !activeTask(task)}
+        pending={loading}
         error={actions.readError}
         retry={actions.refresh}
-      />
+      />}
       {error && (
         <p className="inline-error" role="alert" tabIndex={-1} ref={errorRef}>
           {error}

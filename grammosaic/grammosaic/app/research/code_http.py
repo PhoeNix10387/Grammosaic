@@ -1,5 +1,6 @@
 """Authenticated access to research code runs and sandboxed result files."""
 
+import hashlib
 from typing import Annotated
 
 from fastapi import Depends, Response
@@ -233,24 +234,33 @@ def install_routes(app, research, user):
             },
         )
 
-    def verified_download(research_id: str, run_id: str, name: str, current: CurrentUser):
+    def verified_download(
+        research_id: str, run_id: str, name: str, current: CurrentUser, preview: bool = False,
+    ):
         content, item = code.calculation_input(research, current.id, research_id, run_id, name)
+        digest = item.sha256
+        if preview and item.media_type == "image/svg+xml":
+            from grammosaic.app.report_fonts import with_artifact_font
+
+            content = with_artifact_font(content)
+            digest = hashlib.sha256(content).hexdigest()
         with download_snapshot(content) as path:
             del content
-            yield path, item
+            yield path, item, digest
 
     VerifiedDownload = Annotated[tuple, Depends(verified_download, scope="request")]
 
     @app.get(base + "/{run_id}/files/{name:path}")
     def artifact(snapshot: VerifiedDownload):
-        path, item = snapshot
+        path, item, digest = snapshot
         return FileResponse(
             path,
             media_type=item.media_type,
             headers={
-                "ETag": f'"{item.sha256}"',
+                "ETag": f'"{digest}"',
                 "Content-Security-Policy": (
                     "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+                    + ("; font-src data:" if digest != item.sha256 else "")
                 ),
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "private, no-store",

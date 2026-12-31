@@ -19,7 +19,10 @@ vi.mock("../../shared/api/workspace", () => ({
     removeLiterature: vi.fn(async () => ({})),
   },
 }));
-vi.mock("../../shared/api/client", () => ({ request: vi.fn() }));
+vi.mock("../../shared/api/client", async (original) => ({
+  ...(await original<typeof import("../../shared/api/client")>()),
+  request: vi.fn(),
+}));
 beforeEach(() => {
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
     configurable: true,
@@ -92,7 +95,7 @@ it("keeps an original available without a transcription on both the shelf and th
   setup(1, [{...material(), readable: false, readings: [libraryReading]}]);
   const label = "可打开原件，暂无转录";
   expect(screen.getByText(label)).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "阅读 文献 0" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /阅读转录|回到原文位置/ })).toBeNull();
   fireEvent.click(screen.getByText("文献 0"));
   const detail = within(screen.getByRole("dialog", { name: "文献书目信息" }));
   expect(detail.getByText("原件可用，暂无转录，暂不支持正文检索")).toBeTruthy();
@@ -120,10 +123,10 @@ it("opens the matched measurement and keeps a saved chapter distinct from the vo
       location: {id: "unit:81A", chapter: {title: "Word order"}, publication: {variable_ids: ["81A"]}},
     }],
   }]);
-  fireEvent.click(screen.getByRole("button", {name: "阅读 Word order"}));
+  fireEvent.click(screen.getByRole("button", {name: "回到原文位置 Word order"}));
   expect(openSource).toHaveBeenLastCalledWith({
     document_id: "doc", release: "release", identity: "unit:81A",
-  });
+  }, "已收藏文献");
   catalogue([{
     work_id: "w0", document_id: "doc", metadata: {title: "Atlas"},
     readable: true, file_available: true, keyword_searchable: true, semantic_searchable: false,
@@ -154,8 +157,26 @@ it("opens the matched measurement and keeps a saved chapter distinct from the vo
   fireEvent.click(match);
   expect(openSource).toHaveBeenLastCalledWith({
     document_id: "doc", release: "release", identity: "unit:81B",
-  });
+  }, "文献目录");
+  expect(list.getByRole("button", {name: /第 81 章.*Dryer.*81B/})).toBe(match);
   expect(workspaceApi.removeLiterature).not.toHaveBeenCalled();
+});
+
+it("keeps the measurement code without repeating a matching chapter title", async () => {
+  setup(0);
+  expect(screen.queryByRole("navigation", { name: "文献分页" })).toBeNull();
+  expect(screen.queryByRole("searchbox", { name: "查找本研究文献" })).toBeNull();
+  catalogue([{
+    work_id: "w0", document_id: "doc", metadata: { title: "Atlas" },
+    readable: true, file_available: true, keyword_searchable: true, semantic_searchable: false,
+    matched_chapters: [{
+      chapter_id: "81", unit_id: "unit:81A", chapter: { title: "Word order" },
+      variable_id: "81A", name: "Word order",
+    }],
+  }]);
+  const entry = await screen.findByRole("button", { name: /第 81 章.*81A Word order/ });
+  expect(entry.textContent?.match(/Word order/g)).toHaveLength(1);
+  expect(screen.queryByRole("navigation", { name: "文献目录分页" })).toBeNull();
 });
 
 it("only offers the active replacement when it is on another catalogue page", async () => {
@@ -178,7 +199,7 @@ it("only offers the active replacement when it is on another catalogue page", as
     work_id: "active", release: "release",
   }));
   fireEvent.click(detail.getByRole("button", {name: "阅读转录"}));
-  expect(openSource).toHaveBeenCalledWith({document_id: "current-doc", release: "release"});
+  expect(openSource).toHaveBeenCalledWith({document_id: "current-doc", release: "release"}, "文献目录");
 });
 
 it("separates a title from a saved passage and reopens its own physical page", () => {
@@ -190,10 +211,10 @@ it("separates a title from a saved passage and reopens its own physical page", (
     ],
   }]);
   expect(screen.getByText(/已读片段.*2 条记录/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", {name: "阅读 文献 0"}));
+  fireEvent.click(screen.getByRole("button", {name: "回到原文位置 文献 0"}));
   expect(openSource).toHaveBeenCalledWith({
     document_id: "doc", release: "release", identity: "chunk:exact", page: 29,
-  });
+  }, "已收藏文献");
   fireEvent.click(screen.getByText("文献 0"));
   const positions = within(screen.getByRole("list", {name: "来源和阅读位置"}));
   expect(positions.getByText("仅定位，未读正文")).toBeTruthy();
@@ -203,7 +224,7 @@ it("separates a title from a saved passage and reopens its own physical page", (
   fireEvent.click(exact.getByRole("button", {name: "回到原文位置"}));
   expect(openSource).toHaveBeenCalledWith({
     document_id: "doc", release: "release", identity: "chunk:exact", page: 29,
-  });
+  }, "已收藏文献");
 });
 
 it("opens a saved volume independently of the introduction used to find it", () => {
@@ -214,8 +235,8 @@ it("opens a saved volume independently of the introduction used to find it", () 
     ],
   }]);
   expect(screen.getByText(/整书入口，未读正文/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", {name: "阅读 Atlas"}));
-  expect(openSource).toHaveBeenCalledExactlyOnceWith({document_id: "doc", release: "release"});
+  fireEvent.click(screen.getByRole("button", {name: "阅读转录 Atlas"}));
+  expect(openSource).toHaveBeenCalledExactlyOnceWith({document_id: "doc", release: "release"}, "已收藏文献");
 });
 
 it("retains the page of text units when the saved selection has no single unit", () => {
@@ -224,10 +245,10 @@ it("retains the page of text units when the saved selection has no single unit",
       {...libraryReading, received: {}, scope: "selected_source_units", location: {offset: 60, count: 12}},
     ],
   }]);
-  fireEvent.click(screen.getByRole("button", {name: "阅读 文献 0"}));
+  fireEvent.click(screen.getByRole("button", {name: "阅读转录 文献 0"}));
   expect(openSource).toHaveBeenCalledExactlyOnceWith({
     document_id: "doc", release: "release", offset: 60,
-  });
+  }, "已收藏文献");
 });
 
 it("warns on the catalogue's DOI conflict without treating the other work as saved", async () => {
@@ -250,19 +271,19 @@ it("warns on the catalogue's DOI conflict without treating the other work as sav
 });
 it("searches and pages saved bibliography, reads available text, and removes through shared storage", async () => {
   const { study, openSource } = setup(7);
-  fireEvent.click(screen.getByRole("button", { name: "阅读 文献 0" }));
+  fireEvent.click(screen.getByRole("button", { name: "阅读转录 文献 0" }));
   expect(openSource).toHaveBeenCalledWith({
     document_id: "doc",
     release: "release",
-  });
+  }, "已收藏文献");
   fireEvent.click(screen.getByRole("button", { name: "文献下一页" }));
   expect(screen.getByText("文献 6")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "阅读 文献 6" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "阅读转录 文献 6" })).toBeNull();
   fireEvent.change(screen.getByRole("searchbox"), {
     target: { value: "文献 2" },
   });
   expect(screen.getByText("文献 2")).toBeTruthy();
-  const remove = screen.getByRole("button", { name: "移除 文献 2" });
+  const remove = screen.getByRole("button", { name: "取消收藏 文献 2" });
   expect(remove.title).toBe("取消收藏");
   fireEvent.click(remove);
   await waitFor(() => expect(study.refresh).toHaveBeenCalled());
@@ -320,17 +341,17 @@ it("browses the explicit catalogue and saves a work without readable full text",
     release: "current",
   });
   expect(
-    screen.queryByRole("button", { name: "阅读 Only bibliography" }),
+    screen.queryByRole("button", { name: "阅读转录 Only bibliography" }),
   ).toBeNull();
 });
 it("shows catalogue failures rather than an empty success", async () => {
   vi.mocked(request).mockRejectedValue(new Error("目录不可用"));
   setup();
   fireEvent.click(screen.getByRole("button", { name: "浏览文献目录" }));
-  expect(await screen.findByRole("alert")).toHaveProperty(
-    "textContent",
-    "目录不可用",
-  );
+  expect((await screen.findByRole("alert")).textContent).toContain("目录不可用");
+  fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText("文献 0")).toBeTruthy();
 });
 
 it("keeps an adopted web receipt linked and drags its exact saved reference", async () => {
@@ -362,7 +383,7 @@ it("keeps an adopted web receipt linked and drags its exact saved reference", as
   expect(
     screen
       .getByRole("link", {
-        name: "阅读 The World Atlas of Language Structures",
+        name: "打开网页 The World Atlas of Language Structures",
       })
       .getAttribute("href"),
   ).toBe(url);
@@ -396,7 +417,7 @@ it("keeps an adopted web receipt linked and drags its exact saved reference", as
   expect(openSource).not.toHaveBeenCalled();
   fireEvent.click(
     screen.getByRole("button", {
-      name: "移除 The World Atlas of Language Structures",
+      name: "取消收藏 The World Atlas of Language Structures",
     }),
   );
   await waitFor(() =>
@@ -447,7 +468,7 @@ it("shows the article's distinct reading positions and drags the chosen upload b
   render(<LiteratureShelf study={study} />);
   expect(
     screen
-      .getByRole("link", { name: "阅读 文集中所选的一篇" })
+      .getByRole("link", { name: "打开原件 文集中所选的一篇" })
       .getAttribute("href"),
   ).toBe(url + "#page=18");
   fireEvent.click(screen.getByText("文集中所选的一篇"));

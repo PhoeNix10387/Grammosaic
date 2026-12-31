@@ -111,13 +111,13 @@ export function JudgmentReading({
   return (
     <>
       {!!uses.length && (
-        <section aria-label="各问题下的适用情况">
-          <h4>各问题下的适用情况</h4>
+        <section className="judgment-uses" aria-label="各问题下的适用情况">
+          <h4>对应问题</h4>
           {uses.map((use) => (
-            <div key={use.question_id}>
-              <p>
+            <div key={use.question_id} data-status={use.status}>
+              <p className="judgment-use-heading">
                 <strong>{use.question}</strong>　
-                {judgmentUseLabel(use)}
+                <span>{judgmentUseLabel(use)}</span>
               </p>
               {use.scope_limit &&
                 (use.status === "pending" ||
@@ -137,7 +137,7 @@ export function JudgmentReading({
         </section>
       )}
       {!!pending.length && (
-        <section aria-label="待核实原因">
+        <section className="judgment-reasons" aria-label="待核实原因">
           <Reasons items={pending} onRecord={onRecord} />
         </section>
       )}

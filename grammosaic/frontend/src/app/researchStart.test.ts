@@ -19,11 +19,11 @@ beforeEach(() => {
   vi.mocked(filesApi.upload).mockResolvedValue(a);
 });
 
-it("previews files without starting an assistant and uses the chosen web setting", async () => {
+it("previews files without claiming a title or starting an assistant and uses the chosen web setting", async () => {
   const first = startRequest(" ", false, [one()]);
   await beginResearch(first, vi.fn(), vi.fn());
+  expect(first.create).not.toHaveProperty("title");
   expect(first.create).toMatchObject({
-    title: a.filename,
     start_discussion: false,
     web_search_enabled: false,
   });

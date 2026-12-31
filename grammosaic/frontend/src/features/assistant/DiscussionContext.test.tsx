@@ -14,6 +14,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Study } from "../../shared/study";
+import type { CodeRunSummary } from "../../shared/api/code";
 import type { TaskDetail as Task } from "./taskState";
 import { workspaceApi } from "../../shared/api/workspace";
 import { DiscussionContext } from "./DiscussionContext";
@@ -300,6 +301,45 @@ it("restores a domain view with its exact saved original selection", () => {
   });
 });
 
+it("keeps a visualization's original candidates, comparison and matrix denominator", () => {
+  const request = {
+    kind: "visualization", visualization_id: "first-map", reading: "map",
+    object_keys: ["language:a", "society:b"], site_indices: [7, 3],
+    selection_label: "第一组", selection_mode: "compare", matrix_base: "column",
+    observation_material_id: "order",
+  };
+  expect(discussionPosition(task({ kind: request.kind, request }))).toEqual({ ...request, scroll: 0 });
+});
+
+it.each(["summary", "viewing", "snapshot"])("opens a confirmed table selection from %s without refetching its contents", source => {
+  const row = predictive.request;
+  const original = { ...task(predictive), status: "succeeded", result: {text:"已核查"} };
+  const {input: _input, ...summary} = original;
+  const saved = source === "summary"
+    ? {...summary, references:[{request:row, label:"原表"}]}
+    : source === "viewing" ? {...summary, references:[], viewing:row} : original;
+  const run = { id:"saved", research_id:"owned", artifacts:[{name:"checks.csv", media_type:"text/csv"}] } as CodeRunSummary;
+  const onResume = vi.fn();
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const view = render(<DiscussionContext task={saved as Task} onResume={onResume} runsById={new Map([
+      ["new", {...run, id:"new"}], [run.id, run],
+    ])} />);
+    fireEvent.click(screen.getByRole("button", { name:/原表.*第 8 条/ }));
+    expect(onResume).toHaveBeenCalledExactlyOnceWith({...row, selection_ids:null, scroll:0});
+    expect(fetch).not.toHaveBeenCalled();
+    view.rerender(<DiscussionContext task={saved as Task} onResume={onResume} runsById={new Map([
+      ["new", {...run, id:"new"}],
+    ])} />);
+    // A newer calculation with the same filename cannot replace a saved snapshot.
+    expect(screen.queryByRole("button", { name:/原表.*第 8 条/ })).toBeNull();
+    expect(screen.getByRole("button")).toBeTruthy();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("names the exact frozen visual objects directly in the discussion entry", () => {
   const snapshot = {
     kind: "code",
@@ -476,11 +516,14 @@ it("uses summary captions without fetching old charts and numbers only ambiguous
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
   try {
-    render(<DiscussionContext task={summary as unknown as Task} onResume={vi.fn()} />);
+    const resume = vi.fn();
+    render(<DiscussionContext task={summary as unknown as Task} onResume={resume} />);
     expect(screen.getByRole("button", { name: "引用 1，提问时的选区，图，南岛" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "引用 2，提问时的选区，图，南岛" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "提问时的选区，另外两组，所选 2 个对象" })).toBeTruthy();
     expect(screen.queryByText(/重复/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "引用 2，提问时的选区，图，南岛" }));
+    expect(resume).toHaveBeenCalledExactlyOnceWith({ ...b.request, row_indices: null, scroll: 0 });
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     vi.unstubAllGlobals();

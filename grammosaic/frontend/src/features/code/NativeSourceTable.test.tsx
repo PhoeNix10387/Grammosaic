@@ -65,6 +65,27 @@ it("attaches the whole table by click or drag even with selected rows", () => {
   })).toEqual(payload);
 });
 
+it("does not carry checked rows or a discussion target to a replacement with the same source name", async () => {
+  let version = "first";
+  vi.spyOn(codeApi, "read").mockImplementation(async () => ({
+    artifacts: [{ name: "members.csv", url: "/people", sha256: version }],
+  }) as Awaited<ReturnType<typeof codeApi.read>>);
+  vi.spyOn(codeApi, "text").mockImplementation(async () => "name\n" + version);
+  const panel = {run: "figure", file:"people.view.json", sha256:"figure-version"};
+  const onReference = vi.fn();
+  const read = () => render(<NativeSourceTable researchId="study" runId="survey" name="members.csv"
+    expanded panel={structuredClone(panel)} rowIndices={[0]} onReference={onReference} />);
+  const old = render(<NativeSourceTable researchId="study" runId="survey" name="members.csv"
+    expanded panel={panel} rowIndices={[0]} onReference={onReference} />);
+  await screen.findByText("first");
+  old.unmount();
+  version = "replacement";
+  read();
+  expect((await screen.findByRole("alert")).textContent).toContain("版本不一致");
+  expect(screen.queryByText(version)).toBeNull();
+  expect(screen.queryByRole("button", {name:"引用整表"})).toBeNull();
+  expect(onReference.mock.lastCall?.[0]).toBeNull();
+});
 
 it("opens the selected members from their source table and preserves their original row numbers", async () => {
   const scroll = vi.fn();
@@ -110,13 +131,18 @@ it("keeps the group's comparison columns while only showing and citing the reque
     {key:"denominator", label:"整组", rows:[0,1,2]},
   ];
   const onReference = vi.fn();
+  const chooseScope = vi.fn();
   const table = (scope: typeof scopes[number]) => (
     <NativeSourceTable researchId="study" runId="chart" name="plot.csv" rowIndices={[0]} expanded
-      member={{runId:"survey", name:"members.csv", key:scope.key, rows:scope.rows, activeScope:scope.key, scopes}}
+      member={{runId:"survey", name:"members.csv", key:scope.key, rows:scope.rows, activeScope:scope.key, scopes, chooseScope}}
       onReference={onReference} />
   );
   const { rerender } = render(table(scopes[0]));
   await screen.findByText("Alpha");
+  fireEvent.click(screen.getByRole("button", {name:"这一档 2"}));
+  expect(chooseScope).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name:"整组 3"}));
+  expect(chooseScope).toHaveBeenCalledWith("denominator");
   for (const scope of scopes) {
     rerender(table(scope));
     expect(screen.getAllByRole("columnheader").slice(1,4).map(col => col.textContent))
@@ -142,7 +168,10 @@ it("distinguishes the selected denominator, the figure population and other reco
   expect(screen.getByRole("columnheader",{name:"value"})).toBeTruthy();
   expect(screen.queryByText("Beta")).toBeNull();
   expect(screen.getByRole("option", {name:"各组参照记录（3 行）"})).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", {name:"图中参照范围外 1 行"}));
+  expect(screen.queryByRole("button", {name:/图中参照范围外/})).toBeNull();
+  expect(screen.getByText("图中参照范围外 1 行")).toBeTruthy();
+  expect(screen.getByRole("option", {name:"图中参照范围外（1 行）"})).toBeTruthy();
+  fireEvent.change(selector,{target:{value:"outside"}});
   expect(screen.getByText("not observed")).toBeTruthy();
   expect(screen.getAllByRole("checkbox")).toHaveLength(1);
   expect(onReference).toHaveBeenLastCalledWith({kind:"code",run_id:"survey",artifact_name:"sample.csv",row_indices:[1]});

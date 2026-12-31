@@ -1439,11 +1439,44 @@ it("retains directories when a single calculation emits two tables of the same n
   const titles = new Map([["r", { title: "核对调整前后的计数", artifacts: [] }]]);
   const open = vi.fn();
   render(<AssistantPageLinks task={saved} runsById={titles} onOpenDelivery={open} />);
-  fireEvent.click(screen.getByText("其余 1 张数表"));
+  expect(screen.queryByText("其余 1 张数表")).toBeNull();
   for (const target of targets) {
     fireEvent.click(screen.getByRole("button", { name: target.artifact_name }));
     expect(open).toHaveBeenLastCalledWith(target);
   }
+});
+
+it("opens one table from its full citation, keeping a separate original for row and download links", () => {
+  const target = { kind: "code", id: "run", artifact_name: "counts.csv" } as const;
+  const open = vi.fn();
+  const answer = (href: string, row = false) => {
+    const result = { text: "[复核计数](" + href + ")" };
+    const saved = {
+      ...task, status: "succeeded", result,
+      products: [{ label: "原始计数表", target, artifact_category: "table" }],
+      reply_links: { [href]: row ? { ...target, row_indices: [7] } : target },
+    } as Task;
+    return <>
+      <ResearchMarkdown text={result.text} task={saved} onOpenDelivery={open} />
+      <AssistantPageLinks task={saved} onOpenDelivery={open} />
+    </>;
+  };
+  const { rerender } = render(<AssistantPageLinks task={{
+    ...task, products: [{ label: "原始计数表", target, artifact_category: "table" }],
+  }} stageLinks={{E2: target}} onOpenDelivery={open} />);
+  expect(screen.queryByRole("navigation")).toBeNull();
+  rerender(answer("E2"));
+  expect(screen.queryByRole("navigation")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "复核计数" }));
+  expect(open).toHaveBeenCalledExactlyOnceWith(target);
+  rerender(answer("E2", true));
+  fireEvent.click(screen.getByRole("button", { name: "复核计数" }));
+  expect(open).toHaveBeenLastCalledWith({ ...target, row_indices: [7] });
+  fireEvent.click(screen.getByRole("button", { name: "原始计数表" }));
+  expect(open).toHaveBeenLastCalledWith(target);
+  rerender(answer("/api/researches/" + task.research_id + "/code-runs/run/files/counts.csv#download"));
+  expect(screen.getByRole("link", { name: "复核计数" }).hasAttribute("download")).toBe(true);
+  expect(screen.getByRole("button", { name: "原始计数表" }).closest("details")).toBeNull();
 });
 
 it("keeps sampling pairs, normalized filenames and homonymous calculations distinguishable", () => {

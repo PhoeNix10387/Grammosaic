@@ -51,13 +51,17 @@ def test_description_writes_only_conflict_on_changed_fields(clients):
     )
     assert uploaded.status_code == 200, uploaded.text
     after_upload = client.get(root).json()
-    goal = client.post(root + "/goal", json=op(expected_version=study["version"], text="New question"))
+    goal = client.post(
+        root + "/goal", json=op(expected_version=study["version"], text="New question")
+    )
     assert goal.status_code == 200, goal.text
     notes = client.patch(root, json=edit_payload(after_upload, notes="Source checked"))
     assert notes.status_code == 200, notes.text
     assert notes.json()["question"] == "New question"
     assert notes.json()["notes"] == "Source checked"
-    conflict = client.post(root + "/goal", json=op(expected_version=study["version"], text="Other question"))
+    conflict = client.post(
+        root + "/goal", json=op(expected_version=study["version"], text="Other question")
+    )
     assert conflict.status_code == 409
     assert client.get(root).json()["question"] == "New question"
 
@@ -77,7 +81,8 @@ def test_research_web_preference_is_owned_and_survives_concurrent_description_sa
     assert saved["notes"] == "changed" and not saved["web_search_enabled"]
     assert not client.get(root).json()["web_search_enabled"]
     assert client.patch(root, json=edit_payload(saved, title="Renamed")).status_code == 200
-    assert client.patch(root, json={**edit_payload(saved), "web_search_enabled": True}).status_code == 200
+    enabled = client.patch(root, json={**edit_payload(saved), "web_search_enabled": True})
+    assert enabled.status_code == 200
     assert client.get(root).json()["web_search_enabled"]
     disabled = client.post("/api/researches", json=op(web_search_enabled=False)).json()
     assert not disabled["web_search_enabled"]
@@ -222,6 +227,51 @@ def test_layout_context_only_changes_view_version(clients):
     assert current["view"]["reader"]["document_id"] == "source-document"
     assert current["view"]["reader"]["page"] == 3
     assert current["view_version"] == r["view_version"] + 1
+
+
+def test_selection_inputs_survive_reload_without_changing_an_explicit_edition(clients):
+    client, _, _ = clients
+    research = create(client)
+    root = f"/api/researches/{research['id']}"
+    inputs = [
+        {
+            "id": identity, "name": identity,
+            "measurement": {"id": identity, "sha256": "saved"},
+            "scope": {"kind": "language"},
+            "adoption": {"id": identity, "digest": digest * 64},
+        }
+        for identity, digest in (("shown", "a"), ("sample-only", "b"))
+    ]
+    reference = {
+        "kind": "exploration",
+        "query": {
+            "variables": ["shown"],
+            "sample_variables": ["shown", "sample-only"],
+            "input_materials": inputs,
+        },
+        "reading": {"view": "table"},
+        "object_keys": ["language:a"],
+        "common_sample_ref": "original-sample",
+    }
+    view = {
+        **research["view"],
+        "center": "exploration",
+        "active_exploration_id": "current",
+        "explorations": [
+            {"id": "current", "title": "A", "reference": reference, "selection_snapshot": True},
+            {"id": "fixed", "title": "B", "reference": reference},
+        ],
+    }
+    response = client.put(
+        root + "/view", json=op(expected_version=research["view_version"], view=view)
+    )
+    assert response.status_code == 200, response.text
+    current, fixed = client.get(root).json()["view"]["explorations"]
+    assert current["selection_snapshot"] is True
+    assert not fixed.get("selection_snapshot")
+    assert current["reference"] == fixed["reference"]
+    saved = current["reference"]["query"]["input_materials"]
+    assert [item["adoption"] for item in saved] == [item["adoption"] for item in inputs]
 
 
 def test_exploration_pages_keep_distinct_materials_and_active_page_in_reader(clients):

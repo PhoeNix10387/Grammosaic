@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Icon } from "../shared/Icon";
 import { stopName } from "./readingTrail";
+import { dismissOutside } from "./dismissOutside";
 import type { useReadingTrail } from "./useReadingTrail";
 
 type Props = {
@@ -15,21 +16,13 @@ export function ReadingControls({ trail, resume }: Props) {
   const id = useId();
   const { back, forward, closed, undo } = trail;
   useEffect(() => {
-    if (!expanded) return;
-    const dismiss = (event: Event) => {
-      if (
-        event.target instanceof Node &&
-        !holder.current?.contains(event.target)
-      )
-        show(false);
-    };
-    document.addEventListener("pointerdown", dismiss);
-    document.addEventListener("focusin", dismiss);
-    return () => {
-      document.removeEventListener("pointerdown", dismiss);
-      document.removeEventListener("focusin", dismiss);
-    };
-  }, [expanded]);
+    if (!expanded || !holder.current) return;
+    if (!closed.length) {
+      show(false);
+      return;
+    }
+    return dismissOutside(holder.current, () => show(false));
+  }, [expanded, closed.length]);
   const title = (prefix: string, stop?: typeof back) =>
     prefix + (stop ? stopName(stop) : "");
   const step = (direction: "previous" | "next") => {
@@ -73,6 +66,7 @@ export function ReadingControls({ trail, resume }: Props) {
         ref={trigger}
         title="最近关闭的工作页"
         aria-label="最近关闭的工作页"
+        aria-hidden={!closed.length}
         aria-expanded={expanded}
         aria-controls={expanded ? id : undefined}
         disabled={!closed.length}

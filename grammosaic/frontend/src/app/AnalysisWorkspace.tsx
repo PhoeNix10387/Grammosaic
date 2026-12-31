@@ -1,5 +1,6 @@
 import type { ShowReference } from "../shared/ResearchElement";
 import { type ComponentProps, type ReactNode, useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { ResearchResults } from "../features/analysis/ResearchResults";
 import { RunDirectory } from "../features/code/CodeRunsPanel";
 import { RunScripts } from "../features/code/RunScripts";
@@ -24,10 +25,10 @@ import { useSampleLinks } from "./TableUses";
 type Results = ComponentProps<typeof ResearchResults>;
 
 function AnalysisOverview({
-  analysis, runs, active, tableActions, purposes, onOpenCode, readingTitle,
+  analysis, runs, active, tableActions, purposes, onOpenCode, readingTitle, titleInBar,
 }: Pick<ComponentProps<typeof AnalysisWorkspace>,
   "analysis" | "active" | "tableActions" | "purposes" | "onOpenCode" | "readingTitle"
-> & { runs: CodeRunSummary[] }) {
+> & { runs: CodeRunSummary[]; titleInBar: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const read = useSampleLinks(
     tableActions?.research ?? "",
@@ -37,7 +38,7 @@ function AnalysisOverview({
   const links = tableActions?.inputs?.links ?? read.value;
   return (
     <div className="analysis-inventory">
-      <h2>{readingTitle || analysis.title}</h2>
+      <h2 className={titleInBar ? "sr-only" : undefined}>{readingTitle || analysis.title}</h2>
       {purposes}
       {tableActions && (
         <details className="analysis-materials"
@@ -140,7 +141,10 @@ export function AnalysisWorkspace({
   useEffect(() => {
     if (active && section !== "results") onReference?.(null);
   }, [active, section]);
-  const noRuns = (
+  const noRuns = analysis.code_run_ids.length ? (
+    <ReadFeedback label="计算记录" pending={results.busy} retry={results.refresh}
+      error={results.error || (!results.busy ? "暂时无法取得这项分析的记录。" : undefined)} />
+  ) : (
     <div className="analysis-start">
       <h3>还没有计算记录</h3>
       <p>可在研究助手中说明希望比较哪些材料、如何选取样本。</p>
@@ -182,17 +186,18 @@ export function AnalysisWorkspace({
           ["method", "查看方法", "book"],
           ["execution", "运行记录", "history"],
         ] as const
-      ).map(([id, label, icon]) => (
+      ).map(([id, label, icon]) => id === "execution" && !analysis.code_run_ids.length ? null : (
         <button
           key={id}
           className="analysis-detail-link"
           aria-label={label}
           title={label}
           aria-pressed={section === id}
+          disabled={section === id}
           onClick={() =>
             study.updateContext({
               center: "analysis",
-              analysis_section: section === id ? "results" : id,
+              analysis_section: id,
             })
           }
         >
@@ -210,15 +215,13 @@ export function AnalysisWorkspace({
       id={`workspace-panel-${analysis.id}`}
       aria-labelledby={`workspace-tab-${analysis.id}`}
     >
-      {section !== "results" && (
-        <header className="analysis-local-navigation">
-          <h2 className="sr-only">{readingTitle || analysis.title}</h2>
-          {detailActions}
-        </header>
+      {section !== "results" && active && (results.toolbarHome
+        ? createPortal(detailActions, results.toolbarHome)
+        : <header className="analysis-local-navigation">{detailActions}</header>
       )}
       <div className="analysis-section" hidden={section !== "method"}>
         <div className="analysis-code-method">
-          <h2>{readingTitle || analysis.title}</h2>
+          <h2 className={results.toolbarHome ? "sr-only" : undefined}>{readingTitle || analysis.title}</h2>
           {analysis.question && analysis.question !== analysis.title && (
             <p>{analysis.question}</p>
           )}
@@ -252,7 +255,7 @@ export function AnalysisWorkspace({
             <AnalysisOverview analysis={analysis} runs={runs}
               active={active && section === "results"}
               onOpenCode={onOpenCode} tableActions={tableActions}
-              purposes={purposes} readingTitle={readingTitle} />
+              purposes={purposes} readingTitle={readingTitle} titleInBar={!!results.toolbarHome} />
           }
           visualizationIds={analysis.visualization_ids}
           title={readingTitle || analysis.title}

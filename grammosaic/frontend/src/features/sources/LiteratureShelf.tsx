@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { Study } from "../../shared/study";
 import { request } from "../../shared/api/client";
+import { ReadFeedback } from "../../shared/ReadFeedback";
+import { useObjectRead } from "../../shared/useObjectRead";
 import {
   workspaceApi,
   type LiteratureMaterial,
@@ -27,6 +29,8 @@ import {
 } from "../../shared/LiteratureLocations";
 import "./LiteratureShelf.css";
 
+const cataloguePageSize = 20;
+
 type ShelfItem = Omit<LiteratureMaterial, "year"> & LibraryAccess & {
   year?: string | number | null;
   matches?: ChapterMatch[];
@@ -37,6 +41,7 @@ function literatureReference(item: ShelfItem): ResearchObjectReference {
     : { kind: "literature", work_id: item.work_id, release: item.release };
 }
 type OpenSource = (source: LibraryTarget) => void;
+export type OpenLiterature = (source: LibraryTarget, origin: "文献目录" | "已收藏文献") => void;
 type ChapterMatch = {
   chapter: Chapter;
   chapter_id: string;
@@ -96,11 +101,12 @@ function ChapterLinks({ item, open, research }: { item: ShelfItem; open?: OpenSo
   if (!item.matches?.length) return null;
   const target = item.readable && libraryTarget(item);
   const link = ({ chapter, chapter_id, unit_id, variable_id, name }: ChapterMatch) => {
+    const sameTitle = variable_id && name && name === chapter.title;
     const label = (
       <>
         <span>{chapterLabel({ ...chapter, id: chapter_id })}</span>
-        {chapter.title}
-        {variable_id && <span>{variable_id} {name}</span>}
+        {sameTitle && `${variable_id} `}{chapter.title}
+        {variable_id && !sameTitle && <span>{variable_id} {name}</span>}
       </>
     );
     return (
@@ -136,9 +142,11 @@ function ChapterLinks({ item, open, research }: { item: ShelfItem; open?: OpenSo
 export function LiteratureShelf({
   study,
   openSource,
+  active = true,
 }: {
   study: Study;
-  openSource?: OpenSource;
+  openSource?: OpenLiterature;
+  active?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [pageSize, setPageSize] = useState(5);
@@ -156,16 +164,21 @@ export function LiteratureShelf({
   const [browse, setBrowse] = useState(false);
   const [catalogueQuery, setCatalogueQuery] = useState("");
   const [cataloguePage, setCataloguePage] = useState(0);
-  const [catalogue, setCatalogue] = useState<{
-    release: string;
-    total: number;
-    items: CatalogueItem[];
-  }>();
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string>();
   const [details, setDetails] = useState<ShelfItem>();
+  useEffect(() => {
+    if (active) return;
+    setBrowse(false);
+    setDetails(undefined);
+  }, [active]);
   const materials = study.server.literature ?? [];
+  useEffect(() => {
+    if (!materials.length) {
+      setQuery("");
+      setPage(0);
+    }
+  }, [materials.length]);
   const visible = materials.filter((item) =>
     `${item.title ?? ""} ${authorsText(item.authors)} ${item.year ?? ""} ${item.doi ?? ""}`
       .toLocaleLowerCase()
@@ -174,37 +187,22 @@ export function LiteratureShelf({
   const pages = Math.max(1, Math.ceil(visible.length / pageSize));
   const currentPage = Math.min(page, pages - 1);
   const root = `/researches/${encodeURIComponent(study.server.id)}/literature`;
-  useEffect(() => {
-    if (!browse) return;
-    const controller = new AbortController();
-    setLoading(true);
-    setError("");
-    setCatalogue(undefined);
-    void (async () => {
-      try {
-        const release = await request<{ release: string }>(`${root}/release`, {
-          signal: controller.signal,
-        });
-        const params = new URLSearchParams({
-          release: release.release,
-          query: catalogueQuery,
-          offset: String(cataloguePage * 20),
-          limit: "20",
-        });
-        const result = await request<{
-          release: string;
-          total: number;
-          items: CatalogueItem[];
-        }>(`${root}/catalogue?${params}`, { signal: controller.signal });
-        if (!controller.signal.aborted) setCatalogue(result);
-      } catch (cause) {
-        if (!controller.signal.aborted) setError((cause as Error).message);
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    })();
-    return () => controller.abort();
-  }, [browse, root, catalogueQuery, cataloguePage]);
+  const directory = useObjectRead(
+    browse ? JSON.stringify([root, catalogueQuery, cataloguePage]) : null,
+    async (signal) => {
+      const { release } = await request<{ release: string }>(`${root}/release`, { signal });
+      const params = new URLSearchParams({
+        release,
+        query: catalogueQuery,
+        offset: String(cataloguePage * cataloguePageSize),
+        limit: String(cataloguePageSize),
+      });
+      return request<{ release: string; total: number; items: CatalogueItem[] }>(
+        `${root}/catalogue?${params}`, { signal },
+      );
+    },
+  );
+  const { value: catalogue, pending: loading } = directory;
   const change = async (
     work: { work_id: string; release?: string | null },
     remove: boolean,
@@ -229,8 +227,7 @@ export function LiteratureShelf({
   };
   const open = openSource && ((source: LibraryTarget) => {
     setDetails(undefined);
-    setBrowse(false);
-    openSource(source);
+    openSource(source, browse ? "文献目录" : "已收藏文献");
   });
   const row = (item: ShelfItem, inCatalogue = false) => {
     // A chapter reading shares its containing volume's library_work_id.
@@ -240,9 +237,11 @@ export function LiteratureShelf({
     const { summary, text, original, fileLabel, conflict, scope: libraryScope } =
       libraryDetails(item, study.server.id);
     const scope = item.readings?.[0]?.scope ?? item.reading_scope;
-    const url = readingUrl(
-      item.readings?.[0] ?? { origin: item.origin ?? "library", url: item.url },
-    );
+    const source = item.readings?.[0] ?? item;
+    const url = readingUrl(source);
+    const urlAction = source.origin === "web" ? "打开网页"
+      : url?.endsWith("/download") ? "下载原件" : "打开原件";
+    const textAction = text?.identity ? "回到原文位置" : "阅读转录";
     return (
       <li
         key={item.work_id}
@@ -279,8 +278,8 @@ export function LiteratureShelf({
               href={url}
               target="_blank"
               rel="noreferrer"
-              aria-label={`阅读 ${title}`}
-              title={item.origin === "upload" ? "打开原件" : "打开网页"}
+              aria-label={`${urlAction} ${title}`}
+              title={urlAction}
             >
               <Icon name="book" size={16} />
             </a>
@@ -300,8 +299,8 @@ export function LiteratureShelf({
           {text && open && (
               <button
                 type="button"
-                title={text.identity ? "回到原文位置" : "阅读转录"}
-                aria-label={`阅读 ${title}`}
+                title={textAction}
+                aria-label={`${textAction} ${title}`}
                 onClick={() => open(text)}
               >
                 <Icon name="book" size={16} />
@@ -311,7 +310,7 @@ export function LiteratureShelf({
             type="button"
             disabled={!!busy}
             title={saved ? "取消收藏" : "收藏文献"}
-            aria-label={`${saved ? "移除" : "收藏"} ${title}`}
+            aria-label={`${saved ? "取消收藏" : "收藏"} ${title}`}
             onClick={() => void change(saved ?? item, !!saved)}
           >
             <Icon name={saved ? "close" : "plus"} size={16} />
@@ -329,38 +328,35 @@ export function LiteratureShelf({
   return (
     <>
       <div className="bag-search-add">
-        <input
-          type="search"
-          aria-label="查找本研究文献"
-          placeholder="查找标题、作者或年份"
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setPage(0);
-          }}
-        />
+        {materials.length ? (
+          <input
+            type="search"
+            aria-label="查找本研究文献"
+            placeholder="在已收藏文献中查找标题、作者、年份或 DOI"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setPage(0);
+            }}
+          />
+        ) : <span>暂无收藏文献</span>}
         <button
           type="button"
-          title="浏览文献目录"
-          aria-label="浏览文献目录"
           onClick={() => setBrowse(true)}
         >
-          <Icon name="plus" size={18} />
+          <Icon name="book" size={16} /> 浏览文献目录
         </button>
       </div>
       <div className="literature-list-pane" ref={pane}>
-        <ul className="literature-items">
+        {visible.length > 0 ? <ul className="literature-items">
           {visible
             .slice(currentPage * pageSize, (currentPage + 1) * pageSize)
             .map((item) => row(item))}
-        </ul>
-        {!visible.length && (
-          <p className="bag-empty">
-            {materials.length ? "没有匹配的文献" : "暂无收藏文献"}
-          </p>
+        </ul> : materials.length > 0 && (
+          <p className="bag-empty">没有匹配的文献</p>
         )}
       </div>
-      <nav className="bag-pagination" aria-label="文献分页">
+      {pages > 1 && <nav className="bag-pagination" aria-label="文献分页">
         <button
           type="button"
           aria-label="文献上一页"
@@ -370,7 +366,7 @@ export function LiteratureShelf({
           <Icon name="chevron-left" size={16} />
         </button>
         <span>
-          {currentPage + 1} / {pages} · {visible.length} 项
+          {currentPage + 1} / {pages}　{visible.length} 项
         </span>
         <button
           type="button"
@@ -380,19 +376,19 @@ export function LiteratureShelf({
         >
           <Icon name="chevron-right" size={16} />
         </button>
-      </nav>
+      </nav>}
       {!browse && error && (
         <p role="alert" className="bag-error">
           {error}
         </p>
       )}
-      {browse && (
+      {active && browse && (
         <Modal
           title="文献目录"
           layout="reading"
           className="literature-catalogue"
           close={() => setBrowse(false)}
-          footer={
+          footer={cataloguePage > 0 || (catalogue?.total ?? 0) > cataloguePageSize ? (
             <nav className="bag-pagination" aria-label="文献目录分页">
               <button
                 type="button"
@@ -403,7 +399,7 @@ export function LiteratureShelf({
               </button>
               <span>
                 {catalogue
-                  ? `${cataloguePage + 1} / ${Math.max(1, Math.ceil(catalogue.total / 20))} · ${catalogue.total} 项`
+                  ? `${cataloguePage + 1} / ${Math.max(1, Math.ceil(catalogue.total / cataloguePageSize))}　${catalogue.total} 项`
                   : ""}
               </span>
               <button
@@ -411,14 +407,14 @@ export function LiteratureShelf({
                 disabled={
                   loading ||
                   !catalogue ||
-                  (cataloguePage + 1) * 20 >= catalogue.total
+                  (cataloguePage + 1) * cataloguePageSize >= catalogue.total
                 }
                 onClick={() => setCataloguePage(cataloguePage + 1)}
               >
                 下一页
               </button>
             </nav>
-          }
+          ) : null}
         >
           <div className="literature-catalogue-search">
             <input
@@ -432,8 +428,8 @@ export function LiteratureShelf({
               }}
             />
           </div>
-          {loading && <p role="status">正在读取文献目录…</p>}
-          {error && (
+          <ReadFeedback label="文献目录" {...directory} />
+          {!details && error && (
             <p role="alert" className="bag-error">
               {error}
             </p>
@@ -464,7 +460,7 @@ export function LiteratureShelf({
           )}
         </Modal>
       )}
-      {details && detail && (
+      {active && details && detail && (
         <Modal
           title="文献书目信息"
           discussionReference={literatureReference(details)}
@@ -509,11 +505,11 @@ export function LiteratureShelf({
                       阅读转录
                     </button>
                   )}
-                  {browse && (
-                    <button type="button" disabled={!!busy || detailSaved} onClick={() => void change(details, false)}>
-                      {detailSaved ? "已收藏" : "收藏文献"}
+                  {browse && (detailSaved ? <span>已收藏</span> : (
+                    <button type="button" disabled={!!busy} onClick={() => void change(details, false)}>
+                      收藏文献
                     </button>
-                  )}
+                  ))}
                 </div>
                 {error && <p role="alert" className="bag-error">{error}</p>}
               </>

@@ -901,10 +901,13 @@ it("requires a published, readable replacement in the current scope with an unbr
   ];
   const onOpen = vi.fn();
   render(<CodeRunsPanel research={run.research_id} busy={false} error="" refresh={vi.fn()}
-    runs={runs} onOpen={onOpen} reading={{ run_id: original.id, artifact_name: "overview.view.json" }} />);
+    runs={runs} onOpen={onOpen} reading={{ run_id: original.id, artifact_name: "overview.view.json", selection_ids: ["retained"] }} />);
   expect(screen.queryByText("当前为旧版")).toBeNull();
   expect(screen.queryByRole("button", { name: /新版/ })).toBeNull();
-  expect(screen.getByRole("button", { name: "图 1 研究概览" }).getAttribute("aria-current")).toBe("page");
+  const current = screen.getByRole("button", { name: "图 1 研究概览" });
+  expect(current.getAttribute("aria-current")).toBe("page");
+  fireEvent.click(current);
+  expect(screen.getByRole("heading", { name: "研究概览" }).getAttribute("data-selection")).toBe("retained");
   expect(onOpen).not.toHaveBeenCalled();
 });
 
@@ -912,6 +915,7 @@ it("navigates successful figures by title while keeping failed attempts and file
   const figure = {
     ...run.artifacts![0],
     name: "main_comparison.svg",
+    url: "/api/original/main_comparison.svg",
     media_type: "image/svg+xml",
   };
   const older = { ...run, artifacts: [figure] };
@@ -946,6 +950,9 @@ it("navigates successful figures by title while keeping failed attempts and file
     />,
   );
   expect(screen.queryByRole("combobox", { name: "已保存代码执行" })).toBeNull();
+  expect(screen.getByRole("img", { name: figure.name }).getAttribute("src")).toBe(figure.url + "?preview=true");
+  expect(screen.getByRole("link", { name: `下载 ${figure.name}` }).getAttribute("href")).toBe(figure.url);
+  expect(codeApi.text).not.toHaveBeenCalled();
   const figures = screen.getByRole("navigation", { name: "研究图形" });
   expect(figures.closest("header")?.querySelector("h3")?.textContent).toContain("main comparison");
   const current = screen.getByRole("button", { name: /^图 2 .*main comparison/ });

@@ -325,6 +325,7 @@ export function AnalysisInputs(props: Props) {
   return (
     <section
       className="analysis-inputs"
+      data-desk-reader={JSON.stringify([analysisId, runId, props.questionId])}
       aria-label={runId ? "本次运行的样本与去向" : "分析所用的样本与去向"}
     >
       {actions.inputs

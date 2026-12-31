@@ -13,6 +13,7 @@ import { Modal } from "../../shared/Modal";
 import {
   AssistantHome,
   ModalAssistantProvider,
+  RecallAssistantContext,
 } from "../../shared/ModalAssistant";
 import { RESEARCH_ELEMENT_MIME } from "../../shared/ResearchElement";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
@@ -20,6 +21,7 @@ import type { ResearchQuestion } from "../../shared/api/researchActions";
 import type { Study } from "../../shared/study";
 import { Assistant, type RecommendationDraft } from "./Assistant";
 import { RecommendationInput, type NextStep } from "./RecommendationInput";
+import { PastDirections } from "./DiscussionSketch";
 import type { Task } from "./taskState";
 import type { Assistance } from "./useAssistant";
 
@@ -222,16 +224,55 @@ it("presents the delivered order on a blank stage, only drafts on click and rest
   const sketch = within(stage.current);
   expect(sketch.getAllByRole("heading", {level:3}).map(element => element.textContent))
     .toEqual([primary.title, alternative.title + "建议先看"]);
+  expect(screen.queryByRole("button", { name: /^填入输入框/ })).toBeNull();
   expect(onUse).not.toHaveBeenCalled();
   fireEvent.click(sketch.getAllByRole("button", {name: /^起草提问/})[1]);
   expect(onUse).toHaveBeenCalledExactlyOnceWith(1);
   rerender(input("figure"));
   expect(stage.current.childNodes).toHaveLength(0);
+  expect(screen.getAllByRole("button", { name: /^填入输入框/ })).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", {name:"对比这两种思路"}));
   fireEvent.click(sketch.getByText("回到原处"));
   expect(stage.current.childNodes).toHaveLength(0);
   expect(document.activeElement?.textContent).toContain("对比这两种思路");
   stage.current.remove();
+});
+
+it("keeps draft buttons when there is no canvas or the assistant lives in another window", () => {
+  const onUse = vi.fn();
+  const input = (current: HTMLElement | null) => <RecommendationInput
+    steps={[primary, alternative]} progressing={false} disabled={false} hasDraft={false}
+    onUse={onUse} surface={{stage: { current }, page: "figure", blank: false}} />;
+  const { rerender } = render(input(null));
+  expect(screen.queryByRole("button", { name: "对比这两种思路" })).toBeNull();
+  select(primary);
+  expect(onUse).toHaveBeenCalledExactlyOnceWith(0);
+  const stage = document.createElement("main");
+  rerender(<RecallAssistantContext.Provider value={vi.fn()}>{input(stage)}</RecallAssistantContext.Provider>);
+  fireEvent.click(screen.getByRole("button", { name: "对比这两种思路" }));
+  expect(within(stage).getAllByRole("button", { name: /^起草提问/ })).toHaveLength(2);
+  select(alternative);
+  expect(onUse).toHaveBeenLastCalledWith(1);
+});
+
+it("keeps distinct scope and consequence once each in the suggestion, sketch and history", () => {
+  const step = {
+    ...primary, sketch: { scope: primary.reason, preferred: false },
+    reason: " " + primary.reason,
+  };
+  const stage = document.createElement("main");
+  const { rerender } = render(<RecommendationInput
+    steps={[step, alternative]} progressing={false} disabled={false} hasDraft={false}
+    onUse={vi.fn()} surface={{stage: {current: stage}, page: "figure", blank: false}} />);
+  expect(screen.getAllByText(primary.reason)).toHaveLength(1);
+  expect(screen.getAllByText(primary.consequence!)).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "对比这两种思路" }));
+  expect(within(stage).getAllByText(primary.reason)).toHaveLength(1);
+  expect(within(stage).getAllByText(primary.consequence!)).toHaveLength(1);
+  rerender(<PastDirections steps={[step]} selected={[0]} />);
+  expect(screen.getAllByText(primary.reason)).toHaveLength(1);
+  expect(screen.getAllByText(primary.consequence!)).toHaveLength(1);
+  expect(screen.getByText("曾据此提问")).toBeTruthy();
 });
 
 it.each([false, true])("handles a pending question with blocking=%s alongside a completed draft", async (blocking) => {
@@ -445,6 +486,11 @@ it("only opens a comparison on request over the current reading and returns focu
   fireEvent.click(compare);
   const sketch = panel.getByRole("region", { name: "讨论草图" });
   expect(sketch.parentElement).toBe(excerpt.closest(".modal-main"));
+  expect(panel.queryByRole("button", { name: /^填入输入框/ })).toBeNull();
+  fireEvent.click(within(sketch).getAllByRole("button", { name: /^起草提问/ })[0]);
+  expect(panel.getAllByRole("button", { name: "加入草稿" })).toHaveLength(1);
+  expect(fireEvent.keyDown(sketch, { key: "Escape" })).toBe(false);
+  expect(panel.queryByRole("button", { name: "加入草稿" })).toBeNull();
   expect(fireEvent.keyDown(sketch, { key: "Escape" })).toBe(false);
   expect(panel.getByText("正在阅读另一份材料。")).toBe(excerpt);
   expect(document.activeElement).toBe(compare);

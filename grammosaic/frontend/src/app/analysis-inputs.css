@@ -42,7 +42,7 @@
 }
 .analysis-input-table {
   margin-inline-start: 5px;
-  border-inline-start: 2px solid var(--color-primary);
+  border-radius: var(--radius-control);
   padding: 3px 8px;
   background: var(--color-surface-soft);
 }

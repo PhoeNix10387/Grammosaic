@@ -5,7 +5,7 @@
   border: 1px solid #dddcd1;
   border-radius: 14px;
   box-shadow: 0 5px 12px #4c463008;
-  font-size: 16px;
+  font-size: var(--text-section);
   line-height: 1.76;
 }
 .judgment-tools,
@@ -34,7 +34,7 @@
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
-  font-size: 15px;
+  font-size: var(--text-prose);
 }
 .inquiry-map .judgment-tools button[aria-pressed="true"] {
   border-color: var(--leaf);
@@ -43,10 +43,10 @@
 }
 .judgment-tools > span {
   color: var(--leaf);
-  font-size: 14px;
+  font-size: var(--text-reading);
   padding: 5px 0;
 }
-.judgment-panel p {
+.judgment-panel p:not(:where(dialog *)) {
   margin: 4px 0;
   white-space: pre-line;
   text-wrap: pretty;
@@ -62,7 +62,7 @@
   padding-top: 12px;
   color: var(--leaf);
   cursor: pointer;
-  font-size: 15px;
+  font-size: var(--text-prose);
 }
 .judgment-other > summary span {
   color: #995114;
@@ -74,13 +74,13 @@
   margin-top: 12px;
 }
 .judgment-heading strong {
-  font: 550 20px/1.48 var(--research-reading-title-font);
+  font: 550 18px/1.48 var(--research-reading-title-font);
 }
 .judgment-when,
 .judgment-limit,
 .judgment-heading span,
 .judgment-review {
-  font-size: 14px;
+  font-size: var(--text-reading);
   color: var(--color-text-secondary);
 }
 .judgment-heading span {
@@ -92,18 +92,17 @@
 }
 .judgment-cause {
   margin: 9px 0;
-  border-inline-start: 3px solid var(--route);
   padding: 6px 12px;
   background: #fff6e6;
   color: #7a471a;
-  font-size: 15px;
+  font-size: var(--text-prose);
 }
 .judgment-statement footer {
   margin-top: 6px;
 }
 .inquiry-map .judgment-panel .evidence-button {
   color: var(--leaf);
-  font-size: 14px;
+  font-size: var(--text-reading);
   background: var(--leaf-soft);
   padding: 4px 10px;
   border-radius: 6px;
@@ -158,7 +157,7 @@
 }
 .judgment-when strong {
   color: var(--leaf);
-  font-size: 16px;
+  font-size: var(--text-section);
   font-weight: 580;
 }
 .judgment-when time {
@@ -186,7 +185,7 @@
 }
 .judgment-pair section > span {
   color: var(--color-text-secondary);
-  font-size: 14px;
+  font-size: var(--text-reading);
 }
 .judgment-pair section + section > span {
   color: var(--leaf);
@@ -227,7 +226,7 @@
   outline: 3px solid #fffefa;
 }
 .judgment-reason {
-  font-size: 15px;
+  font-size: var(--text-prose);
   color: #52605b;
 }
 @container (max-width: 650px) {
@@ -238,7 +237,7 @@
 
 .judgment-panel .judgment-hypothesis {
   color: #8d5319;
-  font-size: 14px;
+  font-size: var(--text-reading);
 }
 .judgment-panel .judgment-text p,
 .judgment-panel .judgment-limit p {
@@ -265,7 +264,7 @@
 }
 
 .inquiry-branches .question-pending {
-  font-size: 13px;
+  font-size: var(--text-body);
   line-height: 1.55;
   color: #894616;
   padding: 1px 7px;

@@ -5,8 +5,8 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.assistant.tasks.execution import LoggedClient
-from grammosaic.platform.model_requests import ModelResponseError
 from grammosaic.platform.codex_cli import CodexClient, ContinuousCodexClient, _read_turn
+from grammosaic.platform.model_requests import ModelResponseError
 
 
 def wire(thread, text, *items):
@@ -47,7 +47,7 @@ def test_stable_step_schema_preserves_changed_intent_during_work(monkeypatch, co
 
     monkeypatch.setattr(client, "_run", reply)
     request = {"owner_id": "a", "input": [], "tools": [{"type": "function", "name": "read"}]}
-    opening, _ = asyncio.run(client.respond(**request, name="research_opening"))
+    opening, _ = asyncio.run(client.respond(**request, name="research_opening", draft_title=True))
     later, _ = asyncio.run(client.respond(**request, name="research_step"))
     followup, _ = asyncio.run(client.respond(**request, name="research_opening"))
     assert len(schemas) == 3 and len(set(schemas)) == 1
@@ -58,6 +58,81 @@ def test_stable_step_schema_preserves_changed_intent_during_work(monkeypatch, co
     assert later["work_intent"] == "检查分母。"
     assert followup["work_intent"] == opening["work_intent"]
     assert [item["type"] for item in opening["output"]] == ["function_call"]
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_only_the_requested_opening_drafts_a_title_with_its_action(monkeypatch, native):
+    from types import SimpleNamespace
+
+    client = ContinuousCodexClient()
+    client.executable = "unused"
+    client.bind_research_thread(SimpleNamespace(
+        claim=lambda: "r", save=lambda *a, **kw: None, prompt_state={}, tool_catalog={},
+    ))
+    action = {"name": "finish" if native else "read", "arguments": '{"id": 1}'}
+    tools = [{"type": "function", "name": action["name"]}]
+    sent = []
+
+    async def reply(prompt, schema, timeout, **options):
+        sent.append((prompt, schema))
+        body = {"text": "", "calls": [action], "research_title": "  亲属称谓的地域分布  "}
+        if not native:
+            body["work_intent"] = "我会核对原表。"
+        return body, {"codex_thread_id": "r"}
+
+    monkeypatch.setattr(client, "_run", reply)
+    request = {"owner_id": "a", "input": [], "tools": tools}
+    if native:
+        request["native"] = SimpleNamespace(tools=tools)
+    response, _ = asyncio.run(client.respond(**request, name="research_opening", draft_title=True))
+    ((prompt, schema),) = sent
+    assert "research_title" in prompt and "research_title" in schema["required"]
+    assert schema["properties"]["research_title"]["type"] == ["string", "null"]
+    assert json.loads(prompt.split("Grammosaic request:\n")[1])["tools"] == tools
+    assert response["research_title"] == "亲属称谓的地域分布"
+    (call,) = response["output"]
+    assert call["name"] == action["name"] and call["arguments"] == action["arguments"]
+    if native:
+        assert schema["properties"]["calls"]["items"]["properties"]["name"]["enum"] == ["finish"]
+    else:
+        assert response["work_intent"] == "我会核对原表。"
+
+    for kwargs in ({"name": "research_opening"}, {"name": "research_step", "draft_title": True}):
+        later, _ = asyncio.run(client.respond(**request, **kwargs))
+        prompt, schema = sent[-1]
+        assert "research_title" not in prompt
+        assert schema == sent[0][1]
+        assert "research_title" not in later
+    assert len(sent) == 3
+
+
+@pytest.mark.parametrize(("extra", "expected"), [
+    ({}, None),
+    ({"research_title": None}, None),
+    ({"research_title": "  "}, None),
+    ({"research_title": ["bad"]}, None),
+    ({"research_title": "语序比较"}, "语序比较"),
+])
+def test_title_preserves_the_plain_reply_without_retry(monkeypatch, extra, expected):
+    client = CodexClient()
+    client.executable = "unused"
+    sent = []
+
+    async def reply(prompt, schema, timeout):
+        sent.append(prompt)
+        return {"text": "请说明要比较的语言。", "calls": [], **extra}, {}
+
+    monkeypatch.setattr(client, "_run", reply)
+    response, _ = asyncio.run(client.respond(
+        owner_id="a", input=[], name="research_opening", draft_title=True,
+    ))
+    assert len(sent) == 1
+    if expected is None:
+        assert "research_title" not in response
+    else:
+        assert response["research_title"] == expected
+    (message,) = response["output"]
+    assert message["content"] == [{"type": "output_text", "text": "请说明要比较的语言。"}]
 
 
 @pytest.mark.parametrize("event_name", ["context_compaction", "contextCompaction"])

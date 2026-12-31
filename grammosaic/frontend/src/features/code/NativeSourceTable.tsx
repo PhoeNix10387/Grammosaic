@@ -6,7 +6,14 @@ import { browseCodeTable } from "./readCodeTable";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { CodeArtifactPreview } from "./CodeArtifactPreview";
 import { Icon } from "../../shared/Icon";
+import { ReaderPlaceProvider, readerPlaceKey, useReaderPlaces, type FigureTablePlace, type ReaderPlaces } from "../../shared/readerPlace";
 import { sameTable, uploadReference, uploadVersion, type BoundTable, type SourceRows, type TableExploration, type FigureReference } from "./chartMemberTables";
+
+type TableCursor = NonNullable<FigureTablePlace["source"]> & {
+  controls: ReaderPlaces;
+  sha256?: string;
+  count?: number;
+};
 
 type Member = SourceRows & {
   key: string;
@@ -54,7 +61,7 @@ function MemberScopes({ member, change }: {member: Member; change: (value: strin
 export function NativeSourceTable({
   researchId, runId: chartRun, name: chartName, rowIndices, plot, plotGroups,
   member, overlap, related = [], fixedLabel, plotLabel, onFix, unavailable,
-  expanded, paired, onExpand, onReference, onExplore, children,
+  expanded, panel, paired, onExpand, onReference, onExplore, children,
 }: {
   researchId: string;
   runId: string;
@@ -63,6 +70,7 @@ export function NativeSourceTable({
   plot?: NativeView["chart"];
   plotGroups?: TableExploration["groups"];
   expanded?: boolean;
+  panel?: FigureTablePlace;
   paired?: boolean;
   onExpand?: (open: boolean) => void;
   onReference?: ShowReference;
@@ -81,12 +89,21 @@ export function NativeSourceTable({
   const controls = useRef<HTMLDivElement>(null);
   const [localOpen, setOpen] = useState(false);
   const open = expanded ?? localOpen;
-  const [choice, setChoice] = useState<{basis: string; kind: string}>();
-  const basis = JSON.stringify([researchId, chartRun, chartName, rowIndices, member?.key, related, overlap?.member_focus?.row_indices]);
+  const [choice, setChoice] = useState(panel?.source);
+  const basis = readerPlaceKey(researchId, chartRun, chartName, rowIndices, member?.key, member?.rows, related,
+    overlap?.member_focus?.row_indices);
   useLayoutEffect(() => {
     if (!open || choice?.basis !== basis) setChoice(undefined);
   }, [open, basis, choice]);
   const kind = choice?.basis === basis ? choice.kind : member ? "member" : "plot";
+  // Table controls belong to this visit, not every occurrence of a CSV.
+  // A fresh citation to the same mark must never inherit old checked rows.
+  const places = useReaderPlaces();
+  const cursor = useMemo<TableCursor | undefined>(() => {
+    if (!panel) return;
+    const previous = panel.source as TableCursor | undefined;
+    return previous?.basis === basis && previous.kind === kind ? previous : {basis, kind, controls:{}};
+  }, [panel, basis, kind]);
   const extra = kind.startsWith("related:") ? related[Number(kind.slice(8))] : undefined;
   const target = extra || kind === "plot" ? undefined : member;
   const file = target ?? extra ?? {runId:chartRun, name:chartName, upload:undefined};
@@ -97,8 +114,17 @@ export function NativeSourceTable({
     undefined, { enabled: open && !empty, reuseCompleted: true });
   const source = read.value;
   const [measured, setMeasured] = useState<{ sha256: string; count: number }>();
+  const changed = !!cursor?.sha256 && !!source && cursor.sha256 !== source.artifact.sha256;
   const recordCount = source?.table?.rows.length ??
-    (source && source.artifact.sha256 === measured?.sha256 ? measured?.count : undefined);
+    (source && source.artifact.sha256 === measured?.sha256 ? measured?.count : cursor?.count);
+  useLayoutEffect(() => {
+    if (!panel || !cursor) return;
+    panel.source = cursor;
+    if (source && !changed) {
+      cursor.sha256 = source.artifact.sha256;
+      cursor.count = recordCount;
+    }
+  }, [panel, cursor, source, changed, recordCount]);
   const union = target?.figureDenominators;
   const outside = useMemo(() => {
     if (recordCount == null || !union || union.some(i => !Number.isInteger(i) || i < 0 || i >= recordCount)) return;
@@ -111,8 +137,8 @@ export function NativeSourceTable({
   const [verified, setVerified] = useState<string>();
   const scope = kind === "overlap" ? "共同记录" : kind === "outside" ? "图中参照范围外" : kind === "union" ? "各组参照记录" : target?.scopeLabel;
   const entireGroup = kind === "member" && (!scope || target?.scopes?.length === 1);
-  const valid = kind === "plot" || (!!rows?.length && (upload
-    ? !open || verified === uploadScope : recordCount == null || rows.every(i => Number.isInteger(i) && i >= 0 && i < recordCount)));
+  const valid = !changed && (kind === "plot" || (!!rows?.length && (upload
+    ? !open || verified === uploadScope : recordCount == null || rows.every(i => Number.isInteger(i) && i >= 0 && i < recordCount))));
   const chartReference = kind === "overlap" ? overlap : kind === "member" ? target?.chartReference : undefined;
   // A field can be constant within the numerator or its complement precisely
   // because it separates them. Choose columns once against the whole group.
@@ -127,6 +153,8 @@ export function NativeSourceTable({
   }, [open, empty, valid, source, upload, runId, name, !!onReference]);
   useEffect(() => {
     if (open) {
+      // Navigating back can remount this table while the user is typing.
+      if (document.activeElement !== document.body && !controls.current?.contains(document.activeElement)) return;
       region.current?.focus({ preventScroll: true });
       controls.current?.scrollIntoView?.({ block: "nearest" });
     }
@@ -134,6 +162,7 @@ export function NativeSourceTable({
   const caption = target?.scopeLabel ? `查看${target.scopeLabel}（${target.rows.length} 条）`
     : target ? `查看所选成员（${target.rows.length} 条）` : "查看原始数表";
   const subsets = member && <MemberScopes member={member} change={key => {
+    if (key === member.activeScope) return;
     setChoice(undefined);
     member.chooseScope?.(key);
   }} />;
@@ -158,18 +187,7 @@ export function NativeSourceTable({
           label={open ? paired ? "收起数表" : "返回图表" : member?.scopes?.length && member.scopes.length > 1 ? "查看名单" : caption}
           controls={id}
           expanded={open}
-          onOpen={() => {
-            (onExpand ?? setOpen)(!open);
-            if (open) {
-              setChoice(undefined);
-              requestAnimationFrame(() => {
-                const root = controls.current?.closest(".native-code-view");
-                const mark = root?.querySelector<SVGElement>('[data-source-row][aria-pressed="true"]') ??
-                  root?.querySelector<SVGElement>('.native-code-chart svg');
-                mark?.focus({ preventScroll: true });
-              });
-            }
-          }}
+          onOpen={() => (onExpand ?? setOpen)(!open)}
         />
         {reference && <button type="button" className="cite-table" title={rows ? "所查记录" : "整表"}
           onClick={() => requestResearchAttachment(researchId, reference)}>
@@ -212,10 +230,7 @@ export function NativeSourceTable({
               {subsets}
               {member?.scopeLabel && !empty && (member.scopes?.length ?? 0) < 2 &&
                 <p>{member.scopeLabel}（{member.rows.length} 条）</p>}
-              {!!outside?.length && <button type="button" className="text-button"
-                onClick={() => setChoice({basis, kind:"outside"})}>
-                图中参照范围外 {outside.length} 行 <Icon name="chevron-right" size={13}/>
-              </button>}
+              {!!outside?.length && <p>图中参照范围外 {outside.length} 行</p>}
             </div>}
             {kind === "outside" ? <p>这些原行不在图中已列的分母内，是否属于本次分析需核对原表。</p>
               : kind === "union" ? <p>合并各组的参照记录，同一原表行只列一次。</p>
@@ -223,16 +238,19 @@ export function NativeSourceTable({
               : extra?.calculation && !empty ? <p>这些原行用于计算所选图形，不能据此确定样本成员。</p>
               : !extra && unavailable && <p>{unavailable}</p>}
           </div>
+          <ReaderPlaceProvider value={cursor?.controls ?? places}>
           {empty ? <p>{extra ? "该范围有 0 条原行。" : "该范围有 0 条成员记录。"}</p> : upload ? (
             uploadScope ? <CodeArtifactPreview key={uploadScope}
               upload={upload} paged name={upload.filename} mediaType="text/csv"
               url={filesApi.download(researchId, upload.file_id)} researchId={researchId}
               visibleRowIndices={rows} onReference={onReference} chartReference={chartReference}
-              onVerified={ok => setVerified(ok ? uploadScope : undefined)} locateSelection />
+              onVerified={ok => setVerified(ok ? uploadScope : undefined)} locateSelection keepChecks={!!cursor} />
               : <p role="alert">无法核对这份上传原件的版本或所选记录。</p>
           ) : read.error ? (
             <p role="alert">{read.error} <button type="button" onClick={read.retry}>重新读取</button></p>
-          ) : !source ? <p role="status">正在读取原始数表…</p> : !valid ? (
+          ) : !source ? <p role="status">正在读取原始数表…</p> : changed ? (
+            <p role="alert">原表与上次查看的版本不一致，无法恢复所选记录。</p>
+          ) : !valid ? (
             <p role="alert">无法核对这组记录的原行，请重新选择范围。</p>
           ) : (
             <CodeArtifactPreview
@@ -264,8 +282,10 @@ export function NativeSourceTable({
               languageKeyColumn={target?.languageKeyColumn ?? undefined}
               memberUnit={target?.memberUnit ?? undefined}
               locateSelection
+              keepChecks={!!cursor}
             />
           )}
+          </ReaderPlaceProvider>
         </>}
       </div>
     </>

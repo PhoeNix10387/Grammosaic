@@ -9,8 +9,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  reportKey,
   SavedReportPreview,
   standaloneReportHtml,
+  type ReportPositions,
 } from "./SavedReportPreview";
 import { reportOriginal } from "./reportOriginals";
 import { originalDestination } from "../../app/workspaceNavigation";
@@ -282,6 +284,41 @@ it("tracks the current report section without running scripts in the document", 
   expect(active()).toEqual(["发现"]);
 });
 
+it("keeps the citation bookmark through a side-by-side reflow until the reader scrolls", () => {
+  const report = {
+    ...saved("reflow"),
+    html: `<html><body><p>比较语序</p>
+      <span hidden data-workbench-object='{"kind":"code","id":"run","artifact_name":"plot.json"}'>原图</span>
+      </body></html>`,
+  };
+  const key = reportKey(report.research_id, report.id);
+  const positions: ReportPositions = new Map();
+  const place = { anchor: 1, top: 450, scroll: 1247, expanded: [] };
+  positions.set(key, place);
+  const onRead = vi.fn();
+  render(<SavedReportPreview report={report} onOriginal={vi.fn()} positions={positions} onRead={onRead} />);
+  const frame = screen.getByTitle("研究报告预览") as HTMLIFrameElement;
+  const doc = frame.contentDocument!, view = doc.defaultView!;
+  doc.body.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").body.innerHTML;
+  view.scrollTo = vi.fn();
+  let flush!: FrameRequestCallback;
+  view.requestAnimationFrame = (callback) => { flush = callback; return 1; };
+  fireEvent.load(frame);
+  Object.defineProperty(view, "innerWidth", { value: 530, configurable: true });
+  fireEvent.resize(view);
+  Object.defineProperty(view, "scrollY", { value: 1199, configurable: true });
+  fireEvent.scroll(view);
+  flush(1);
+  expect(positions.get(key)).toEqual(place);
+  expect(onRead).not.toHaveBeenCalled();
+  fireEvent.wheel(doc.body);
+  Object.defineProperty(view, "scrollY", { value: 900, configurable: true });
+  fireEvent.scroll(view);
+  flush(2);
+  expect(positions.get(key)?.scroll).toBe(900);
+  expect(onRead).toHaveBeenCalledWith(positions.get(key));
+});
+
 it("records the clicked report link before leaving, even without a preceding wheel or focus event", () => {
   const onRead = vi.fn(), onOriginal = vi.fn();
   const report = {
@@ -303,6 +340,12 @@ it("records the clicked report link before leaving, even without a preceding whe
   fireEvent.click(link);
   expect(onRead).toHaveBeenCalledWith(expect.objectContaining({ anchor: 1, top: 156, scroll: 1219 }));
   expect(onRead).toHaveBeenCalledBefore(onOriginal);
+  // When the original replaces the document on a smaller desktop, the
+  // hidden iframe can emit a final event reporting a spurious position 0.
+  frame.hidden = true;
+  Object.defineProperty(doc.defaultView!, "scrollY", { value: 0, configurable: true });
+  fireEvent.click(link);
+  expect(onRead).toHaveBeenCalledTimes(1);
 });
 
 it("opens only unmodified evidence clicks in the workbench and keeps unreadable references in the saved report", () => {
@@ -609,6 +652,32 @@ it("keeps the displayed report on generation and selection failures and retries 
   );
   expect(onGenerate).toHaveBeenCalledTimes(1);
 });
+it("cancels a late retry when a researcher goes back to the visible edition", async () => {
+  const study = { server: { id: "r" }, updateContext: vi.fn() } as unknown as Study;
+  const current = saved("current"), prior = saved("prior");
+  let complete!: (value: ProgressReport) => void;
+  const read = vi.mocked(reportApi.read)
+    .mockResolvedValueOnce(current)
+    .mockRejectedValueOnce(Error("unavailable"))
+    .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  vi.mocked(reportApi.list).mockResolvedValue([current, prior]);
+  const switched = vi.fn();
+  const visit = (id?: string) => <ReportPanel study={study} reportId={id} keepReading
+    request={{manual: true, withinReport: true}} onEditionSwitch={switched} />;
+  const view = render(visit());
+  await screen.findByTitle("研究报告预览");
+  view.rerender(visit("prior"));
+  fireEvent.click(await screen.findByRole("button", {name: "重试读取这份报告"}));
+  const signal = read.mock.calls[2][2];
+  view.rerender(visit());
+  expect(signal?.aborted).toBe(true);
+  await act(async () => complete(prior));
+  expect(screen.getByTitle("研究报告预览").getAttribute("srcdoc")).toBe(current.html);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(switched).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
 it("opens the exact automatic research report instead of the latest unrelated report", async () => {
   const study = { server: { id: "r" } } as unknown as Study;
   vi.mocked(reportApi.list).mockResolvedValue([

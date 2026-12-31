@@ -30,7 +30,7 @@
   border-radius: 4px;
 }
 .modal.evidence-reader .evidence-sheet .database-definition .markdown-reading :is(h1, h2, h3) {
-  font-size: 17px;
+  font-size: 15.5px;
   margin-block: 1.3em .4em;
 }
 .modal.evidence-reader .evidence-sheet .database-definition .markdown-reading > :first-child {

@@ -31,7 +31,7 @@
   gap: 24px;
 }
 .reduction-charts h3 {
-  font-size: 14px;
+  font-size: var(--text-reading);
   margin: 0 0 10px;
 }
 .reduction-axis-list,

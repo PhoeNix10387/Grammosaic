@@ -87,9 +87,15 @@ def test_cross_research_and_reading_are_checked(clients):
     )
 
 
-def test_code_without_precreated_analysis_and_comparisons(clients, monkeypatch):
+@pytest.mark.parametrize(
+    ("initial", "expected_title"),
+    [({"title": "Study"}, "Study"), ({"question": "农业社会的语言更常有声调吗？"}, "研究分析")],
+)
+def test_code_without_precreated_analysis_and_comparisons(
+    clients, monkeypatch, initial, expected_title
+):
     a, _, _ = clients
-    research = create(a)
+    research = a.post("/api/researches", json=op(**initial)).json()
     service = a.app.state.actions.research
     from grammosaic.storage.workspace import ResearchRecord
 
@@ -119,8 +125,10 @@ def test_code_without_precreated_analysis_and_comparisons(clients, monkeypatch):
     first = run()
     assert first.status == "failed"
     analysis = service.get(owner, research["id"])["analyses"][0]
-    assert analysis["title"] == research["title"]
+    assert analysis["title"] == expected_title
     assert first.title == "Open comparison"
+    own = f"/api/researches/{research['id']}/analyses/{analysis['id']}"
+    assert a.patch(own, json=op(title="按语言计数")).status_code == 200
     second = run(analysis["id"])
     third = run()
     directory = service.get(owner, research["id"])["analyses"]
@@ -131,7 +139,9 @@ def test_code_without_precreated_analysis_and_comparisons(clients, monkeypatch):
         == analysis["id"]
     )
     assert directory[0]["code_run_ids"] == [first.id, second.id]
+    assert directory[0]["title"] == "按语言计数"
     assert directory[1]["code_run_ids"] == [third.id]
+    assert directory[1]["title"] == expected_title
 
 
 def test_independent_work_remains_unassigned_until_explicit_registration():

@@ -91,7 +91,8 @@ def _literal_content(receipt):
     if issuer in (None, "research.files"):
         value = {**value, **_TABLE_CONTENT, "lookup": True}
     elif issuer == "code.artifact":
-        value = {**value, "columns": True, "selection": _PREVIEW_TABLE}
+        value = {**value, "columns": True, "selection": _PREVIEW_TABLE,
+                 "svg_labels": True, "content_preview": True}
     elif issuer in ("code.execute", "code.read"):
         value = {**value, "saved_tables": _PREVIEW_TABLE}
     elif issuer == "knowledge.rows":

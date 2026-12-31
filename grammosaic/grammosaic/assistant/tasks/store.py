@@ -65,6 +65,7 @@ from grammosaic.research.discussion_contracts import (
 from grammosaic.research.evidence_readings import restore_saved_selection
 from grammosaic.research.knowledge.models import KnowledgeConfirmation
 from grammosaic.research.memory_contracts import ResearchMemory
+from grammosaic.research.naming import accept_draft, draft_text, matches_input_version
 from grammosaic.research.objects import Operation
 from grammosaic.research.path import PathTarget
 from grammosaic.research.source_locations import SourceReference, located_source
@@ -825,7 +826,7 @@ class TaskStore:
                     # A missing location cannot silently redirect a follow-up to an older page.
                     body["reading_cleared"] = True
             if action == "start":
-                if research.version != body["expected_version"]:
+                if not matches_input_version(s, research, body["expected_version"]):
                     raise ResearchVersionChanged(ResearchVersionChanged.user_message)
                 parent = (
                     self.owned(s, owner, research_id, body["parent_id"])
@@ -1492,6 +1493,13 @@ class TaskStore:
                                 **row.payload,
                                 "partial_sources": list(sources.values()),
                             }
+            # Carry just the proposed label across tool calls, never reread model transcripts.
+            if kind == "model_completed" and (
+                title := draft_text((data.get("response") or {}).get("research_title"))
+            ):
+                row.payload = {
+                    **row.payload, "draft_title": {"generation": generation, "text": title},
+                }
             if kind == "search_plan":
                 row.payload = {
                     **row.payload,
@@ -1524,6 +1532,13 @@ class TaskStore:
                 from grammosaic.research.delegations import update_from_task
 
                 update_from_task(s, self.service, row, status)
+                if draft := row.payload.get("draft_title"):
+                    if (
+                        kind == "result" and status in {"succeeded", "waiting_for_input"}
+                        and draft["generation"] == generation
+                    ):
+                        accept_draft(s, self.service, row, draft["text"])
+                    row.payload = {k: v for k, v in row.payload.items() if k != "draft_title"}
             cursor_error = thread_checkpoint(s, task_id, generation) if thread_checkpoint else None
             committing_at = monotonic()
             s.commit()

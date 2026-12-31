@@ -235,10 +235,38 @@ it("names derived attachments without replacing the submitted measurement identi
   );
   const label = screen.getByText("主要生计方式 · 合并农业类别");
   expect(label.closest("span")?.title).toBe("dplace:derived_saved");
-  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
   expect(sendDerived).toHaveBeenCalledWith("分析这项加工", {
     references: [derived],
     parentTaskId: null,
+  });
+});
+
+it("keeps the original material adoption on a draft when a different scope replaces it", () => {
+  const previous: ResearchObjectReference = {
+    kind: "material", material_id: "same", adoption_digest: "a".repeat(64),
+  };
+  const sendDraft = vi.fn();
+  const draft = (name: string, digest: string) => (
+    <Assistant
+      study={{
+        server: { id: "r", materials: [{ id: "same", name, adoption: { digest } }] },
+        context: {},
+      } as unknown as Study}
+      assistance={{ tasks: [], busy: false, send: sendDraft } as unknown as Assistance}
+      prompt="这个范围有多少语言？"
+      setPrompt={vi.fn()}
+      references={[previous]}
+    />
+  );
+  const { rerender } = render(draft("全部语言", "a".repeat(64)));
+  expect(screen.getByText("全部语言")).toBeTruthy();
+  rerender(draft("仅南岛语系", "b".repeat(64)));
+  expect(screen.queryByText("仅南岛语系")).toBeNull();
+  expect(screen.getByText("引用时的材料")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(sendDraft).toHaveBeenCalledWith("这个范围有多少语言？", {
+    references: [previous], parentTaskId: null,
   });
 });
 
@@ -369,7 +397,7 @@ it("lets the researcher cite the viewed selection alongside an attachment withou
   expect(screen.queryByTitle(focus.artifact_name)).toBeNull();
   expect(add).toHaveBeenCalledExactlyOnceWith(focus);
   expect(send).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button",{name:"发送并讨论"}));
+  fireEvent.click(screen.getByRole("button",{name:"发送"}));
   expect(send).toHaveBeenCalledWith("保留我的问题",expect.objectContaining({references:[original,focus]}));
 });
 
@@ -407,7 +435,7 @@ it("sends current screen separately from explicit attachments", () => {
       <View />
     </ModalDiscussionContext.Provider>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
   expect(send).toHaveBeenCalledWith(
     "保留我的问题",
     expect.objectContaining({ references: [original], viewing: focus }),
@@ -423,7 +451,7 @@ it("shows a quoted viewing object once and keeps both roles when sending", () =>
   );
   expect(screen.queryByText("当前查看")).toBeNull();
   expect(screen.getByRole("button", { name: "移除引用 1" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
   expect(send).toHaveBeenCalledWith("保留我的问题", expect.objectContaining({
     references: [original], viewing: original,
   }));
@@ -509,7 +537,7 @@ it("cites selected words without importing the old chart or changing the current
   quoteSelection();
   expect(composer.getAllByText(/^助手原话\s+第 2 轮原话$/)).toHaveLength(1);
   fireEvent.change(input, { target: { value: "想追问原图的两个点" } });
-  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
   expect(sendDraft).toHaveBeenCalledExactlyOnceWith(
     "想追问原图的两个点",
     { references: [original, {kind:"activity", source: {kind:"message", id:"34"}, excerpt}], parentTaskId: "3", viewing: focus },
@@ -573,6 +601,7 @@ it("labels selected CSV attachments with their record count without sending", ()
   send.mockClear();
   add.mockClear();
   render(<View initialReferences={[]} />);
+  const submit = screen.getByRole("button", { name: "发送" });
   const reference = {
     kind: "code",
     run_id: "run",
@@ -583,6 +612,7 @@ it("labels selected CSV attachments with their record count without sending", ()
     dataTransfer: transfer("r", reference),
   });
   expect(screen.getByText("objects.csv（选中 2 条记录）")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "发送" })).toBe(submit);
   expect(add).toHaveBeenCalledExactlyOnceWith(reference);
   expect(send).not.toHaveBeenCalled();
 });
@@ -628,7 +658,7 @@ it.each(["exploration", "visualization"] as const)(
     expect(
       screen.getByRole("button", { name: "Austronesian · 323 种语言" }),
     ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(send).toHaveBeenCalledWith(
       "保留我的问题",
       expect.objectContaining({ references: [reference] }),
@@ -654,7 +684,7 @@ it("attaches the same group in two views once each without rewriting the sent se
   rerender(<View attachmentRequest={{ researchId: "r", references: [map, repeated] }} />);
   expect(screen.getByRole("button", { name: "缺失，南岛语系未进入共同样本" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "地图，南岛语系未进入共同样本" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
   expect(send).toHaveBeenCalledWith("保留我的问题", expect.objectContaining({ references: original }));
 });
 

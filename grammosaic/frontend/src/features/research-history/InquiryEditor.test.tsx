@@ -212,3 +212,55 @@ it("can reuse another question's exact version and filters long lists without su
     material_uses: [{ adoption: original.material.adoption, role: "adopted", purpose: "复用原口径" }],
   });
 });
+
+it("edits only material uses for the selected question while retaining its other links and version", async () => {
+  const { props, save } = editor();
+  const target = { ...content, related_ids: ["q2"], uses: [{ analysis_id: "a", purpose: "对照" }] };
+  render(<InquiryEditor {...props} materialsOnly overview={{
+    ...overview, analyses: [{ id: "a", title: "分区", tables: [] }],
+    items: [{ ...item, id: "q2" }, { ...item, content: target }],
+  }} />);
+  expect(screen.getByText(content.text)).toBeTruthy();
+  expect(screen.queryByLabelText("研究问题")).toBeNull();
+  expect(screen.queryByRole("complementary")).toBeNull();
+  expect(screen.queryByText("分区")).toBeNull();
+  expect(screen.getByDisplayValue(adopted.purpose)).toBeTruthy();
+  expect(button("关联材料")).toBeTruthy();
+  change("用途", "复核原始判读");
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "candidate" } });
+  fireEvent.click(button("保存"));
+  await waitFor(() => expect(props.onSaved).toHaveBeenCalledOnce());
+  expect(save).toHaveBeenCalledWith("study", expect.objectContaining({
+    subject_id: item.id, expected_version: item.version,
+    content: { ...target, material_uses: [{ ...adopted, purpose: "复核原始判读", role: "candidate" }] },
+  }));
+});
+
+it("opens the picker for an unlinked question and cancels without saving", () => {
+  const { props, save } = editor();
+  const empty = { ...overview, items: [{ ...item, content: { ...content, material_uses: [] } }] };
+  const ui = render(<InquiryEditor {...props} materialsOnly overview={empty} materials={[]} />);
+  expect(screen.getByText(/暂无可关联的材料/)).toBeTruthy();
+  ui.rerender(<InquiryEditor {...props} materialsOnly overview={empty} />);
+  fireEvent.click(button(/动产继承.*亚洲/));
+  change("用途", "对照");
+  fireEvent.click(button("取消"));
+  expect(props.onClose).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("never carries material edits into another question or falls back when the selected question disappears", () => {
+  const { props, save } = editor();
+  const both = { ...overview, items: [item, { ...item, id: "q2" }] };
+  const ui = render(<InquiryEditor {...props} materialsOnly overview={both} />);
+  change("用途", "草稿");
+  ui.rerender(<InquiryEditor {...props} materialsOnly overview={both} initial="q2" />);
+  expect(screen.getByDisplayValue(adopted.purpose)).toBeTruthy();
+  expect((button("保存") as HTMLButtonElement).disabled).toBe(true);
+  ui.rerender(<InquiryEditor {...props} materialsOnly initial="q2" />);
+  expect(screen.getByRole("alert").textContent).toContain("当前问题不可用");
+  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  fireEvent.click(button("关闭"));
+  expect(props.onClose).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+});

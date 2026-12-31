@@ -23,7 +23,7 @@
   margin: 8px 0;
   padding: 10px 12px;
   background: var(--color-surface-soft);
-  font-size: 13px;
+  font-size: var(--text-body);
   line-height: 1.6;
 }
 .transform-help p {
@@ -62,7 +62,7 @@
   padding: 4px;
 }
 .category-selection-count {
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .category-merge-options {
   display: grid;
@@ -97,7 +97,7 @@
 }
 .category-source-count {
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .category-destination {
   grid-column: 2 / -1;
@@ -383,7 +383,7 @@
 .processing-equation {
   flex: 1 0 100%;
   font-family: Georgia, serif;
-  font-size: 25px;
+  font-size: 22.5px;
   text-align: center;
   padding: 18px;
   background: var(--color-surface-soft);
@@ -453,7 +453,7 @@ ol.processing-category-rows { max-inline-size: 44rem; }
 }
 .processing-binary-heading h3 {
   margin: 0;
-  font: 600 20px/1.4 var(--research-reading-title-font);
+  font: 600 18px/1.4 var(--research-reading-title-font);
 }
 .processing-binary-heading span { color: var(--color-text-secondary); }
 .processing-controls .processing-binary-mapping label {

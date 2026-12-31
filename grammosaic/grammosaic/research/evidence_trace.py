@@ -16,7 +16,7 @@ from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.judgment_state import ReviewCause
 from grammosaic.research.knowledge.projections import projections
 from grammosaic.research.objects import RecordTarget
-from grammosaic.research.passages import returned_passages
+from grammosaic.research.passages import returned_passages, split_span
 from grammosaic.research.report_evidence import (
     cited_passages,
     published_link_labels,
@@ -901,6 +901,41 @@ def _member_list_title(saved, pointer):
     return f"{title}　{label}第 {page} 项，共 {total} 项"
 
 
+def _uploaded_pdf_page(value, pointer):
+    """Link only the exact text selection to the physical page on its saved upload."""
+    from grammosaic.research.evidence_readings import selected_upload_hit
+
+    file = value.get("file") or {}
+    source = value.get("source") or {}
+    if (
+        value.get("format") != "pdf" or not file.get("filename")
+        or not file.get("id") or file["id"] != source.get("upload_id")
+        or not file.get("sha256") or file["sha256"] != source.get("sha256")
+    ):
+        return None
+    base, _ = split_span(pointer)
+    if hit := selected_upload_hit(value, base):
+        page = hit["page"]
+    elif value.get("view") in {None, "passage"} and base in {
+        "/data", "/data/value", "/data/value/text",
+        "/data/value/passage", "/data/value/passage/text",
+    }:
+        page = value.get("page")
+        if source.get("page_start") != page or source.get("page_end") != page:
+            return None
+        if value.get("view") == "passage" and (value.get("passage") or {}).get("page") != page:
+            return None
+    else:
+        return None
+    total = value.get("page_count")
+    if type(page) is not int or type(total) is not int or not 1 <= page <= total:
+        return None
+    return {
+        "source": {"kind": "upload", "id": file["id"]},
+        "version": file["sha256"], "title": file["filename"], "page": page, "total_pages": total,
+    }
+
+
 def _trace_source(ctx, trace, *, include_page):
     from grammosaic.research.evidence_readings import (
         read_saved_evidence,
@@ -1049,6 +1084,11 @@ def _trace_source(ctx, trace, *, include_page):
         trace.excerpt = selected_excerpt(saved, t.pointer, selected)
         if trace.excerpt:
             trace.title = trace.excerpt.label
+        if (
+            trace.excerpt and t.kind == "passage" and saved["tool"] == "research.files"
+            and (page := _uploaded_pdf_page(saved["data"]["value"], t.pointer))
+        ):
+            trace.original["page_image"] = page
     if t.kind == "passage" and (isinstance(selected, str) or t.pointer == "/data/value/passages"):
         from grammosaic.research.web_readings import web_excerpt
 

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { createContext, useEffect, useRef, useState } from "react";
 import {
   type ResearchFile,
   type ArchiveImport,
@@ -17,18 +17,25 @@ export const fileSize = (size: number) =>
       ? `${(size / 1024).toFixed(1)} KB`
       : `${(size / 1024 ** 2).toFixed(1)} MB`;
 
-export function FileUpload({
-  study,
-  disabled = false,
-  onUploaded,
-  onArchive,
-}: {
-  study: Study;
-  disabled?: boolean;
+type UploadHandlers = {
   onUploaded?: (files: ResearchFile[]) => void;
   onArchive?: (receipt: ArchiveImport) => void;
-}) {
+};
+
+export const MaterialUpload = createContext<ReturnType<typeof useFileUpload> | null>(null);
+
+// The study picker stays mounted even before the file shelf has been visited.
+// Only a real selection can open the shelf. The message composer owns a separate picker.
+export function useFileUpload(study: Study, {
+  onPick, disabled = false, chooseOnMount = false,
+}: { onPick?: () => void; disabled?: boolean; chooseOnMount?: boolean } = {}) {
   const chooser = useRef<HTMLInputElement>(null);
+  const chooseInitially = useRef(chooseOnMount);
+  useEffect(() => {
+    if (!chooseInitially.current) return;
+    chooseInitially.current = false;
+    chooser.current?.click();
+  }, []);
   const [pending, setPending] = useState<{
     file: File;
     operation: string;
@@ -38,16 +45,7 @@ export function FileUpload({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [receipt, setReceipt] = useState<ArchiveImport>();
-  const archive = /\.zip$/i.test(pending?.file.name ?? "");
-  const pdfLiterature =
-    purpose !== "data" && (archive || /\.pdf$/i.test(pending?.file.name ?? ""));
-  const web =
-    study.draft?.web_search_enabled ?? study.server.web_search_enabled;
-  const inShelf =
-    receipt &&
-    onArchive &&
-    study.server.files?.some((f) => f.id === receipt.files[0]?.id);
-  const upload = async () => {
+  const upload = async ({ onUploaded, onArchive }: UploadHandlers) => {
     if (!pending || busy || disabled) return;
     setBusy(true);
     setError("");
@@ -76,43 +74,86 @@ export function FileUpload({
       setBusy(false);
     }
   };
+  const picker = (
+    <input
+      ref={chooser}
+      hidden
+      disabled={busy || disabled}
+      type="file"
+      accept={acceptedUploads}
+      aria-label={onPick ? "选择研究文件" : "选择上传文件"}
+      onChange={(event) => {
+        if (busy || disabled) return;
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (!file) return;
+        onPick?.();
+        setError("");
+        setNotice("");
+        setReceipt(undefined);
+        setPending(null);
+        const issue = uploadProblem(file);
+        if (issue) {
+          setError(issue);
+          return;
+        }
+        setPurpose(uploadPurpose(file));
+        setPending({ file, operation: operationId() });
+      }}
+    />
+  );
+  return {
+    picker, choose: () => chooser.current?.click(), busy, disabled, pending, purpose,
+    error, notice, receipt, upload,
+    cancel: () => {
+      setPending(null);
+      setError("");
+    },
+    changePurpose: (value: UploadPurpose) => {
+      if (busy || disabled || !pending || value === purpose) return;
+      setPurpose(value);
+      setPending({ file: pending.file, operation: operationId() });
+    },
+  };
+}
+
+export function FileUpload({
+  study, disabled, chooseOnMount = false, ...handlers
+}: UploadHandlers & { study: Study; disabled?: boolean; chooseOnMount?: boolean }) {
+  const selection = useFileUpload(study, { disabled, chooseOnMount });
   return (
     <>
-      <input
-        ref={chooser}
-        hidden
-        disabled={busy || disabled}
-        type="file"
-        accept={acceptedUploads}
-        aria-label="选择上传文件"
-        onChange={(event) => {
-          if (busy || disabled) return;
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          setError("");
-          setNotice("");
-          if (!file) return;
-          setReceipt(undefined);
-          setPending(null);
-          const issue = uploadProblem(file);
-          if (issue) {
-            setError(issue);
-            return;
-          }
-          setPurpose(uploadPurpose(file));
-          setPending({ file, operation: operationId() });
-        }}
-      />
+      {selection.picker}
+      <FileUploadForm study={study} selection={selection} {...handlers} />
+    </>
+  );
+}
+
+export function FileUploadForm({
+  study, selection, onUploaded, onArchive,
+}: UploadHandlers & { study: Study; selection: ReturnType<typeof useFileUpload> }) {
+  const { busy, disabled, pending, purpose, error, notice, receipt } = selection;
+  const archive = /\.zip$/i.test(pending?.file.name ?? "");
+  const pdfLiterature =
+    purpose !== "data" && (archive || /\.pdf$/i.test(pending?.file.name ?? ""));
+  const web =
+    study.draft?.web_search_enabled ?? study.server.web_search_enabled;
+  const inShelf =
+    receipt &&
+    onArchive &&
+    study.server.files?.some((f) => f.id === receipt.files[0]?.id);
+  return (
+    <>
       <div className="file-upload-heading">
-        <small>单个文件或 ZIP 压缩包</small>
+        <small>{onArchive && pending ? "确认后保存在本研究，不会自动附到消息。" : "单个文件或 ZIP 压缩包"}</small>
         <button
           type="button"
           disabled={busy || disabled}
           className="file-shelf-upload"
           title="选择数据、参考文献或 ZIP 压缩包，最大 50 MiB"
-          onClick={() => chooser.current?.click()}
+          onClick={selection.choose}
         >
-          <Icon name="plus" size={15} /> 上传文件
+          <Icon name="upload" size={15} /> {pending ? "更换文件" : "上传文件"}
         </button>
       </div>
       {pending && (
@@ -136,14 +177,7 @@ export function FileUpload({
               aria-label="文件用途"
               disabled={busy || disabled}
               value={purpose}
-              onChange={(event) => {
-                if (busy || disabled) return;
-                setPurpose(event.target.value as UploadPurpose);
-                setPending(
-                  (current) =>
-                    current && { ...current, operation: operationId() },
-                );
-              }}
+              onChange={(event) => selection.changePurpose(event.target.value as UploadPurpose)}
             >
               {archive && <option value="auto">按文件类型分配</option>}
               <option value="data">研究数据</option>
@@ -163,15 +197,16 @@ export function FileUpload({
           <div>
             <button
               type="button"
+              className="primary"
               disabled={busy || disabled}
-              onClick={() => void upload()}
+              onClick={() => void selection.upload({ onUploaded, onArchive })}
             >
               {busy ? "正在上传…" : archive ? "导入压缩包" : "确认上传"}
             </button>{" "}
             <button
               type="button"
               disabled={busy || disabled}
-              onClick={() => setPending(null)}
+              onClick={selection.cancel}
             >
               取消
             </button>

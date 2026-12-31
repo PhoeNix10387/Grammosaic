@@ -97,12 +97,9 @@
   font-size: var(--text-body);
   margin: 0;
 }
-.correspondence-note {
-  border-inline-start: 3px solid var(--color-accent);
-}
 .pairing-review [hidden] { display: none; }
 .pairing-trial {
-  border-inline-start: 3px solid var(--color-emphasis);
+  border: 1px solid var(--color-border);
   padding: 8px 14px;
   background: var(--color-surface);
 }
@@ -111,7 +108,7 @@
 .pairing-shares {width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 .pairing-shares :is(th,td) {text-align:left;padding:6px 10px;border-bottom:1px solid var(--color-border)}
 .pairing-shares th {background:var(--color-surface-soft);font-weight:500}
-.pairing-decision-preview {border-left:2px solid var(--color-primary);padding-left:12px}
+.pairing-decision-preview {background:var(--color-surface-soft);padding:8px 12px}
 .pairing-review .correspondence-scenario p {margin-block:0;line-height:1.65}
 .pairing-review .pairing-shares :is(th,td) {text-align:left; font-size:var(--text-body)}
 .pairing-review .correspondence-scenario > details {margin:0; padding:3px 0}

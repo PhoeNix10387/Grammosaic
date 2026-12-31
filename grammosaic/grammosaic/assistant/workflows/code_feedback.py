@@ -4,6 +4,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 import research_methods
 
@@ -24,7 +25,13 @@ from grammosaic.research.evidence_parts import ChartUpload
 
 from .analysis_evidence import evidence_read
 from .object_facts import artifact_access, large_table_position, workspace_import
-from .tabular_feedback import compact_table, positioned_table, selected_records, selection_directory
+from .tabular_feedback import (
+    COMPLETE_TABLE_CHARACTERS,
+    compact_table,
+    positioned_table,
+    selected_records,
+    selection_directory,
+)
 
 _FILE_DETAILS = ("provenance", "layout", "read_examples")
 _FILE_READ_NOTE = (
@@ -43,6 +50,57 @@ _WORKSPACE_LOCATION = re.compile(
     r'(?P<r>[^:/\n]+):(?P<r_line>[1-9][0-9]{0,8}):',
     re.MULTILINE,
 )
+
+
+def _svg_labels(content):
+    """Read plot labels, not paths, embedded images or each mark's tooltip."""
+    try:
+        if "<!ENTITY" in content:
+            return None
+        root = ElementTree.fromstring(content)
+    except (ElementTree.ParseError, ValueError):
+        return None
+    if root.tag.rsplit("}", 1)[-1] != "svg":
+        return None
+    parts = [root.get("aria-label", "")]
+    for node in root:
+        if node.tag.rsplit("}", 1)[-1] in {"title", "desc"}:
+            parts.append("".join(node.itertext()))
+    for node in root.iter():
+        if node.tag.rsplit("}", 1)[-1] == "text":
+            parts.append("".join(node.itertext()))
+    return "\n".join(s for part in parts if (s := part.strip()))
+
+
+def artifact_text_overview(receipt):
+    """Keep original bytes available to code without putting a whole plot in a CLI turn."""
+    value = receipt["data"]["value"]
+    content = value.get("content")
+    if not isinstance(content, str):
+        return None
+    svg = value.get("media_type") == "image/svg+xml" or value["name"].lower().endswith(".svg")
+    if not svg and len(content) <= COMPLETE_TABLE_CHARACTERS:
+        return None
+    view = {k: v for k, v in value.items() if k != "content"}
+    view["content_ref"] = receipt["result_ref"] + "#/data/value/content"
+    view["content_characters"] = len(content)
+    if svg:
+        labels = _svg_labels(content)
+        if labels:
+            view["svg_labels"] = labels[:COMPLETE_TABLE_CHARACTERS]
+            view["labels_truncated"] = len(labels) > COMPLETE_TABLE_CHARACTERS
+        view["reading_note"] = (
+            "SVG text only where available. Geometry, embedded images and mark tooltips were "
+            "not inspected. Read the source table for exact values or mount complete_file in code."
+        )
+    else:
+        view["content_preview"] = content[:COMPLETE_TABLE_CHARACTERS]
+        view["reading_note"] = (
+            "Only the beginning is shown. Mount complete_file in code for the whole file."
+            + (" Read selected JSON fields with code.artifact and pointer."
+               if value["name"].lower().endswith(".json") else "")
+        )
+    return view
 
 
 def _diagnostic_preview(text):

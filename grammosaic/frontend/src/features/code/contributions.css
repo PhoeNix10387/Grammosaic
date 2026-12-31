@@ -118,7 +118,6 @@
   background: var(--color-surface-soft);
 }
 .contribution-band[data-active="true"] {
-  box-shadow: inset 3px 0 var(--color-selection, #eb941f);
   background: color-mix(
     in srgb,
     var(--color-selection, #eb941f),

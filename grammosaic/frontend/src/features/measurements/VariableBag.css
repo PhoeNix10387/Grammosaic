@@ -37,7 +37,6 @@
   min-height: 52px;
   padding: 15px 4px 12px;
   border: none;
-  border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
   font-size: var(--text-reading);
@@ -51,7 +50,7 @@
 }
 .bag-material-tabs button:hover { color: var(--color-primary); }
 .bag-material-tabs button[aria-selected="true"] {
-  border-bottom-color: currentColor;
+  background: var(--color-selected-surface);
   color: var(--color-primary);
   font-weight: 600;
 }
@@ -71,7 +70,7 @@
 }
 .bag-tab-content {
   --material-row-height: 84px;
-  --material-columns: 16px minmax(0, 1.15fr) minmax(0, .76fr) minmax(0, 1.09fr) 116px;
+  --material-columns: 16px minmax(0, 1.15fr) minmax(0, .76fr) minmax(0, 1.09fr) 98px;
   --material-gap: clamp(12px, 1.55cqi, 24px);
   display: flex;
   flex: 1;
@@ -81,6 +80,58 @@
 }
 .bag-tab-content[hidden],
 .variable-bag[hidden] { display: none; }
+
+/* The desk supplies its own heading. Keep tools and results reachable even
+   when the researcher drags the lower pane to its minimum height. */
+.variable-bag[data-desk-view] .bag-tab-content {
+  margin: 0;
+}
+.variable-bag[data-desk-view="variables"] .bag-tab-content {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.variable-bag[data-desk-view] .bag-variables-tools {
+  flex: none;
+  margin: 0 var(--workbench-panel-padding);
+  padding-block: 5px;
+  border-bottom: 1px solid var(--color-border);
+  gap: 6px;
+}
+.variable-bag[data-desk-view] .bag-variables-tools :is(input, button, select) {
+  min-height: 28px;
+  padding-block: 3px;
+  font-size: var(--text-control);
+}
+.variable-bag[data-desk-view] .desk-rows {
+  flex: 1 0 auto;
+  overflow: visible;
+}
+.variable-bag[data-desk-view] .bag-selection {
+  background: var(--color-surface);
+  padding: 4px var(--workbench-panel-padding);
+  min-height: 40px;
+  gap: 6px 10px;
+}
+.variable-bag[data-desk-view="variables"] {
+  container-type: size;
+}
+/* Keep a row reachable between a wrapped toolbar and the selection actions. */
+@container material-browser ((min-height: 170px) and (min-width: 760px)) or (min-height: 340px) {
+  .variable-bag[data-desk-view] .bag-tab-content {
+    scroll-padding-block: 46px 80px;
+  }
+  .variable-bag[data-desk-view] .bag-selection {
+    position: sticky;
+    bottom: 0;
+  }
+  .variable-bag[data-desk-view] .bag-variables-tools {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--color-surface);
+  }
+}
 
 .bag-variables-tools, .bag-search-add {
   display: flex;
@@ -211,13 +262,7 @@
   grid-template-columns: subgrid;
   align-items: center;
   min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  text-align: start;
-  white-space: normal;
   line-height: 1.48;
-  cursor: grab;
 }
 .bag-item-description { display: contents; }
 .bag-item-title,
@@ -227,11 +272,26 @@
   min-width: 0;
 }
 .bag-item-title { align-content: center; }
-.bag-item-name {
+.bag-item-title .material-name {
+  justify-self: start;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--color-primary);
+  text-align: start;
+  line-height: inherit;
+  white-space: normal;
   font-size: var(--text-reading);
   font-weight: 600;
 }
-.bag-item-name,
+.material-name:is(:hover, :focus-visible):enabled {
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.bag-item-title .material-name,
 .bag-item-scope,
 .bag-item-reading > span {
   display: -webkit-box;
@@ -285,14 +345,12 @@
   border-top: 1px solid var(--color-border);
   padding-block: 11px;
 }
-.bag-next,
 .bag-selection-summary {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px clamp(8px, 1cqi, 16px);
 }
-.bag-next { margin-inline-start: auto; }
 .bag-selection-hint + .bag-add-here,
 .bag-add-here:first-child { margin-inline-start: auto; }
 .bag-add-here {
@@ -324,44 +382,59 @@
   color: var(--color-text-secondary);
   font-size: var(--text-control);
 }
-.bag-next .primary {
+.bag-selection .primary {
   min-width: 108px;
   font-size: var(--text-body);
   padding: 6px 12px;
 }
-.bag-hidden-selection { position: relative; }
-.bag-hidden-selection summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.bag-selection .bag-review-selection {
   color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: .22em;
 }
-.bag-hidden-selection summary::after { content: "▴"; }
-.bag-hidden-selection[open] summary::after { content: "▾"; }
-.bag-hidden-selection ul,
+.bag-hidden-selection,
 .bag-removal:not(:only-child) {
-  position: absolute;
-  z-index: 2;
-  bottom: calc(100% + 4px);
   max-height: 28vh;
   overflow: auto;
   overflow-wrap: anywhere;
-  margin: 0;
   background: var(--color-surface);
   border-radius: var(--radius-control);
   border: 1px solid var(--color-border);
   box-shadow: var(--shadow-panel);
 }
-.bag-hidden-selection ul {
-  left: 0;
-  width: min(340px, 62cqi);
+.bag-removal:not(:only-child) {
+  position: absolute;
+  z-index: 2;
+  bottom: calc(100% + 4px);
+  margin: 0;
+}
+.bag-hidden-selection {
+  width: min(390px, 85vw);
   padding: 4px 14px;
   list-style: none;
+  max-height: min(400px, 50vh);
+  color: var(--color-text);
+  font-size: var(--text-control);
+  overscroll-behavior: contain;
+}
+@supports (position-area: top span-right) {
+  .bag-hidden-selection {
+    inset: auto;
+    margin: 5px 0;
+    position-area: top span-right;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  }
 }
 .bag-hidden-selection li {
   display: grid;
-  gap: 3px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 10px;
   padding-block: 9px;
+}
+.bag-hidden-selection li button {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
 }
 .bag-hidden-selection li + li { border-block-start: 1px solid var(--color-border); }
 .bag-hidden-selection li span { color: var(--color-text-secondary); }
@@ -514,7 +587,6 @@
   width: auto;
   color: var(--color-primary);
 }
-.bag-tab-content > .bag-search-add button::after { content: attr(title); }
 .bag-tab-content > .literature-list-pane .literature-actions {
   flex-direction: row;
   gap: 6px;
@@ -537,9 +609,9 @@
   .bag-row-actions { gap: 1px; }
   .bag-variables-tools { gap: 10px; }
   .bag-filters button { padding-inline: 8px; }
-  .bag-next, .bag-selection-summary { gap: 6px; }
+  .bag-selection-summary { gap: 6px; }
   .bag-selection { gap: 6px; }
-  .bag-next .cite-selection { gap: 3px; }
+  .bag-selection .cite-selection { gap: 3px; }
 }
 @container material-browser (width < 700px) {
   .bag-browser-header, .bag-variables-tools { flex-wrap: wrap; }
@@ -564,6 +636,5 @@
     font-size: var(--text-small);
   }
   .bag-item-reading small { display: none; }
-  .bag-next { margin-inline-start: 0; }
   .bag-selection { min-height: 96px; }
 }

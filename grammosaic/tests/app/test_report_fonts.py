@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import re
 from io import BytesIO
 
@@ -7,6 +8,8 @@ from fontTools.ttLib import TTFont
 
 from grammosaic.app import report_fonts
 from grammosaic.app.code_reports import render_saved_artifact
+from tests.fixtures.knowledge import run
+from tests.fixtures.knowledge import study as study
 
 PLOT = '<svg xmlns="http://www.w3.org/2000/svg"><text>陶器</text></svg>'.encode()
 
@@ -43,3 +46,57 @@ def test_display_copy_embeds_only_plot_glyphs_and_retains_license():
     with TTFont(BytesIO(woff)) as font:
         assert set(font.getBestCmap()) == set(map(ord, "陶器"))
         assert "SIL Open Font License" in font["name"].getDebugName(13)
+
+
+def test_code_svg_fallback_never_breaks_the_original(monkeypatch):
+    for svg in (
+        PLOT.replace("陶器".encode(), b"English"),
+        PLOT.replace(b"</text>", b""),
+        PLOT.replace(b"</text>", b"\xff</text>"),
+        PLOT.replace(b"<svg ", b'<svg data-compare="a > b" '),
+        b"<?xml version='1.0'?>" + PLOT,
+    ):
+        assert report_fonts.with_artifact_font(svg) == svg
+
+    def unavailable(*args):
+        raise ValueError("unsupported font")
+
+    monkeypatch.setattr(report_fonts, "_subset", unavailable)
+    assert report_fonts.with_artifact_font(PLOT) == PLOT
+
+
+def test_code_svg_preview_and_report_share_a_display_copy_only(study):
+    assets = report_fonts.PROJECT_ROOT / "frontend" / report_fonts.FRONTEND_FONT
+    if not (assets / report_fonts.FONT_FILE).exists():
+        pytest.skip("Install the frontend packages to verify fonts")
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<style>text{font-family:system-ui,sans-serif;fill:red}</style>'
+        '<text x="20">语序 81A</text><text style="font-family:monospace">ABC</text>'
+        '<text font-family="serif">陶器</text></svg>'
+    ).encode()
+    result = run(study, f"open('outputs/map.svg','wb').write({svg!r})", [])
+    artifact, = result.artifacts
+    preview_url = artifact.url + "?preview=true"
+    assert study.b.get(preview_url).status_code == 404
+    display = study.a.get(preview_url)
+    assert display.status_code == 200
+    assert display.headers["etag"] == f'"{hashlib.sha256(display.content).hexdigest()}"'
+    assert "sandbox; default-src 'none'" in display.headers["content-security-policy"]
+    assert "font-src data:" in display.headers["content-security-policy"]
+    assert b"data:font/woff;base64," in display.content
+    assert b"font-family:ReportCJK,system-ui,sans-serif" in display.content
+    assert b"font-family:ReportCJK,monospace" in display.content
+    assert b'font-family="ReportCJK,serif"' in display.content
+    assert '<text x="20">语序 81A</text>'.encode() in display.content
+    for headers in ({}, {"Sec-Fetch-Dest": "image"}):
+        original = study.a.get(artifact.url, headers=headers)
+        assert original.content == svg
+        assert original.headers["etag"] == f'"{artifact.sha256}"'
+        assert "font-src" not in original.headers["content-security-policy"]
+    encoded = base64.b64encode(svg).decode()
+    item = dict(artifact.model_dump(), content_base64=encoded, run_id=result.id)
+    html = render_saved_artifact(item)
+    assert item["content_base64"] == encoded and "<svg" not in html
+    assert base64.b64encode(display.content).decode() in html
+    assert encoded in render_saved_artifact({**item, "sha256": "0" * 64})

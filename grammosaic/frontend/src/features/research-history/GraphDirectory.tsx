@@ -21,7 +21,7 @@ const sections = {
   originals: ["答复引用的原件", "book"],
   results: ["方法与计算", "flask"],
   drafts: ["加工草稿", "flask"],
-  reports: ["报告", "book"],
+  reports: ["报告版本", "book"],
   findings: ["其他判断", "overview"],
   activities: ["研究活动", "history"],
 } as const satisfies Record<string, readonly [string, IconName]>;
@@ -192,8 +192,6 @@ export function GraphDirectory({
   onOpen,
   onEvidence,
   onHistory,
-  onResume,
-  onDiscussion,
   onDelivery,
 }: {
   directory: ReturnType<typeof graphDirectory>;
@@ -208,8 +206,6 @@ export function GraphDirectory({
   onOpen: (target: PathTarget) => void;
   onEvidence: (node: PathNode, questionId?: string) => void;
   onHistory: (place: HistorySelection) => void;
-  onResume?: () => void;
-  onDiscussion?: () => void;
   onDelivery?: () => void;
 }) {
   const { available, counts, groups, other, workByActivity } = directory;
@@ -270,27 +266,11 @@ export function GraphDirectory({
             <span>{counts[key]}</span>
           </button>
         ))}
-        {(onResume || onDiscussion || onDelivery) && (
-          <div className="directory-recent">
-            {onDelivery && (
-              <button type="button" onClick={onDelivery}>
-                <Icon name="chat" size={16} />
-                阅读委托答复
-              </button>
-            )}
-            {onResume && (
-              <button type="button" onClick={onResume}>
-                <Icon name="undock" size={16} />
-                打开最近成果
-              </button>
-            )}
-            {onDiscussion && (
-              <button type="button" onClick={onDiscussion}>
-                <Icon name="chat" size={16} />
-                阅读助手回复
-              </button>
-            )}
-          </div>
+        {onDelivery && (
+          <button type="button" onClick={onDelivery}>
+            <Icon name="chat" size={16} />
+            阅读委托答复
+          </button>
         )}
       </nav>
       <div className="directory-content">

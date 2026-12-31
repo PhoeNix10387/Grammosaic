@@ -70,11 +70,11 @@ it("selects the most recent open reader after reloading, with a sibling fallback
   trail.remember({ id: "report", title: "研究报告", page: { kind: "report" } });
   trail.save(book, "visit", view, "report", new Set(pages.map(page => page.id)), []);
   const restored = new ReadingTrail(book.read<WindowReading>("reader", "visit"));
-  expect(restored.afterClose("report", pages)).toBe("analysis");
-  expect(restored.afterClose("report", pages.slice(1))).toBe("candidates");
+  expect(restored.afterClose("candidates", pages.slice(0, 3))).toBe("analysis");
+  expect(restored.afterClose("earlier", pages.slice(1, 3))).toBe("candidates");
   expect(restored.afterClose("analysis", pages)).toBe("report");
   restored.remember(graph);
-  expect(restored.afterClose("report", pages)).toBe("overview");
+  expect(restored.afterClose("candidates", pages.slice(2, 3))).toBe("overview");
   expect(restored.afterClose("analysis", pages.slice(0, 3))).toBe("candidates");
 });
 const research = {
@@ -300,6 +300,74 @@ it("keeps a file's identity across row changes, but never borrows it for a diffe
     ).toBeUndefined();
     expect(savedDigest(page, null)).toBeUndefined();
   }
+});
+
+it("captures the clicked passage in the same event, before the rendered bookmark catches up", () => {
+  const passage = {report_id: "first", scroll: 1289, anchor: 64, top: 302};
+  let latest = { ...passage, scroll: 0, anchor: -1 };
+  const restore = vi.fn();
+  const edits = new ProcessingEdits("study", [], vi.fn());
+  function Reader() {
+    const [stop, set] = useState<Stop>({
+      id: "report", title: "旧版",
+      page: { kind: "report", report: "first", place: latest },
+    });
+    const trail = useReadingTrail({
+      research: "study", view, processing: edits, current: stop,
+      opened: ["report", "analysis"], restore, unavailable: () => undefined,
+      captureRecords: () => undefined, captureReport: () => latest, warn: vi.fn(),
+    });
+    return <>
+      <button onClick={() => { latest = passage; trail.begin(); set(row(1)); }}>查看所引原件</button>
+      <button onClick={() => trail.move("previous")}>返回所引段落</button>
+    </>;
+  }
+  render(<Reader />);
+  fireEvent.click(screen.getByText("查看所引原件"));
+  fireEvent.click(screen.getByText("返回所引段落"));
+  expect(restore.mock.calls[0][0].page).toEqual({kind:"report", report:"first", place:passage});
+});
+
+it("returns through a figure's member list without discarding another report edition", () => {
+  const edition = (report: string): Stop => ({id:"report", title:"研究报告", page:{kind:"report",report}});
+  const chart = (table = false): Stop => ({
+    id: "report", title:"初稿", page: {
+      kind: "report", report:"first", citation: {
+        reportId:"first", target:{kind:"code", id:"run", artifact_name:"plot.view.json"},
+        pin: {research:"study", label:"图表", reference:{kind:"code", run_id:"run", artifact_name:"plot.view.json"},
+          cursors: table ? {figureTable:{run:"run", file:"plot.view.json", sha256:"v",
+            source:{basis:"group",kind:"member"}}} : {}},
+      },
+    },
+  });
+  const trail = new ReadingTrail();
+  const first = edition("first"), second = edition("second");
+  trail.visit(second, first);
+  trail.visit(first, chart());
+  trail.visit(chart(), chart(true));
+  expect(stopName(chart(true))).toBe("成员名单");
+  trail.leaveDetail("citation", chart(true));
+  expect(trail.previous).toEqual([second]);
+  expect(trail.move("next", first)).toEqual(chart());
+  expect(trail.move("next", chart())).toEqual(chart(true));
+  trail.leaveDetail("table", chart(true));
+  expect(trail.previous).toEqual([second, first]);
+  trail.leaveDetail("citation", chart());
+  expect(trail.previous).toEqual([second]);
+  trail.leaveDetail("citation", chart());
+  expect(trail.previous).toEqual([second]);
+});
+
+it("an explicit return from a table consumes just its own chart even if the reader changed the subset", () => {
+  const trail = new ReadingTrail();
+  const table: Stop = {...row(3), cursors: {figureTable: {run:"earlier", file:"summary.csv", sha256:"original"}}};
+  trail.visit(graph, row(7));
+  trail.visit(row(7), table);
+  trail.leaveDetail("table", {...table, cursors:{figureTable:{...table.cursors!.figureTable!, sha256:"other"}}});
+  expect(trail.previous.at(-1)).toEqual(row(7));
+  trail.leaveDetail("table", table);
+  expect(trail.previous).toEqual([graph]);
+  expect(trail.move("next", row(3))).toEqual(table);
 });
 
 it("names the destination of a report citation even when the section and file are unchanged", () => {

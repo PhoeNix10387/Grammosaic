@@ -40,7 +40,7 @@
 
 .assistant-panel {
   display: flex;
-  --assistant-gutter: clamp(14px, 5%, 24px);
+  --assistant-gutter: clamp(12px, 5%, 22px);
   flex-direction: column;
   flex: 1;
   min-width: 0;
@@ -62,31 +62,9 @@
   display: none;
 }
 .assistant-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
   padding: 5px 12px 5px 16px;
-}
-.assistant-toolbar > strong {
-  margin-right: auto;
   font-size: var(--text-body);
   font-weight: 650;
-}
-.assistant-toolbar > button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--color-text-secondary);
-}
-.assistant-toolbar > button:hover {
-  background: var(--color-page);
-  color: var(--color-text);
 }
 .assistant-output .research-markdown :is(h1, h2, h3) {
   font-family: var(--research-reading-title-font);
@@ -97,7 +75,7 @@
 .assistant-output .research-markdown table {
   overflow-wrap: normal;
   white-space: normal;
-  font-size: max(14px, .9375em);
+  font-size: max(var(--text-reading), .9375em);
 }
 .assistant-output .research-markdown tr > :first-child {
   min-inline-size: 4.8em;
@@ -130,7 +108,7 @@
 }
 @container assistant-comparison (max-width: 360px) {
   .assistant-output .research-table-scroll table {
-    font-size: 14px;
+    font-size: var(--text-reading);
   }
   .assistant-output .research-markdown .research-table-scroll tr > :is(th, td) {
     min-inline-size: calc(4em + 8px);
@@ -170,6 +148,7 @@
 }
 .assistant-output {
   flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   overscroll-behavior-y: contain;
@@ -196,13 +175,14 @@
 }
 .assistant-panel .user-question {
   width: fit-content;
-  max-width: min(100%, 37em);
-  margin: 0 0 20px auto;
-  padding: 10px 13px;
-  border-left: 2px solid #c8c1ac;
-  border-radius: 2px;
-  background: var(--color-rail);
+  max-width: min(88%, 37em);
+  margin: 0 0 0 auto;
+  padding: 9px 12px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--color-primary) 14%, var(--color-surface));
+  color: var(--color-text);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   text-wrap: pretty;
   font-size: inherit;
   line-height: 1.7;
@@ -226,7 +206,6 @@
     line-height: 1.72;
   }
   .assistant-panel .user-question {
-    max-width: min(100%, 37em);
     padding: var(--space-inline) var(--space-related);
     line-height: 1.65;
   }
@@ -253,17 +232,6 @@
   color: var(--color-primary);
   border-radius: 50%;
   background: var(--color-selected-surface);
-}
-.assistant-empty div {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-}
-.assistant-empty button {
-  min-height: 32px;
-  border-radius: 999px;
-  font-size: 13px;
 }
 .research-markdown {
   line-height: 1.75;
@@ -344,79 +312,6 @@
 }
 .assistant-claim {
   margin-block: 14px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-.assistant-claim .basis {
-  font-size: var(--text-small);
-  background: transparent;
-  padding: 0;
-  color: var(--color-text-secondary);
-}
-.assistant-panel .prepared-note {
-  border: 0;
-  padding: 6px 0;
-  background: transparent;
-}
-.assistant-claim dd {
-  margin: 0 0 8px 12px;
-  overflow-wrap: anywhere;
-}
-.result-interpretation code {
-  display: block;
-  overflow-wrap: anywhere;
-}
-.interpretation-reference,
-.interpretation-fact,
-.interpretation-citation {
-  margin: 8px 0;
-}
-.result-interpretation > button,
-.interpretation-citation > button {
-  padding-inline: 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-primary);
-}
-.interpretation-citation > button {
-  margin-inline-end: 12px;
-}
-.result-interpretation > button:hover:not(:disabled),
-.interpretation-citation > button:hover:not(:disabled) {
-  text-decoration: underline;
-}
-.result-interpretation pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.interpretation-caveat {
-  color: var(--color-text-secondary);
-}
-.assistant-claim > p {
-  white-space: pre-wrap;
-}
-.assistant-details,
-.assistant-references,
-.interpretation-evidence {
-  margin-block: 10px;
-}
-.assistant-references,
-.interpretation-evidence {
-  color: var(--color-text-secondary);
-}
-.assistant-references > :not(summary),
-.interpretation-evidence > :not(summary) {
-  color: var(--color-text);
-}
-.result-interpretation {
-  border: 0;
-  border-top: 1px solid var(--color-border);
-  padding: 12px 0;
-  background: transparent;
-}
-.result-interpretation h3 {
-  margin: 0 0 8px;
 }
 .assistant-detail {
   display: inline-block;
@@ -428,7 +323,7 @@
   max-width: 100%;
   border: 0;
   background: transparent;
-  font-size: 13px;
+  font-size: var(--text-body);
   text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -564,8 +459,9 @@
   flex: 0 0 auto;
 }
 .assistant-compose .compose-actions {
-  justify-content: flex-end;
-  flex-wrap: wrap;
+  /* The stop control comes and goes beside the shortcut and send button. */
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 32px auto auto;
   gap: 5px;
   margin: 0;
 }
@@ -588,12 +484,21 @@
   background: var(--color-selected-surface);
 }
 .assistant-compose .compose-actions > button[type="submit"] {
-  min-inline-size: calc(5em + 48px);
+  grid-column: 5;
+  min-inline-size: calc(4em + 44px);
   padding-inline: 10px;
   white-space: nowrap;
 }
-.assistant-compose .compose-actions > .web-permission { padding-inline: 2px; }
+.assistant-compose .compose-actions > .web-permission {
+  grid-column: 2;
+  padding-inline: 2px;
+  white-space: normal;
+  text-wrap: balance;
+}
+.assistant-compose .web-permission > span { flex: none; }
+.assistant-compose .compose-actions > .stop-task { grid-column: 3; padding: 0; }
 .compose-shortcut {
+  grid-column: 4;
   white-space: nowrap;
   padding-left: 4px;
   color: var(--color-text-secondary);
@@ -606,9 +511,13 @@
   .assistant-compose .compose-actions { gap: 3px; }
   .assistant-compose .compose-actions > .web-permission { font-size: 12px; gap: 4px; }
   .assistant-compose .compose-actions > button[type="submit"] {
-    min-inline-size: calc(5em + 32px);
+    min-inline-size: calc(4em + 32px);
     padding-inline: 4px;
   }
+}
+@container composer (max-width: 265px) {
+  .assistant-compose .compose-actions > button[type="submit"] { min-inline-size: calc(4em + 12px); }
+  .assistant-compose .compose-actions > button[type="submit"] svg { display: none; }
 }
 .assistant-attachment-window {
   display: grid;
@@ -634,38 +543,6 @@
   display: block;
   font-size: 12px;
   color: var(--color-danger);
-}
-
-/* Delivery shortcuts and supplements scroll with their reply. */
-.assistant-action-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin: 0 12px;
-  padding: 6px 0;
-  overflow: visible;
-}
-.assistant-delivery-actions {
-  display: contents;
-}
-.assistant-action-strip:has(> .assistant-delivery-actions:empty):not(
-    :has(button)
-  ) {
-  display: none;
-}
-.assistant-action-strip .assistant-supplement {
-  flex: 1 1 100%;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-}
-.assistant-action-strip button {
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 /* The current phase follows its user message in the reply column. */
@@ -826,7 +703,7 @@ button.text-button.assistant-sample-read {
   padding: 7px 10px;
   background: color-mix(in srgb, var(--color-danger) 7%, var(--color-surface));
   border-radius: var(--radius-control);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .assistant-interim-message {
   margin-bottom: 18px;
@@ -851,8 +728,9 @@ button.text-button.assistant-sample-read {
 }
 .assistant-stage-revision {
   margin: 0 0 8px;
-  padding-inline-start: 9px;
-  border-inline-start: 2px solid currentColor;
+  padding: 5px 9px;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-soft);
   color: var(--color-text-secondary);
   font-size: var(--text-small);
   line-height: 1.6;
@@ -863,13 +741,6 @@ button.text-button.assistant-sample-read {
   margin-bottom: 5px;
 }
 
-/* Supplemental objects belong to the message's scrollable reading area. */
-.assistant-output,
-.assistant-output .assistant-action-strip,
-.assistant-output .assistant-supplement {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
 .assistant-panel .workspace-reference-list > span,
 .assistant-panel .assistant-detail-trigger {
   min-width: 0;
@@ -1069,8 +940,9 @@ button.text-button.assistant-sample-read {
 .assistant-message:has(> .user-question) > .assistant-message-actions {
   justify-content: flex-end;
 }
-.assistant-message:has(> .user-question) > .user-question {
-  margin-block-end: 0;
+.assistant-current-message > .discussion-context {
+  padding-block: 2px;
+  margin-bottom: 0;
 }
 .assistant-unconfirmed {
   display: grid;
@@ -1092,7 +964,7 @@ button.text-button.assistant-sample-read {
 }
 .assistant-draft-reading {
   background: var(--color-surface-soft);
-  border-inline-start: 3px solid var(--color-emphasis);
+  box-shadow: inset 0 0 0 1px var(--color-emphasis);
   border-radius: 4px;
   padding: 5px 9px;
   overflow-wrap: anywhere;
@@ -1173,8 +1045,9 @@ button.text-button.assistant-sample-read {
 .assistant-message-actions button {
   display: inline-grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -1286,7 +1159,7 @@ button.text-button.assistant-sample-read {
   width: auto;
   margin-left: auto;
   padding-inline: 10px;
-  font-size: 13px;
+  font-size: var(--text-body);
   color: var(--color-primary);
 }
 .selection-question {

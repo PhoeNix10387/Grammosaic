@@ -117,9 +117,7 @@ def test_web_and_calculation_finish_independently_and_return_in_request_order(
         assert replies == (expected if page_first else expected[::-1])
     finally:
         release.set()
-        runtime.close()
-        state.research.numerical_executor.shutdown()
-        next(fixture, None)
+        fixture.close()
 
 
 def test_preflight_respects_dependencies_write_barriers_and_repeat_reads():

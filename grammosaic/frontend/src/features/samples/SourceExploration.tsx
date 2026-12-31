@@ -31,11 +31,10 @@ import { FrozenRecordMap } from "./FrozenRecordMap";
 import { readerPlaceKey, useReaderControls, useReaderPlace } from "../../shared/readerPlace";
 import { useSpatialDisplay } from "./spatialPlace";
 import { availabilityLabel } from "./sampleReasons";
-import { selectedSampleReading } from "./spatialOverview";
 import { CommonSampleDialog } from "./CommonSampleDialog";
 import { ExplorationDescription, matrixOrientation } from "./ExplorationDescription";
 import { coverageAmount, coverageSelectionLabel, selectedBucket, type GroupCoverageSelection } from "./coverageSelection";
-import { selectedCoverageSites, spatialOverview } from "./spatialOverview";
+import { selectedCoverageSites, selectedSampleReading, selectionObjects, spatialOverview } from "./spatialOverview";
 import { ExplorationTopology } from "./ExplorationTopology";
 import { CorrespondenceLens } from "./CorrespondenceLens";
 import { SpatialReadingLegend } from "./SpatialReadingLegend";
@@ -199,21 +198,6 @@ export function SourceExploration({
     element.className = "source-exploration-display";
     return element;
   });
-  useLayoutEffect(() => {
-    const target = expanded ? expandedDisplay.current : normalDisplay.current;
-    target?.appendChild(displayHost);
-  }, [expanded, displayHost, readingActive, focusIdentity]);
-  useEffect(() => {
-    setExpanded(false);
-    setRelationship(undefined);
-    setLookup(undefined);
-    setAudit(undefined);
-    setSampleDialog(undefined);
-    setActive(undefined);
-    setInspectedRow(null);
-    setWindow(null);
-    setInspectedLanguage(null);
-  }, [focusIdentity]);
   const [inspectedRow, setInspectedRow] = useState<
     ExplorationResult["observations"][number] | null
   >(null);
@@ -287,20 +271,34 @@ export function SourceExploration({
   );
   const fullMap = !scope.value && read.value && completeTable(read.value) ? read : scope;
   const useWholePopulation = fullReading || !!fullMap.value;
+  const pageRead = useWholePopulation ? fullMap : read;
   const turnPage = (offset: number) => {
     saveScroll({top: 0, left: recordScroll.current?.scrollLeft ?? 0});
     updateTable({ offset });
   };
-  const overview = query
-    ? useWholePopulation
-      ? fullMap.value
-      : read.value
-    : undefined;
-  const selectedObjects = reference.object_keys ?? (
-    selectedPattern != null
-      ? explorationPatternObjects(overview?.descriptive?.sample_sites ?? [], selectedPattern)
-      : []
-  );
+  const loaded = query ? pageRead.value : undefined;
+  // A restored page can carry positions from an earlier sample. The same
+  // position, or even the same language, can now refer to a different pair.
+  const sampleMismatch = !!loaded && (reference.common_sample_ref
+    ? reference.common_sample_ref !== loaded.descriptive?.sample_ref
+    : !!reference.site_indices?.length);
+  const overview = sampleMismatch ? undefined : loaded;
+  useLayoutEffect(() => {
+    const target = expanded ? expandedDisplay.current : normalDisplay.current;
+    target?.appendChild(displayHost);
+  }, [expanded, displayHost, readingActive, focusIdentity, sampleMismatch]);
+  useEffect(() => {
+    setExpanded(false);
+    setRelationship(undefined);
+    setLookup(undefined);
+    setAudit(undefined);
+    setSampleDialog(undefined);
+    setActive(undefined);
+    setInspectedRow(null);
+    setWindow(null);
+    setInspectedLanguage(null);
+  }, [focusIdentity, sampleMismatch]);
+  const selectedObjects = reference.object_keys ?? (overview && selectionObjects(overview, reference)) ?? [];
   const comparisonBody = selectionMode && scopeQuery && overview?.descriptive ? {
     query: scopeQuery, object_keys: selectedObjects,
     common_sample_ref: reference.common_sample_ref ?? overview.descriptive.sample_ref,
@@ -338,7 +336,6 @@ export function SourceExploration({
     return String(row.raw_value ?? "—");
   };
   const domainQuery: Partial<ExplorationQuery> = overview?.query ?? {};
-  const pageRead = useWholePopulation ? fullMap : read;
   const [collectionMenu, setCollectionMenu] = useState<{
     key: string;
     options: NonNullable<typeof pageRead.collections>;
@@ -355,7 +352,7 @@ export function SourceExploration({
     (collectionMenu?.key === collectionKey
       ? collectionMenu.options
       : undefined);
-  const allMapRows = fullMap.value?.observations;
+  const allMapRows = useWholePopulation ? overview?.observations : undefined;
   const selectedKeys = new Set(selectedObjects);
   const restrictRows = selectedOnly && selectedKeys.size > 0;
   const search = recordSearch.trim().toLowerCase();
@@ -421,7 +418,7 @@ export function SourceExploration({
     ? {...scopeQuery, variables: hiddenColumns} : null;
   const auditRef = reference.common_sample_ref ?? overview?.descriptive?.sample_ref;
   const hiddenRows = useObjectRead(
-    readingActive && audit && auditQuery
+    readingActive && !sampleMismatch && audit && auditQuery
       ? JSON.stringify([study.server.id, auditQuery, auditRef]) : null,
     async signal => {
       const data = await readExplorationMap(study.server.id, auditQuery!, signal);
@@ -486,8 +483,9 @@ export function SourceExploration({
       ? displayedVariable === "__common__" ? null : displayedVariable
       : (reference.reading?.column_id ?? reference.reading?.variable_id),
   ));
-  const setMode = (view: Reading) =>
-    publish(withReading({ ...readingReference.reading, view }));
+  const setMode = (view: Reading) => {
+    if (view !== reading) publish(withReading({ ...readingReference.reading, view }));
+  };
   const showSpatial = (view: "map" | "tree" | "split") => {
     setLayout({ layout: view });
     const next = view === "tree" ? "phylogeny" : "map";
@@ -497,12 +495,12 @@ export function SourceExploration({
         ...readingReference,
         reading: { view: next, variable_id: null },
       });
-    } else if (next !== reading) setMode(next);
+    } else setMode(next);
   };
   const openSample = (formation = false, audit = false) => {
     const d = overview?.descriptive;
     if (!d?.sample_ref) return;
-    setSampleDialog({ref: d.sample_ref, ...(audit && overview && {focus: selectedSampleReading(overview,selectedPattern,selectedCoverage,missingScope?.group ? selectedObjects : undefined)}), axes: d.pair?.kind === "category_category" ? d.pair.column_ids : undefined,
+    setSampleDialog({ref: d.sample_ref, ...(audit && overview && {focus: selectedSampleReading(overview, readingReference)}), axes: d.pair?.kind === "category_category" ? d.pair.column_ids : undefined,
       paired: d.basis === "language_equal_paired", formation: formation || (d.sample_column_ids ?? d.sample_variables).length === 1});
   };
   const selectedSample = readingReference.common_sample_ref && selectedPattern && Object.keys(selectedPattern).length === 0
@@ -579,7 +577,7 @@ export function SourceExploration({
     linkSelection(next, mapMode);
     const d = overview?.descriptive;
     const indices = exactIndices ?? (overview && (pattern || coverageSelection)
-      ? selectedSampleReading(overview, pattern, coverageSelection).audit.site_indices : undefined);
+      ? selectedSampleReading(overview, {missing_pattern: pattern, coverage: coverageSelection}).audit.site_indices : undefined);
     const exact = d?.sample_ref && indices?.length && next.length ? indices : null;
     publishSelection({
       ...readingReference,
@@ -616,14 +614,14 @@ export function SourceExploration({
     );
   };
   useEffect(() => {
-    if (!lookup || !fullMap.value || !readingActive) return;
+    if (!lookup || !allMapRows || !readingActive) return;
     const found = members?.get(lookup.column);
     const keys = lookup.code !== undefined ? found?.categories.get(lookup.code)
       : lookup.bin !== undefined ? found?.bins[lookup.bin] : found && [...found.valid];
     setLookup(undefined);
     if (keys?.length) selectObjects(keys, "replace");
     else setError("无法核对原记录与该读数的对应关系，请重新读取。");
-  }, [lookup, fullMap.value, members, readingActive]);
+  }, [lookup, allMapRows, members, readingActive]);
   const spatialProjection = useMemo(
     () =>
       map && overview
@@ -632,9 +630,7 @@ export function SourceExploration({
             groupCoverage ? null : (displayedVariable ?? null),
             groupCoverage ? "availability" : colorMode,
             selectedObjects, usableOnly,
-            reference.site_indices?.length
-              ? new Set(reference.site_indices.flatMap(i => overview.descriptive.sample_sites?.[i] ?? []))
-              : selectedCoverageSites(overview, selectedPattern, selectedCoverage, missingScope?.group ? selectedObjects : undefined),
+            selectedCoverageSites(overview, readingReference),
             missingScope,
             selectionMode === "selected" ? sides[0]?.objects : undefined,
           )
@@ -839,9 +835,11 @@ export function SourceExploration({
           <div className="view-segment exploration-statistics" aria-label="临时统计范围">
             {([["", "统计全体"], ["selected", "只看选区"], ["compare", "与其余比较"]] as const).map(([value, label]) =>
               <button key={label} title={!value ? "只高亮所选对象，统计范围保持不变" : undefined}
-                aria-pressed={(selectionMode ?? "") === value} onClick={() =>
-                publish({...readingReference, selection_mode: value || null,
-                  common_sample_ref: reference.common_sample_ref ?? overview.descriptive.sample_ref})}>{label}</button>)}
+                aria-pressed={(selectionMode ?? "") === value} onClick={() => {
+                  if ((selectionMode ?? "") === value) return;
+                  publish({...readingReference, selection_mode: value || null,
+                    common_sample_ref: reference.common_sample_ref ?? overview.descriptive.sample_ref});
+                }}>{label}</button>)}
           </div>
           <KeepMembers source={{...readingReference, common_sample_ref: reference.common_sample_ref ?? overview.descriptive.sample_ref}} count={selectedObjects.length} />
         </>}
@@ -1233,9 +1231,12 @@ export function SourceExploration({
           <button
             aria-label="地图与谱系"
             aria-pressed={mode === "map"}
-            onClick={() => mode === "missing" && (selectedPattern != null || selectedCoverage || selectedObjects.length)
-              ? showSpatial("split")
-              : setMode("map")}
+            onClick={() => {
+              if (map) return;
+              if (mode === "missing" && (selectedPattern != null || selectedCoverage || selectedObjects.length))
+                showSpatial("split");
+              else setMode("map");
+            }}
           >
             <Icon name="map" size={16} />
             地图与谱系
@@ -1250,7 +1251,7 @@ export function SourceExploration({
         <>
           <button className="text-button" onClick={() => openSample(true)}>查看样本形成</button>
           <button className="text-button" onClick={() => openSample(false,true)}>
-            {selectedPattern || selectedCoverage ? "核查所选记录" : "核查缺口与分布"}
+            {selectedPattern || selectedCoverage || selectedObjects.length ? "核查所选记录" : "核查缺口与分布"}
           </button>
         </>
       )}
@@ -1317,6 +1318,16 @@ export function SourceExploration({
     !!domainQuery.excluded_family_roots?.length ||
     !!domainQuery.excluded_society_areas?.length;
   if (!readingActive) return null;
+  if (sampleMismatch) return (
+    <section className="source-exploration" aria-label="独立变量探索">
+      <div className="exploration-start">
+        <p role="alert">无法确认原选区属于当前样本。请回到原表，或在当前样本中重新选择。</p>
+        <button type="button" className="primary" onClick={() => publish({
+          kind: "exploration", query: reference.query, reading: reference.reading,
+        })}>清除选区并查看当前样本</button>
+      </div>
+    </section>
+  );
   return (
     <section
       onMouseDownCapture={(e) =>

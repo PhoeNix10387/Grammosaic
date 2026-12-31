@@ -24,6 +24,7 @@ interface ReadingState {
   waiting?: (place: Stop) => string | undefined;
   warn: (message: string) => void;
   captureRecords: () => Stop["records"];
+  captureReport?: () => NonNullable<ViewState["reading_place"]>["report"];
 }
 
 export function useReadingTrail(state: ReadingState) {
@@ -42,6 +43,13 @@ export function useReadingTrail(state: ReadingState) {
   const navigation = useRef(0);
   const resuming = useRef(false);
   const closing = useRef(false);
+  // A reader can change its own table without changing its work page. Capture
+  // before it writes its cursor, then commit once the child has switched views.
+  const visitTable = (opening = true) => {
+    if (opening) begin();
+    else leaveDetail("table");
+    refresh(n => n + 1);
+  };
   const save = useRef<() => void>(() => {});
   const cursors = (id: string) => {
     if (!cache.has(id)) cache.set(id, {});
@@ -51,10 +59,18 @@ export function useReadingTrail(state: ReadingState) {
     ...place,
     cursors: cursors(place.id),
   });
-  const capture = () => ({
-    ...remember(current),
-    records: state.captureRecords(),
-  });
+  const capture = () => {
+    const stop = remember(current);
+    const place = stop.page.kind === "report" && state.captureReport?.();
+    if (place && stop.page.kind === "report" && stop.page.report === place.report_id)
+      stop.page = { ...stop.page, place };
+    stop.records = state.captureRecords();
+    return stop;
+  };
+  const leaveDetail = (kind: "table" | "citation") => {
+    unchanged();
+    trail.leaveDetail(kind, capture());
+  };
   const begin = () => {
     navigation.current++;
     if (!resuming.current && !pending.current)
@@ -205,6 +221,8 @@ export function useReadingTrail(state: ReadingState) {
   }, [undo]);
   return {
     begin,
+    visitTable,
+    leaveCitation: () => leaveDetail("citation"),
     whileCurrent,
     unchanged,
     close,

@@ -17,8 +17,8 @@
 .cited-cell small {margin-inline-end:.48em;}
 .cited-cell:last-child {margin-right:0;}
 figure.cited-message {
-  margin: .28rem 0; padding:1px 0 1px 14px; border:0;border-left:3px solid #8fc5ae;
-  border-radius:0;text-align:left;background:transparent;
+  margin: .28rem 0; padding:8px 14px; border:0;
+  border-radius:0;text-align:left;background:#eef5f1;
 }
 .cited-message :is(details,summary) {margin:0; border:0; padding:0; background:transparent;}
 .cited-message summary {display:list-item; cursor:pointer; color:#10685f; font:inherit;}

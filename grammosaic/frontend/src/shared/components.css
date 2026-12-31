@@ -8,8 +8,8 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 32px;
-  height: 32px;
+  width: var(--control-height);
+  height: var(--control-height);
   min-height: 0;
   padding: 0;
   line-height: 1;
@@ -35,7 +35,7 @@
   border-bottom: 1px solid var(--color-border);
 }
 .logo {
-  font-size: 31px;
+  font-size: 28px;
   color: var(--color-primary);
   line-height: 1;
 }
@@ -79,7 +79,7 @@ h2 > span {
   margin-left: auto;
   border: 0;
   background: transparent;
-  font-size: 20px;
+  font-size: 18px;
   color: var(--color-text-secondary);
   padding: 0 7px;
 }
@@ -117,7 +117,7 @@ h2 > span {
   background: var(--color-primary);
   border-color: var(--color-primary);
   color: var(--color-on-primary);
-  padding: 7px 14px;
+  padding: 6px 12px;
   font-size: var(--text-small);
   border-radius: 999px;
   box-shadow: 0 2px 4px rgba(var(--color-shadow-rgb), .08);
@@ -212,7 +212,7 @@ button.web-permission {
   background: transparent;
   border: 0;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--text-body);
   white-space: nowrap;
 }
 button.web-permission > span {
@@ -270,7 +270,7 @@ h2 {
 }
 @media (max-width: 1350px) {
   .logo {
-    font-size: 24px;
+    font-size: 22px;
   }
 }
 @media (max-width: 1350px) {
@@ -290,13 +290,6 @@ h2 {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-.initial-workbench h2 {
-  font-size: var(--text-title);
-  margin: 0 0 12px;
-}
-.initial-workbench p {
-  color: var(--text-muted);
 }
 /* Local feedback for read-only content; retries keep a focusable control. */
 .read-feedback {

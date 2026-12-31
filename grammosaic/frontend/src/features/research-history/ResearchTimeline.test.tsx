@@ -65,6 +65,15 @@ const message = (id: string, kind: string): HistorySource => ({
   title: "对话",
   task_id: "task",
 });
+it("identifies a batch by its full set rather than attributing the first material to every question", () => {
+  const sources: HistorySource[] = ["基本语序", "介词位置", "居住方式"].map((title, i) => ({
+    ref: { kind: "material", id: String(i) }, title, work_label: "保存材料", read: "/materials/" + i,
+  }));
+  const batch = { id: "materials", question_ids: ["a", "b"], sources };
+  expect(turnParts(batch).title).toBe("一同保存的 3 项材料");
+  expect(turnParts({ ...batch, sources: sources.slice(1, 2) }).title).toBe("介词位置");
+  expect(turnParts({ ...batch, sources: [message("4", "message"), ...sources] }).title).toBe("**我的原话**");
+});
 const turn: HistoryTurn = {
   id: "message:1",
   at,
@@ -216,6 +225,73 @@ it("filters by a question, keeps a removed reading and distinguishes its remaini
   expect(history.mock.lastCall?.[1]?.query).toBe("检验例外");
 });
 
+it("keeps the study-wide search and source separate from question visits and Back", () => {
+  const { result } = renderHook(() => useHistoryWindow("r"));
+  const selection = { source: { kind: "message", id: "1" } } as const;
+  const place = { filter: { query: "语序", after: "", before: "" }, count: 40, list: 82, turn: turn.id };
+  act(() => result.current.open());
+  act(() => result.current.select(selection));
+  result.current.reader.capture = () => place;
+  act(() => result.current.close());
+  result.current.reader.capture = undefined;
+  act(() => result.current.openQuestion("a"));
+  const questionPlace = result.current.reader.place;
+  expect(result.current.selection).toEqual({});
+  act(() => result.current.close());
+  act(() => result.current.open());
+  expect(result.current.reader.place).toEqual(place);
+  expect(result.current.selection).toEqual(selection);
+  act(() => result.current.close());
+  act(() => result.current.restore({ detail: false, selection: {}, place: questionPlace }));
+  expect(result.current.reader.place?.filter?.questionId).toBe("a");
+  act(() => result.current.close());
+  act(() => result.current.open());
+  expect(result.current.reader.place).toEqual(place);
+});
+
+it("opens all records after a first question visit, even when closed before loading", () => {
+  const { result } = renderHook(() => useHistoryWindow("r"));
+  act(() => result.current.openQuestion("a"));
+  act(() => result.current.close());
+  act(() => result.current.open());
+  expect(result.current.reader.place).toBeUndefined();
+  expect(result.current.selection).toEqual({});
+});
+
+it("commits All questions before its response arrives and ignores that response after reopening", async () => {
+  const { view, history } = fixture();
+  function Window() {
+    const records = useHistoryWindow("r");
+    return records.isOpen ? <>
+      <button onClick={records.close}>关闭记录</button>
+      <ResearchHistoryView {...view} reader={records.reader} selection={records.selection} onSelect={records.select} />
+    </> : <>
+      <button onClick={() => records.openQuestion("a")}>查看本题经过</button>
+      <button onClick={records.open}>研究记录</button>
+    </>;
+  }
+  render(<Window />);
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  click("查看本题经过");
+  await screen.findByLabelText("本轮讨论");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "语序" } });
+  click("查找");
+  await screen.findByLabelText("本轮讨论");
+  let finish!: () => void;
+  history.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ total: 0, turns: [] });
+  }));
+  click("全部问题");
+  click("关闭记录");
+  click("研究记录");
+  await screen.findByLabelText("本轮讨论");
+  expect(history.mock.lastCall?.[1]?.question_id).toBeUndefined();
+  expect(history.mock.lastCall?.[1]?.query).toBe("语序");
+  await act(async () => finish());
+  expect(screen.getByLabelText("本轮讨论")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "全部问题" })).toBeNull();
+});
+
 it("locates a cited earlier answer across pages, independently of the last answer", async () => {
   const { view, history, originals } = fixture();
   history.mockResolvedValueOnce({
@@ -320,6 +396,18 @@ it("opens a whole turn, keeps the literal question, and continues from the exact
   fireEvent.click(current().getByText("过程说明"));
   await current().findByText("过程要点");
   expect(originals).toHaveBeenCalledTimes(3);
+});
+it("keeps the same hypothesis visibly untested in its current use and withdrawn for the other question", async () => {
+  const { view } = fixture();
+  view.catalog!.inquiry!.findings = [{
+    id: "f", title: "假设", statement: "两组比例不同。", judgment_kind: "hypothesis",
+    positions: [], analysis_ids: [], cited_analysis_ids: [], cited_records: [], readings: [],
+  }];
+  render(<ResearchHistoryView {...view} />);
+  await screen.findByLabelText("本轮讨论");
+  expect(current().getByText("假设待检验")).toBeTruthy();
+  expect(current().getByText("已不再采用")).toBeTruthy();
+  expect(current().queryByText("仍作依据")).toBeNull();
 });
 it("only flags the affected question and reveals matching reasons without loading process messages", async () => {
   const { view, history, originals } = fixture();

@@ -32,5 +32,3 @@ def journey(code_foundation, monkeypatch, tmp_path):
             root=f"/api/researches/{study['id']}",
             queued=submitted,
         )
-        app.state.assistant.close()
-        app.state.assets.close()

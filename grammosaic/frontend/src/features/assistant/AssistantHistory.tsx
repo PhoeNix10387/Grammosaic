@@ -48,7 +48,6 @@ export function AssistantHistoryRound({
 }: {
   round: DiscussionRound;
   refresh: () => Promise<unknown>;
-  runsById?: ComponentProps<typeof AssistantPageLinks>["runsById"];
   selectedSteps?: number[];
   fulfillmentTask?: Task;
   onFocusTask?: (id: string) => void;
@@ -100,6 +99,7 @@ export function AssistantHistoryRound({
       </header>
       <div className="assistant-message">
         <div className="user-question">{message.text}</div>
+        <DiscussionContext {...context} task={request} runsById={runsById} />
         <AssistantMessageActions
           text={message.text}
           commands={commands} taskId={request.id} eventId={message.eventId} researcher
@@ -174,7 +174,6 @@ export function AssistantHistoryRound({
       />
       <AssistantWebSources completed events={activity.events} />
       <AssistantOperationHistory task={answer} events={activity.events} />
-      <DiscussionContext {...context} task={answer} />
       {!!result?.next_steps?.length && (
         <PastDirections steps={result.next_steps} selected={selectedSteps} />
       )}

@@ -168,7 +168,10 @@ it("reuses a completed material lookup on the way to analysis, until the researc
     const desk = useMaterialDesk();
     const { inputs } = useMaterialRelations(desk, [], "study", revision);
     return desk.located
-      ? inputs && <button onClick={desk.leave}>进入分析</button>
+      ? inputs && <>
+          <button onClick={desk.expand}>展开用途</button>
+          <button onClick={desk.leave}>进入分析</button>
+        </>
       : <>
           <button onClick={() => desk.reveal({ ...source, adoption: { id: source.id, digest: "version" } })}>查看用途</button>
           {desk.mode === "below" && <AnalysisInputs research="study" analysisId="a" questionId="q1"
@@ -177,6 +180,8 @@ it("reuses a completed material lookup on the way to analysis, until the researc
   }
   const view = render(<Lookup revision="one" />);
   fireEvent.click(screen.getByText("查看用途"));
+  fireEvent.click(await screen.findByText("展开用途"));
+  expect(screen.getByText("进入分析")).toBeTruthy();
   fireEvent.click(await screen.findByText("进入分析"));
   expect(await screen.findByText("作为初始比较")).toBeTruthy();
   expect(api).toHaveBeenCalledTimes(2);

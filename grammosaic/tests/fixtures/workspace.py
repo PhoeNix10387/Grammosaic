@@ -1,6 +1,7 @@
 """Reusable isolated workspace fixtures; no test module imports."""
 
 from concurrent.futures import Future
+from contextlib import ExitStack
 from uuid import uuid4
 
 import pytest
@@ -49,6 +50,14 @@ class ManualExecutor:
         while self.jobs:
             self.run()
 
+    def shutdown(self, wait=True, *, cancel_futures=False):
+        if cancel_futures:
+            pending, self.jobs = self.jobs, []
+            for future, *_ in pending:
+                future.cancel()
+        elif wait:
+            self.drain()
+
 
 def op(**kwargs):
     return {"operation_id": str(uuid4()), **kwargs}
@@ -66,28 +75,35 @@ def study_clients(tmp_path, **options):
         database_url_override=None,
         registration_invite_code="isolated-test-invitation",
     )
-    db = Database(config.database_url)
-    initialize_accounts(db)
-    Base.metadata.create_all(db.engine, tables=TABLES)
-    app = create_app(config)
-    a, b = TestClient(app, headers=ORIGIN), TestClient(app, headers=ORIGIN)
-    for client, username in ((a, "user_a"), (b, "user_b")):
-        assert (
-            client.post(
-                "/api/auth/register",
-                json={
-                    "username": username,
-                    "password": "password123",
-                    "invite_code": "isolated-test-invitation",
-                },
-            ).status_code
-            == 200
-        )
-    yield a, b, config
-    a.close()
-    b.close()
-    db.dispose()
-    app.state.database.dispose()
+    # These two clients share an app without entering its recovery lifespan.
+    # Join the workers before pytest can reuse this study's temporary path.
+    with ExitStack() as cleanup:
+        db = Database(config.database_url)
+        cleanup.callback(db.dispose)
+        initialize_accounts(db)
+        Base.metadata.create_all(db.engine, tables=TABLES)
+        app = create_app(config)
+        cleanup.callback(app.state.database.dispose)
+        cleanup.callback(app.state.assets.close)
+        cleanup.callback(app.state.research.numerical_executor.shutdown)
+        cleanup.callback(app.state.research.upload_preparation.close)
+        cleanup.callback(app.state.assistant.close)
+        a, b = TestClient(app, headers=ORIGIN), TestClient(app, headers=ORIGIN)
+        cleanup.callback(a.close)
+        cleanup.callback(b.close)
+        for client, username in ((a, "user_a"), (b, "user_b")):
+            assert (
+                client.post(
+                    "/api/auth/register",
+                    json={
+                        "username": username,
+                        "password": "password123",
+                        "invite_code": "isolated-test-invitation",
+                    },
+                ).status_code
+                == 200
+            )
+        yield a, b, config
 
 
 def create(client, template="blank"):

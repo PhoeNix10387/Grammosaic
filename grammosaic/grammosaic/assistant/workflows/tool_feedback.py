@@ -1,5 +1,6 @@
 """Loss-explicit model-facing views; full authoritative results stay addressable by result_ref."""
 
+import json
 import re
 
 from research_literature.reading.chunks import navigation_kind
@@ -26,7 +27,12 @@ from grammosaic.assistant.workflows.report_reading import report_feedback
 
 from . import sample_validation_feedback
 from .bulk_feedback import BULK_READS, bulk_feedback, bulk_parent
-from .code_feedback import code_run_feedback, code_target_reads, trace_selection
+from .code_feedback import (
+    artifact_text_overview,
+    code_run_feedback,
+    code_target_reads,
+    trace_selection,
+)
 from .evidence_directory import attachment_kind
 from .evidence_directory import evidence_reading as evidence_reading
 from .object_facts import frozen_sample_read
@@ -41,6 +47,10 @@ from .sample_feedback import (
     variable_search_feedback,
 )
 from .tabular_feedback import compact_table, tabular_overview, uploaded_page
+
+# Allow room for the envelope in a 1,048,576-character CLI turn. An explicit
+# content reference is independent of the much smaller default preview.
+_EXPLICIT_CONTENT_LIMIT = 1_000_000
 
 
 def fields(value, *keys):
@@ -321,6 +331,17 @@ def _evidence_parent(reference, raw_value, original, code_writes):
         return bulk_parent(name, original, pointer, raw_value, reference), {}
     if name == "research.files" and pointer == "/data/value/rows" and isinstance(raw_value, list):
         return uploaded_page(original, reference)
+    if (name == "code.artifact" and pointer == "/data/value/content"
+            and isinstance(raw_value, str)):
+        # Drawing commands and CSV cells can grow considerably when JSON-escaped.
+        if (
+            len(raw_value) <= _EXPLICIT_CONTENT_LIMIT
+            and len(json.dumps(raw_value, ensure_ascii=False)) <= _EXPLICIT_CONTENT_LIMIT
+        ):
+            return raw_value, {}
+        view = compact(original)["data"]["value"]
+        if "content" not in view:
+            return view, {"projection": "artifact_overview"}
     if name in {"code.read", "code.execute"} and pointer.startswith("/data/value/"):
         return raw_value, {}
     if name == "variables.read" and re.fullmatch(r"/data/items/[0-9]+", pointer):
@@ -686,6 +707,8 @@ def compact(result, *, candidate_read=False, result_lookup=None, code_writes=COD
         table = tabular_overview(result)
         if table is not None:
             return _selected_table_feedback(result, table)
+        if name == "code.artifact" and (view := artifact_text_overview(result)):
+            return {**result, "data": {**data, "value": view}}
     if name == "measurement.read" and data.get("value"):
         # The API's adoption flag describes the stored interpretation. Only the
         # question's material use establishes whether this version was chosen.

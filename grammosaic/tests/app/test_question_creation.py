@@ -2,6 +2,25 @@
 from tests.fixtures.workspace import clients, op  # noqa: F401
 
 
+def test_public_catalog_uses_the_verified_export_and_still_checks_sources(clients, monkeypatch):
+    from grammosaic.errors import ConflictError
+
+    client, _, _ = clients
+    evidence = client.app.state.research.evidence
+    response = client.get("/api/evidence/manifest")
+    assert response.status_code == 200
+    assert response.content == evidence.manifest_bytes
+    assert response.json() == evidence.manifest
+
+    def changed():
+        raise ConflictError("Source changed")
+
+    monkeypatch.setattr(evidence, "check", changed)
+    assert client.get("/api/evidence/manifest").status_code == 409
+    client.cookies.clear()
+    assert client.get("/api/evidence/manifest").status_code == 401
+
+
 def test_question_starts_one_discussion_without_prescribing_variable_discovery(
     clients, monkeypatch
 ):
@@ -13,7 +32,9 @@ def test_question_starts_one_discussion_without_prescribing_variable_discovery(
     response = client.post("/api/researches", json=body)
     assert response.status_code == 200, response.text
     research = response.json()
-    assert research["title"] == research["question"] == question
+    assert research["question"] == question
+    assert research["title"] == "未命名研究"
+    assert "title_origin" not in research
     assert research["materials"] == []
     assert research["delegations"] == []
     assert client.post("/api/researches", json=body).json() == research

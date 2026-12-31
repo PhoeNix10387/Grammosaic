@@ -61,7 +61,6 @@ export function DiscussionFiles({
   answering,
   onAdd,
   close,
-  initialPaste = false,
   host,
 }: {
   host?: HTMLElement;
@@ -69,10 +68,7 @@ export function DiscussionFiles({
   answering: boolean;
   onAdd: (addition: DraftAddition) => void;
   close: () => void;
-  initialPaste?: boolean;
 }) {
-  const [paste, setPaste] = useState(initialPaste);
-  const [excerpt, setExcerpt] = useState("");
   const [added, setAdded] = useState<ResearchFile[]>([]);
   const [selected, setSelected] = useState<UploadReference[]>([]);
   const [reading, setReading] = useState<ResearchFile>();
@@ -92,22 +88,20 @@ export function DiscussionFiles({
     ]);
   };
   const apply = () => {
-    const content = excerpt.trim() ? excerpt : undefined;
-    onAdd({ references: selected, text: content });
+    onAdd({ references: selected });
     close();
   };
   // This dialog belongs to the composer. It cannot become the composer's dock.
   return createPortal(
     <ModalAssistantContext.Provider value={null}>
       <Modal
-        title={answering ? "为这条回答补充材料" : "为这条消息补充材料"}
+        title="附文件"
         className="discussion-files-window"
         close={close}
         footer={
           <>
             <span aria-live="polite">
               {selected.length ? `已选 ${selected.length} 份` : ""}
-              {excerpt.trim() ? (selected.length ? "，另有粘贴的内容" : "已写入示例") : ""}
             </span>
             <button type="button" onClick={close}>
               取消
@@ -116,7 +110,7 @@ export function DiscussionFiles({
               type="button"
               className="primary"
               onClick={apply}
-              disabled={!selected.length && !excerpt.trim()}
+              disabled={!selected.length}
             >
               {answering ? "附到回答" : "附到消息"}
             </button>
@@ -124,34 +118,17 @@ export function DiscussionFiles({
         }
       >
         <div className="discussion-files">
-          <div className="file-entry-modes">
-            <button type="button" aria-pressed={!paste} onClick={() => setPaste(false)}>
-              选择文件
-            </button>
-            <button type="button" aria-pressed={paste} onClick={() => setPaste(true)}>
-              粘贴几行
-            </button>
-          </div>
-          <div hidden={!paste}>
-            <p>保留列名、分隔符和空格。粘贴的内容会加入草稿正文，可以继续修改。</p>
-            <textarea
-              aria-label="粘贴示例"
-              rows={8}
-              value={excerpt}
-              onChange={(e) => setExcerpt(e.target.value)}
-              placeholder="在这里粘贴表格或原文…"
-            />
-          </div>
-          <div hidden={paste}>
+          <div>
             <div className="discussion-upload">
               <FileUpload
                 study={study}
+                chooseOnMount={!files.length}
                 onUploaded={(batch) => {
                   setAdded((current) => [...current, ...batch]);
                   setQuery("");
                 }}
               />
-              <p>上传只保存到本研究。选好要附的原件后，再回到助手里发送。</p>
+              <p>上传的文件会保存在本研究，只有勾选的文件会附到这条{answering ? "回答" : "消息"}。</p>
             </div>
             {files.length > 6 && (
               <input
@@ -197,8 +174,7 @@ export function DiscussionFiles({
                           <strong>{fileTitle(file, files, ref)}</strong>
                           <small>
                             {file.archive?.filename && file.archive.filename + "　"}
-                            {when(file)}　{fileSize(file.size)}　
-                            {file.purpose === "literature" ? "参考文献" : "研究数据"}
+                            {when(file)}　{fileSize(file.size)}　{file.purpose === "literature" ? "参考文献" : "研究数据"}
                           </small>
                         </span>
                       </label>

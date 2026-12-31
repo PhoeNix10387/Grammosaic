@@ -193,7 +193,8 @@
 .recommendation-confirmation blockquote {
   margin: 0;
   padding: 5px 10px;
-  border-inline-start: 2px solid var(--color-primary);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
   font-size: var(--text-body);
 }
 .direction-sketch .recommendation-confirmation {

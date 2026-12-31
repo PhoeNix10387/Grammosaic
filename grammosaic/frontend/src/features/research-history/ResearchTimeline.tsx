@@ -296,7 +296,10 @@ export function ResearchTimeline(view: HistoryViewProps) {
     notify(new Map());
     acknowledge(view.replyKey);
     edit(value);
-    apply({ ...value, query: value.query.trim() });
+    const next = { ...value, query: value.query.trim() };
+    // While the next page loads there is no article to capture on close.
+    if (reader) reader.place = { filter: next, count: 0, list: 0, showDates: dates };
+    apply(next);
     count.current = 0;
     setPage(undefined);
     saved.current = undefined;

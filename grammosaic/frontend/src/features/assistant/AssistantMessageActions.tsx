@@ -1,8 +1,8 @@
 import { Icon } from "../../shared/Icon";
-import { useState, type ComponentProps, type Ref } from "react";
+import { useEffect, useState, type ComponentProps, type Ref } from "react";
 import { MessageDiscussion } from "../../shared/MessageDiscussion";
 
-export async function copyMessage(text: string, button: HTMLButtonElement) {
+async function copyMessage(text: string, button: HTMLButtonElement) {
   const document = button.ownerDocument;
   const navigator = document.defaultView?.navigator;
   if (navigator?.clipboard?.writeText) {
@@ -52,24 +52,34 @@ export async function copyMessage(text: string, button: HTMLButtonElement) {
   }
 }
 
+export function useCopyMessage(text: string) {
+  const [result, setResult] = useState<{ text: string; ok: boolean }>();
+  useEffect(() => {
+    if (!result) return;
+    const clear = window.setTimeout(() => setResult(undefined), 2500);
+    return () => window.clearTimeout(clear);
+  }, [result]);
+  return {
+    copied: result && result.text === text ? result.ok : undefined,
+    copy: async (button: HTMLButtonElement) => setResult({ text, ok: await copyMessage(text, button) }),
+  };
+}
+
 export function AssistantMessageActions({
   text,
-  onAttach,
   onEdit,
   editButtonRef,
   ...discussion
 }: {
   text: string;
   onEdit?: () => void;
-  onAttach?: () => void;
   editButtonRef?: Ref<HTMLButtonElement>;
 } & ComponentProps<typeof MessageDiscussion>) {
-  const [copyStatus, setCopyStatus] = useState("");
+  const { copied, copy } = useCopyMessage(text);
+  if (!text?.trim()) return null;
+  const copyStatus = copied === undefined ? "" : copied ? "已复制" : "复制失败";
   return (
     <div className="assistant-message-actions" role="group" aria-label="消息操作">
-      {onAttach && <button type="button" aria-label="为回复补充材料" title="附文件或粘贴几行" onClick={onAttach}>
-        <Icon name="clip" size={15} />
-      </button>}
       {onEdit && (
         <button ref={editButtonRef} type="button" aria-label="修改最近一条消息" title="修改最近一条消息" onClick={onEdit}>
           <Icon name="edit" size={15} />
@@ -81,14 +91,12 @@ export function AssistantMessageActions({
         onMouseDown={(event) => {
           if (event.button === 0) event.preventDefault();
         }}
-        onClick={async (event) => {
-          setCopyStatus(await copyMessage(text, event.currentTarget) ? "已复制" : "复制失败");
-        }}
+        onClick={event => void copy(event.currentTarget)}
       >
-        <Icon name={copyStatus === "已复制" ? "check" : "copy"} size={15} />
+        <Icon name={copied ? "check" : "copy"} size={15} />
       </button>
       <MessageDiscussion {...discussion} />
-      <span className={copyStatus === "复制失败" ? undefined : "sr-only"} aria-live="polite">{copyStatus}</span>
+      <span className={copied === false ? undefined : "sr-only"} aria-live="polite">{copyStatus}</span>
     </div>
   );
 }

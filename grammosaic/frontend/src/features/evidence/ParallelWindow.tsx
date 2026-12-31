@@ -69,7 +69,7 @@ export function ParallelWindow({
   reference,
   display,
   table,
-  headingContent,
+  closeLabel,
 }: {
   research: string;
   title: string;
@@ -79,7 +79,7 @@ export function ParallelWindow({
   reference?: SampleReference;
   display?: SampleDisplay;
   table?: { target?: Original; title?: string; pending: boolean };
-  headingContent?: ReactNode;
+  closeLabel?: string;
 }) {
   const comparison = useContext(ParallelSampleContext);
   const pair = comparison?.research === research ? comparison : undefined;
@@ -151,12 +151,8 @@ export function ParallelWindow({
     <Modal
       title={title}
       close={close}
-      headingContent={
-        <>
-          {headingContent}
-          {controls}
-        </>
-      }
+      closeLabel={closeLabel}
+      headingContent={controls}
       layout="reading"
       className={
         (table

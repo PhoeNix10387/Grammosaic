@@ -8,7 +8,7 @@ import { useFigureTable } from "./figureComparison";
 import { SavedSampleDistribution, tableDistributionPath } from "../samples/SavedSampleDistribution";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
 import { chartReading } from "./chartMeasure";
-import { pinChartLegend } from "./pinChartLegend";
+import { pinChartLegend, revealSelectedMark } from "./pinChartLegend";
 import { CompositionChart, compositionComparison, compositionLayout, type BarChoice } from "./CompositionChart";
 import "./composition-reading.css";
 import { barContrast, FigureCaption, figureReading, pairedBarReading } from "./FigureCaption";
@@ -26,7 +26,7 @@ import { NativeChartEditor, type ChartSaved } from "./NativeChartEditor";
 import { PosteriorDraws } from "./PosteriorDraws";
 import { calculationTables, chartMemberTables, jointMemberTable, matchesMemberFocus, memberFocusLabel, memberReference, distributionGroups, memberScopes, memberTableLabel, relatedTables, sameTable, scopeNames, type TableExploration, type FigureReference } from "./chartMemberTables";
 import { NativeSourceTable } from "./NativeSourceTable";
-import { ReaderPlaceProvider, useReaderPlaces } from "../../shared/readerPlace";
+import { ReaderPlaceProvider, useReaderPlaces, useVisitTable } from "../../shared/readerPlace";
 import { LanguageContributions } from "./LanguageContributions";
 import { FigureTitle, FigureTools } from "./FigureTools";
 import { ActionHint } from "../../shared/ActionHint";
@@ -194,7 +194,7 @@ export function NativeCodeView({
   const [localScope, setScopeChoice] = useState<ScopeChoice>();
   const [pinChoice, setPinChoice] = useState<{ ids: string[]; member?: string; scope?: ScopeChoice }>();
   const [editing, setEditing] = useState(false);
-  const [tableOpen, setTableOpen] = useState(false);
+  const [localTable, showTable] = useState({ open: false });
   const [showWeights,setShowWeights] = useState(false);
   const [barChoice, setBarChoice] = useState<BarChoice>({});
   const editButton = useRef<HTMLButtonElement>(null);
@@ -227,8 +227,29 @@ export function NativeCodeView({
   const loadedArtifact = useRef<string | null>(null);
   const emphasis = new Set(emphasizedIds);
   const artifactKey = JSON.stringify([run.id, artifact.name, artifact.sha256]);
-  const { paired: pairedTable, held, heldFocus, heldPlaces, fix } = useFigureTable(!!activeReader && tableOpen, run, artifact);
   const localPlaces = useReaderPlaces();
+  const visitTable = useVisitTable();
+  const journal = visitTable && !draft && (activeReader !== undefined || onSelectReading) ? localPlaces : undefined;
+  const saved = journal?.figureTable;
+  const panel = saved?.run === run.id && saved.file === artifact.name && saved.sha256 === artifact.sha256
+    ? saved : undefined;
+  const tableOpen = journal ? !!panel : localTable.open;
+  const setTableOpen = (open: boolean) => {
+    if (open === tableOpen) return;
+    // Capture the departure before changing the mutable page cursor. A pinned
+    // comparison has its own controls and never pushes a main-page visit.
+    if (journal && visitTable) {
+      if (open) {
+        visitTable();
+        journal.figureTable = { run: run.id, file: artifact.name, sha256: artifact.sha256 };
+      } else {
+        visitTable(false);
+        delete journal.figureTable;
+      }
+    }
+    showTable({ open });
+  };
+  const { paired: pairedTable, held, heldFocus, heldPlaces, fix } = useFigureTable(!!activeReader && tableOpen, run, artifact);
   // The pinned table and the live figure can refer to different subsets of
   // the same mark. Neither side's choices should silently replace the other.
   const heldChoice = pinChoice?.ids === held ? pinChoice : undefined;
@@ -321,7 +342,8 @@ export function NativeCodeView({
     gesture.current = null;
     ignoreClick.current = false;
     setBrush(null);
-    setTableOpen(false);
+    showTable({ open: false });
+    setDistribution(undefined);
     setShowWeights(false);
     setMarkChoice(undefined);
     setBarChoice({});
@@ -355,10 +377,19 @@ export function NativeCodeView({
   }, [editing]);
   const originalIds = JSON.stringify([selectionIds ?? [], memberFocus]);
   const lastOriginal = useRef<string | null>(null);
-  useEffect(() => {
+  const lastRequest = useRef<object>(undefined);
+  useLayoutEffect(() => {
     // Leaving a tab retires its navigation request. Only an incoming request
     // or an actual change of the cited IDs should replace a local selection.
-    if (!selectionRequest && lastOriginal.current === originalIds) return;
+    const requested = selectionRequest && selectionRequest !== lastRequest.current;
+    lastRequest.current = selectionRequest;
+    if (!requested && lastOriginal.current === originalIds) return;
+    if (requested) {
+      setDistribution(undefined);
+      setBarChoice({});
+      setMarkChoice(undefined);
+      showTable({ open: false });
+    }
     setScopeChoice(undefined);
     setMemberKey(undefined);
     lastOriginal.current = originalIds;
@@ -504,8 +535,21 @@ export function NativeCodeView({
   const returnToChart = () => {
     const target = svg.current?.querySelector<SVGElement>('[data-source-row][aria-pressed=true]') ?? svg.current;
     setTableOpen(false);
-    requestAnimationFrame(() => target?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body || target?.closest(".native-code-view")?.contains(document.activeElement))
+        target?.focus({ preventScroll: true });
+    });
   };
+  const sourceOpen = useRef(false);
+  useEffect(() => {
+    const returned = sourceOpen.current && !tableOpen && !distribution;
+    sourceOpen.current = tableOpen || !!distribution;
+    if (!value || distribution || (tableOpen && !pairedTable) || !selection.ids.length ||
+        (!returned && selection.origin !== "original") || !svg.current) return;
+    const drawing = svg.current;
+    const frame = requestAnimationFrame(() => revealSelectedMark(drawing));
+    return () => cancelAnimationFrame(frame);
+  }, [value, selection, tableOpen, pairedTable, distribution]);
   if (error) return <p role="alert">图形读取失败：{error}</p>;
   if (!value) return <p role="status">正在读取原生图形…</p>;
   const spatial = !draft && distribution?.key === artifactKey ? <SavedSampleDistribution
@@ -1184,8 +1228,9 @@ export function NativeCodeView({
             : undefined}
           plotGroups={spatialGroups}
           expanded={tableOpen}
+          panel={heldPlaces ? undefined : panel}
           paired={pairedTable}
-          onExpand={setTableOpen}
+          onExpand={open => open ? setTableOpen(true) : returnToChart()}
           onExplore={(sample, trigger) => {
             distributionTrigger.current = trigger;
             setDistribution({ ...sample, key: artifactKey });

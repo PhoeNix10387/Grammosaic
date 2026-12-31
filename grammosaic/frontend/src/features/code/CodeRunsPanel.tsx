@@ -241,7 +241,7 @@ export function SavedCodeArtifact({
     !artifact.science && !paged &&
     ((artifact.media_type.startsWith("text/") &&
       artifact.media_type !== "text/html") ||
-      ["application/json", "image/svg+xml"].includes(artifact.media_type));
+      artifact.media_type === "application/json");
   useEffect(() => {
     setText(undefined);
     setError("");
@@ -1120,6 +1120,7 @@ export function CodeRunsPanel({
             key={id}
             type="button"
             aria-current={index === figureIndex ? "page" : undefined}
+            disabled={index === figureIndex}
             aria-label={`${figureLabel(index)} ${figureTitle(artifact)}`}
             data-revision={revision || undefined}
             title={figureTitle(artifact)}

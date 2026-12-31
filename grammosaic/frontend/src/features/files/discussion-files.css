@@ -12,24 +12,6 @@ dialog.discussion-files-window {
   font-size: var(--text-body);
   color: var(--color-text-secondary);
 }
-.file-entry-modes {
-  display: flex;
-  gap: 16px;
-  border-bottom: 1px solid var(--color-border);
-}
-.file-entry-modes button {
-  border: 0;
-  border-radius: 0;
-  border-bottom: 2px solid transparent;
-  padding: 8px 6px;
-  background: transparent;
-}
-.file-entry-modes button[aria-pressed="true"] {
-  border-bottom-color: var(--color-primary);
-  color: var(--color-primary);
-  font-weight: 600;
-}
-.discussion-files textarea,
 .discussion-files input[type="search"] {
   width: 100%;
   padding: 10px;

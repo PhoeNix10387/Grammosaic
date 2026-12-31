@@ -284,10 +284,12 @@ function AddNote({
   research,
   source,
   saved,
+  hidden,
 }: {
   research: string;
   source?: Target;
   saved: (s: Summary) => void;
+  hidden: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -335,6 +337,7 @@ function AddNote({
   }
   return (
     <form
+      hidden={hidden}
       onSubmit={submit}
       className="knowledge-entry"
       onChange={() => setKey(operationId())}
@@ -400,7 +403,7 @@ export function Readings({
   const [input, setInput] = useState(initialSearch?.query ?? "");
   const [query, setQuery] = useState(initialSearch?.query ?? "");
   const [offset, setOffset] = useState(0);
-  const [editing, setEditing] = useState(false);
+  const [editor, setEditor] = useState<"open" | "folded">();
   const revision = useEditionChanges();
   const [collection, setCollection] = useState<"personal" | "study">(
     initialSearch?.collection ?? "study",
@@ -426,18 +429,10 @@ export function Readings({
     String(revision) + "/" + String(refresh),
   );
   const data = result.value;
-  if (personal)
-    return (
-      <PersonalDetail
-        key={personal.id}
-        summary={personal}
-        viewPersonal={viewPersonal}
-        research={research}
-        select={select}
-      />
-    );
-  return (
-    <div className="knowledge-list">
+  const editing = collection === "study" && editor === "open";
+  const label = collection === "study" ? "研究笔记" : "个人笔记";
+  const list = (
+    <div className="knowledge-list" hidden={!!personal}>
       <div className="knowledge-controls" role="group" aria-label="笔记范围">
         {(["study", "personal"] as const).map((name) => (
           <button
@@ -446,9 +441,9 @@ export function Readings({
             className="text-button"
             aria-pressed={collection === name}
             onClick={() => {
+              if (collection === name) return;
               setCollection(name);
               setOffset(0);
-              setEditing(false);
             }}
           >
             {name === "study" ? "本研究" : "个人笔记"}
@@ -458,8 +453,8 @@ export function Readings({
       {!source && (
         <input
           type="search"
-          placeholder="搜索研究笔记"
-          aria-label="搜索研究笔记"
+          placeholder={"搜索" + label}
+          aria-label={"搜索" + label}
           value={input}
           onChange={(e) => setInput(e.target.value)}
         />
@@ -469,24 +464,26 @@ export function Readings({
           type="button"
           className="text-button"
           aria-expanded={editing}
-          onClick={() => setEditing(!editing)}
+          onClick={() => setEditor(editing ? "folded" : "open")}
         >
           {editing ? "收起编辑" : source ? "添加注释" : "新建比较判据"}
         </button>
       )}
-      {editing && (
+      {editor && (
         <AddNote
+          key={JSON.stringify([research, source])}
+          hidden={!editing}
           research={research}
           source={source}
           saved={() => {
-            setEditing(false);
+            setEditor(undefined);
             setInput("");
             setOffset(0);
             changed();
           }}
         />
       )}
-      <ReadFeedback label="研究笔记" {...result} />
+      <ReadFeedback label={label} {...result} />
       {data?.total === 0 && !editing && (
         <p className="knowledge-empty">
           {query
@@ -542,5 +539,19 @@ export function Readings({
         </button>
       )}
     </div>
+  );
+  return (
+    <>
+      {list}
+      {personal && (
+        <PersonalDetail
+          key={personal.id}
+          summary={personal}
+          viewPersonal={viewPersonal}
+          research={research}
+          select={select}
+        />
+      )}
+    </>
   );
 }

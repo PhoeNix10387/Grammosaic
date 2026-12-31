@@ -109,7 +109,7 @@ const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const change = (el: HTMLElement, value: string) =>
   fireEvent.change(el, { target: { value } });
 
-function mount() {
+function mount(available = [measure]) {
   const open = vi.fn(),
     sample = vi.fn();
   const fetch =
@@ -118,7 +118,7 @@ function mount() {
   render(
     <MemberListManager
       research="project"
-      available={[measure]}
+      available={available}
       open={open}
       sample={sample}
     >
@@ -340,9 +340,14 @@ it("creates a conditional list from a table without inventing a manual selection
   change(screen.getByLabelText("名单名称"), "名词复数");
   const option = await screen.findByRole("option", { name: /共同可用/ });
   change(option.closest("select")!, "sample:a");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "仅使用起始范围" }),
-  );
+  const base = await screen.findByLabelText(/起始范围/);
+  expect(base).toHaveProperty("value", "joint");
+  expect(screen.queryByRole("button", { name: "仅使用起始范围" })).toBeNull();
+  expect(screen.queryByLabelText(/限定语系/)).toBeNull();
+  expect(screen.queryByText(/同一列内/)).toBeNull();
+  expect(screen.getByText("各项均可用")).toBeTruthy();
+  expect(button("核对并保存")).toHaveProperty("disabled", false);
+  expect(fetch).toHaveBeenCalledTimes(3);
   fireEvent.click(button("核对并保存"));
   await screen.findByRole("button", { name: "按条件重筛" });
   expect(JSON.parse(String(fetch.mock.calls[3][1].body))).toEqual({
@@ -351,4 +356,45 @@ it("creates a conditional list from a table without inventing a manual selection
   });
   expect(screen.queryByRole("button", { name: "回到原选区" })).toBeNull();
   expect(open).not.toHaveBeenCalled();
+});
+
+it("keeps saved members readable without an empty measurement or reapply picker", async () => {
+  const { fetch } = mount([]);
+  fetch
+    .mockResolvedValueOnce(Response.json([original.summary]))
+    .mockResolvedValueOnce(Response.json(original))
+    .mockResolvedValueOnce(Response.json({ samples: [frame] }));
+  fireEvent.click(button("样本名单"));
+  fireEvent.click(await screen.findByRole("button", { name: /名词复数/ }));
+  await screen.findByText("Finnish");
+  expect(screen.queryByLabelText(/用这份名单查/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "查看分布" })).toBeNull();
+  expect(screen.getByText(/先从查找与导入/)).toBeTruthy();
+  fireEvent.click(button("按条件重筛"));
+  await screen.findByRole("button", { name: "核对变化并保存" });
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(screen.getByText(/重新读取这几项测量的当前版本/)).toBeTruthy();
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("requires a new choice if the selected reapply table has disappeared", async () => {
+  const { fetch } = mount();
+  fetch
+    .mockResolvedValueOnce(Response.json([original.summary]))
+    .mockResolvedValueOnce(Response.json(original))
+    .mockResolvedValueOnce(Response.json(tables))
+    .mockResolvedValueOnce(Response.json({ samples: [frame] }));
+  fireEvent.click(button("样本名单"));
+  fireEvent.click(await screen.findByRole("button", { name: /名词复数/ }));
+  const review = await screen.findByRole("button", { name: "按条件重筛" });
+  fireEvent.click(review);
+  change(await screen.findByLabelText(/重筛依据/), "sample:b");
+  fireEvent.click(review);
+  fireEvent.click(review);
+  await screen.findByText(/所选样本表不可用/);
+  expect(button("核对变化并保存")).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("button", { name: "先查看所选样本表" })).toBeNull();
+  change(screen.getByLabelText(/重筛依据/), "");
+  expect(button("核对变化并保存")).toHaveProperty("disabled", false);
+  expect(fetch).toHaveBeenCalledTimes(4);
 });

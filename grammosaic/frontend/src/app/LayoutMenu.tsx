@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { DisclosureIcon, Icon, type IconName } from "../shared/Icon";
 import type { Placement } from "../shared/WorkspacePanel";
+import { dismissOutside } from "./dismissOutside";
 
 const choices: { placement: Placement; title: string; icon: IconName }[] = [
   { placement: "right", title: "助手在右侧", icon: "panel-right" },
@@ -28,17 +29,9 @@ export function LayoutMenu({ placement, onPlace, onReset, hasWindows, hidden, on
     trigger.current?.focus();
   };
   useEffect(() => {
-    if (!open) return;
-    const outside = (event: Event) => {
-      if (!host.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    host.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-    };
+    if (!open || !host.current) return;
+    host.current.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+    return dismissOutside(host.current, () => setOpen(false));
   }, [open]);
   const hideLabel = hidden ? "恢复浮窗" : "暂隐浮窗";
   return <>

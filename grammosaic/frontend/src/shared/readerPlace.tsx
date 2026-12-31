@@ -8,7 +8,19 @@ import {
 
 // A page owns these mutable cursors. They describe where to resume reading an
 // immutable original. Content, draft edits and scientific selections live elsewhere.
-export type ReaderPlaces = Record<string, object>;
+export type FigureTablePlace = {
+  run: string;
+  file: string;
+  sha256: string;
+  source?: { basis: string; kind: string };
+};
+export type ReaderPlaces = Record<string, object> & { figureTable?: FigureTablePlace };
+
+// Opening a table from a figure is one navigation step. Filters, pagination
+// and checked rows within it remain local to the reader.
+const VisitTable = createContext<((opening?: boolean) => void) | undefined>(undefined);
+export const VisitTableProvider = VisitTable.Provider;
+export const useVisitTable = () => useContext(VisitTable);
 
 const ReaderPlace = createContext<ReaderPlaces | undefined>(undefined);
 // A child can change a filter, a comparison or a scroll position without

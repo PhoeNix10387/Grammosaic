@@ -47,7 +47,7 @@ dialog.reading-update-window {
   max-width: 100%;
 }
 .reading-update-body .reading-question {
-  font: 600 clamp(17px, 1.25vw, 20px) / 1.62 var(--research-reading-title-font);
+  font: 600 clamp(15.5px, 1.25vw, 18px) / 1.62 var(--research-reading-title-font);
   margin: 2px 0 12px;
 }
 .reading-rates h3 {
@@ -96,7 +96,7 @@ dialog.reading-update-window {
   flex-wrap: wrap;
 }
 .reading-rate b {
-  font-size: 18px;
+  font-size: 16px;
 }
 .reading-rate span {
   font-size: var(--text-control);
@@ -161,8 +161,8 @@ dialog.reading-update-window {
 }
 .separate-reading {
   margin: 16px 0;
-  padding-inline-start: 18px;
-  border-inline-start: 3px solid var(--color-border);
+  padding: 12px 18px;
+  background: var(--color-surface-soft);
 }
 .separate-reading h4 {
   margin: 0 0 0.5em 0;

@@ -7,9 +7,8 @@
 }
 .knowledge-confirmation {
   padding: 12px 14px;
-  border-inline-start: 3px solid var(--color-primary);
   background: var(--color-selected-surface);
-  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  border-radius: var(--radius-control);
 }
 .knowledge-confirmation > strong {
   color: var(--color-primary);

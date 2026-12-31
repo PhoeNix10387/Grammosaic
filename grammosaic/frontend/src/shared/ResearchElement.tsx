@@ -80,7 +80,11 @@ export function CiteSelection({
       {summary && <span className="cite-selection-summary" title={summary}>{summary}</span>}
       <button type="button" className="cite-selection-action" draggable
         title={action + "，也可拖入输入区。引用后不会自动发送"}
-        onDragStart={e => writeResearchElementsDrag(e.dataTransfer, researchId, references, selectionLabel)}
+        onDragStart={e => {
+          // A draggable parent row may represent a different, larger selection.
+          e.stopPropagation();
+          writeResearchElementsDrag(e.dataTransfer, researchId, references, selectionLabel);
+        }}
         onClick={event => attach(event.currentTarget, target === "ordinary")}>
         <span aria-hidden="true">⠿</span>{action}
       </button>

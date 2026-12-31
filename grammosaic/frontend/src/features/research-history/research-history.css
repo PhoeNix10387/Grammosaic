@@ -1,6 +1,6 @@
 .modal.research-path-window .modal-heading:has(.history-study-question) h2 {
   flex: none;
-  font: 550 19px/1.4 var(--research-reading-title-font);
+  font: 550 17px/1.4 var(--research-reading-title-font);
 }
 .history-study-question {
   min-width: 0;
@@ -71,13 +71,13 @@
 }
 .activity-reading h3 {
   margin: 0 auto 0 0;
-  font: 600 clamp(17px, 2cqw, 22px) / 1.55 var(--research-reading-title-font);
+  font: 600 clamp(15.5px, 2cqw, 20px) / 1.55 var(--research-reading-title-font);
   text-wrap: pretty;
 }
 .activity-members h4 {
   color: var(--color-text-secondary);
   margin: 24px 0 6px;
-  font-size: 14px;
+  font-size: var(--text-reading);
   font-weight: 550;
 }
 .activity-members button,
@@ -95,7 +95,7 @@
   border-radius: var(--radius-control);
 }
 .activity-members > button {
-  font-size: 14px;
+  font-size: var(--text-reading);
   color: var(--color-primary);
   margin-top: 10px;
 }
@@ -146,8 +146,8 @@
   line-height: 1.8;
 }
 .activity-correction {
-  border-left: 3px solid var(--color-primary);
-  padding-inline-start: 14px;
+  padding: 8px 14px;
+  background: var(--color-surface-soft);
 }
 @container (max-width:640px) {
   .activity-members:has(+ .activity-original) {
@@ -179,7 +179,7 @@
 .history-question-path .history-path-label {
   margin-bottom: 8px;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--text-body);
   font-weight: 600;
 }
 .history-finding-path article + article {
@@ -218,7 +218,7 @@
 .history-question-path summary {
   cursor: pointer;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--text-body);
   padding-block: 6px;
 }
 .history-finding-evidence details[open] {

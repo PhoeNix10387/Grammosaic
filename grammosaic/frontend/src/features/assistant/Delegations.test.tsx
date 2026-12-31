@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { expect, it, vi } from "vitest";
 import { Delegations } from "./Delegations";
 import { request } from "../../shared/api/client";
@@ -12,6 +13,14 @@ vi.mock("../../shared/api/client", async () => ({
   )),
   request: vi.fn(),
 }));
+
+function renderOpen(list: ReactElement) {
+  const view = render(list);
+  const details = screen.getByText("委托与交付").closest("details")!;
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+  return view;
+}
 
 it("counts requested versions by delivery status even if the displayed list changes", () => {
   const show = (visible: string[], pending: string[]) => {
@@ -27,7 +36,7 @@ it("counts requested versions by delivery status even if the displayed list chan
     } } as unknown as Study;
     return <Delegations study={study} openTask={vi.fn()} />;
   };
-  const view = render(show(["a", "b"], ["b"]));
+  const view = renderOpen(show(["a", "b"], ["b"]));
   const status = "已备妥 1/2 项可复用材料，继承规则待补充或更新";
   expect(screen.getByText(status)).toBeTruthy();
   view.rerender(show([], ["b"]));
@@ -45,8 +54,7 @@ it("opens the actual follow-up and exact table instead of the interrupted parent
     task_id: "parent", delivered_reply: { task_id: "follow-up", generation: 1 },
     delivered_artifacts: [{ target, artifact_category: "table", label: "分组表" }],
   }] } } as unknown as Study;
-  const view = render(<Delegations study={study} openTask={open} openProduct={product} />);
-  fireEvent.click(screen.getByText("已结束的委托与交付"));
+  const view = renderOpen(<Delegations study={study} openTask={open} openProduct={product} />);
   fireEvent.click(screen.getByRole("button", {name: "阅读委托答复"}));
   fireEvent.click(screen.getByRole("button", {name: "打开原表"}));
   expect(open).toHaveBeenCalledWith("follow-up");
@@ -72,7 +80,7 @@ it("opens the original clarification instead of resuming a delivery that needs a
       ],
     },
   } as unknown as Study;
-  const view = render(
+  const view = renderOpen(
     <Delegations
       study={study}
       tasks={[{ id: "clarification", status: "waiting_for_input" } as Task]}
@@ -80,6 +88,7 @@ it("opens the original clarification instead of resuming a delivery that needs a
     />,
   );
   expect(screen.queryByText("继续研究")).toBeNull();
+  expect(screen.queryByText("查看原工作与交付")).toBeNull();
   fireEvent.click(screen.getByText("补充原委托"));
   expect(open).toHaveBeenCalledWith("clarification");
   expect(request).not.toHaveBeenCalled();
@@ -101,7 +110,7 @@ feedback:"检查共同样本后解释原问题",
     server: { id: "r", delegations: [value] },
     refresh,
   } as unknown as Study;
-  const view = render(<Delegations study={study} openTask={open} />);
+  const view = renderOpen(<Delegations study={study} openTask={open} />);
   expect(screen.getByText("按方案完成分析并解释")).toBeTruthy();
 expect(screen.getByText("等待后台工作")).toBeTruthy();
  expect(screen.getByText("检查共同样本后解释原问题")).toBeTruthy();
@@ -150,7 +159,7 @@ it("resumes failed research without re-opening a completed delegation",async()=>
     server: { id: "r", delegations: [value] },
     refresh,
   } as unknown as Study;
-  const view = render(<Delegations study={study} openTask={vi.fn()} />);
+  const view = renderOpen(<Delegations study={study} openTask={vi.fn()} />);
   await act(async () => fireEvent.click(screen.getByText("继续研究")));
   expect(request).toHaveBeenCalledWith(
     "/researches/r/delegations/d/resume",
@@ -188,7 +197,7 @@ it("shows an active research request and stops or resumes through the existing d
     server: { id: "r", delegations: [value] },
     refresh,
   } as unknown as Study;
-  const view = render(<Delegations study={study} openTask={vi.fn()} />);
+  const view = renderOpen(<Delegations study={study} openTask={vi.fn()} />);
   expect(screen.getByText(value.request)).toBeTruthy();
   expect(screen.getByText("研究未完成")).toBeTruthy();
 expect(screen.queryByText(/尚需交付/)).toBeNull();
@@ -237,7 +246,7 @@ it("continues idle or stopped research through the original delegation after its
     tasks: [{ id: "t", status: "succeeded" } as Task],
     openTask: vi.fn(),
   };
-  const view = render(<Delegations study={study} {...props} />);
+  const view = renderOpen(<Delegations study={study} {...props} />);
   expect(screen.getByText("研究未完成")).toBeTruthy();
   expect(screen.queryByText("正在研究")).toBeNull();
   await act(async () => fireEvent.click(screen.getByText("继续研究")));
@@ -284,7 +293,7 @@ it("does not repeat active research and returns clarification to the existing ta
     },
   } as unknown as Study;
   const openTask = vi.fn();
-  const view = render(
+  const view = renderOpen(
     <Delegations
       study={study}
       tasks={[{ id: "t", status: "running" } as Task]}

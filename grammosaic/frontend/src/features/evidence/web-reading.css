@@ -22,13 +22,13 @@
   overflow-wrap: anywhere;
 }
 .web-library h3 {
-  font-size: 17px;
+  font-size: 15.5px;
   font-family: Georgia, var(--font-serif, serif);
 }
 .web-library :is(h4, summary) {
   font-weight: 500;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--text-body);
   margin-top: 24px;
 }
 .web-library summary {
@@ -61,7 +61,7 @@
 .web-search-head > .pdf-layout-note {
   display: block;
   margin-block: 4px;
-  font-size: 13px;
+  font-size: var(--text-body);
   line-height: 1.55;
   color: #754414;
 }
@@ -83,7 +83,7 @@
 .web-search-head > header button {
   flex: none;
   color: var(--color-primary);
-  font-size: 14px;
+  font-size: var(--text-reading);
   background: transparent;
   border: 0;
   padding: 2px 0;
@@ -101,7 +101,7 @@
 }
 .web-excerpt a {
   flex: none;
-  font-size: 14px;
+  font-size: var(--text-reading);
   color: var(--color-primary);
 }
 .web-excerpt input {
@@ -111,7 +111,7 @@
   border: 1px solid var(--color-border);
   border-radius: 6px;
   padding: 7px 10px;
-  font-size: 14px;
+  font-size: var(--text-reading);
 }
 .web-excerpt small {
   color: var(--color-text-secondary);
@@ -129,13 +129,12 @@
 .web-wording p {
   color: var(--color-text-secondary);
   margin: 12px 18px;
-  font-size: 16px;
+  font-size: var(--text-section);
 }
 .web-wording blockquote {
   color: var(--color-text);
   margin: 8px 0 16px;
   background: #fff8e9;
-  border-left: 3px solid #edaa39;
   padding: 12px 17px;
 }
 .web-wording mark {

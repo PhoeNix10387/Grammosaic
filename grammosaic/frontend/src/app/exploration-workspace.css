@@ -134,7 +134,7 @@
   gap: 12px;
   padding: 3px 10px;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .object-exploration > .source-exploration {
   padding-inline: var(--research-reading-inset);

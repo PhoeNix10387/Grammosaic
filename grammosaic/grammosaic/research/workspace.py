@@ -19,6 +19,7 @@ from grammosaic.errors import (
 from grammosaic.platform.time import utc_now_iso
 from grammosaic.research import choices
 from grammosaic.research.deletion import creation_identity, delete_research, deletion_records
+from grammosaic.research.naming import UNTITLED, display_title
 from grammosaic.research.objects import ChoiceOrigin
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
 from grammosaic.research.privacy import finish_deletion
@@ -46,6 +47,7 @@ def output(record, *, view=None):
     delegations = record.payload.get("delegations", [])
     return {
         **record.payload,
+        "title": display_title(record.payload),
         "pending_shelf_item_ids": [
             item["id"]
             for delegation in delegations
@@ -366,7 +368,9 @@ class ResearchService:
                 updated_at=utc_now_iso(),
                 payload={
                     "web_search_enabled": body["web_search_enabled"],
-                    "title": question[:200] if body.get("question") else body["title"],
+                    "title": body["title"],
+                    **({"title_origin": origin.model_dump(mode="json")}
+                       if body["title"] != UNTITLED else {}),
                     "question": question,
                     "goal_origin": origin.model_dump(mode="json") if question else None,
                     "notes": "",
@@ -397,33 +401,47 @@ class ResearchService:
             if action == "edit" and body.get("web_search_enabled") is not None:
                 requested["web_search_enabled"] = body["web_search_enabled"]
             base_version = body["expected_version"]
+            current = {key: r.payload.get(key) for key in requested}
+            current["title"] = display_title(r.payload)
             if base_version == r.version:
-                before = r.payload
+                before = current
             else:
                 # A refresh, upload or permission change may advance the study
                 # while another field is being edited. Preserve JSON booleans.
                 fields = RevisionRecord.payload["research"]
+                columns = [
+                    fields[key].as_boolean() if key == "web_search_enabled"
+                    else fields[key].as_string() for key in requested
+                ]
                 previous = s.execute(
-                    select(*(fields[key].as_boolean() if key == "web_search_enabled"
-                             else fields[key].as_string() for key in requested))
-                    .where(RevisionRecord.research_id == r.id, RevisionRecord.version <= base_version)
+                    select(*columns, fields["title_origin"])
+                    .where(
+                        RevisionRecord.research_id == r.id, RevisionRecord.version <= base_version
+                    )
                     .order_by(RevisionRecord.version.desc()).limit(1)
                 ).first()
                 if previous is None or base_version > r.version:
                     raise ConflictError("找不到此次编辑依据的研究说明版本。")
-                before = dict(zip(requested, previous, strict=True))
-            current = {key: r.payload.get(key) for key in requested}
+                before = dict(zip((*requested, "title_origin"), previous, strict=True))
+                if "title" in requested:
+                    before["title"] = display_title(before)
             changes = {
                 key: value for key, value in requested.items()
                 if value != before.get(key) and value != current[key]
             }
-            if any(current[key] != before.get(key) for key in changes):
+            auto_named = (r.payload.get("title_origin") or {}).get("actor") == "assistant"
+            if any(
+                current[key] != before.get(key) and not (key == "title" and auto_named)
+                for key in changes
+            ):
                 raise ConflictError("正在编辑的内容已被更新，请读取当前内容后再保存。")
             if not changes:
                 return output(r)
+            if "title" in changes:
+                changes["title_origin"] = origin.model_dump(mode="json")
             if "question" in changes:
                 changes["goal_origin"] = origin.model_dump(mode="json")
-            r.payload = {**r.payload, **changes}
+            r.payload = {**r.payload, "title": current["title"], **changes}
             r.version += 1
             r.updated_at = utc_now_iso()
             self.revision(s, r, "edited" if action == "edit" else "goal_updated")

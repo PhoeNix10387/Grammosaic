@@ -1,3 +1,27 @@
+/** A figure can be in a report margin or in its own split viewport. Keep the
+ * cited mark visible without scrolling an outer page or moving input focus. */
+export function revealSelectedMark(svg: SVGSVGElement) {
+  const mark = svg.querySelector('[data-source-row][aria-pressed="true"]');
+  if (!mark || svg.closest("[hidden]")) return;
+  for (let reader = svg.parentElement; reader; reader = reader.parentElement) {
+    if (!reader.matches(".native-code-figure, .code-artifact-viewport, .code-reading-with-findings, .code-runs-panel, .pinned-content") ||
+      reader.scrollHeight <= reader.clientHeight || getComputedStyle(reader).overflowY !== "auto") continue;
+    const viewport = reader.getBoundingClientRect();
+    if (!viewport.height) return;
+    const item = mark.getBoundingClientRect();
+    const controls = svg.closest(".native-code-view")?.querySelector(".native-code-source");
+    const key = svg.querySelector(".native-code-legend");
+    const inset = Math.min(viewport.height / 2,
+      (controls?.getBoundingClientRect().height ?? 0) + (key?.getBoundingClientRect().height ?? 0));
+    const top = viewport.top + inset;
+    if (item.top < top || item.bottom > viewport.bottom) {
+      const scale = reader.offsetHeight ? viewport.height / reader.offsetHeight : 1;
+      reader.scrollTop += (item.top + item.bottom - top - viewport.bottom) / (2 * scale);
+    }
+    return;
+  }
+}
+
 /** Move the chart's own interactive key below the sticky selection controls.
  * Keep the offset on the host so it cannot travel with an exported SVG. */
 export function pinChartLegend(svg: SVGSVGElement) {

@@ -30,13 +30,32 @@ import { isTable, runReading } from "../code/runOutputs";
 import { CheckCalculation, FindingComparisons } from "../code/FigureCaption";
 import "./research-results.css";
 
+// Only repeated citations of the exact same saved fact may share a paragraph.
+// Preserve every field (including original rows, scope, limits and checks)
+// except the provenance of the discussion, which stays available below it.
+function citationGroups(items: ResearchFinding[]) {
+  const groups: ResearchFinding[][] = [];
+  let previous: string | undefined;
+  for (const item of items) {
+    const { id: _id, source_task, created_at: _time, origin, ...record } = item;
+    const key = source_task && origin?.actor === "assistant" && record.status === "active"
+      && record.claim.basis === "program_fact" && !record.corrected && !record.supersedes
+      && !record.question_uses?.length && !record.judgment_checks?.length
+      ? JSON.stringify(record) : undefined;
+    if (key && key === previous) groups[groups.length - 1].push(item);
+    else groups.push([item]);
+    previous = key;
+  }
+  return groups;
+}
+
 function FigureNotes({ findings, citations, renderItem, clearLocation, research, table }: {
   research: string;
   table: boolean;
   clearLocation?: () => void;
   findings: ResearchFinding[];
   citations: ResearchFinding[];
-  renderItem: (item: ResearchFinding) => ReactNode;
+  renderItem: (item: ResearchFinding, discussions?: ResearchFinding[]) => ReactNode;
 }) {
   const id = useId();
   const disclosure = useRef<HTMLButtonElement>(null);
@@ -61,18 +80,23 @@ function FigureNotes({ findings, citations, renderItem, clearLocation, research,
   return (
     <div className="figure-notes" data-single={(simple && !collapsed) || undefined}>
       <div className="figure-notes-heading">
-        {(!simple || collapsed) && groups.map((group) => (
-          <h3 key={group.key} aria-label={group.label}>
-            <button aria-controls={id + group.key} aria-pressed={!collapsed && group === active}
-              onClick={() => {
-                if (group.key !== active.key) clearLocation?.();
-                setPanel(group.key);
-                setCollapsed(false);
-              }}>
-              {group.label}{(group.key === "citations" || group !== active) && <> <span>{group.items.length}</span></>}
-            </button>
-          </h3>
-        ))}
+        {!simple && groups.map((group) => {
+          const expanded = !collapsed && group === active;
+          return (
+            <h3 key={group.key} aria-label={group.label}>
+              <button type="button" ref={group === active ? disclosure : undefined}
+                aria-controls={id + group.key} aria-expanded={expanded}
+                onClick={() => {
+                  if (group !== active) clearLocation?.();
+                  setPanel(group.key);
+                  setCollapsed(expanded);
+                }}>
+                {group.label}{group.key === "citations" && <> <span>{group.items.length}</span></>}
+                <DisclosureIcon expanded={expanded} size={16} />
+              </button>
+            </h3>
+          );
+        })}
         {paged && (
           <div className="finding-pager">
             <button className="icon-button" aria-label="上一项发现" onClick={() => switchFinding(-1)}>
@@ -97,16 +121,23 @@ function FigureNotes({ findings, citations, renderItem, clearLocation, research,
             {current.research_question && <p>{current.research_question}</p>}
             <MarkdownReading text={current.summary || current.claim.text} />
           </CheckCalculation>}
-        <button ref={disclosure} className="icon-button" aria-expanded={!collapsed} aria-controls={id + active.key} title={toggle}
-          aria-label={toggle} onClick={() => setCollapsed(!collapsed)}>
-          <DisclosureIcon expanded={!collapsed} size={16} />
-        </button>
+        {simple && (
+          <button type="button" ref={disclosure} className={collapsed ? "text-button" : "icon-button"}
+            aria-expanded={!collapsed} aria-controls={id + active.key} title={toggle}
+            aria-label={toggle} onClick={() => setCollapsed(!collapsed)}>
+            {collapsed && toggle}
+            <DisclosureIcon expanded={!collapsed} size={16} />
+          </button>
+        )}
       </div>
       {groups.map((group) => (
         <section key={group.key === "findings" ? findings[index].id : group.key}
           id={id + group.key} className="research-figure-findings"
           hidden={collapsed || active !== group} tabIndex={0} aria-label={group.region}>
-          {group.key === "findings" ? renderItem(findings[index]) : group.items.map(renderItem)}
+          {group.key === "findings" ? renderItem(findings[index]) : citationGroups(group.items).map(
+            (records, i, groups) => renderItem(records[0],
+              records.length === 1 && groups[i + 1]?.[0].source_task === records[0].source_task ? [] : records),
+          )}
         </section>
       ))}
     </div>
@@ -194,6 +225,14 @@ export function ResearchResults({
   const selected = domainReading && (domainOpen === true ||
     (domainOpen === null && !overview && !code.reading && !code.runs.length))
     ? "domain" : "code";
+  const domainButton = useRef<HTMLButtonElement>(null);
+  const picker = useRef<HTMLSelectElement>(null);
+  const focusSwitch = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusSwitch.current) return;
+    focusSwitch.current = false;
+    (selected === "domain" ? picker : domainButton).current?.focus();
+  }, [selected]);
   function openDomain(id: string) {
     setDomainReading(id);
     setDomainOpen(true);
@@ -250,6 +289,7 @@ export function ResearchResults({
     analysisId,
     domainPosition,
   ]);
+  const opening = domainPosition?.visualization_id === domainReading ? domainPosition : undefined;
   const appliedDomainPosition = useRef<{
     key: string;
     request?: ReadingPosition;
@@ -409,11 +449,16 @@ export function ResearchResults({
     window.addEventListener("keydown", clear);
     return () => window.removeEventListener("keydown", clear);
   }, [activeFinding?.id, code.active]);
-  function finding(item: ResearchFinding, index = 0, items?: ResearchFinding[]) {
+  function findingList(items: ResearchFinding[]) {
+    return items.map((item, i) =>
+      finding(item, items[i + 1]?.source_task === item.source_task ? [] : [item]));
+  }
+  function finding(item: ResearchFinding, discussions = [item]) {
     const toggleEmphasis = () => setEmphasizedFinding(activeFinding?.id === item.id ? undefined : item.id);
     const programFact = item.claim.basis === "program_fact";
-    const direct = selected === "code" && figureFindings.includes(item);
-    const formatNumbers = item.origin?.actor === "assistant" && (direct ? "figure" : true);
+    const direct = selected === "domain" || figureFindings.includes(item);
+    const hasFigureTools = direct && selected === "code";
+    const formatNumbers = item.origin?.actor === "assistant" && (hasFigureTools ? "figure" : true);
     const takeaway = (direct && item.title?.trim()) || item.summary || item.claim.text;
     const explanation = direct && item.claim.text.trim() !== takeaway.trim() ? item.claim.text : undefined;
     const separateSummary = direct && item.summary && item.summary !== takeaway && item.summary !== explanation
@@ -435,13 +480,17 @@ export function ResearchResults({
     const comparisons = item.key_comparisons?.map((comparison, index) => (
       <p className="finding-comparison" key={index}>{comparison.caption}</p>
     ));
+    // A boundary repeated only inside a disclosure must remain visible.
+    const foldExplanation = synthesis && item.status === "active";
+    const stated = [takeaway.trim(), synthesis && synthesis.trim(), !foldExplanation && explanation?.trim()];
+    const showQualification = qualification && !stated.includes(qualification);
     const limits = [...new Set((item.limitations ?? []).map(text => text.trim()))]
-      .filter(text => text && text !== qualification && text !== takeaway.trim());
+      .filter(text => text && text !== qualification && !stated.includes(text));
     return (
       <article key={item.id} className="research-finding" data-figure-reading={direct || undefined}>
         {!direct && originalQuestion}
         {!item.question_uses?.length && item.status === "needs_review" && <span className="research-finding-pending">待核实</span>}
-        {direct && markIds(item).length > 0 ? (
+        {hasFigureTools && markIds(item).length > 0 ? (
           <div className="finding-locator" onClick={event => {
             if (!(event.target as Element).closest("a, button") && !window.getSelection()?.toString())
               toggleEmphasis();
@@ -454,37 +503,35 @@ export function ResearchResults({
             {lead}
           </div>
         ) : lead}
-        {!direct && (selected === "code" && item.summary && comparisons?.length ? (
+        {!hasFigureTools && (selected === "code" && item.summary && comparisons?.length ? (
           <details className="finding-comparisons">
             <summary>比较明细{comparisons.length > 1 && `（${comparisons.length} 项）`}</summary>
             {comparisons}
           </details>
         ) : comparisons)}
-        <JudgmentReading entry={item} showHistory={false} />
-        {qualification && qualification !== takeaway.trim() && (
-          <div className="research-finding-limit">
-            <MarkdownReading
-              text={qualification}
-              formatNumbers={formatNumbers}
-            />
-          </div>
-        )}
-        {limits.length > 0 && (
-          <ul className="research-finding-limit">
-            {limits.map((text, index) => (
-              <li key={index}>
-                {formatNumbers ? formatNumberText(text, direct) : text}
-              </li>
-            ))}
-          </ul>
-        )}
         {synthesis && <MarkdownReading text={synthesis} formatNumbers={formatNumbers} />}
-        {explanation && (synthesis && item.status === "active" ? (
+        {explanation && (foldExplanation ? (
           <details className="finding-explanation">
             <summary>详细解读</summary>
             <MarkdownReading text={explanation} formatNumbers={formatNumbers} />
           </details>
         ) : <MarkdownReading text={explanation} formatNumbers={formatNumbers} />)}
+        {(showQualification || limits.length > 0) && (
+          <section className="research-finding-limit" aria-label="解释范围">
+            <h4>解释范围</h4>
+            <div>
+              {showQualification && <MarkdownReading text={qualification} formatNumbers={formatNumbers} />}
+              {limits.length > 0 && (
+                <ul>
+                  {limits.map(text => (
+                    <li key={text}>{formatNumbers ? formatNumberText(text, hasFigureTools) : text}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+        )}
+        <JudgmentReading entry={item} showHistory={false} />
         {!!item.linked_guidance?.length && (
           <section className="research-finding-guidance" aria-label="专业意见">
             <h4>专业意见</h4>
@@ -506,7 +553,7 @@ export function ResearchResults({
           reconsiderWhen={item.reconsider_when}
         />
         <div className="research-finding-meta">
-          {direct && !comparisons?.length && (originalQuestion || originalSummary) && (
+          {direct && (!hasFigureTools || !comparisons?.length) && (originalQuestion || originalSummary) && (
             <details className="finding-comparisons">
               <summary>判断记录</summary>
               {originalQuestion}
@@ -536,7 +583,20 @@ export function ResearchResults({
             }
           </span>
           {item.supersedes && !item.corrected && <span>已修订</span>}
-          {item.source_task && items?.[index + 1]?.source_task !== item.source_task && (
+          {discussions.length > 1 ? (
+            <details className="finding-discussion repeated-citations">
+              <summary>{discussions.length} 次引用，查看原讨论</summary>
+              <div>
+                {Array.from(new Map(discussions.map(d => [d.source_task, d])).values(), (d, i) => (
+                  <button key={d.source_task} type="button" className="text-button"
+                    title={new Date(d.created_at).toLocaleString("zh-CN")}
+                    onClick={() => onDiscussion(d.source_task)}>
+                    讨论 {i + 1}
+                  </button>
+                ))}
+              </div>
+            </details>
+          ) : discussions.length === 1 && item.source_task && (
             <button
               type="button"
               className="text-button finding-discussion"
@@ -553,7 +613,7 @@ export function ResearchResults({
   const inlineFindings = selected === "domain" && !!figureFindings.length && (
     <section className="research-figure-findings" tabIndex={0} aria-label="对应解读">
       <h3>图中发现</h3>
-      {figureFindings.map(finding)}
+      {findingList(figureFindings)}
     </section>
   );
   const headerActions = (
@@ -580,14 +640,16 @@ export function ResearchResults({
   const toolbar = (
       <header className="research-results-heading">
         {!tabHeading && heading}
-        {readings.length > 1 && (
+        {readings.length > 1 && (!overview || selected === "domain") && (
           <select
+            ref={picker}
             className="research-results-picker"
             aria-label="结果内容"
             value={selected === "domain" ? `domain:${domainReading}` : selected}
             onChange={(event) => {
               const target = event.target.value;
               if (target === "code") {
+                focusSwitch.current = overview;
                 setDomainOpen(false);
                 onOpenFigures?.();
               } else {
@@ -638,7 +700,11 @@ export function ResearchResults({
                   {!!domainViews.length && (
                     <nav className="run-domain-views" aria-label="分析中的样本与分布">
                       {domainViews.map((item) => (
-                        <button type="button" key={item.id} onClick={() => openDomain(item.id)}>
+                        <button type="button" key={item.id} ref={item.id === domainReading ? domainButton : undefined}
+                          onClick={() => {
+                            focusSwitch.current = true;
+                            openDomain(item.id);
+                          }}>
                           <Icon name="chart" size={15} /> {item.title}
                         </button>
                       ))}
@@ -674,43 +740,14 @@ export function ResearchResults({
                   key={`${domainReading}:${domainOpening}`}
                   research={code.research}
                   id={domainReading}
-                  initialScope={domainPosition?.visualization_id === domainReading
-                    ? domainPosition.missing_scope : undefined}
-                  initialPattern={
-                    domainPosition?.visualization_id === domainReading
-                      ? domainPosition.missing_pattern
-                      : undefined
-                  }
-                  initialCoverage={
-                    domainPosition?.visualization_id === domainReading
-                      ? domainPosition.coverage
-                      : undefined
-                  }
-                  initialObservationMaterialId={
-                    domainPosition?.visualization_id === domainReading
-                      ? domainPosition.observation_material_id
-                      : undefined
-                  }
-                  initialView={
-                    domainPosition?.visualization_id === domainReading
-                      ? domainPosition.reading
-                      : undefined
-                  }
-                  objectKeys={
-                    objects.some((m) => m.visualization_id === domainReading)
-                      ? [
-                          ...new Set(
-                            objects
-                              .filter(
-                                (m) => m.visualization_id === domainReading,
-                              )
-                              .flatMap((m) => m.keys),
-                          ),
-                        ]
-                      : domainPosition?.visualization_id === domainReading
-                        ? domainPosition.object_keys
-                        : undefined
-                  }
+                  opening={objects.some(m => m.visualization_id === domainReading)
+                    ? {
+                        kind: "visualization", visualization_id: domainReading,
+                        reading: opening?.reading, observation_material_id: opening?.observation_material_id,
+                        object_keys: [...new Set(objects.filter(m => m.visualization_id === domainReading)
+                          .flatMap(m => m.keys))],
+                      }
+                    : opening}
                   onReference={setDomainReference}
                   onSelection={(keys) =>
                     setLinkedSelection({
@@ -772,13 +809,13 @@ export function ResearchResults({
             {!!crossFigureFindings.length && (
               <section aria-label="跨图综合">
                 <h3>跨图综合</h3>
-                {crossFigureFindings.map(finding)}
+                {findingList(crossFigureFindings)}
               </section>
             )}
             {!!analysisFindings.length && (
               <section aria-label="分析整体解读">
                 <h3>分析整体解读</h3>
-                {analysisFindings.map(finding)}
+                {findingList(analysisFindings)}
               </section>
             )}
             {findingError && targetId && (

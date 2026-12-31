@@ -19,7 +19,7 @@
   text-align: center;
 }
 .graph-waiting h1 {
-  font: 500 clamp(18px, 1.95cqi, 24px)/1.7 var(--research-reading-title-font);
+  font: 500 clamp(16px, 1.95cqi, 21.5px)/1.7 var(--research-reading-title-font);
   text-wrap: balance;
 }
 .graph-directory {
@@ -50,7 +50,7 @@
   white-space: normal;
   color: #465d59;
   background: none;
-  font-size: 15px;
+  font-size: var(--text-prose);
   border: 0;
   line-height: 1.55;
 }
@@ -63,14 +63,9 @@
   margin-bottom: 22px;
 }
 .graph-directory nav span {
-  font-size: 14px;
+  font-size: var(--text-reading);
   margin-left: auto;
   font-variant-numeric: tabular-nums;
-}
-.directory-recent {
-  border-top: 1px solid #e6e0d4;
-  margin-top: 20px;
-  padding-top: 16px;
 }
 .graph-directory nav button:hover, .directory-content .directory-row:is(button):hover {
   color: var(--color-primary);
@@ -101,7 +96,7 @@
 .directory-content h2 {
   margin: 0;
   outline: none;
-  font: 500 clamp(19px, 1.9cqi, 24px)/1.5 var(--research-reading-title-font);
+  font: 500 clamp(17px, 1.9cqi, 21.5px)/1.5 var(--research-reading-title-font);
 }
 .directory-content header label {
   display: flex;
@@ -114,7 +109,7 @@
   height: 33px;
   width: min(15em, 42cqi);
   padding: 0;
-  font-size: 14px;
+  font-size: var(--text-reading);
   border: none;
   background: transparent;
 }
@@ -127,7 +122,7 @@
 .directory-row strong {
   display: block;
   color: #1b3938;
-  font-size: 17px;
+  font-size: 15.5px;
   font-weight: 500;
 }
 .directory-row > span { min-width: 0; }
@@ -144,7 +139,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   display: block;
-  font-size: 14px;
+  font-size: var(--text-reading);
   color: #64716a;
   margin-top: 4px;
 }
@@ -159,18 +154,18 @@
 .directory-source h3 {
   margin: 0;
   font-weight: 500;
-  font-size: 17px;
+  font-size: 15.5px;
   line-height: 1.65;
   text-wrap: pretty;
 }
 .directory-source time {
-  font-size: 13px;
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
   color: #637168;
   white-space: nowrap;
 }
 .directory-files .directory-row { padding: 11px 12px; gap: 12px; }
-.directory-files .directory-row strong { font-size: 15px; font-weight: 400; }
+.directory-files .directory-row strong { font-size: var(--text-prose); font-weight: 400; }
 .directory-files .directory-row > span { flex: 1; }
 .directory-files .directory-row > svg:first-child { color: #617d74; }
 .directory-purpose .directory-row { width: 100%; }
@@ -179,7 +174,7 @@
 .directory-content .history-question-path { padding: 24px 0; }
 .directory-content .history-finding-path h4 button { display: inline-flex; gap: 8px; align-items: center; }
 .directory-content .history-finding-path h4 button svg { color: #186a62; flex: none; }
-.directory-content .history-finding-path .finding-scope { color: #5c6961; font-size: 15px; }
+.directory-content .history-finding-path .finding-scope { color: #5c6961; font-size: var(--text-prose); }
 .directory-content .graph-activities {
   padding: 16px 0;
   border: 0;
@@ -192,12 +187,11 @@
   border-radius: 0;
   padding: 8px 0 18px;
 }
-.directory-content .graph-activities article p { font-size: 16px; line-height: 1.65; }
-.directory-content .graph-activities button strong { font-size: 18px; }
+.directory-content .graph-activities article p { font-size: var(--text-section); line-height: 1.65; }
+.directory-content .graph-activities button strong { font-size: 16px; }
 @container (max-width: 720px) {
   .graph-directory { display: block; }
   .graph-directory nav { display: flex; flex-wrap: wrap; position: static; }
   .graph-directory nav button { width: auto; margin: 0; }
-  .directory-recent { display: contents; }
   .directory-content { border: 0; }
 }

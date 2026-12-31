@@ -23,7 +23,7 @@
 }
 .reference-reading h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--text-section);
 }
 .reference-scope {
   display: flex;

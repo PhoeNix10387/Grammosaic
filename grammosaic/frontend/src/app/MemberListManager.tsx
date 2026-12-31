@@ -408,6 +408,8 @@ function ListDetail({
       )
     : [];
   const [table, chooseTable] = useState("");
+  const missingTable =
+    !!table && !options?.some((option) => option.sample_ref === table);
   const useList = (base: ExplorationReference) =>
     open({
       kind: "exploration",
@@ -467,28 +469,38 @@ function ListDetail({
       )}
       {count > 0 && (
         <section className="member-list-lookup">
-          <label>
-            用这份名单查另一项测量
-            <select value={material} onChange={(e) => choose(e.target.value)}>
-              <option value="">选择已保存的测量</option>
-              {available.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {[sourceNumber(m.measurement.id), m.name, materialLimits(m)]
-                    .filter(Boolean)
-                    .join("　")}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            type="button"
-            disabled={!available.some((m) => m.id === material)}
-            className="member-list-primary"
-            onClick={() => useList(materialExploration([material]))}
-          >
-            查看分布
-          </button>
-          {!available.length && (
+          {available.length ? (
+            <>
+              <label>
+                用这份名单查另一项测量
+                <select
+                  value={material}
+                  onChange={(e) => choose(e.target.value)}
+                >
+                  <option value="">选择已保存的测量</option>
+                  {available.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {[
+                        sourceNumber(m.measurement.id),
+                        m.name,
+                        materialLimits(m),
+                      ]
+                        .filter(Boolean)
+                        .join("　")}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                disabled={!available.some((m) => m.id === material)}
+                className="member-list-primary"
+                onClick={() => useList(materialExploration([material]))}
+              >
+                查看分布
+              </button>
+            </>
+          ) : (
             <p>可先从查找与导入中选取测量，再从数据表打开这份名单。</p>
           )}
           {active && active.query.member_list_ref !== ref && (
@@ -518,23 +530,33 @@ function ListDetail({
               {before && (
                 <>
                   <p>
-                    选择同一组测量的新范围。重筛会另存一版，先前的图表和引文仍指向原名单。
+                    {options?.length || missingTable
+                      ? "选择同一组测量的新范围。"
+                      : "重新读取这几项测量的当前版本。"}
+                    重筛会另存一版，先前的图表和引文仍指向原名单。
                   </p>
-                  <label>
-                    重筛依据
-                    <select
-                      value={table}
-                      onChange={(e) => chooseTable(e.target.value)}
-                    >
-                      <option value="">重新读取这几项测量的当前版本</option>
-                      {options?.map((s, i) => (
-                        <option value={s.sample_ref} key={s.sample_ref}>
-                          {i + 1}　{frameLabel(s)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {table && (
+                  {(!!options?.length || missingTable) && (
+                    <label>
+                      重筛依据
+                      <select
+                        value={table}
+                        onChange={(e) => chooseTable(e.target.value)}
+                      >
+                        {missingTable && (
+                          <option value={table} disabled>
+                            所选样本表不可用，请重新选择
+                          </option>
+                        )}
+                        <option value="">重新读取这几项测量的当前版本</option>
+                        {options?.map((s, i) => (
+                          <option value={s.sample_ref} key={s.sample_ref}>
+                            {i + 1}　{frameLabel(s)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {table && !missingTable && (
                     <button
                       type="button"
                       className="text-button"
@@ -545,6 +567,7 @@ function ListDetail({
                   )}
                   <button
                     type="button"
+                    disabled={missingTable || tables.pending}
                     className="member-list-primary"
                     onClick={() => {
                       if (table) return reapply(table);
@@ -572,7 +595,7 @@ function ListDetail({
           )}
         </section>
       )}
-      <Members title="原始记录" rows={members} />
+      {members.length > 0 && <Members title="原始记录" rows={members} />}
     </>
   );
 }

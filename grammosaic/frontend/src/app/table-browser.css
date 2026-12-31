@@ -85,10 +85,11 @@
   align-items: start;
   justify-items: start;
 }
-.table-browser .table-title button {
+.table-browser article .material-name {
+  justify-self: start;
   font-size: var(--text-title);
   font-weight: 550;
-  color: var(--color-text);
+  color: var(--color-primary);
   max-width: 100%;
   overflow-wrap: anywhere;
 }
@@ -107,7 +108,7 @@
 .table-browser[data-compact="true"] > article {
   padding-block: 6px;
 }
-.table-browser[data-compact="true"] .table-title button {
+.table-browser[data-compact="true"] article .material-name {
   font-size: var(--text-control);
 }
 .pairing-tools {

@@ -15,7 +15,7 @@ dialog.modal.report-editor { width: min(600px, 95vw); }
 .edition-modes { display: flex; gap: 1rem; border-bottom: 1px solid var(--color-border); }
 .edition-modes button { padding: 6px 2px; border: 0; border-bottom: 2px solid transparent; background: transparent; }
 .edition-modes button[aria-pressed=true] { color: var(--color-primary); border-bottom-color: currentColor; }
-.edition-options [role=alert] { padding-inline-start: 12px; border-inline-start: 2px solid var(--color-primary); }
+.edition-options [role=alert] { padding: 8px 12px; background: var(--color-emphasis-surface); }
 @container report-panel (width < 820px) {
   .report-edit span, .report-window-action span { display: none; }
   .report-picker { min-width: min(10rem, 100%); flex-basis: 10rem; }
@@ -40,7 +40,7 @@ dialog.modal.report-revision { width: min(960px, 92vw); max-height: min(88vh, 10
 .edition-changes h3 { font: inherit; font-weight: 600; margin: 0 0 .4rem; }
 .revision-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: .5rem; }
 .revision-pair p { white-space: pre-line; margin: 0; }
-.revision-pair > div + div { border-inline-start: 2px solid var(--color-border); padding-inline-start: 1.25rem; }
+.revision-pair > div + div { border-inline-start: 1px solid var(--color-border); padding-inline-start: 1.25rem; }
 .revision-pair small { color: var(--color-text-secondary); }
 .revision-pair > div + div small { color: var(--color-primary); }
 .revision-references button { padding-inline: 0; text-align: start; overflow-wrap: anywhere; }

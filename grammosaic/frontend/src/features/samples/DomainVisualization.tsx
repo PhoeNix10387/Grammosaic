@@ -1,7 +1,7 @@
 import { columnMembers } from "./explorationMembers";
 import { explorationColumnId } from "./explorationColumns";
 import { formatNumericText } from "../../shared/formatNumber";
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import {
   visualizationsApi,
   type VisualizationDrawing as Visualization,
@@ -9,6 +9,8 @@ import {
   type VisualizationReference,
 } from "../../shared/api/visualizations";
 import { CiteSelection, dragSelectedMark, ResearchElement } from "../../shared/ResearchElement";
+import { ReadFeedback } from "../../shared/ReadFeedback";
+import { useSavedObservations, VisualizationMember } from "./VisualizationMember";
 import { Modal } from "../../shared/Modal";
 import { ReadingTable } from "../../shared/ReadingTable";
 import { CorrespondenceLens } from "./CorrespondenceLens";
@@ -16,7 +18,7 @@ import { FrozenRecordMap } from "./FrozenRecordMap";
 import { readerPlaceKey, useReaderControls } from "../../shared/readerPlace";
 import { useSpatialDisplay } from "./spatialPlace";
 import { CommonSampleDialog } from "./CommonSampleDialog";
-import { selectedSampleReading, selectedCoverageSites, spatialOverview } from "./spatialOverview";
+import { selectedSampleReading, selectedCoverageSites, selectionObjects, spatialOverview } from "./spatialOverview";
 import { labelColumns, patternDimensions, patternFocus, type MissingScope } from "./patternComparison";
 import { ExplorationTopology } from "./ExplorationTopology";
 import { ExplorationDescription } from "./ExplorationDescription";
@@ -52,28 +54,11 @@ function CorrespondenceDetails({
   onSelection: (keys: string[], operation: "replace" | "toggle") => void;
   name: (id: string) => string;
 }) {
-  const [rows, setRows] =
-    useState<Awaited<ReturnType<typeof visualizationsApi.observations>>>();
-  const [error, setError] = useState("");
-  useEffect(() => {
-    const controller = new AbortController();
-    setRows(undefined);
-    setError("");
-    visualizationsApi
-      .observations(value.research_id, value.id, languageKey, controller.signal)
-      .then((rows) => {
-        if (!controller.signal.aborted) setRows(rows);
-      })
-      .catch((e: Error) => {
-        if (!controller.signal.aborted) setError(e.message);
-      });
-    return () => controller.abort();
-  }, [value.research_id, value.id, languageKey]);
-  if (error) return <p role="alert">原观察读取失败：{error}</p>;
-  if (!rows) return <p role="status">正在读取所选语言与社会的原观察…</p>;
+  const read = useSavedObservations(value, languageKey);
+  if (!read.value) return <ReadFeedback label="所选语言与社会的原观察" {...read} />;
   return (
     <CorrespondenceLens
-      data={{ ...value.data, observations: rows }}
+      data={{ ...value.data, observations: read.value }}
       languageKey={languageKey}
       selected={selected}
       onSelection={onSelection}
@@ -82,29 +67,15 @@ function CorrespondenceDetails({
   );
 }
 
-export function DomainVisualizationReading({
-  research,
-  id,
-  initialView,
-  initialObservationMaterialId,
-  objectKeys,
-  initialCoverage,
-  initialPattern,
-  initialScope,
-  onSelection,
-  onReference,
-}: {
-  research: string;
-  id: string;
-  initialView?: DomainView | null;
-  initialObservationMaterialId?: string | null;
-  objectKeys?: string[] | null;
-  initialCoverage?: GroupCoverageSelection | null;
-  initialPattern?: Record<string,string> | null;
-  initialScope?: MissingScope | null;
+type ReadingProps = {
+  opening?: VisualizationReference;
   onSelection?: (keys: string[]) => void;
   onReference?: (reference: VisualizationReference | null) => void;
-}) {
+};
+
+export function DomainVisualizationReading({
+  research, id, ...props
+}: ReadingProps & { research: string; id: string }) {
   const [value, setValue] = useState<Visualization>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -124,44 +95,21 @@ export function DomainVisualizationReading({
   return error ? (
     <p role="alert">领域视图读取失败：{error}</p>
   ) : value ? (
-    <DomainVisualization
-      key={`${id}:${initialView}:${initialObservationMaterialId ?? ""}`}
-      value={value}
-      initialView={initialView}
-      initialObservationMaterialId={initialObservationMaterialId}
-      objectKeys={objectKeys}
-      initialCoverage={initialCoverage}
-      initialPattern={initialPattern}
-      initialScope={initialScope}
-      onSelection={onSelection}
-      onReference={onReference}
-    />
+    <DomainVisualization key={id} value={value} {...props} />
   ) : (
     <p role="status">正在读取领域视图…</p>
   );
 }
 
 export function DomainVisualization({
-  value,
-  initialView,
-  initialObservationMaterialId,
-  objectKeys,
-  initialCoverage,
-  initialPattern,
-  initialScope,
-  onSelection,
-  onReference,
-}: {
-  value: Visualization;
-  initialView?: DomainView | null;
-  initialObservationMaterialId?: string | null;
-  objectKeys?: string[] | null;
-  initialCoverage?: GroupCoverageSelection | null;
-  initialPattern?: Record<string,string> | null;
-  initialScope?: MissingScope | null;
-  onSelection?: (keys: string[]) => void;
-  onReference?: (reference: VisualizationReference | null) => void;
-}) {
+  value, opening, onSelection, onReference,
+}: ReadingProps & { value: Visualization }) {
+  const {
+    reading: initialView, observation_material_id: initialObservationMaterialId,
+    object_keys: objectKeys, coverage: initialCoverage,
+    missing_pattern: initialPattern, missing_scope: initialScope,
+    site_indices, selection_mode, matrix_base, selection_label,
+  } = opening?.visualization_id === value.id ? opening : {};
   const sampleKey = readerPlaceKey("visualization", value.research_id, value.id,
     value.data.descriptive.sample_ref, value.materials.map(m =>
       [m.id, m.measurement.sha256, m.adoption?.digest, m.scope, m.included_codes]));
@@ -172,17 +120,22 @@ export function DomainVisualization({
     observationMaterialId: initialObservationMaterialId ?? (initialPattern != null ? "__common__" : null),
   }, initialView == null && initialObservationMaterialId == null && initialPattern == null);
   const [audit, setAudit] = useState<ReturnType<typeof selectedSampleReading>>();
+  // Endpoints alone may describe several different language–society links.
+  // Preserve the cited slice until the reader actually replaces the selection.
+  const [original, setOriginal] = useState(true);
   const [selectionName, setSelectionName] = useState<string>();
   const [scope, setScope] = useState(initialScope);
-  const openingKeys = objectKeys ?? (initialPattern != null
-    ? explorationPatternObjects(value.data.descriptive.sample_sites ?? [], initialPattern)
-    : objectKeys === undefined ? value.initial_object_keys : null);
+  const openingKeys = selectionObjects(value.data, {
+    object_keys: objectKeys, missing_pattern: initialPattern, missing_scope: initialScope,
+    coverage: initialCoverage, site_indices,
+  }) ?? (objectKeys === undefined ? value.initial_object_keys : null);
   const [selected, setSelected] = useState<string[]>(openingKeys ?? []);
   const [selectedCoverage, setSelectedCoverage] = useState(
     initialCoverage ?? null,
   );
   useEffect(() => {
     setSelected(openingKeys ?? []);
+    setOriginal(true);
     setSelectionName(undefined);
     setSelectedPattern((current) => {
       if (initialScope?.group && initialPattern) return initialPattern;
@@ -194,14 +147,18 @@ export function DomainVisualization({
     });
     setSelectedCoverage(initialCoverage ?? null);
     setScope(initialScope);
-  }, [JSON.stringify(openingKeys), JSON.stringify(initialCoverage), JSON.stringify(initialPattern), JSON.stringify(initialScope)]);
+  }, [JSON.stringify([openingKeys, initialCoverage, initialPattern, initialScope, site_indices, selection_mode, matrix_base, selection_label])]);
   const [{page}, setRecords] = useReaderControls("observations:" + sampleKey, {page:0});
+  const [expandedKey, setExpandedKey] = useState<string>();
   const [membersOpen, setMembersOpen] = useState(false);
   const [{selection, offset}, setMembers] = useReaderControls("members:" + sampleKey,
     {selection:"", offset:0});
   const memberKey = readerPlaceKey(selected);
   const memberPage = selection === memberKey ? offset : 0;
-  const setMemberPage = (offset:number) => setMembers({selection:memberKey, offset});
+  const setMemberPage = (offset: number) => {
+    setExpandedKey(undefined);
+    setMembers({selection: memberKey, offset});
+  };
   const [inspectedLanguage, setInspectedLanguage] = useState<string | null>(
     null,
   );
@@ -217,7 +174,11 @@ export function DomainVisualization({
   const visible = filter ? data.observations.filter(r => selectedSet.has(r.object_key)) : data.observations;
   const visiblePage = Math.min(page, Math.max(0, Math.ceil(visible.length / 30) - 1));
   const sites = data.descriptive.sample_sites ?? [];
+  const hasTree = data.topology.languages.length > 0;
+  // A saved linked reading keeps its identity even when only its map can be drawn.
+  const visibleView = !hasTree && view === "linked" ? "map" : view;
   const showView = (next: DomainView) => {
+    if (next === visibleView) return;
     if (
       (view === "missing" || view === "sample") &&
       (next === "map" || next === "phylogeny" || next === "linked")
@@ -241,7 +202,7 @@ export function DomainVisualization({
       .filter((item) => item.kind === "continuous")
       .map((item) => explorationColumnId(item)),
   );
-  const spatial = view === "linked" || view === "map" || view === "phylogeny";
+  const spatial = view === "linked" || view === "map" || (view === "phylogeny" && hasTree);
   const objects = useMemo(() => explorationRangeObjects(data.observations, data.topology), [data]);
   const selectedMembers = objects.filter((item) =>
     selectedSet.has(item.object_key),
@@ -271,6 +232,7 @@ export function DomainVisualization({
     operation: "replace" | "toggle" = "replace",
     mapMode?: "dim" | "isolate",
   ) => {
+    setOriginal(false);
     setSelectionName(undefined);
     const next = selectExplorationObjects(selected, keys, operation);
     linkSelection(next, mapMode);
@@ -297,7 +259,7 @@ export function DomainVisualization({
     ? patternFocus(data.descriptive, patternDimensions(data.descriptive, data.observations),
         scope, selectedPattern, labelColumns(data.descriptive, name)).label : null,
     [selectedPattern, scope, data, value.materials]);
-  const selectionLabel = selectedPattern != null ? comparisonName ?? missingPatternLabel(data.descriptive, selectedPattern) : selectedCoverage
+  const selectionLabel = original && selection_label ? selection_label : selectedPattern != null ? comparisonName ?? missingPatternLabel(data.descriptive, selectedPattern) : selectedCoverage
     ? coverageSelectionLabel(data.descriptive, selectedCoverage, name)
     : explorationSelectionLabel(selected, objects, selectionName, sites);
   const reference: VisualizationReference = {
@@ -313,19 +275,19 @@ export function DomainVisualization({
   };
   const currentSelection: VisualizationReference = {
     ...reference, object_keys: selected.length ? selected : null,
+    ...(original && site_indices && {site_indices}),
+    ...(original && selection_mode && {selection_mode}),
+    ...(original && matrix_base && {matrix_base}),
     ...(selectedCoverage && { coverage: selectedCoverage }),
   };
   const referenceKey = JSON.stringify(currentSelection);
   useLayoutEffect(() => {
-    onReference?.({
-      ...reference,
-      object_keys: selected.length ? selected : null,
-      coverage: selectedCoverage,
-    });
+    onReference?.({ ...currentSelection, coverage: selectedCoverage });
   }, [referenceKey]);
+  const exactSites = useMemo(() => selectedCoverageSites(data, currentSelection), [data, referenceKey]);
   const spatialProjection = useMemo(
-    () => spatial && spatialOverview(data, variableId, "value", selected, usableOnly, selectedCoverageSites(data, selectedPattern, selectedCoverage, scope?.group ? selected : undefined), scope),
-    [spatial, data, variableId, selected, usableOnly, selectedPattern, selectedCoverage, scope],
+    () => spatial && spatialOverview(data, variableId, "value", selected, usableOnly, exactSites, scope),
+    [spatial, data, variableId, selected, usableOnly, exactSites, scope],
   );
   const mapObjectKeys = (keys: string[]) => spatialProjection ? [
     ...new Set(
@@ -349,7 +311,7 @@ export function DomainVisualization({
       />
     </div>
   );
-  const tree = spatialProjection && view !== "map" && data.topology.languages.length > 0 && (
+  const tree = spatialProjection && view !== "map" && hasTree && (
     <ExplorationTopology
       layoutKey={sampleKey}
       placeKey={spatialId}
@@ -391,20 +353,14 @@ export function DomainVisualization({
         reference={currentSelection}
         summary={selectionLabel ?? `所选原对象 ${selected.length} 个`}
       />
-      <small>仅高亮，统计范围沿用保存时的样本</small>
+      <small>{currentSelection.selection_mode === "compare" ? "选区与其余样本比较"
+        : currentSelection.selection_mode === "selected" ? "只统计所选样本"
+        : "仅高亮，统计范围沿用保存时的样本"}
+        {currentSelection.matrix_base && "，分母为" +
+          ({row: "原表行合计", column: "原表列合计", joint: "原表总计"})[currentSelection.matrix_base]}</small>
       <button onClick={() => choose([])}>清除选择</button>
-      <button
-        onClick={() => {
-          setMembersOpen(true);
-        }}
-      >
-        查看所选成员
-      </button>
-      {(view === "missing" || view === "sample") && (
-        <>
-          <button onClick={() => showView("map")}>在地图中查看</button>
-          <button onClick={() => showView("phylogeny")}>在谱系中查看</button>
-        </>
+      {selected.length > 0 && (
+        <button onClick={() => setMembersOpen(true)}>查看所选成员</button>
       )}
       {data.descriptive.basis === "language_equal_paired" &&
         selectedLanguages.length === 1 && (
@@ -431,26 +387,29 @@ export function DomainVisualization({
           <ResearchElement researchId={value.research_id} reference={reference} label={value.title} />
         </h3>
         <nav aria-label="领域阅读方式">
-          {(Object.keys(viewNames) as DomainView[]).map((key) => (
+          {(Object.keys(viewNames) as DomainView[]).filter(key =>
+            hasTree || (key !== "phylogeny" && key !== "linked"),
+          ).map((key) => (
             <button
               key={key}
-              aria-pressed={view === key}
+              aria-pressed={visibleView === key}
               onClick={() => showView(key)}
             >
               {viewNames[key]}
             </button>
           ))}
           {data.descriptive.sample_ref && (view === "missing" || view === "sample") && (
-            <button className="text-button domain-audit" onClick={()=>setAudit(selectedSampleReading(data,selectedPattern,selectedCoverage,scope?.group ? selected : undefined))}>
-              {selectedPattern || selectedCoverage ? "核查所选记录" : "核查缺口与分布"}
+            <button className="text-button domain-audit" onClick={()=>setAudit(selectedSampleReading(data, currentSelection))}>
+              {selected.length || selectedPattern || selectedCoverage ? "核查所选记录" : "核查缺口与分布"}
             </button>
           )}
         </nav>
       </header>
       {audit && data.descriptive.sample_ref && <CommonSampleDialog research={value.research_id}
         sampleRef={data.descriptive.sample_ref} paired={data.descriptive.basis === "language_equal_paired"} focus={audit} close={()=>setAudit(undefined)}/>}
+      {view === "phylogeny" && !hasTree && <p role="status">保存的样本中没有可绘制谱系的语言条目。</p>}
       {spatialProjection && (
-        <div className={view === "linked" && data.topology.languages.length > 0 ? "domain-linked" : "domain-single"}>
+        <div className={visibleView === "linked" ? "domain-linked" : "domain-single"}>
           {map}
           {tree}
           <div className="spatial-canvas-overlay">
@@ -520,51 +479,26 @@ export function DomainVisualization({
       )}
       {view === "sample" && (
         <section aria-label="样本对象">
-          {view === "sample" && (
-            <p>
-              共同可用：{languageEntries(data.descriptive.language_count)} ·{" "}
-              {data.descriptive.society_count} 个社会 ·{" "}
-              {data.descriptive.contribution_count} 条贡献
-            </p>
-          )}
+          <p>
+            共同可用：{languageEntries(data.descriptive.language_count)} ·{" "}
+            {data.descriptive.society_count} 个社会 ·{" "}
+            {data.descriptive.contribution_count} 条贡献
+          </p>
           <div className="domain-groups">
-            <button onClick={() => choose(objects.map((r) => r.object_key))}>
-              全部原对象 · {objects.length}
-            </button>
-            {([true, false, null, "excluded"] as const).map((status) => (
-              <button
-                key={String(status)}
-                onClick={() =>
-                  choose(
-                    sites
-                      .filter((s) =>
-                        status === "excluded"
-                          ? selectionExcludedSite(s)
-                          : s.common_usable === status &&
-                            !selectionExcludedSite(s),
-                      )
-                      .flatMap((s) => s.object_keys),
-                  )
-                }
-              >
-                {status === "excluded"
-                  ? "未纳入"
-                  : status === true
-                    ? "共同可用"
-                    : status === false
-                      ? "未共同可用"
-                      : "未确定"}{" "}
-                ·{" "}
-                {
-                  sites.filter((s) =>
-                    status === "excluded"
-                      ? selectionExcludedSite(s)
-                      : s.common_usable === status && !selectionExcludedSite(s),
-                  ).length
-                }{" "}
-                候选项
+            {objects.length > 0 && (
+              <button onClick={() => choose(objects.map((r) => r.object_key))}>
+                全部原对象 · {objects.length}
               </button>
-            ))}
+            )}
+            {([[true, "共同可用"], [false, "未共同可用"], [null, "未确定"], ["excluded", "未纳入"]] as const)
+              .map(([status, label]) => {
+                const candidates = sites.filter(site => selectionExcludedSite(site)
+                  ? status === "excluded" : site.common_usable === status);
+                const count = `${label} · ${candidates.length} 候选项`;
+                return candidates.length > 0
+                  ? <button key={label} onClick={() => choose(candidates.flatMap(site => site.object_keys))}>{count}</button>
+                  : <span key={label}>{count}</span>;
+              })}
           </div>
           <GroupCoverageView
             value={data.descriptive}
@@ -574,7 +508,7 @@ export function DomainVisualization({
             selectedCoverage={selectedCoverage}
             onSelection={chooseCoverage}
           />
-          <details>
+          {data.observations.length > 0 && <details>
             <summary>原观察与状态 · {data.observations.length} 条</summary>
             <label><input type="checkbox" checked={filter} disabled={!selectedSet.size}
               onChange={e => {setFilter({onlySelected:e.target.checked}); setRecords({page:0});}} />
@@ -644,14 +578,14 @@ export function DomainVisualization({
                 </button>
               </div>
             )}
-          </details>
+          </details>}
         </section>
       )}
       {!spatial && selectionBar}
       {membersOpen && (
         <Modal
           title="所选成员"
-          close={() => setMembersOpen(false)}
+          close={() => { setMembersOpen(false); setExpandedKey(undefined); }}
           layout="reading"
           className="research-detail-window domain-members"
           discussionReference={currentSelection}
@@ -693,7 +627,7 @@ export function DomainVisualization({
           <ReadingTable className="domain-member-table" page={memberPageIndex} label="选区关联的来源记录">
             <thead>
               <tr>
-                <th>原对象</th>
+                <th>名称与原记录</th>
                 <th>来源记录标识</th>
                 <th>单位</th>
                 <th>语系／Area</th>
@@ -703,20 +637,31 @@ export function DomainVisualization({
               {selectedMembers
                 .slice(memberPageIndex * 30, memberPageIndex * 30 + 30)
                 .map((item) => (
-                  <tr key={item.object_key}>
-                    <td>{item.name ?? item.object_id}</td>
-                    <td><code>{item.object_key}</code></td>
-                    <td>
-                      {item.unit === "original_language_record"
-                        ? "语言"
-                        : "社会"}
-                    </td>
-                    <td>
-                      {item.unit === "original_language_record"
-                        ? (item.family_name ?? "未知语系")
-                        : (item.society_area ?? "未知 Area")}
-                    </td>
-                  </tr>
+                  <Fragment key={item.object_key}>
+                    <tr>
+                      <td>
+                        <button type="button" className="text-button" aria-expanded={expandedKey === item.object_key}
+                          title="查看来源记录" onClick={() => setExpandedKey(key =>
+                            key === item.object_key ? undefined : item.object_key)}>
+                          {item.name ?? item.object_id}
+                        </button>
+                      </td>
+                      <td><code>{item.object_key}</code></td>
+                      <td>
+                        {item.unit === "original_language_record"
+                          ? "语言"
+                          : "社会"}
+                      </td>
+                      <td>
+                        {item.unit === "original_language_record"
+                          ? (item.family_name ?? "未知语系")
+                          : (item.society_area ?? "未知 Area")}
+                      </td>
+                    </tr>
+                    {expandedKey === item.object_key && (
+                      <tr><td colSpan={4}><VisualizationMember value={value} objectKey={item.object_key} /></td></tr>
+                    )}
+                  </Fragment>
                 ))}
             </tbody>
           </ReadingTable>

@@ -115,7 +115,7 @@
 .missing-legend .missing-mark {
   width: 20px;
   height: 20px;
-  font-size: 15px;
+  font-size: var(--text-prose);
 }
 .missing-matrix-scroll {
   background: var(--color-plot-surface);
@@ -218,7 +218,7 @@
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  font-size: 17px;
+  font-size: 15.5px;
   font-style: normal;
   line-height: 1;
 }

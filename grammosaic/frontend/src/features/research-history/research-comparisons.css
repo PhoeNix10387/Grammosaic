@@ -1,7 +1,7 @@
 .research-comparison {
   overflow-wrap: anywhere;
   line-height: 1.7;
-  font-size: 16px;
+  font-size: var(--text-section);
 }
 .research-comparison :is(.comparison-originals, .comparison-versions) {
   display: flex;
@@ -25,7 +25,6 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  border-left: solid 3px var(--leaf);
   padding: 10px 20px;
   margin: 20px 0;
   background: var(--leaf-soft);
@@ -33,7 +32,7 @@
 .comparison-goal small,
 .comparison-case-title small {
   color: var(--leaf);
-  font-size: 14px;
+  font-size: var(--text-reading);
   letter-spacing: 0.03em;
 }
 .research-comparison .comparison-case {
@@ -91,12 +90,12 @@
 .comparison-case li small {
   display: block;
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--text-reading);
 }
 .comparison-attempt {
   text-align: right;
   white-space: nowrap;
-  font-size: 15px;
+  font-size: var(--text-prose);
   color: var(--muted);
 }
 .comparison-attempt:is([data-state="failed"], [data-state="timed_out"]) {

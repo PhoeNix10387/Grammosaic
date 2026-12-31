@@ -46,6 +46,29 @@ afterEach(() => {
   fetchItem.mockReset();
 });
 
+it("keeps the unfinished study note when folding it and reviewing personal notes", async () => {
+  fetchItem.mockResolvedValue({ items: [], total: 0 });
+  render(<Readings research="r" select={vi.fn()} />);
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const draft = () => screen.getByRole("textbox", { name: "比较判据" });
+  await screen.findByText(/核对原行或原文/);
+  press("新建比较判据");
+  fireEvent.change(draft(), { target: { value: "亲属称谓按世代区分" } });
+  press("本研究");
+  expect(draft()).toHaveProperty("value", "亲属称谓按世代区分");
+  press("收起编辑");
+  expect(screen.queryByRole("textbox", { name: "比较判据" })).toBeNull();
+  press("新建比较判据");
+  expect(draft()).toHaveProperty("value", "亲属称谓按世代区分");
+  press("个人笔记");
+  await screen.findByText(/明确留给今后研究/);
+  expect(screen.queryByRole("button", { name: "存入本研究" })).toBeNull();
+  press("本研究");
+  expect(draft()).toHaveProperty("value", "亲属称谓按世代区分");
+  await waitFor(() => expect(fetchItem).toHaveBeenCalledTimes(3));
+  expect(fetchItem.mock.calls.every(([path]) => path.endsWith("/find"))).toBe(true);
+});
+
 function edition(id: string, revision: number): Edition {
   return {
     id,

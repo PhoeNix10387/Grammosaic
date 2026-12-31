@@ -17,7 +17,7 @@ dialog.report-download-window {
   color: var(--color-text-secondary);
 }
 .report-download-body h3 {
-  font: 600 21px/1.55 var(--research-reading-title-font);
+  font: 600 19px/1.55 var(--research-reading-title-font);
   margin: 0 0 14px;
 }
 .report-download-body fieldset {

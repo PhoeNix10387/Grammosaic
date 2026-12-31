@@ -231,6 +231,40 @@ it("highlights an exact joint cell without fetching a second full observation ta
   fireEvent.click(screen.getByRole("button", { name: "核对所选原行" }));
   expect(limits()).toContain(1000);
 });
+it.each([
+  { label: "a saved pair", selection: { common_sample_ref: "sample:old", site_indices: [0] } },
+  { label: "an unanchored position", selection: { site_indices: [0] } },
+  { label: "a comparison", selection: { common_sample_ref: "sample:old", selection_mode: "compare" as const } },
+])("prevents reusing $label on a different sample until the reader clears the selection", ({selection}) => {
+  const page = {
+    ...result,
+    descriptive: {
+      ...result.descriptive, sample_ref: "sample:new", sample_variables: result.query.variables,
+      sample_sites: [{
+        language_key: "language:a", society_key: "society:new", object_keys: ["language:a", "society:new"],
+        name: "New pair", longitude: 20, latitude: 10, common_usable: true,
+      }],
+    },
+  };
+  reader.mockImplementation((id, _read, _refresh, options) => ({
+    value: id && options?.enabled !== false ? page : undefined, pending: false,
+  }));
+  const changed = vi.fn();
+  const query = { ...materialReference.query, member_list_ref: "list:original" };
+  const reading = { view: "map" as const };
+  render(<Reader study={study()} cards={[]} openMaterials={vi.fn()} onReferenceChange={changed}
+    initialReference={{ ...materialReference, query, reading, ...selection,
+      object_keys: ["language:a", "society:old"], selection_label: "Old pair" }} />);
+  expect(mapRenderer).not.toHaveBeenCalled();
+  expect(reader.mock.calls.some(([id]) => id?.includes('"object_keys"'))).toBe(false);
+  expect(screen.queryByRole("toolbar", { name: "所选对象与查看" })).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("原选区");
+  expect(changed).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "清除选区并查看当前样本" }));
+  expect(changed).toHaveBeenCalledExactlyOnceWith({ kind: "exploration", query, reading });
+  expect(screen.getByTestId("shared-map")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
 it("restores a transposed denominator and cites only the visible matrix in original axis order", () => {
   const data = {...result, descriptive: {
     ...result.descriptive, total_weight: 5, common_units: 5,
@@ -787,6 +821,20 @@ it("pairs domain measurement axes using exact material IDs while retaining the g
   });
 });
 
+it("keeps a tree reading when its map and tree tab is already active", () => {
+  reader.mockReturnValue({value: { ...result, topology: { ...result.topology, languages: [{language_id: "language:a", object_key: "language:a"}] } }, pending: false});
+  const onReferenceChange = vi.fn();
+  render(<SourceExploration study={study()} cards={[]} openMaterials={vi.fn()}
+    reference={{...materialReference, reading: {view:"phylogeny", variable_id:null}}}
+    onReferenceChange={onReferenceChange} />);
+  fireEvent.click(screen.getByRole("button", {name:"地图与谱系"}));
+  expect(onReferenceChange).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name:"分布"}));
+  expect(onReferenceChange).toHaveBeenLastCalledWith(expect.objectContaining({
+    reading: expect.objectContaining({view:"distribution"}),
+  }));
+});
+
 it("opens missing selections as joint coverage without changing material scope", () => {
   const project = vi.spyOn(projection, "spatialOverview");
   reader.mockReturnValue({value: { ...result, topology: { ...result.topology, languages: [{language_id: "language:a", object_key: "language:a"}] } }, pending: false});
@@ -1186,8 +1234,10 @@ it("keeps the original denominator until explicitly comparing and audits one sid
     initialReference={{...materialReference, query, object_keys: keys}} />);
   expect(screen.getByRole("button", {name: "统计全体"}).getAttribute("aria-pressed")).toBe("true");
   expect(screen.getAllByText("统计全体")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", {name: "统计全体"}));
   expect(screen.getByText("2 / 3")).toBeTruthy();
   expect(screen.getByText("高亮 1")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name: "与其余比较"}));
   fireEvent.click(screen.getByRole("button", {name: "与其余比较"}));
   const left = within(screen.getByRole("region", {name: "选区统计"}));
   const right = within(screen.getByRole("region", {name: "其余统计"}));

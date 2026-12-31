@@ -82,6 +82,8 @@ export function findingLabel(
   use?: Pick<Fact["positions"][number], "status" | "researcher_confirmed" | "decision">,
 ) {
   if (use?.status === "pending") return "需复核";
+  if (fact.judgment_kind === "hypothesis" && use?.researcher_confirmed)
+    return use.decision === "narrow" ? "限定范围的假设，待检验" : "已采用为假设，待检验";
   if (use?.researcher_confirmed)
     return use.decision === "narrow" ? "研究者限定范围" : "研究者已确认";
   if (fact.judgment_kind === "hypothesis") return "待检验的解释";

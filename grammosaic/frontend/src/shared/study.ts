@@ -441,6 +441,9 @@ export function useStudy(initial: Research) {
     processing,
     server,
     snapshot: () => base.current,
+    // A report link records the clicked passage and leaves the document in
+    // the same event. The rendered context still describes the previous frame.
+    readingPlace: () => desiredView.current.reading_place,
     commandBusy,
     viewPending:
       pending.current?.kind === "view" ||

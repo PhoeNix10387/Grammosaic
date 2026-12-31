@@ -80,7 +80,7 @@ export function DeskEvidence({
     );
   };
   return (
-    <section className="desk-evidence" aria-label="当前内容的依据">
+    <section className="desk-evidence" data-desk-reader="evidence" aria-label="当前内容的依据">
       <div className="desk-evidence-actions">
         <button type="button" onClick={() => inspect(target)}>查看完整依据与引用</button>
         {members && rows(members, members.row_indices, multiple && members.role === "numerator"

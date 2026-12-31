@@ -1,6 +1,9 @@
 import {
   databaseName,
+  materialCard,
   materialExcluded,
+  materialProduct,
+  materialReference,
   materialScopeText,
   readingLabel,
   sourceNumber,
@@ -14,6 +17,8 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type DragEventHandler,
+  type Ref,
 } from "react";
 import type { CardRef } from "../../shared/contracts";
 import type { Study } from "../../shared/study";
@@ -31,11 +36,12 @@ import { droppedMaterials } from "./droppedMaterials";
 import { FileShelf } from "../files/FileShelf";
 import { Readings } from "../knowledge/Readings";
 import { EvidenceReader, type Location } from "../evidence/EvidenceReader";
-import { LiteratureShelf } from "../sources/LiteratureShelf";
-import { TransformProvenance } from "../analysis/TransformEditor";
+import { LiteratureShelf, type OpenLiterature } from "../sources/LiteratureShelf";
+import { MaterialName } from "./MaterialName";
 import "./VariableBag.css";
 
 import { TableBrowser, type TableActions } from "../../app/TableBrowser";
+import type { MaterialEntry } from "../../app/useMaterialDesk";
 
 const groups = ["全部", "语言", "社会", "加工产物"] as const;
 type Group = (typeof groups)[number];
@@ -59,6 +65,14 @@ const naturalOrder = new Intl.Collator("en", {
   sensitivity: "base",
 });
 
+export type MaterialRowControls = {
+  checkbox: ReactNode;
+  drag: DragEventHandler;
+  descriptionId: string;
+  reference: ReturnType<typeof materialReference>;
+  explore?: () => void;
+};
+
 type Props = {
   study: Study;
   cards: CardRef[];
@@ -68,11 +82,16 @@ type Props = {
   onProcess?: (materialIds: string[]) => void;
   discover: () => void;
   focusMaterials?: string[];
-  openSource?: (source: { document_id: string; release: string }) => void;
+  openSource?: OpenLiterature;
   embedded?: boolean;
   tableActions?: TableActions;
   visible?: boolean;
-  entry?: { tab: MaterialTab; serial: number };
+  entry?: MaterialEntry;
+  deskView?: {
+    tab: "variables" | "tables";
+    compact: boolean;
+    row: (material: Material, controls: MaterialRowControls) => ReactNode;
+  };
   onLocate?: (material: Material) => void;
   readings?: ReadonlyMap<string, MaterialReadingSummary>;
 };
@@ -81,10 +100,16 @@ type Props = {
 function MaterialPanel({
   id,
   active,
+  standalone,
+  scrollRef,
+  reader,
   children,
 }: {
   id: string;
   active: boolean;
+  standalone?: boolean;
+  scrollRef?: Ref<HTMLDivElement>;
+  reader?: string;
   children: ReactNode;
 }) {
   const [visited, setVisited] = useState(active);
@@ -94,9 +119,11 @@ function MaterialPanel({
   return (
     <div
       className="bag-tab-content"
+      ref={scrollRef}
+      data-desk-reader={reader}
       id={`${id}-panel`}
-      role="tabpanel"
-      aria-labelledby={id}
+      role={standalone ? undefined : "tabpanel"}
+      aria-labelledby={standalone ? undefined : id}
       hidden={!active}
     >
       {(active || visited) && children}
@@ -122,6 +149,7 @@ function MaterialsBrowser({
   tableActions,
   visible = true,
   entry,
+  deskView,
   onLocate,
   readings,
 }: Props) {
@@ -133,30 +161,15 @@ function MaterialsBrowser({
     value: MaterialTab;
     entry?: Props["entry"];
   }>();
-  const tab =
+  const libraryTab =
     localTab &&
     localTab.entry?.serial === entry?.serial &&
     localTab.entry?.tab === entry?.tab
       ? localTab.value
       : (entry?.tab ?? "variables");
+  const tab = deskView?.tab ?? libraryTab;
   const [reading, setReading] = useState<Location>();
   const tabsId = useId();
-  const tooltipId = useId();
-  const [tooltip, setTooltip] = useState<{
-    text: string;
-    left: number;
-    top: number;
-  } | null>(null);
-  const tooltipView = tooltip && (
-    <div
-      id={tooltipId}
-      role="tooltip"
-      className="bag-tooltip"
-      style={{ left: tooltip.left, top: tooltip.top }}
-    >
-      {tooltip.text}
-    </div>
-  );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [removal, setRemoval] = useState<{
@@ -174,15 +187,16 @@ function MaterialsBrowser({
   const [revised, setRevised] = useState<string[]>([]);
   const [receiving, setReceiving] = useState(false);
   const [sort, setSort] = useState<"added" | "database">("added");
-  const [provenanceId, setProvenanceId] = useState<string>();
   const [exclusionsOpen, setExclusionsOpen] = useState(false);
   const selectTab = (value: MaterialTab) => {
     setLocalTab({ value, entry });
-    setTooltip(null);
   };
   const [startIndex, setStartIndex] = useState(0);
-  const [pageSize, setPageSize] = useState(6);
+  const [capacity, setCapacity] = useState(6);
+  // The scrolling desk keeps its page boundaries when the reader changes height.
+  const pageSize = deskView ? 12 : capacity;
   const pane = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const anchor = useRef<ReturnType<typeof selectionEntry> | null>(null);
   const { id: studyId, materials, exclusions, bag } = study.server;
   const pinned = new Set(bag);
@@ -197,22 +211,8 @@ function MaterialsBrowser({
   };
   const readingFor = (item: Material) =>
     item.adoption ? readings?.get(item.adoption.digest) : undefined;
-  const cardFor = (measurement: Material) =>
-    cards.find(
-      (card) =>
-        card.id === measurement.measurement.id &&
-        card.sha256 === measurement.measurement.sha256,
-    );
-  const productFor = (material: Material) =>
-    study.server.products?.find(
-      (product) =>
-        product.measurement.id === material.measurement.id &&
-        product.measurement.sha256 === material.measurement.sha256,
-    );
-  const inputNames = (product: NonNullable<ReturnType<typeof productFor>>) =>
-    product.input_materials.length
-      ? product.input_materials.map((item) => item.name)
-      : product.input_variable_ids;
+  const cardFor = (material: Material) => materialCard(material, cards);
+  const productFor = (material: Material) => materialProduct(material, study.server);
   const kindFor = (material: Material): Group =>
     productFor(material)
       ? "加工产物"
@@ -252,12 +252,7 @@ function MaterialsBrowser({
       .toLocaleLowerCase()
       .includes(searchText);
   });
-  const materialReference = (item: Material) => ({
-    kind: "material" as const,
-    material_id: item.id,
-    concept: study.draft.question,
-    ...(item.adoption && { adoption_digest: item.adoption.digest }),
-  });
+  const referenceFor = (item: Material) => materialReference(item, study.draft.question);
   const versions = new Map(registered.map(selectionEntry));
   const isSelected = (item: Material) => selected.get(item.id) === versions.get(item.id);
   const selectedItems = registered.filter(isSelected);
@@ -275,9 +270,7 @@ function MaterialsBrowser({
   );
   const registryIdentity = JSON.stringify([...versions]);
   const managedMaterial = registered.find((item) => item.id === editingId);
-  const focused = registered.find((item) => item.id === provenanceId);
   const soleSelection = selectedItems.length === 1 ? selectedItems[0] : null;
-  const focusedProduct = focused && productFor(focused);
   useLayoutEffect(() => {
     if (selectedItems.length !== selected.size) {
       const changed = registered.filter((item) => selected.has(item.id) && !isSelected(item));
@@ -287,7 +280,6 @@ function MaterialsBrowser({
     if (anchor.current && versions.get(anchor.current[0]) !== anchor.current[1])
       anchor.current = null;
     if (!managedMaterial) setEditingId(undefined);
-    if (!focused) setProvenanceId(undefined);
   }, [registryIdentity]);
   useLayoutEffect(() => {
     if (!focusMaterials?.length) return;
@@ -302,14 +294,14 @@ function MaterialsBrowser({
   }, [focusMaterials]);
   useLayoutEffect(() => {
     const element = pane.current;
-    if (!element || !visible || tab !== "variables") return;
+    if (!element || !visible || deskView || tab !== "variables") return;
     const fitRows = (height: number) => {
       if (height <= 0) return;
       const rowHeight =
         parseFloat(
           getComputedStyle(element).getPropertyValue("--material-row-height"),
         ) || 84;
-      setPageSize(Math.max(1, Math.floor(height / rowHeight)));
+      setCapacity(Math.max(1, Math.floor(height / rowHeight)));
     };
     fitRows(element.clientHeight);
     if (typeof ResizeObserver === "undefined") return;
@@ -318,11 +310,10 @@ function MaterialsBrowser({
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [visible, tab, hasMaterials]);
+  }, [visible, tab, hasMaterials, !!deskView]);
   useEffect(() => {
     if (pane.current) pane.current.scrollTop = 0;
-    setTooltip(null);
-  }, [currentPage, query, group, sort, focusMaterials]);
+  }, [startIndex, query, group, sort, focusMaterials]);
   const closeManagement = () => {
     setEditingId(undefined);
     setError("");
@@ -332,7 +323,7 @@ function MaterialsBrowser({
     if (removal && !removal.unread) setRemoval(undefined);
     setRevised([]);
     const next = new Map(selected);
-    const start = matches.findIndex((item) => item.id === anchor.current?.[0]);
+    const start = matches.findIndex(item => item.id === anchor.current?.[0] && isSelected(item));
     const end = matches.indexOf(measurement);
     if (shift && start >= 0 && end >= 0) {
       for (const item of matches.slice(Math.min(start, end), Math.max(start, end) + 1))
@@ -343,7 +334,7 @@ function MaterialsBrowser({
       next.set(...selectionEntry(measurement));
     }
     setSelected(next);
-    anchor.current = selectionEntry(measurement);
+    anchor.current = next.has(measurement.id) ? selectionEntry(measurement) : null;
   };
   const remaining = removal?.items.filter((item) => pinned.has(item.id)) ?? [];
   const outside = removal?.items.filter((item) => !pinned.has(item.id)) ?? [];
@@ -427,6 +418,7 @@ function MaterialsBrowser({
             type="button"
             aria-pressed={group === value}
             onClick={() => {
+              if (group === value) return;
               setGroup(value);
               setStartIndex(0);
             }}
@@ -439,23 +431,58 @@ function MaterialsBrowser({
   const interpretationFor = (item: Material) =>
     readingLabel(readingFor(item)) ||
     (item.adoption ? "已采用，判读待核对" : "未指定判读");
+  const drag = (measurement: Material): DragEventHandler => event => {
+    const moving = isSelected(measurement) ? selectedItems : [measurement];
+    writeResearchElementsDrag(event.dataTransfer, studyId, moving.map(referenceFor),
+      moving.length === 1 ? measurement.name : undefined);
+  };
+  const focusSelection = () => {
+    const checked = pane.current?.querySelector<HTMLInputElement>("input[type=checkbox]:checked");
+    (checked ?? searchInput.current)?.focus();
+  };
+  const checkbox = (measurement: Material, descriptionId: string) => (
+    <input
+      type="checkbox"
+      checked={isSelected(measurement)}
+      aria-label={`选择 ${measurement.name}`}
+      aria-describedby={descriptionId}
+      onKeyDown={event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        const boxes = pane.current?.querySelectorAll<HTMLInputElement>("input[type=checkbox]");
+        if (!boxes) return;
+        const at = Array.from(boxes).indexOf(event.currentTarget);
+        const next = boxes[at + (event.key === "ArrowDown" ? 1 : -1)];
+        if (next) {
+          event.preventDefault();
+          next.focus({ preventScroll: true });
+          next.scrollIntoView?.({ block: "nearest" });
+        }
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        toggle(measurement, event.shiftKey);
+      }}
+      onChange={() => {}}
+    />
+  );
   const row = (measurement: Material, index: number) => {
-    const card = cardFor(measurement);
+    const descriptionId = `${tabsId}-description-${index}`;
+    if (deskView) return deskView.row(measurement, {
+      checkbox: checkbox(measurement, descriptionId),
+      drag: drag(measurement),
+      descriptionId,
+      reference: referenceFor(measurement),
+      explore: onExplore && (() => onExplore([measurement.id])),
+    });
+    const metaId = `${tabsId}-meta-${index}`;
+    const descriptions = `${metaId} ${descriptionId}`;
     const name = measurement.name;
-    const product = productFor(measurement);
-    const inspection = !product
-      ? "定义"
-      : product.method.kind === "code"
-        ? "定义与加工依据"
-        : "定义与加工前后";
-    const sourceName = card?.name || name;
-    const title = name === sourceName ? name : `${name} · ${sourceName}`;
     const kind = kindFor(measurement);
-    const published = !product && sourceNumber(measurement.measurement.id);
+    const published = !productFor(measurement) && sourceNumber(measurement.measurement.id);
     const scope = materialScopeText(measurement,readingFor(measurement));
     const interpretation = interpretationFor(measurement);
     const basis = readingFor(measurement)?.basis;
-    const descriptionId = `${tabsId}-description-${index}`;
     const checked = isSelected(measurement);
     return (
       <li
@@ -464,63 +491,19 @@ function MaterialsBrowser({
         data-material-id={measurement.id}
         draggable
         data-selected={checked || undefined}
-        onDragStart={(event) => {
-          const moving = checked ? selectedItems : [measurement];
-          writeResearchElementsDrag(
-            event.dataTransfer,
-            study.server.id,
-            moving.map(materialReference),
-          );
-        }}
+        onDragStart={drag(measurement)}
       >
-        <input
-          type="checkbox"
-          checked={checked}
-          aria-label={`选择 ${name}`}
-          aria-describedby={descriptionId}
-          onClick={(event) => {
-            event.stopPropagation();
-            toggle(measurement, event.shiftKey);
-          }}
-          onChange={() => {}}
-        />
-        <button
-          type="button"
-          className="bag-item-label"
-          aria-pressed={checked}
-          aria-label={[name, kind, published].filter(Boolean).join(" ")}
-          aria-describedby={
-            tooltip?.text === title
-              ? `${descriptionId} ${tooltipId}`
-              : descriptionId
-          }
-          onFocus={(event) => {
-            if (title.length <= 28) return;
-            const rect = event.currentTarget.getBoundingClientRect();
-            setTooltip({
-              text: title,
-              left: Math.max(8, Math.min(rect.left, window.innerWidth - 328)),
-              top: Math.max(
-                8,
-                Math.min(rect.bottom + 4, window.innerHeight - 160),
-              ),
-            });
-          }}
-          onBlur={() => setTooltip(null)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && tooltip) {
-              event.stopPropagation();
-              setTooltip(null);
-            }
-          }}
-          onClick={(event) => {
-            setTooltip(null);
-            toggle(measurement, event.shiftKey);
-          }}
-        >
-          <span className="bag-item-title" title={title}>
-            <span className="bag-item-name">{name}</span>
-            <span className="bag-item-meta">
+        {checkbox(measurement, descriptions)}
+        <div className="bag-item-label">
+          <div className="bag-item-title">
+            <MaterialName
+              material={measurement}
+              study={study}
+              cards={cards}
+              onRead={openCard}
+              descriptionId={descriptions}
+            />
+            <span className="bag-item-meta" id={metaId}>
               <span>{kind}</span>
               {published && (
                 <span className="bag-item-source">{published}</span>
@@ -529,7 +512,7 @@ function MaterialsBrowser({
                 <span className="bag-unpinned">未固定</span>
               )}
             </span>
-          </span>
+          </div>
           <span className="bag-item-description" id={descriptionId}>
             <span className="bag-item-scope" title={scope}>
               {scope}
@@ -542,32 +525,8 @@ function MaterialsBrowser({
               {basis && <small>{basis}</small>}
             </span>
           </span>
-        </button>
+        </div>
         <div className="bag-row-actions">
-          {(!product || card) && (
-            <button
-              type="button"
-              className="text-button"
-              title={`查看${inspection}`}
-              aria-label={`查看 ${name} 的${inspection}`}
-              aria-describedby={descriptionId}
-              onClick={() => openCard(measurement)}
-            >
-              <Icon name="book" size={15} />
-            </button>
-          )}
-          {product && !card && (
-            <button
-              type="button"
-              className="text-button"
-              title="加工依据"
-              aria-label={`查看 ${name} 的加工依据`}
-              aria-describedby={descriptionId}
-              onClick={() => setProvenanceId(measurement.id)}
-            >
-              <Icon name="info" size={15} />
-            </button>
-          )}
           {onLocate && (
             <button
               type="button"
@@ -606,7 +565,7 @@ function MaterialsBrowser({
       className="bag-management"
       close={closeManagement}
       initialFocusRef={renameInput}
-      discussionReference={materialReference(managedMaterial)}
+      discussionReference={referenceFor(managedMaterial)}
     >
       <div
         className="bag-material-management"
@@ -800,86 +759,119 @@ function MaterialsBrowser({
           <div className="bag-selection-summary">
             <span aria-live="polite">已选 {selectedItems.length}</span>
             {hiddenSelected.length > 0 && (
-              <details className="bag-hidden-selection">
-                <summary>含 {hiddenSelected.length} 项未显示</summary>
-                <ul aria-label="未显示的所选材料">
-                  {hiddenSelected.map((item) => (
+              <>
+                <button
+                  type="button"
+                  className="text-button bag-review-selection"
+                  popoverTarget={`${tabsId}-hidden`}
+                >
+                  含 {hiddenSelected.length} 项未显示
+                </button>
+                <ul
+                  popover="auto"
+                  id={`${tabsId}-hidden`}
+                  className="bag-hidden-selection"
+                  aria-label="未显示的所选材料"
+                >
+                  {hiddenSelected.map((item, index) => (
                     <li key={item.id}>
                       <strong>{item.name}</strong>
-                      <span>
-                        {materialScopeText(item,readingFor(item))}， {interpretationFor(item)}
+                      <span id={`${tabsId}-hidden-${index}`}>
+                        {[
+                          matches.includes(item) ? "其他页" : "筛选外",
+                          sourceNumber(item.measurement.id),
+                          materialScopeText(item, readingFor(item)),
+                          interpretationFor(item),
+                        ].filter(Boolean).join("，")}
                       </span>
+                      <button
+                        type="button"
+                        className="text-button"
+                        aria-label={`取消勾选 ${item.name}`}
+                        aria-describedby={`${tabsId}-hidden-${index}`}
+                        onClick={event => {
+                          const buttons = event.currentTarget.closest("ul")?.querySelectorAll("button");
+                          const next = buttons?.[index + 1] ?? buttons?.[index - 1];
+                          if (next) next.focus();
+                          else focusSelection();
+                          toggle(item, false);
+                        }}
+                      >
+                        取消勾选
+                      </button>
                     </li>
                   ))}
                 </ul>
-              </details>
+              </>
             )}
+          </div>
+          {onExplore && (
+            <button
+              type="button"
+              className="primary"
+              aria-label={
+                soleSelection ? `探索所选：${soleSelection.name}` : undefined
+              }
+              title="按当前材料探索，已打开时接着看"
+              onClick={() => onExplore(selectedItems.map(identity))}
+            >
+              探索所选
+            </button>
+          )}
+          {onProcess && (
+            <button
+              type="button"
+              onClick={() => onProcess(selectedItems.map(identity))}
+            >
+              加工与范围
+            </button>
+          )}
+          <CiteSelection
+            researchId={studyId}
+            reference={referenceFor(selectedItems[0])}
+            contextReferences={selectedItems.slice(1).map(referenceFor)}
+            label="就所选提问"
+            selectionLabel={soleSelection?.name}
+          />
+          {selectedPinned.length > 0 && !removal && (
             <button
               type="button"
               className="text-button"
-              onClick={() => {
-                setSelected(new Map());
-                setRevised([]);
-                anchor.current = null;
-              }}
+              aria-label={`不再固定（${selectedPinned.length}）`}
+              title="取消固定后仍可在全部材料中使用"
+              disabled={busy}
+              onClick={() => void remove(selectedPinned)}
             >
-              清除选择
+              不再固定
+              {selectedUnpinned.length > 0 && ` ${selectedPinned.length} 项`}
             </button>
-          </div>
-          <div className="bag-next">
-            {selectedPinned.length > 0 && !removal && (
-              <button
-                type="button"
-                className="text-button"
-                aria-label={`不再固定（${selectedPinned.length}）`}
-                title="取消固定后仍可在全部材料中使用"
-                disabled={busy}
-                onClick={() => void remove(selectedPinned)}
-              >
-                不再固定
-                {selectedUnpinned.length > 0 && ` ${selectedPinned.length} 项`}
-              </button>
-            )}
-            {selectedUnpinned.length > 0 && (
-              <button
-                type="button"
-                className="text-button"
-                aria-label={`固定所选（${selectedUnpinned.length}）`}
-                disabled={busy || !!removal?.unread}
-                onClick={() => void pin(selectedUnpinned)}
-              >
-                固定
-                {selectedPinned.length > 0
-                  ? ` ${selectedUnpinned.length} 项`
-                  : "所选"}
-              </button>
-            )}
-            <CiteSelection
-              researchId={studyId}
-              reference={materialReference(selectedItems[0])}
-              contextReferences={selectedItems.slice(1).map(materialReference)}
-            />
-            {onProcess && (
-              <button
-                type="button"
-                onClick={() => onProcess(selectedItems.map(identity))}
-              >
-                加工与范围
-              </button>
-            )}
-            {onExplore && (
-              <button
-                type="button"
-                className="primary"
-                aria-label={
-                  soleSelection ? `探索分布：${soleSelection.name}` : undefined
-                }
-                onClick={() => onExplore(selectedItems.map(identity))}
-              >
-                {soleSelection ? "探索分布" : "探索共同分布"}
-              </button>
-            )}
-          </div>
+          )}
+          {selectedUnpinned.length > 0 && (
+            <button
+              type="button"
+              className="text-button"
+              aria-label={`固定所选（${selectedUnpinned.length}）`}
+              disabled={busy || !!removal?.unread}
+              onClick={() => void pin(selectedUnpinned)}
+            >
+              固定
+              {selectedPinned.length > 0
+                ? ` ${selectedUnpinned.length} 项`
+                : "所选"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => {
+              focusSelection();
+              setSelected(new Map());
+              setRevised([]);
+              anchor.current = null;
+            }}
+          >
+            清除选择
+          </button>
         </>
       ) : (
         !removal && (
@@ -887,7 +879,7 @@ function MaterialsBrowser({
             {onAddToExploration
               ? "勾选变量，或将变量拖到“加入当前探索”。"
               : "勾选变量后可一起探索、加工或引用。"}
-            按住 Shift 可连续选择。
+            {registered.length > 1 && "按住 Shift 可连续选择。"}
           </span>
         )
       )}
@@ -921,6 +913,29 @@ function MaterialsBrowser({
       查找变量
     </button>
   );
+  const pagination = pages > 1 && (
+    <nav className="bag-pagination" aria-label="变量分页">
+      <button
+        type="button"
+        aria-label="变量上一页"
+        disabled={!currentPage}
+        onClick={() => setStartIndex((currentPage - 1) * pageSize)}
+      >
+        <Icon name="chevron-left" size={16} />
+      </button>
+      <span>
+        {currentPage + 1} / {pages}
+      </span>
+      <button
+        type="button"
+        aria-label="变量下一页"
+        disabled={currentPage + 1 >= pages}
+        onClick={() => setStartIndex((currentPage + 1) * pageSize)}
+      >
+        <Icon name="chevron-right" size={16} />
+      </button>
+    </nav>
+  );
   const variables = (
     <>
       <div className="bag-variables-tools">
@@ -929,6 +944,7 @@ function MaterialsBrowser({
           <input
             type="search"
             className="bag-search-input"
+            ref={searchInput}
             aria-label="查找本研究变量"
             placeholder="查找名称、编号、范围或判读"
             value={query}
@@ -939,7 +955,7 @@ function MaterialsBrowser({
           />
         </div>
         {(kinds.size > 1 || group !== "全部") && filters()}
-        <label className="bag-sort">
+        {registered.length > 1 && <label className="bag-sort">
           <Icon name="sort" size={16} />
           <select
             aria-label="材料排序"
@@ -952,45 +968,23 @@ function MaterialsBrowser({
             <option value="added">添加顺序</option>
             <option value="database">数据库 / 编号</option>
           </select>
-        </label>
+        </label>}
+        {deskView && pagination}
       </div>
-      <div className="bag-headings">
+      {!deskView && <div className="bag-headings">
         <span>
           变量与来源
           {matches.length !== registered.length && ` · ${matches.length} 项`}
         </span>
         <span>范围与类别</span>
         <span>采用的判读</span>
-        {pages > 1 && (
-          <nav className="bag-pagination" aria-label="变量分页">
-            <button
-              type="button"
-              aria-label="变量上一页"
-              disabled={!currentPage}
-              onClick={() => setStartIndex((currentPage - 1) * pageSize)}
-            >
-              <Icon name="chevron-left" size={16} />
-            </button>
-            <span>
-              {currentPage + 1} / {pages}
-            </span>
-            <button
-              type="button"
-              aria-label="变量下一页"
-              disabled={currentPage + 1 >= pages}
-              onClick={() => setStartIndex((currentPage + 1) * pageSize)}
-            >
-              <Icon name="chevron-right" size={16} />
-            </button>
-          </nav>
-        )}
-      </div>
+        {pagination}
+      </div>}
       <div
-        className="bag-list-pane"
-        ref={pane}
-        onScroll={() => setTooltip(null)}
+        className={deskView ? "desk-rows" : "bag-list-pane"}
+        ref={deskView ? undefined : pane}
       >
-        <ul className="bag-items">{pageItems.map(row)}</ul>
+        {deskView ? pageItems.map(row) : <ul className="bag-items">{pageItems.map(row)}</ul>}
         {!matches.length && (
           <div className="bag-empty">
             <p>没有匹配的变量</p>
@@ -1007,7 +1001,7 @@ function MaterialsBrowser({
           </div>
         )}
       </div>
-      {selection}
+      {(!deskView || selectedItems.length > 0 || pinResult || revised.length > 0) && selection}
     </>
   );
 
@@ -1015,10 +1009,11 @@ function MaterialsBrowser({
     <>
       <Container
         className="variable-bag"
+        data-desk-view={deskView?.tab}
         aria-label={embedded ? undefined : "全部材料"}
         hidden={!visible}
       >
-        <div className="bag-browser-header">
+        {!deskView && <div className="bag-browser-header">
           <div
             className="bag-material-tabs"
             role="tablist"
@@ -1078,12 +1073,13 @@ function MaterialsBrowser({
               {hasMaterials && openDiscovery}
             </>
           )}
-        </div>
+        </div>}
         <MaterialPanel
+          standalone={!!deskView}
           id={`${tabsId}-tables`}
           active={visible && tab === "tables"}
         >
-          {tableActions && <TableBrowser actions={tableActions} active={visible && tab === "tables"} />}
+          {tableActions && <TableBrowser actions={tableActions} active={visible && tab === "tables"} compact={deskView?.compact} />}
         </MaterialPanel>
         <MaterialPanel
           id={`${tabsId}-readings`}
@@ -1112,9 +1108,12 @@ function MaterialsBrowser({
           id={`${tabsId}-literature`}
           active={visible && tab === "literature"}
         >
-          <LiteratureShelf study={study} openSource={openSource} />
+          <LiteratureShelf study={study} openSource={openSource} active={visible && tab === "literature"} />
         </MaterialPanel>
         <MaterialPanel
+          standalone={!!deskView}
+          scrollRef={deskView ? pane : undefined}
+          reader={deskView ? JSON.stringify([group, sort, query, startIndex, pageItems[0]?.id]) : undefined}
           id={`${tabsId}-variables`}
           active={visible && tab === "variables"}
         >
@@ -1180,7 +1179,6 @@ function MaterialsBrowser({
               {error}
             </p>
           )}
-          {tooltipView}
         </MaterialPanel>
       </Container>
       {visible && tab === "variables" && materialManagement}
@@ -1253,20 +1251,6 @@ function MaterialsBrowser({
               {error}
             </p>
           )}
-        </Modal>
-      )}
-      {visible && tab === "variables" && focused && focusedProduct && (
-        <Modal
-          title={`${focused.name} · 加工依据`}
-          discussionReference={materialReference(focused)}
-          layout="reading"
-          close={() => setProvenanceId(undefined)}
-        >
-          <TransformProvenance
-            product={focusedProduct}
-            research={studyId}
-            inputNames={inputNames(focusedProduct)}
-          />
         </Modal>
       )}
     </>

@@ -1080,6 +1080,9 @@ it("restores a saved batch, checked choices and both reading positions after rem
   );
   await screen.findByRole("tablist", { name: "原定义读法" });
   expect(restored.container.querySelector(".card-reader")!.scrollTop).toBe(100);
+  fireEvent.click(concept(/^Hierarchy/));
+  expect(screen.getByText("2 / 2")).toBeTruthy();
+  expect(restored.container.querySelector(".card-reader")!.scrollTop).toBe(100);
   fireEvent.click(screen.getByRole("button", { name: "返回候选列表" }));
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "预览 Hierarchy 12" }),

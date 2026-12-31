@@ -3,6 +3,11 @@ import type { CodeArtifact } from "../../shared/api/code";
 import { Icon, type IconName } from "../../shared/Icon";
 import "./artifact-cover.css";
 
+/** Only image elements request an SVG display copy. The saved URL still names the original. */
+export function artifactImageSource(url: string, mediaType: string) {
+  return mediaType === "image/svg+xml" ? url + "?preview=true" : url;
+}
+
 /** Reuse the saved image; native views keep a symbol without loading their data. */
 export function ArtifactCover({
   artifact,
@@ -27,7 +32,7 @@ export function ArtifactCover({
       {image && !unavailable ? (
         <img
           key={identity}
-          src={image.url}
+          src={artifactImageSource(image.url, image.media_type)}
           alt=""
           loading="lazy"
           decoding="async"

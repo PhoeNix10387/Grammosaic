@@ -55,6 +55,7 @@ export function Modal({
   headingContent,
   open = true,
   close,
+  closeLabel,
   children,
   className,
   layout = "default",
@@ -69,6 +70,7 @@ export function Modal({
   title: string;
   headingContent?: React.ReactNode;
   close?: () => void;
+  closeLabel?: string;
   children: React.ReactNode;
   className?: string;
   layout?: "default" | "reading";
@@ -91,7 +93,7 @@ export function Modal({
     setDockCollapsed(false);
     setCompactView(current => current && "assistant");
   };
-  const [assistantWidth, setAssistantWidth] = useState(dockPlace?.width ?? 380);
+  const [assistantWidth, setAssistantWidth] = useState(dockPlace?.width ?? 342);
   const [availableWidth, setAvailableWidth] = useState(
     () => window.innerWidth - 32,
   );
@@ -267,12 +269,12 @@ export function Modal({
         {close && (
           <button
             type="button"
-            className="close"
-            aria-label="关闭窗口"
-            title="关闭窗口"
+            className={closeLabel ? "modal-return" : "close"}
+            aria-label={closeLabel || "关闭窗口"}
+            title={closeLabel || "关闭窗口"}
             onClick={close}
           >
-            <Icon name="close" size={18} />
+            {closeLabel ? <><Icon name="arrow-left" size={15} />{closeLabel}</> : <Icon name="close" size={18} />}
           </button>
         )}
       </div>

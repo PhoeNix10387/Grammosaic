@@ -10,9 +10,8 @@
 .report-note-call:is(:hover, :focus-visible) { text-decoration: underline; }
 .report-note-call:target { background: #fff0d8; }
 #report-notes li:target {
-  background: linear-gradient(90deg, #fff8ef, transparent);
+  background: #fff3df;
   outline: none;
-  box-shadow: inset 3px 0 #dc8d33;
 }
 .report-fold > summary { color: #60513f; cursor: pointer; font-size: .91em; }
 .report-fold > summary:is(:hover, :focus-visible) { text-decoration: underline; }

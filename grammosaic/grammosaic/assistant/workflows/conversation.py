@@ -8,6 +8,7 @@ from grammosaic.assistant.tasks.session import SessionPrompt
 class ModelExchange:
     hosted = False
     opening = False
+    draft_title = False
 
     def __init__(self, client, owner, surface, thinking, saved, check_active):
         self.client = client
@@ -28,9 +29,11 @@ class ModelExchange:
         return await self.client.respond(**self.request(messages, tools, schema))
 
     def request(self, messages, tools, schema):
+        draft_title = self.opening and self.draft_title and schema is None
         return dict(
             owner_id=self.owner, input=messages, tools=tools, schema=schema,
             name="research_opening" if self.opening else "research_step", thinking=self.thinking,
+            **({"draft_title": True} if draft_title else {}),
         )
 
 

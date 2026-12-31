@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { PatternComparison } from "./PatternComparison";
 import { patternDimensions, patternFocus } from "./patternComparison";
-import { selectedSampleReading, spatialOverview } from "./spatialOverview";
+import { selectedSampleReading, selectionObjects, spatialOverview } from "./spatialOverview";
 import type { VisualizationPlotData } from "../../shared/api/visualizations";
 import { classificationFixture } from "./__fixtures__/classification";
 
@@ -107,8 +107,9 @@ it("uses the same selected sites for original records, map and tree even without
     "b",
   ]);
   expect(keys).toEqual(["original:L1"]);
+  expect(selectionObjects(data, {missing_pattern: missing, missing_scope: scope})).toEqual(keys);
   expect(
-    selectedSampleReading(data, missing, null, keys).audit.site_indices,
+    selectedSampleReading(data, { missing_pattern: missing, missing_scope: scope, object_keys: keys }).audit.site_indices,
   ).toEqual([1]);
   const plot = spatialOverview(
     data,

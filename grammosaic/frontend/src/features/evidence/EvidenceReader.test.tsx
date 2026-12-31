@@ -1,16 +1,15 @@
 // @vitest-environment jsdom
-import type { ReactNode } from "react";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { ProgressReport } from "../../shared/api/report";
 import { request } from "../../shared/api/client";
 import { reportOriginal } from "../report/reportOriginals";
 import { EvidenceReader, ScriptRevisionReader, VisitOriginal, type Location } from "./EvidenceReader";
 
-vi.mock("../../shared/Modal", () => ({
-  Modal: ({ children, headingContent }: { children: ReactNode; headingContent?: ReactNode }) =>
-    <div>{headingContent}<div className="modal-body">{children}</div></div>,
-}));
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+});
 vi.mock(import("../../shared/api/client"), async (original) => ({
   ...await original(), request: vi.fn(),
 }));
@@ -502,6 +501,29 @@ it("opens the cited page and region from a report without treating the old reque
   expect(screen.getByRole("button", {name:"取消选区"})).toBeTruthy();
 });
 
+it("keeps the cited PDF wording beside its physical page without granting image access", async () => {
+  const target = {kind: "passage", id: "result:paper", pointer: "/data/value/text/@5:14"} as const;
+  const source = {kind: "upload", id: "the-cited-copy"};
+  const image = {source, version: "a".repeat(64), title: "paper.pdf", page: 4, total_pages: 10};
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: image.title, excerpt: {label: image.title},
+    original: {text: "selection", page_image: image},
+  }).mockResolvedValueOnce({...image, scope: "none", revision: 0, regions: []})
+    .mockReturnValueOnce(new Promise(() => {}));
+  open(target);
+  expect(await screen.findByText("selection")).toBeDefined();
+  expect(screen.getByText(/文件第 4 页/)).toBeDefined();
+  expect(screen.getAllByText("paper.pdf")).toHaveLength(1);
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", {name: "查看原页"}));
+  await screen.findByText("未允许助手查看图像");
+  expect(vi.mocked(request).mock.calls.slice(1).map(([url, init]) => [url, JSON.parse(String(init?.body))]))
+    .toEqual([
+      ["/researches/study/page-images/inspect", {source}],
+      ["/researches/study/page-images/preview", {source, version: image.version, page: 4}],
+    ]);
+});
+
 it("keeps a note's page evidence in its reading trail when that original has changed", async () => {
   const note = {kind:"knowledge", id:"note"} as const;
   const target = {kind:"passage", id:"result:diagram", pointer:"/data/value"} as const;
@@ -985,8 +1007,12 @@ it("keeps the return to the cited edition reachable inside the evidence dialog",
   vi.mocked(request).mockResolvedValueOnce({ target, title: "组内比较", original: {text: "七组资料"} });
   render(<EvidenceReader research="study" target={target} close={close} returnToReport={back} />);
   await screen.findByText("七组资料");
+  expect(screen.queryByRole("button", {name:"关闭窗口"})).toBeNull();
   fireEvent.click(screen.getByRole("button", {name:"返回报告"}));
   expect(back).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+  fireEvent(screen.getByRole("dialog"), new Event("cancel"));
+  expect(back).toHaveBeenCalledTimes(2);
   expect(close).not.toHaveBeenCalled();
 });
 

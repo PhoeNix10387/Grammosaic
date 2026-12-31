@@ -138,6 +138,7 @@ const variable = (id: string): DiscussionRequest => ({
 });
 function View({
   workStatusManaged,
+  files,
   discussion,
   attachmentRequest,
   tasks = [originalTask],
@@ -155,6 +156,7 @@ function View({
   resume,
 }: {
   workStatusManaged?: boolean;
+  files?: S["ResearchFile"][];
   openPair?: React.ComponentProps<typeof Assistant>["onOpenDelivery"];
   resume?: React.ComponentProps<typeof Assistant>["onResumePosition"];
   discussion?: DiscussionRequest;
@@ -187,7 +189,7 @@ function View({
           ...study, context: { ...study.context, reading_place: {
             discussion: { task_id: lastRead.id, generation: lastRead.generation },
           } },
-        } : study}
+        } : files ? { ...study, server: { ...study.server, files } } : study}
         inquiryAtSend={inquiryAtSend}
         assistance={{ ...assistance, tasks, loadingTasks, acceptedMessage, replaceMessage, unconfirmed }}
         openCard={vi.fn()}
@@ -327,6 +329,44 @@ it("sends an ordinary follow-up under the current waiting discussion", async () 
   );
   expect(writes).toHaveLength(0);
   expect(assistance.command).not.toHaveBeenCalled();
+});
+
+it("moves file selection to the active answer without mixing questions or the ordinary draft", async () => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  questions = [question, { ...question, id: "q2", question: "另一组记录呢？" }]
+    .map(value => ({ ...value, options: [], researcher_action: "upload_file" }));
+  const files = ["first", "second"].map((id, index) => ({
+    id, filename: id + ".csv", created_at: "2026-12-17", size: 4, purpose: "data",
+    sha256: String(index).repeat(64),
+  } as S["ResearchFile"]));
+  const { rerender } = render(<View files={files} />);
+  await screen.findByRole("heading", { name: question.question });
+  const first = within(questionCard(question.question));
+  const second = within(questionCard(questions[1].question));
+  const choose = (filename: RegExp) => {
+    fireEvent.click(screen.getByRole("checkbox", { name: filename }));
+    fireEvent.click(screen.getByRole("button", { name: "附到回答" }));
+  };
+  fireEvent.click(first.getByRole("button", { name: "上传或选择文件" }));
+  choose(/first\.csv/);
+  expect(first.queryByRole("button", { name: "上传或选择文件" })).toBeNull();
+  expect(second.getByRole("button", { name: "上传或选择文件" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "附文件" }));
+  choose(/second\.csv/);
+  exitAnswer();
+  expect(message().value).toBe("未发送的普通消息");
+  expect(screen.queryByRole("button", { name: /\.csv/ })).toBeNull();
+  fillAnswer(questionCard(question.question));
+  expect(screen.getByRole("button", { name: "first.csv" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "second.csv" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "附文件" }));
+  expect(screen.getByRole("dialog", { name: "附文件" })).toBeTruthy();
+  rerender(<View files={files} newDiscussion />);
+  expect(screen.queryByRole("dialog", { name: "附文件" })).toBeNull();
+  expect(message().value).toBe("未发送的普通消息");
+  expect(writes).toHaveLength(0);
+  expect(assistance.send).not.toHaveBeenCalled();
 });
 
 it("puts the answer and its qualification before compact suggestions, with one message field", async () => {
@@ -565,7 +605,7 @@ kind:"code",run_id:"original",artifact_name:"inputs.csv",row_indices:[50,51]} sa
   expect(clearReferences).not.toHaveBeenCalled();
   rerender(<View discussion={ordinaryReference} newDiscussion />);
   expect(message().value).toBe("未发送的普通消息");
-  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
   await waitFor(() =>
     expect(assistance.send).toHaveBeenCalledWith("未发送的普通消息", {
       references: [ordinaryReference],
@@ -953,6 +993,39 @@ it("keeps the draft on its selected row when a background answer completes the s
   }));
 });
 
+it.each(["current", "previous"])("reopens the original user's selection from a %s background delivery without changing a draft", async when => {
+  questions = [];
+  const map = {
+    kind: "visualization", visualization_id: "original", reading: "map", selection_mode: "compare",
+    object_keys: ["language:one"], site_indices: [3], selection_label: "原问题的选区",
+  } satisfies DiscussionRequest;
+  const first = { ...originalTask, status: "succeeded", result: {
+    text: "正在比较各语系。", disposition: "wait_background",
+  }, viewing:map } as Task;
+  const delivery = { ...first, id: "notice", origin: "host_continuation", parent_id: first.id,
+    background_from: { task_id:first.id, generation:first.generation }, viewing:null,
+    question: "Internal notice", result: { text: "比较已完成。", disposition: "deliver" },
+  } as Task;
+  const tasks = when === "current" ? [first, delivery] : [first, delivery, turns[2]];
+  const resume = vi.fn();
+  const originalRows = rows([6, 4]);
+  const {rerender} = render(<View tasks={tasks} implicit={originalRows} resume={resume} />);
+  fireEvent.change(message(), {target:{value:"这两行"}});
+  if (when === "previous") fireEvent.click(screen.getByRole("button", {name:"查看上一轮"}));
+  fireEvent.click(screen.getByRole("button", { name:/回到原图.*原问题的选区/ }));
+  expect(resume).toHaveBeenCalledExactlyOnceWith({ ...map, scroll:0 });
+  rerender(<View tasks={tasks} implicit={map} resume={resume} />);
+  expect(message().value).toBe("这两行");
+  expect(screen.getByText("草稿所指")).toBeTruthy();
+  fireEvent.change(message(), {target:{value:"这两行来自同一个语系吗？"}});
+  rerender(<View tasks={tasks} implicit={originalRows} resume={resume} />);
+  expect(screen.queryByText("草稿所指")).toBeNull();
+  fireEvent.keyDown(message(), {key:"Enter",ctrlKey:true});
+  await waitFor(() => expect(assistance.send).toHaveBeenCalledExactlyOnceWith("这两行来自同一个语系吗？", {
+    parentTaskId: tasks.at(-1)!.id, viewing: originalRows, references: [],
+  }));
+});
+
 it("preserves exact members and parent when a separate discussion arrives while writing", async () => {
   questions = [];
   const original = { ...originalTask, status: "succeeded" as const };
@@ -1099,7 +1172,7 @@ it("sends a follow-up from an early artifact and links back to the resumed work"
   } as Task;
   const view = render(<View tasks={[original]} implicit={chart} discussion={attached} />);
   fireEvent.change(message(), { target: { value: child.question } });
-  fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
   await waitFor(() => expect(assistance.send).toHaveBeenCalledWith(child.question, {
     references: [attached], viewing: chart, parentTaskId: original.id,
   }));

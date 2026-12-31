@@ -122,7 +122,7 @@
 .saved-sample :is(.sample-views,.view-segment,.sample-filters) button {
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--text-body);
   padding: 4px 10px;
   box-shadow: none;
   border: 0;
@@ -139,7 +139,7 @@
 }
 .sample-views { margin-inline-start: var(--space-inline); }
 .sample-views > span { font-size: 12px; color: var(--color-text-secondary); }
-.sample-selection { font-size: 13px; white-space: nowrap; gap: 8px; }
+.sample-selection { font-size: var(--text-body); white-space: nowrap; gap: 8px; }
 .sample-selection [role="status"] {
   font-weight: 550;
   font-variant-numeric: tabular-nums;
@@ -148,7 +148,7 @@
 }
 .sample-selection > :is(.cite-selection, .icon-button) { flex: none; }
 .saved-sample .spatial-workbench-tools > :is(.sample-views,.view-segment) { flex: none; }
-.sample-selection .primary { padding: 5px 10px; min-height: 30px; font-size: 13px; }
+.sample-selection .primary { padding: 5px 10px; min-height: 30px; font-size: var(--text-body); }
 .sample-selection .research-element { color: var(--color-primary); }
 .sample-selection .icon-button { width: 27px; min-height: 27px; }
 @container spatial-workbench (max-width: 720px) {
@@ -159,7 +159,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  font-size: 13px;
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
 }
 .sample-reading-bar {
@@ -196,7 +196,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.sample-reading-bar input { height: 30px; min-width: 0; width: 11em; font-size: 13px; }
+.sample-reading-bar input { height: 30px; min-width: 0; width: 11em; font-size: var(--text-body); }
 .sample-reading-bar button { min-height: 28px; }
 .sample-reading-bar .sample-filters [aria-pressed] {
   min-inline-size: 6.3em;
@@ -231,7 +231,7 @@
   background: var(--color-plot-surface);
   color: var(--color-plot-ink);
   overflow-wrap: anywhere;
-  font-size: 14px;
+  font-size: var(--text-reading);
   min-height: 38px;
 }
 .sample-pair-heading, .sample-records thead th {
@@ -247,7 +247,7 @@
 .sample-pair-heading :nth-child(3), .pair-direction { text-align: center; }
 .sample-pair > strong { font-weight: 500; }
 .sample-pair-side { min-width: 0; gap: 8px; }
-.sample-pair-side b { margin-left: auto; font-size: 13px; font-weight: 500; flex-shrink: 0; }
+.sample-pair-side b { margin-left: auto; font-size: var(--text-body); font-weight: 500; flex-shrink: 0; }
 .sample-pair-side small { display: none; }
 .pair-direction {
   justify-self: center;
@@ -296,7 +296,7 @@ button.sample-pair:focus-visible { outline-offset: -3px; }
 @container sample (max-width: 520px) {
   .saved-sample > header { gap: 6px; }
   .saved-sample-heading { flex-basis: 10rem; }
-  .saved-sample .saved-sample-heading h3 { font-size: 15px; }
+  .saved-sample .saved-sample-heading h3 { font-size: var(--text-prose); }
   .saved-sample-count { margin-block: 5px; gap: 5px; }
   .sample-legend { margin-left: 0; }
   .saved-sample :is(.sample-views,.view-segment,.sample-filters) button { padding: 4px 6px; }

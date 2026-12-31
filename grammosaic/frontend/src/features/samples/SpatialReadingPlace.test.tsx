@@ -184,11 +184,8 @@ it("separates map cameras by observation and lets an explicit incoming reference
       <DomainVisualization
         value={value}
         onReference={onReference}
-        {...(explicit && {
-          initialView: "phylogeny" as const,
-          initialObservationMaterialId: "X",
-          objectKeys: ["original:L1"],
-        })}
+        opening={explicit ? {kind:"visualization",visualization_id:value.id,
+          reading:"phylogeny",observation_material_id:"X",object_keys:["original:L1"]} : undefined}
       />
     </ReaderPlaceProvider>
   );

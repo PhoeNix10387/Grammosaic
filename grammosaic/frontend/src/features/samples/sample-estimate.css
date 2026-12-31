@@ -95,7 +95,7 @@
   border-inline-start: 1px solid var(--color-border);
 }
 .estimate-figure figcaption strong {
-  font-size: 19px;
+  font-size: 17px;
   color: var(--color-data-primary);
 }
 .estimate-side {

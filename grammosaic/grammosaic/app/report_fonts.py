@@ -1,8 +1,10 @@
 """Carry the workbench's CJK fallback into the isolated image of a saved plot."""
 
 import base64
+import re
 from functools import lru_cache
 from io import BytesIO
+from xml.parsers import expat
 
 from grammosaic.config import PROJECT_ROOT
 
@@ -34,17 +36,13 @@ def _subset(directory, characters):
         return base64.b64encode(result.getvalue())
 
 
-def with_plot_font(svg: bytes) -> bytes:
-    """Style a display copy of a generated SVG. No external requests or inline DOM."""
-    opening, _, content = svg.partition(b">")
-    if not opening.startswith(b"<svg "):
-        return svg
+def _font_face(svg):
     characters = tuple(sorted({
         ord(c) for c in svg.decode("utf-8")
         if "\u2e80" <= c <= "\u9fff" or "\uf900" <= c <= "\ufaff" or "\uff01" <= c <= "\uff60"
     }))
     if not characters:
-        return svg
+        return b""
     frontend = PROJECT_ROOT / "frontend"
     for location in (RELEASE_FONT, FRONTEND_FONT):
         directory = frontend / location
@@ -52,13 +50,59 @@ def with_plot_font(svg: bytes) -> bytes:
             break
     else:
         # Python-only deployments have no web fonts. Keep native font fallback.
-        return svg
+        return b""
     font = _subset(directory, characters)
     if not font:
+        return b""
+    return (
+        b"@font-face{font-family:ReportCJK;"
+        b"src:url(data:font/woff;base64," + font + b") format('woff')}"
+    )
+
+
+def with_plot_font(svg: bytes) -> bytes:
+    """Style a display copy of a generated SVG. No external requests or inline DOM."""
+    opening, _, content = svg.partition(b">")
+    if not opening.startswith(b"<svg ") or not (face := _font_face(svg)):
         return svg
     return (
-        opening + b"><style>@font-face{font-family:ReportCJK;"
-        b"src:url(data:font/woff;base64," + font + b") format('woff')}"
+        opening + b"><style>" + face +
         b"text{font-family:Arial,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',"
         b"ReportCJK,sans-serif}</style>" + content
     )
+
+
+def with_artifact_font(svg: bytes) -> bytes:
+    """Style only an isolated image copy. Leave authored Latin faces and text positions intact."""
+    if not svg.startswith(b"<svg ") or svg.isascii() or b"<!DOCTYPE" in svg:
+        return svg
+    try:
+        # Decline nonstandard XML and never expand a document type or resolve external resources.
+        expat.ParserCreate("UTF-8").Parse(svg, True)
+        if not (face := _font_face(svg)):
+            return svg
+
+        def style(match):
+            element = match[0]
+            lower = element.lower()
+            if b"font-family" not in lower or b"@font-face" in lower:
+                return element
+            # A generic family such as system-ui can terminate fallback. The subset
+            # only has CJK glyphs, so Western text keeps the author's own font list.
+            return re.sub(
+                rb"""(?<![\w-])font-family\s*(?::\s*|=\s*["'])""",
+                rb"\g<0>ReportCJK,", element, flags=re.I,
+            )
+
+        styled = re.sub(rb"<style\b[^>]*>[^<]*</style>|<[^>]+>", style, svg)
+        opening, _, rest = styled.partition(b">")
+        display = (
+            opening + b"><style>" + face +
+            b":where(svg:not([font-family])){font-family:ReportCJK,serif}</style>" + rest
+        )
+        # The simple insertion above cannot handle e.g. ">" inside a root attribute.
+        expat.ParserCreate("UTF-8").Parse(display, True)
+        return display
+    except Exception:
+        # An optional display enhancement must never prevent viewing a saved artifact.
+        return svg

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SourceExploration } from "../features/samples/LazyExploration";
 import { BrowseMembers } from "../shared/MemberLists";
 import { droppedMaterials } from "../features/measurements/droppedMaterials";
@@ -21,6 +21,7 @@ export function ExplorationWorkspace({
   study,
   cards,
   reference,
+  selectionSnapshot,
   active,
   onChange,
   onReusePairing,
@@ -32,9 +33,10 @@ export function ExplorationWorkspace({
   study: Study;
   cards: CardRef[];
   reference: ExplorationReference;
+  selectionSnapshot?: boolean;
   active: boolean;
   onReusePairing?: (ref:PairingReference,here:boolean)=>void;
-  onChange: (reference: ExplorationReference) => void;
+  onChange: (reference: ExplorationReference, intent?: "compose") => void;
   onProcessing: () => void;
   onScope?: () => void;
   openMaterials: () => void;
@@ -42,13 +44,18 @@ export function ExplorationWorkspace({
 }) {
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [error, setError] = useState("");
-  const [groupReading, setGroupReading] = useState<ExplorationReference>();
+  const [group, setGroupReading] = useState<{original: ExplorationReference; pair: string[]}>();
   const ids = reference.query.variables;
+  // Adding materials from the shelf can change the page outside this component.
+  // The return action is valid only while the reader is still inspecting that pair.
+  const groupReading = group && group.pair.length === ids.length &&
+    group.pair.every((id, i) => ids[i] === id) ? group.original : undefined;
+  useEffect(() => {
+    if (group && !groupReading) setGroupReading(undefined);
+  }, [group, groupReading]);
   const available = study.server.materials.filter(m => !materialExcluded(study.server,m));
   const pinned = reference.query.input_materials;
-  const materialFor = (id: string) =>
-    pinned?.find((m) => m.id === id) ??
-    study.server.materials.find((m) => m.id === id);
+  const materialFor = (id: string) => (pinned ?? study.server.materials).find(m => m.id === id);
   const sampleSources = new Set(
     (reference.query.sample_variables ?? ids).map(
       (id) => materialFor(id)?.measurement.id.split(":")[0],
@@ -75,7 +82,7 @@ export function ExplorationWorkspace({
       const updated = changeExplorationMaterials(reference,next,study.server.materials,added);
       if (updated === reference) return;
       setGroupReading(undefined);
-      onChange(updated);
+      onChange(updated, "compose");
     } catch (error) {
       setError((error as Error).message);
     }
@@ -111,7 +118,10 @@ export function ExplorationWorkspace({
     >
       <header className="exploration-object-bar" aria-label="当前观察材料">
         <div className="exploration-origin">
-          <span>{pinned ? "固定材料版本" : "研究材料"}</span>
+          {selectionSnapshot ?
+            <span title="选区保留了当时的材料。材料更新后，这一页仍可回看原选区。">选区所用版本</span>
+            : pinned ? <span title="材料更新后，这一页仍使用打开时的版本。">固定材料版本</span>
+            : <span title="研究材料更新时，这一页同步更新。">跟随当前材料</span>}
           {ids.length > 1 && <span>{ids.length} 项</span>}
           {ids.length === 1 && origins[0] && <span>{origins[0]}</span>}
         </div>
@@ -255,7 +265,7 @@ export function ExplorationWorkspace({
         reference={reference}
         onReferenceChange={onChange}
         onPairReading={next => {
-          setGroupReading(reference);
+          setGroupReading({original:reference, pair:next.query.variables});
           onChange(next);
         }}
         active={active}

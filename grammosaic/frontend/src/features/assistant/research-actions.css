@@ -5,9 +5,6 @@
   gap: 12px;
   margin: 12px 0;
 }
-.research-actions:has(> .read-feedback:only-child:empty) {
-  display: none;
-}
 .research-question {
   min-width: 0;
   padding: 12px 0;
@@ -22,12 +19,10 @@
 .research-question-actions:empty {
   display: none;
 }
-.research-actions h3,
-.research-actions h4 {
+.research-question h3 {
   margin: 0 0 8px;
-}
-.research-actions h4 {
-  font-size: inherit;
+  font-size: var(--text-reading);
+  line-height: 1.6;
 }
 .assistant-panel .research-actions button,
 .assistant-panel .discussion-context button {
@@ -37,14 +32,21 @@
 .research-actions button {
   margin: 4px 4px 4px 0;
 }
-.research-option {
-  padding: 8px 0;
-  border-bottom: 1px solid var(--color-border);
+.research-options {
+  display: grid;
+  gap: 8px;
 }
-.research-option:last-child {
-  border-bottom: 0;
+.research-option {
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-page);
 }
 .research-option .research-option-select {
+  display: block;
+  width: 100%;
+  font-size: var(--text-reading);
+  line-height: 1.5;
   text-align: left;
   font-weight: 600;
 }
@@ -58,6 +60,8 @@
 }
 .research-option .research-option-reason {
   margin: 4px 0;
+  font-size: var(--text-body);
+  line-height: 1.6;
 }
 
 .research-consequence {
@@ -76,58 +80,9 @@
 .research-actions .preserve-text {
   white-space: pre-wrap;
 }
-.research-actions pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 .discussion-context {
   margin-bottom: 8px;
   overflow-wrap: anywhere;
-}
-.discussion-context dl {
-  margin: 8px 0;
-}
-.discussion-context dd {
-  margin: 0 0 6px;
-}
-
-.research-action-receipt {
-  padding: 8px 0;
-  border-bottom: 1px solid var(--color-border);
-  overflow-wrap: anywhere;
-}
-
-.research-options {
-  display: grid;
-  gap: 8px;
-}
-.research-option {
-  padding: 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  background: var(--color-page);
-}
-.research-option:last-child {
-  border-bottom: 1px solid var(--color-border);
-}
-.research-option .research-option-select {
-  display: block;
-  width: 100%;
-  font-size: var(--text-reading);
-  line-height: 1.5;
-}
-.research-option .research-option-reason {
-  font-size: 13px;
-  line-height: 1.6;
-}
-.research-question h3 {
-  font-size: 14px;
-  line-height: 1.6;
-}
-.research-action-receipt {
-  padding: 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
 }
 
 .research-pending {

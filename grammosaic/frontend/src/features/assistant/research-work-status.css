@@ -1,213 +1,45 @@
-.research-work-status {
-  --work-hud-status-color: var(--color-text-secondary);
-  position: fixed;
-  inset: var(--work-hud-y) auto auto var(--work-hud-x);
-  transform: translate(-50%, -50%);
-  width: max-content;
-  max-width: min(44rem, calc(100% - var(--work-hud-edge) * 2));
-  min-width: 0;
-  pointer-events: none;
-  font-size: 13px;
-  line-height: 1.45;
+.research-work-status > button.icon-button {
+  width: var(--control-height);
+  height: var(--control-height);
 }
-.research-work-line,
-.research-work-bar-content,
-.research-work-primary,
-.research-work-actions {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 4px 8px;
+.research-work-status[data-needs-answer] > button {
+  color: var(--color-attention);
 }
-.research-work-line {
-  min-height: 36px;
-  padding: 4px 8px 4px 4px;
-  border: 1px solid var(--color-border);
-  border-radius: 20px;
-  background: var(--color-surface);
-  box-shadow: 0 3px 12px rgba(var(--color-shadow-rgb), .10), 0 1px 3px rgba(var(--color-shadow-rgb), .05);
-  pointer-events: auto;
-  touch-action: none;
-  user-select: none;
-  cursor: grab;
-}
-.research-work-bar-content {
-  flex: 1 1 auto;
-  flex-wrap: wrap;
-}
-/* Keep the drag handle and the action end of the bar fixed as work changes. */
-.research-work-status[data-collapsed="false"] {
-  width: clamp(504px, 37vw, 552px);
-}
-.research-work-status[data-collapsed="true"] .research-work-line {
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: 2px solid var(--work-hud-status-color);
-  border-radius: 50%;
-}
-.research-work-status:is([data-state="failed"], [data-state="unknown"])[data-collapsed="true"] .research-work-line {
-  border-color: var(--color-danger);
-}
-.research-work-line .research-work-handle {
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 28px;
-  min-height: 28px;
-  padding: 0;
-  border-radius: 50%;
-  color: var(--color-text-secondary);
-  cursor: grab;
-}
-.research-work-status[data-collapsed="true"] .research-work-handle {
-  width: 100%;
-  height: 100%;
-  color: var(--work-hud-status-color);
-}
-.research-work-status[data-dragging="true"]
-  :is(.research-work-line, .research-work-handle) {
-  cursor: grabbing;
-}
-.research-work-compact-attention {
-  position: absolute;
-  right: -2px;
-  bottom: -2px;
-  display: grid;
-  place-items: center;
-  width: 15px;
-  height: 15px;
-  border: 1px solid var(--color-surface);
-  border-radius: 50%;
-  background: var(--work-hud-status-color);
-  color: var(--color-on-primary);
-  font-size: 10px;
-  font-weight: 700;
-}
-.research-work-primary {
-  flex: 1 1 8em;
-}
-.research-work-dot {
-  position: relative;
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--work-hud-status-color);
-}
-.research-work-handle .research-work-dot {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-}
-.research-work-status[data-state="running"] .research-work-dot::after {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: inherit;
-  content: "";
-  animation: research-work-pulse 2.6s ease-out infinite;
-}
-@keyframes research-work-pulse {
-  from {
-    opacity: 0.38;
-    transform: scale(1);
-  }
-  75%,
-  to {
-    opacity: 0;
-    transform: scale(2.25);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .research-work-status[data-state="running"] .research-work-dot::after {
-    animation: none;
-    opacity: 0;
-  }
-}
-.research-work-status:is([data-state="queued"], [data-state="stopping"])
-  .research-work-dot {
-  border: 1px solid var(--work-hud-status-color);
-  background: transparent;
-}
-.research-work-status[data-state="idle"] .research-work-dot {
-  opacity: 0.65;
-}
-.research-work-status[data-needs-answer] {
-  --work-hud-status-color: var(--color-attention);
-}
-.research-work-status:is([data-state="failed"], [data-state="unknown"]) {
-  --work-hud-status-color: var(--color-danger);
-}
-.research-work-summary {
-  color: var(--color-text);
-  font-weight: 600;
-}
-.research-work-summary .assistant-confirmation {
-  display: block;
-  line-height: 1.5;
-}
-.research-work-name {
-  min-width: 0;
-  max-width: 13rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--color-text-secondary);
-}
-.research-work-actions {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  margin-inline-start: auto;
-  padding-inline-start: 5px;
-  border-inline-start: 1px solid var(--color-border);
-  white-space: nowrap;
-}
-.research-work-line button,
-.research-work-details-body button {
-  flex-shrink: 0;
-  min-height: 28px;
-  padding: 3px 8px;
-  font-size: 13px;
-}
-.research-work-line button {
-  border-color: transparent;
-  background: transparent;
-  color: var(--color-primary);
-}
-.research-work-line button:hover:not(:disabled) {
-  background: var(--color-selected-surface);
-}
-.research-work-failed,
+.research-work-status:is([data-state="failed"], [data-state="unknown"]) > button,
 .research-work-details [role="alert"] {
-  color: var(--color-danger, #ae493e);
+  color: var(--color-danger);
 }
-.research-work-line .research-work-attention {
-  font-weight: 600;
-}
+.research-work-notice,
 .research-work-details {
-  position: absolute;
-  top: calc(100% + var(--work-hud-details-gap));
-  left: calc(50% + var(--work-hud-details-shift));
+  position: fixed;
+  top: 4rem;
+  right: 1rem;
+  z-index: 100;
   display: flex;
   flex-direction: column;
-  width: min(
-    36rem,
-    calc(var(--work-hud-viewport-width) - var(--work-hud-edge) * 2)
-  );
-  max-height: min(65dvh, var(--work-hud-details-room));
-  transform: translateX(-50%);
+  max-width: calc(100vw - 2rem);
   border: 1px solid var(--color-border);
-  border-radius: 14px;
-  overflow: hidden;
+  border-radius: 12px;
   background: var(--color-surface);
   box-shadow: var(--shadow-panel);
-  pointer-events: auto;
+  color: var(--color-text);
+  font-size: var(--text-body);
+  white-space: normal;
 }
-.research-work-details[data-side="above"] {
-  top: auto;
-  bottom: calc(100% + var(--work-hud-details-gap));
+.research-work-notice {
+  width: max-content;
+  padding: 10px 16px;
+  pointer-events: none;
+}
+.research-work-details {
+  width: 34rem;
+  max-height: calc(100dvh - 5rem);
+  overflow: hidden;
+}
+.research-work-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .research-work-details-heading {
   display: flex;
@@ -233,6 +65,12 @@
 }
 .research-work-details p {
   margin: 8px 0;
+}
+.research-work-request {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
 }
 .research-work-times {
   display: flex;
@@ -274,9 +112,5 @@
 }
 .research-work-message {
   margin-top: 16px;
-  color: var(--color-text-secondary);
-}
-.research-work-note {
-  font-size: 12px;
   color: var(--color-text-secondary);
 }

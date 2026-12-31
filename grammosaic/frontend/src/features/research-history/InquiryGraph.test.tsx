@@ -12,7 +12,7 @@ import type { GraphReader } from "./useResearchGraph";
 import { InquiryActivities } from "./InquiryActivities";
 import { FigurePreview, previewBars, previewIntervals } from "./InquiryMiniature";
 import { readingsFor } from "./inquiryReadings";
-import { basis, graphPage, type Fact, type Branch, type Usage } from "./inquiryLayout";
+import { basis, findingLabel, graphPage, type Fact, type Branch, type Usage } from "./inquiryLayout";
 
 afterEach(cleanup);
 const table = (run: string) => ({ run_id: run, artifact_name: "same.csv" });
@@ -729,6 +729,13 @@ it("limits transitive support to active cited facts and handles reference cycles
   expect([...basis(conclusion, [conclusion, intermediate])]).toEqual(["data"]);
   expect([...basis(conclusion, [conclusion])]).toEqual([]);
 });
+it("distinguishes adopting a hypothesis from verifying it, including on a restricted sample", () => {
+  const hypothesis = finding("idea", ["one"], [], { judgment_kind: "hypothesis" });
+  const use = { ...hypothesis.positions[0], researcher_confirmed: true };
+  expect(findingLabel(hypothesis, use)).toBe("已采用为假设，待检验");
+  expect(findingLabel(hypothesis, { ...use, decision: "narrow" })).toBe("限定范围的假设，待检验");
+  expect(findingLabel(hypothesis, { ...use, status: "pending" })).toBe("需复核");
+});
 it("shows an untitled, unassigned observation once, and never ascribes it to a new question", () => {
   const first = finding("one", [], ["b"], {
     title: "",
@@ -898,6 +905,8 @@ it("keeps unassigned analyses discoverable without duplicating shared work or un
     />,
   );
   expect(screen.queryByText("独立检查")).toBeNull();
+  expect(screen.queryByRole("button", { name: /未关联问题的分析/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "成果目录" }));
   fireEvent.click(screen.getByRole("button", { name: /未关联问题的分析/ }));
   fireEvent.click(screen.getByRole("button", { name: "独立检查" }));
   expect(open.mock.calls[0][0].target).toEqual({ kind: "analysis", id: "free" });

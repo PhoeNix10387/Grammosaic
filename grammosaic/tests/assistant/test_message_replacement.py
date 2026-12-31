@@ -111,7 +111,8 @@ def test_http_replaces_initial_question_and_omits_withdrawn_context(action_lab):
     source = start(lab, question, origin="initial_question")
     with store.database.session() as session:
         research = session.get(ResearchRecord, research_id)
-        research.payload = {**research.payload, "question": question, "title": question}
+        unattributed = {k: v for k, v in research.payload.items() if k != "title_origin"}
+        research.payload = {**unattributed, "question": question, "title": question}
         session.commit()
     latest = store.summaries(lab.owner, research_id)[0].editable_message
     assert latest.text == question
@@ -128,7 +129,7 @@ def test_http_replaces_initial_question_and_omits_withdrawn_context(action_lab):
     revised = response.json()
     assert revised["origin"] == "initial_question"
     assert revised["input"]["question"] == "changed first question"
-    assert revised["input"]["title"] == "changed first question"
+    assert revised["input"]["title"] == "未命名研究"
     assert question not in repr(
         recent_history(store.service, lab.owner, research_id, revised["id"])
     )

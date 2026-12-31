@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 
 const paths = {
+  upload: <path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />,
   clip: <path d="M17.5 8 9 16.5a2 2 0 0 1-2.8-2.8l9.1-9.1a4 4 0 0 1 5.6 5.6l-9.6 9.6a6 6 0 0 1-8.5-8.5l9.5-9.5" />,
   compare: <><rect x="2.5" y="4" width="8" height="16" rx="1.5"/><rect x="13.5" y="4" width="8" height="16" rx="1.5"/></>,
   window: <><path d="M10 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-5" /><rect x="12" y="3" width="10" height="8" rx="1.4"/><path d="m7 16 5-5" /></>,

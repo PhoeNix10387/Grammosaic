@@ -86,7 +86,7 @@ export function WorkPageTabs({ pages, active, onSelect, onClose }: {
       }}
     >
       <strong>工作页</strong>
-      {pages.map((page, index) => (
+      {pages.map(page => (
         <div className="directory-page" key={page.id}>
           <button
             type="button"
@@ -102,7 +102,6 @@ export function WorkPageTabs({ pages, active, onSelect, onClose }: {
           >
             <Icon name={icons[page.group]} size={16} />
             <PageLabel title={page.title} />
-            <span className="directory-number" aria-hidden="true">{index + 1}</span>
           </button>
           <button
             type="button"

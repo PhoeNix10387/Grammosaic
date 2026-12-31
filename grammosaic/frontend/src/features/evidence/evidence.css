@@ -221,25 +221,25 @@ dialog.modal.evidence-reader {
 .modal.evidence-reader .evidence-sheet h2 {
   color: var(--color-text);
   margin: 0.28rem 0 0;
-  font-size: 21px;
+  font-size: 19px;
   font-weight: 600;
   line-height: 1.5;
   letter-spacing: 0;
 }
 .modal.evidence-reader .evidence-sheet h3 {
-  font-size: 16px;
+  font-size: var(--text-section);
   margin: 0.4rem 0 0.1rem;
   font-weight: 600;
   color: var(--color-text);
 }
 .modal.evidence-reader .evidence-sheet :is(button, td, th, summary, p) {
-  font-size: 14px;
+  font-size: var(--text-reading);
 }
 .modal.evidence-reader .evidence-sheet :is(small, .evidence-role) {
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .modal.evidence-reader .evidence-relations button {
-  font-size: 15px;
+  font-size: var(--text-prose);
   align-items: center;
   padding-block: 12px;
   white-space: normal;
@@ -253,7 +253,6 @@ dialog.modal.evidence-reader {
 }
 .evidence-cell,
 .evidence-sheet .evidence-note {
-  border-inline-start: 3px solid var(--color-border);
   padding: 0.5rem 1rem;
   color: var(--color-text-secondary);
   background: var(--color-surface-soft);

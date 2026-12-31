@@ -10,10 +10,12 @@
   display: flex;
   container-type: inline-size;
 }
-.inquiry-map button,
-.study-graph-tools button,
-.graph-activities button,
-.inquiry-editor button:not(.primary) {
+/* A reader opened from the graph remains a DOM descendant. Its rows and
+   controls belong to the dialog, including their display and hover styles. */
+.inquiry-map button:not(:where(dialog *)),
+.study-graph-tools button:not(:where(dialog *)),
+.graph-activities button:not(:where(.graph-activities dialog *)),
+.inquiry-editor button:not(.primary, :where(.inquiry-editor dialog *)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -31,12 +33,10 @@
   overflow-wrap: anywhere;
   height: auto;
 }
-:is(.inquiry-map,.inquiry-editor) svg:not(.inquiry-lines) { flex: none; }
-.graph-activities button:hover,
-.inquiry-map button:hover,
-.study-graph-tools button:hover,
-.inquiry-editor button:not(.primary):hover,
-.inquiry-editor button[aria-pressed="true"]:not(.primary) {
+:is(.inquiry-map,.inquiry-editor) svg:not(.inquiry-lines, :where(.inquiry-map dialog *, .inquiry-editor dialog *)) { flex: none; }
+.graph-activities button:not(:where(.graph-activities dialog *)):hover,
+:is(.inquiry-map, .study-graph-tools) button:not(:where(dialog *)):hover,
+.inquiry-editor button:not(.primary, :where(.inquiry-editor dialog *)):is(:hover, [aria-pressed="true"]) {
   color: var(--color-primary);
   background: var(--color-selected-surface);
 }
@@ -88,16 +88,16 @@
 .inquiry-editor aside { background: var(--color-surface-soft); border-inline-end: 1px solid var(--color-border); }
 .inquiry-editor aside h4 { margin: 4px 10px 8px; font-weight: 500; color: var(--color-text-secondary); }
 .inquiry-editor aside section + section { margin-top: 24px; }
-.inquiry-editor aside button:not(.primary) { width: 100%; display: block; color: var(--color-text); font-size: 14px; margin-top: 4px; padding: 9px 11px; }
+.inquiry-editor aside button:not(.primary) { width: 100%; display: block; color: var(--color-text); font-size: var(--text-reading); margin-top: 4px; padding: 9px 11px; }
 .inquiry-editor aside button svg { vertical-align: text-bottom; margin-right: 5px; }
-.inquiry-editor small { display: block; color: var(--color-text-secondary); font-size: 13px; margin-top: 3px; }
+.inquiry-editor small { display: block; color: var(--color-text-secondary); font-size: var(--text-body); margin-top: 3px; }
 .inquiry-editor form { padding: 26px clamp(20px, 4cqi, 64px) 0; }
 .inquiry-editor form > * { max-width: 690px; margin-inline: auto; }
 .inquiry-editor fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .inquiry-editor form > fieldset { margin-inline: auto; }
 .inquiry-editor fieldset fieldset, .inquiry-editor label + label { margin-top: 20px; }
 .inquiry-editor legend { padding: 0; margin-bottom: 5px; }
-.inquiry-editor :is(legend, label) { display: block; font-size: 15px; }
+.inquiry-editor :is(legend, label) { display: block; font-size: var(--text-prose); }
 .inquiry-editor :is(input:not([type=checkbox]), textarea, select) {
   width: 100%;
   display: block;
@@ -105,7 +105,7 @@
   padding: 8px 11px;
   min-height: 38px;
   line-height: 1.65;
-  font-size: 15px;
+  font-size: var(--text-prose);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-control);
   background: var(--color-surface);
@@ -132,8 +132,8 @@
 .inquiry-clarification {
   margin: 14px auto 0;
   max-width: 48em;
-  padding-left: 14px;
-  border-left: 2px solid var(--color-primary);
+  padding: 8px 14px;
+  background: var(--color-surface-soft);
   color: var(--color-text-secondary);
   line-height: 1.7;
   font-size: var(--text-small);

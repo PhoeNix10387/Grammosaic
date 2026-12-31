@@ -182,8 +182,8 @@ it("resumes a pinned reader independently of a report citation to the very same 
 it("restores the fixed map's selected 98 observations while preserving the cited map", () => {
   const map = { kind: "visualization" as const, visualization_id: "saved-map", reading: "map" as const };
   const keys = Array.from({length: 98}, (_, index) => "language-" + index);
-  vi.spyOn(maps, "DomainVisualizationReading").mockImplementation(({objectKeys, onReference}) =>
-    <button onClick={() => onReference?.({...map, object_keys: keys})}>地图选取 {objectKeys?.length ?? 0}</button>);
+  vi.spyOn(maps, "DomainVisualizationReading").mockImplementation(({opening, onReference}) =>
+    <button onClick={() => onReference?.({...map, object_keys: keys})}>地图选取 {opening?.object_keys?.length ?? 0}</button>);
   const pin = readingPin("r", map, [])!;
   const ui = render(<Reader target={result} initialPin={pin}/>);
   fireEvent.click(screen.getByText("地图选取 0"));
@@ -192,7 +192,7 @@ it("restores the fixed map's selected 98 observations while preserving the cited
   ui.unmount();
   render(<Reader target={result} initialPin={restored}/>);
   expect(screen.getByText("地图选取 98")).toBeTruthy();
-  expect(maps.DomainVisualizationReading).toHaveBeenLastCalledWith(expect.objectContaining({objectKeys: keys}), undefined);
+  expect(maps.DomainVisualizationReading).toHaveBeenLastCalledWith(expect.objectContaining({opening: {...map,object_keys:keys}}), undefined);
 });
 
 it("restores the offset and view of a pinned exploration without borrowing another sample's choices", () => {
@@ -244,7 +244,7 @@ it("never offers an unavailable set of rows as an attachment", async () => {
   view.rerender(<Reader target={result} />);
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(screen.queryByText(/引用这 .* 条/)).toBeNull();
-  expect(screen.queryByText("整表加入讨论")).toBeNull();
+  expect(screen.queryByText("引用整表")).toBeNull();
 });
 
 it("does not replace a pinned artifact with a different version under the same name", () => {
@@ -258,6 +258,27 @@ it("does not replace a pinned artifact with a different version under the same n
   view.rerender(<Reader target={result} available={changed} />);
   expect(screen.getByText(/无法读取对应版本的原件/)).toBeTruthy();
   expect(text).not.toHaveBeenCalled();
+  const citation = {pin: readingPin("r", subset, runs)!, open: vi.fn(), close: vi.fn()};
+  view.rerender(<Reader target={null} available={changed} citation={citation} />);
+  const pane = within(screen.getByRole("complementary", {name:"报告引用的原件"}));
+  expect(pane.getByText(/无法读取对应版本的原件/)).toBeTruthy();
+  const enter = pane.getByRole("button", {name:"进入分析"});
+  expect(enter.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(enter);
+  expect(citation.open).not.toHaveBeenCalled();
+  expect(text).not.toHaveBeenCalled();
+});
+
+it("offers the selected upload rows when the reader moves from a report chart to its source", () => {
+  const pin = readingPin("r", {kind:"code", run_id:"run", artifact_name:"result.view.json"}, runs)!;
+  const upload = {kind:"upload" as const, file_id:"file", sha256:"original", row_indices:[4,7]};
+  vi.spyOn(native, "NativeCodeView").mockImplementation(({onReference}) =>
+    <button onClick={() => onReference?.(upload)}>选择两条上传记录</button>);
+  const open = vi.fn();
+  render(<Reader target={null} citation={{pin, open, close:vi.fn()}}/>);
+  fireEvent.click(screen.getByText("选择两条上传记录"));
+  fireEvent.click(screen.getByRole("button", {name:"查看上传原行"}));
+  expect(open).toHaveBeenCalledWith(upload);
 });
 
 it("compares the selected marks, not just their parent chart, and excludes empty tables", () => {
@@ -368,6 +389,27 @@ it("keeps the pinned marks across two analyses, even with the same chart name an
   expect(within(fixed).getByText(/固定位置 run\s+first \+ second/)).toBeTruthy();
   ui.rerender(<Reader target={left} page="analysis-run" />);
   expect(screen.queryByRole("complementary")).toBeNull();
+});
+
+it("resumes a reader's changed chart selection separately from the original citation and checked rows", () => {
+  const cited = {kind:"code" as const, run_id:"run", artifact_name:"result.view.json", selection_ids:["cited"]};
+  const changed = {...cited, selection_ids:["reader"]};
+  const pin = readingPin("r", cited, runs)!;
+  const open = vi.fn();
+  vi.spyOn(native, "NativeCodeView").mockImplementation(({onSelectReading, onReference, selectionIds}) =>
+    <button onClick={() => {
+      onSelectReading?.(changed);
+      onReference?.(subset);
+    }}>查阅 {selectionIds?.join(" ")}</button>);
+  const session = render(<Reader target={null} citation={{pin, open, close:vi.fn()}}/>);
+  fireEvent.click(screen.getByText("查阅 cited"));
+  expect(pin.cursors?.view).toEqual(changed);
+  expect(pin.reference).toEqual(cited);
+  fireEvent.click(screen.getByRole("button", {name:"打开原表"}));
+  expect(open).toHaveBeenCalledWith(subset);
+  session.unmount();
+  render(<Reader target={null} citation={{pin:structuredClone(pin), open, close:vi.fn()}}/>);
+  expect(screen.getByText("查阅 reader")).toBeTruthy();
 });
 
 it("identifies a cited source row by version, file and column", () => {

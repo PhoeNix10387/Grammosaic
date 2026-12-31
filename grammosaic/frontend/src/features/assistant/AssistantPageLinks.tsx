@@ -165,8 +165,12 @@ export function AssistantPageLinks({
   const openCandidates =
     candidateGroupsForTask(task).length > 0 && onOpenCandidates;
   const openCoverage = task.result?.sample_coverage && onOpenCoverage;
-  const reply = Object.values(task.reply_links ?? {}).map(replyDestination);
-  const linked = [...reply, ...Object.values(stageLinks ?? {}).map(replyDestination)];
+  // Downloading an original does not provide a way to read it in the workbench.
+  const readingLinks = (links: Task["reply_links"]) => Object.entries(links ?? {})
+    .filter(([href]) => !href.endsWith("#download"))
+    .map(([, target]) => replyDestination(target));
+  const reply = readingLinks(task.reply_links);
+  const linked = [...reply, ...readingLinks(stageLinks)];
   const products = onOpenDelivery
     ? (task.products ?? []).filter(
         ({ target }) => target.kind === "report"
@@ -181,8 +185,8 @@ export function AssistantPageLinks({
   );
   const tableSet = new Set(tables);
   const otherProducts = products.filter((product) => !tableSet.has(product));
-  // Keep every table. Only a whole-file link identifies the corresponding
-  // entry, since a citation may point at a single cell or a different run.
+  // Only a whole-file link identifies the corresponding entry. A citation
+  // may point at a single cell or a different run.
   const tableOrder = new Map<(typeof tables)[number], number>();
   for (const table of tables) {
     const { target } = table;
@@ -198,15 +202,14 @@ export function AssistantPageLinks({
   const citedInReply = (table: (typeof tables)[number]) =>
     (tableOrder.get(table) ?? linked.length) < reply.length;
   const mixedCitations = tables.some(citedInReply) && tables.some(table => !citedInReply(table));
-  const direct =
-    tableOrder.size
-      ? 0
-      : tables.length <= 1
-        ? tables.length
-        : otherProducts.length
-          ? 0
-          : 1;
-  const visibleProducts = [...otherProducts, ...tables.slice(0, direct)];
+  // One inline original needs no second link. When several tables belong to
+  // the answer, keep their full inventory but never fold a single remaining row.
+  const direct = tables.length <= 1 ? tables.length
+    : tableOrder.size || otherProducts.length ? 0
+    : tables.length === 2 ? 2 : 1;
+  const inlineOnly = tables.length === 1 && tableOrder.has(tables[0]) &&
+    (!!task.result?.text || !citedInReply(tables[0]));
+  const visibleProducts = inlineOnly ? otherProducts : [...otherProducts, ...tables.slice(0, direct)];
   // When the entire inventory is one disclosure, its label already gives the count.
   const productStatus =
     (historical ? task.status === "failed" : task.status === "running" && visibleProducts.length > 0) &&
@@ -295,7 +298,7 @@ export function AssistantPageLinks({
       />
     );
   };
-  if (!openCandidates && !openCoverage && !products.length) return null;
+  if (!openCandidates && !openCoverage && !visibleProducts.length && tables.length <= direct) return null;
   return (
     <nav
       className="assistant-page-links"

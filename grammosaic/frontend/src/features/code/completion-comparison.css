@@ -170,7 +170,6 @@
 }
 
 .completion-limits {
-  border-inline-start: 3px solid var(--color-primary);
   padding: 8px 14px;
   background: var(--color-surface-soft);
   margin-block: 12px;

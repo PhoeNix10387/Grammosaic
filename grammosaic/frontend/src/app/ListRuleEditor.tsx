@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { ReadFeedback } from "../shared/ReadFeedback";
 import {
   memberLists,
@@ -104,47 +104,40 @@ export function ListRuleEditor({
   const [group, setGroup] = useState("");
   const [values, setValues] = useState<Record<string, string[]>>({});
   const [base, setBase] = useState<ListRule["audit"]["base"]>("joint");
-  const publish = (next: {
-    axis?: Axis | "";
-    group?: string;
-    values?: typeof values;
-    base?: typeof base;
-  }) => {
-    const dim = next.axis ?? axis;
-    const key = next.group ?? group;
-    const selected = next.values ?? values;
-    const ref = next.base ?? base;
-    setAxis(dim);
-    setGroup(key);
-    setValues(selected);
-    setBase(ref);
-    const codes = Object.entries(selected)
+  const columns =
+    fields.value?.columns.filter((c) => Object.keys(c.levels).length) ?? [];
+  const axes = Object.keys(fields.value?.groups ?? {});
+  // Saving still requires explicit confirmation. Only a successfully read
+  // table can supply the displayed starting range, even without filters.
+  useLayoutEffect(() => {
+    const codes = Object.entries(values)
       .filter(([, v]) => v.length > 0)
       .map(([column_id, codes]) => ({ column_id, codes }));
     if (
-      !frame ||
-      (dim && !key) ||
-      (!dim && !codes.length && ref === "candidates")
+      !fields.value ||
+      (axis && !group) ||
+      (!axis && !codes.length && base === "candidates")
     ) {
       onChange(undefined);
     } else {
       onChange({
         sample_ref: chosen,
         audit: {
-          base: ref,
+          base,
           complement: false,
           codes,
-          ...(dim ? { by: [dim], group: [key] } : {}),
+          ...(axis ? { by: [axis], group: [group] } : {}),
         },
       });
     }
-  };
+  }, [chosen, fields.value, axis, group, values, base, onChange]);
   return (
     <section className="member-rule" aria-label="可重筛的条件">
       <ReadFeedback label="样本表" {...tables} />
-      {tables.value && !options.length ? (
+      {tables.value && !options.length && (
         <p>尚无独立样本表。可先保存固定名单，或打开相关测量一起探索。</p>
-      ) : (
+      )}
+      {options.length > 0 && (
         <label>
           用哪张表核对
           <select
@@ -155,7 +148,6 @@ export function ListRuleEditor({
               setAxis("");
               setGroup("");
               setBase("joint");
-              onChange();
             }}
           >
             <option value="">请选择包含筛选变量的样本表</option>
@@ -174,84 +166,79 @@ export function ListRuleEditor({
             起始范围
             <select
               value={base}
-              onChange={(e) => publish({ base: e.target.value as typeof base })}
+              onChange={(e) => setBase(e.target.value as typeof base)}
             >
               <option value="joint">各项都可用的记录</option>
               <option value="corresponding">已有对应的记录</option>
-              <option value="candidates">全体候选，保留缺测</option>
+              {(columns.length > 0 || axes.length > 0) && (
+                <option value="candidates">全体候选，保留缺测</option>
+              )}
             </select>
           </label>
-          {fields.value.columns
-            .filter((c) => Object.keys(c.levels).length > 0)
-            .map((col) => (
-              <fieldset key={col.id}>
-                <legend>{col.title}</legend>
-                {Object.entries(col.levels).map(([code, label]) => (
-                  <label key={code}>
-                    <input
-                      type="checkbox"
-                      checked={values[col.id]?.includes(code) ?? false}
-                      onChange={(e) => {
-                        const codes = new Set(values[col.id]);
-                        if (e.target.checked) codes.add(code);
-                        else codes.delete(code);
-                        publish({
-                          values: { ...values, [col.id]: [...codes] },
-                        });
-                      }}
-                    />
-                    {label}
-                    {label !== code && <small>{code}</small>}
-                  </label>
-                ))}
-              </fieldset>
-            ))}
-          <div className="member-rule-group">
-            <label>
-              限定语系或地区
-              <select
-                value={axis}
-                onChange={(e) =>
-                  publish({ axis: e.target.value as Axis, group: "" })
-                }
-              >
-                <option value="">不限</option>
-                {Object.keys(fields.value.groups).map((k) => (
-                  <option key={k} value={k}>
-                    {names[k as Axis] ?? k}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {axis && (
+          {columns.map((col) => (
+            <fieldset key={col.id}>
+              <legend>{col.title}</legend>
+              {Object.entries(col.levels).map(([code, label]) => (
+                <label key={code}>
+                  <input
+                    type="checkbox"
+                    checked={values[col.id]?.includes(code) ?? false}
+                    onChange={(e) => {
+                      const codes = new Set(values[col.id]);
+                      if (e.target.checked) codes.add(code);
+                      else codes.delete(code);
+                      setValues({ ...values, [col.id]: [...codes] });
+                    }}
+                  />
+                  {label}
+                  {label !== code && <small>{code}</small>}
+                </label>
+              ))}
+            </fieldset>
+          ))}
+          {columns.length > 0 && (
+            <p>同一列内任一项符合即可，跨列须同时符合。留空的列不限类别。</p>
+          )}
+          {axes.length > 0 && (
+            <div className="member-rule-group">
               <label>
-                组别
+                限定语系或地区
                 <select
-                  value={group}
-                  onChange={(e) => publish({ group: e.target.value })}
+                  value={axis}
+                  onChange={(e) => {
+                    setAxis(e.target.value as Axis | "");
+                    setGroup("");
+                  }}
                 >
-                  <option value="">选择组别</option>
-                  {fields.value.groups[axis]?.map((k) => (
+                  <option value="">不限</option>
+                  {axes.map((k) => (
                     <option key={k} value={k}>
-                      {k}
+                      {names[k as Axis] ?? k}
                     </option>
                   ))}
                 </select>
               </label>
-            )}
-          </div>
-          {!axis &&
-            !Object.values(values).some((v) => v.length) &&
-            base !== "candidates" && (
-              <button
-                className="text-button"
-                type="button"
-                onClick={() => publish({})}
-              >
-                仅使用起始范围
-              </button>
-            )}
-          <p>同一列内任一项符合即可，跨列须同时符合。留空的列不限类别。</p>
+              {axis && (
+                <label>
+                  组别
+                  <select
+                    value={group}
+                    onChange={(e) => setGroup(e.target.value)}
+                  >
+                    <option value="">选择组别</option>
+                    {fields.value.groups[axis]?.map((k) => (
+                      <option key={k} value={k}>
+                        {k}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
+          {base === "candidates" && !axis && !rule && (
+            <p>请至少选择一个类别或组别来筛选候选记录。</p>
+          )}
           {rule && <p>{ruleLabel(rule, fields.value.columns)}</p>}
         </>
       )}

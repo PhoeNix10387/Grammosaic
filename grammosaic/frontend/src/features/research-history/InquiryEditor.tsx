@@ -52,11 +52,12 @@ function VersionLabel({ entry }: { entry: ReturnType<typeof materialVersion> }) 
   </span>;
 }
 
-function MaterialLink({ use, catalogue, available, otherAdopted, update }: {
+function MaterialLink({ use, catalogue, available, otherAdopted, update, expanded }: {
+  expanded: boolean;
   use: MaterialUse; catalogue: Catalogue; available: boolean;
   otherAdopted: boolean; update: (next?: MaterialUse) => void;
 }) {
-  const [editing, edit] = useState(!use.purpose);
+  const [editing, edit] = useState(expanded || !use.purpose);
   const purpose = useRef<HTMLTextAreaElement>(null);
   const entry = materialVersion(use.adoption, catalogue);
   return <div className="question-material-link">
@@ -94,10 +95,11 @@ function MaterialLink({ use, catalogue, available, otherAdopted, update }: {
   </div>;
 }
 
-function QuestionMaterials({ catalogue, uses, change }: {
+function QuestionMaterials({ catalogue, uses, change, focused = false }: {
+  focused?: boolean;
   catalogue: Catalogue; uses: MaterialUse[]; change: (next: MaterialUse[]) => void;
 }) {
-  const [choosing, choose] = useState(false);
+  const [choosing, choose] = useState(focused && !uses.length);
   const [query, search] = useState("");
   const available = new Map<string, MaterialUse["adoption"]>();
   const registered = new Set<string>();
@@ -112,7 +114,8 @@ function QuestionMaterials({ catalogue, uses, change }: {
       available.set(material.adoption.digest, material.adoption);
   }
   for (const use of uses) available.delete(use.adoption.digest);
-  if (!uses.length && !available.size) return null;
+  if (!uses.length && !available.size)
+    return focused ? <p>暂无可关联的材料。请先在材料区添加材料。</p> : null;
   const matches = choosing ? Array.from(available.values(), ref => materialVersion(ref, catalogue))
     .filter(({ name, version, detail }) => [name, version, detail].join(" ").toLowerCase().includes(query.trim().toLowerCase())) : [];
   const hasAdoption = (id: string, except?: MaterialUse) =>
@@ -123,7 +126,8 @@ function QuestionMaterials({ catalogue, uses, change }: {
   }
   return <fieldset className="question-materials">
     {uses.length > 0 && <legend>本题的材料</legend>}
-    {uses.map(use => <MaterialLink key={use.adoption.digest} use={use} catalogue={catalogue}
+    {focused && !uses.length && <legend>选择要关联的材料</legend>}
+    {uses.map(use => <MaterialLink expanded={focused} key={use.adoption.digest} use={use} catalogue={catalogue}
       available={registered.has(use.adoption.id)} otherAdopted={hasAdoption(use.adoption.id, use)}
       update={next => change(next ? uses.map(u => u === use ? next : u) : uses.filter(u => u !== use))} />)}
     {available.size > 0 && <button type="button" aria-expanded={choosing}
@@ -376,12 +380,26 @@ type Props = {
   research: string;
   overview: InquiryOverview;
   initial?: string;
+  materialsOnly?: boolean;
   onRefresh: () => void;
   onClose: () => void;
   onSaved: (item: InquiryItem) => void;
 };
 
-export function InquiryEditor({ research, overview, initial, onClose, onSaved, onRefresh, materials, readings }: Props) {
+export function InquiryEditor(props: Props) {
+  const { materialsOnly, initial, research, overview, onClose } = props;
+  if (materialsOnly && !overview.items.some(item => item.id === initial && item.content.kind === "question")) {
+    return <section className="inquiry-editor inquiry-material-editor" aria-label="整理用途">
+      <div>
+        <p role="alert">当前问题不可用，请重新选择问题。</p>
+        <button type="button" onClick={onClose}>关闭</button>
+      </div>
+    </section>;
+  }
+  return <InquiryForm key={JSON.stringify([research, materialsOnly ? initial : null])} {...props} />;
+}
+
+function InquiryForm({ research, overview, initial, onClose, onSaved, onRefresh, materials, readings, materialsOnly }: Props) {
   const catalogue = { materials: new Map(materials?.map(m => [m.id, m])), readings };
   const [key, setKey] = useState(() => {
     const choices = overview.items.filter(item => item.content.kind !== "comparison");
@@ -438,8 +456,9 @@ export function InquiryEditor({ research, overview, initial, onClose, onSaved, o
       setPending(false);
     }
   }
-  return <section className="inquiry-editor" aria-label="整理问题与概念">
-    <aside>{(["question", "concept"] as const).map(kind => <section key={kind}>
+  return <section className={materialsOnly ? "inquiry-editor inquiry-material-editor" : "inquiry-editor"}
+    aria-label={materialsOnly ? "整理用途" : "整理问题与概念"}>
+    {!materialsOnly && <aside>{(["question", "concept"] as const).map(kind => <section key={kind}>
       <h4>{kind === "question" ? "研究问题" : "研究概念"}</h4>
       {overview.items.filter(item => item.content.kind === kind).map(item =>
         <button type="button" key={item.id} aria-pressed={key === item.id} disabled={pending}
@@ -449,10 +468,14 @@ export function InquiryEditor({ research, overview, initial, onClose, onSaved, o
       <button type="button" aria-pressed={key === kind} disabled={pending} onClick={() => choose(kind)}>
         <Icon name="plus" size={15} />{kind === "question" ? "添加问题" : "添加概念"}
       </button>
-    </section>)}</aside>
+    </section>)}</aside>}
     <form onSubmit={save}>
       <fieldset disabled={pending}>
-        {draft.kind === "question" ? <QuestionFields value={draft} change={change} overview={overview} id={base?.id} choose={choose} catalogue={catalogue}
+        {materialsOnly && draft.kind === "question" ? <>
+          <strong>{draft.text}</strong>
+          <QuestionMaterials focused catalogue={catalogue} uses={draft.material_uses ?? []}
+            change={material_uses => change({ ...draft, material_uses })} />
+        </> : draft.kind === "question" ? <QuestionFields value={draft} change={change} overview={overview} id={base?.id} choose={choose} catalogue={catalogue}
           clarification={clarification} clarify={value => {
             setClarification(value);
             operation.current = "";
@@ -460,7 +483,7 @@ export function InquiryEditor({ research, overview, initial, onClose, onSaved, o
           }} />
           : draft.kind === "concept" && <ConceptFields value={draft} change={change} overview={overview} />}
       </fieldset>
-      {base && <button type="button" aria-expanded={past} className="inquiry-origin" onClick={() => setPast(!past)}>
+      {!materialsOnly && base && <button type="button" aria-expanded={past} className="inquiry-origin" onClick={() => setPast(!past)}>
         <Icon name="history" size={15} />{base.origin.actor === "user" ? "研究者" : "研究助手"}保存的第 {base.version} 版
         <DisclosureIcon expanded={past} size={14} />
       </button>}

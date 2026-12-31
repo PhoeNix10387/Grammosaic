@@ -173,6 +173,7 @@ def recover_unsent(session, row, current_resources):
     from grammosaic.errors import ConflictError
     from grammosaic.platform.time import utc_now_iso
     from grammosaic.research.background_work import responsibility_columns
+    from grammosaic.research.naming import matches_input_version
     from grammosaic.research.user_messages import (
         bound_user_message,
         latest_research_user_event,
@@ -194,7 +195,7 @@ def recover_unsent(session, row, current_resources):
     research = session.get(ResearchRecord, row.research_id)
     if (
         not research or research.owner_id != payload.get("owner")
-        or research.version != (payload.get("input") or {}).get("version")
+        or not matches_input_version(session, research, (payload.get("input") or {}).get("version"))
         or payload.get("resources") != current_resources
         or payload["user_message_event_id"] != latest_research_user_event(session, research.id)
     ):

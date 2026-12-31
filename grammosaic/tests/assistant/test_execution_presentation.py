@@ -8,6 +8,7 @@ import pytest
 from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 from grammosaic.assistant.workflows.runner import ResearchAgent
 from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.research.code_inputs import artifact_mount
 from grammosaic.research.evidence_readings import resolve
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
@@ -540,6 +541,87 @@ def test_selected_artifact_aliases_the_array_read_but_never_a_literal_cell():
     ref = view["rows"][0][1]["original_read"]["arguments"]["result_ref"]
     assert ref == "E1#/data/value/selection/rows/0/1"
     assert resolve({"result:artifact": record}, handles.decode(ref)) == members
+
+
+def test_map_receipt_retains_labels_and_mount_but_does_not_resend_drawing_commands():
+    import json
+
+    rendering = (
+        '<svg xmlns="http://www.w3.org/2000/svg"><title>语序与后置词</title>'
+        '<text>主宾动<tspan> 374/408</tspan></text><style>path{fill:blue}</style>'
+        + '<path d="M 1 2"><title>Point label</title></path>' * 21_000 + "</svg>"
+    )
+    value = {"run_id": "run", "name": "map.svg", "media_type": "image/svg+xml",
+             "complete_file": artifact_mount("run", "map.svg"),
+             "sha256": "a" * 64, "content": rendering}
+    record = {"tool": "code.artifact", "status": "ok", "result_ref": "result:map",
+              "data": {"value": value}}
+    handles = EvidenceHandles()
+    handles.register(record)
+    view = handles.encode_receipt(compact(record))["data"]["value"]
+    assert view["svg_labels"] == "语序与后置词\n主宾动 374/408"
+    assert view["labels_truncated"] is False
+    assert view["sha256"] == value["sha256"] and "content" not in view
+    assert len(json.dumps(view)) < 2_000
+    assert view["complete_file"] == artifact_mount("run", "map.svg")
+    assert view["content_ref"] == "E1#/data/value/content"
+    assert resolve({"result:map": record}, handles.decode(view["content_ref"])) == rendering
+    parent = {"tool": "evidence.result", "status": "ok", "result_ref": "result:reread",
+              "input": {"result_ref": "result:map#/data/value"}, "data": {"value": value}}
+    reread = compact(parent, result_lookup={"result:map": record}.get)["data"]["value"]
+    assert reread["svg_labels"] == view["svg_labels"] and "content" not in reread
+    raw = {**parent, "input": {"result_ref": "result:map#/data/value/content"},
+           "data": {"value": rendering}}
+    projected = compact(raw, result_lookup={"result:map": record}.get)
+    assert projected["projection"] == "artifact_overview"
+    assert projected["data"]["value"]["complete_file"] == view["complete_file"]
+    assert "content" not in projected["data"]["value"]
+
+
+@pytest.mark.parametrize("content", [
+    "<svg><text>unfinished", '<!DOCTYPE svg [<!ENTITY a "secret">]><svg><text>&a;</text></svg>',
+    '<svg><path d="M0 1"/></svg>',
+])
+def test_unreadable_or_unlabelled_plot_has_only_the_original_file_reference(content):
+    value = {"run_id": "run", "name": "map.svg", "content": content,
+             "complete_file": artifact_mount("run", "map.svg")}
+    record = {"tool": "code.artifact", "status": "ok", "result_ref": "result:map",
+              "data": {"value": value}}
+    view = compact(record)["data"]["value"]
+    assert "svg_labels" not in view and "content" not in view
+    assert view["complete_file"]["artifact_name"] == "map.svg"
+
+
+def test_large_text_output_is_marked_as_a_preview_and_small_json_is_exact():
+    content = "a" * 40_000
+    value = {"run_id": "run", "name": "output.json", "content": content}
+    record = {"tool": "code.artifact", "status": "ok", "result_ref": "result:output",
+              "data": {"value": value}}
+    view = compact(record)["data"]["value"]
+    assert view["content_characters"] == len(content) > len(view["content_preview"]) > 0
+    assert "content" not in view and "pointer" in view["reading_note"]
+    assert resolve({"result:output": record}, view["content_ref"]) == content
+    raw = {"tool": "evidence.result", "status": "ok", "result_ref": "result:reread",
+           "input": {"result_ref": view["content_ref"]}, "data": {"value": content}}
+    assert compact(raw, result_lookup={"result:output": record}.get)["data"]["value"] == content
+    value["content"] = '{"answer":42}'
+    assert compact(record)["data"]["value"]["content"] == value["content"]
+
+
+def test_explicit_map_read_counts_escaped_text_without_losing_the_original():
+    text = '<svg><text>语序</text><path d="' + "\n" * 530_000 + '"/></svg>'
+    value = {"run_id": "run", "name": "map.svg", "content": text,
+             "complete_file": artifact_mount("run", "map.svg")}
+    record = {"tool": "code.artifact", "status": "ok", "result_ref": "result:map",
+              "data": {"value": value}}
+    ref = compact(record)["data"]["value"]["content_ref"]
+    raw = {"tool": "evidence.result", "status": "ok", "result_ref": "result:reread",
+           "input": {"result_ref": ref}, "data": {"value": text}}
+    projected = compact(raw, result_lookup={"result:map": record}.get)
+    assert projected["projection"] == "artifact_overview"
+    assert projected["data"]["value"]["svg_labels"] == "语序"
+    assert projected["data"]["value"]["complete_file"] == value["complete_file"]
+    assert resolve({"result:map": record}, ref) == text
 
 
 def test_csv_column_name_is_literal_in_the_overview_and_a_cited_quantity():

@@ -297,8 +297,8 @@
 }
 .figure-selected-label {
   margin-inline-end: var(--space-inline);
-  border-inline-start: 3px solid currentColor;
-  padding-inline-start: 6px;
+  background: var(--color-selected-surface);
+  padding-inline: 6px;
   font-size: var(--text-control);
   font-weight: 600;
   color: var(--color-primary);
@@ -413,7 +413,7 @@ button.figure-operand:hover { background: transparent; }
 }
 .comparison-basis h3 {
   margin: 0;
-  font: 600 19px/1.55 var(--research-reading-title-font);
+  font: 600 17px/1.55 var(--research-reading-title-font);
   text-wrap: pretty;
 }
 .comparison-basis + .comparison-basis, .comparison-record {
@@ -446,7 +446,7 @@ button.figure-operand:hover { background: transparent; }
 .comparison-basis > table thead th {
   background: var(--color-surface-soft);
   color: var(--color-text-secondary);
-  font-size: 14px;
+  font-size: var(--text-reading);
 }
 .comparison-result {
   display: flex;
@@ -461,14 +461,14 @@ button.figure-operand:hover { background: transparent; }
   font-size: var(--text-section);
 }
 .comparison-content summary {
-  font-size: 14px;
+  font-size: var(--text-reading);
   color: var(--color-primary);
   width: fit-content;
   cursor: pointer;
 }
 .comparison-operand {
   margin-block: 9px;
-  font-size: 14px;
+  font-size: var(--text-reading);
   color: var(--color-text-secondary);
 }
 .comparison-operand b { color: var(--color-text); }
@@ -785,6 +785,8 @@ button.figure-operand:hover { background: transparent; }
   border-radius: 5px;
 }
 .code-figure-index button[aria-current="page"] {
+  cursor: default;
+  opacity: 1;
   color: var(--color-primary);
   background: var(--color-selected-surface);
   font-weight: 600;
@@ -942,12 +944,6 @@ button.figure-operand:hover { background: transparent; }
   flex-wrap: wrap;
 }
 .sample-table-scopes:empty { display: none; }
-.sample-table-scopes > .text-button {
-  display: inline-flex;
-  align-items: center;
-  font-size: var(--text-control);
-  padding: 4px 0;
-}
 .sample-table-context p {
   font-size: var(--text-control);
   color: var(--color-text-secondary);
@@ -1202,14 +1198,18 @@ dialog.record-original { max-inline-size: min(680px, 90vw); }
 .execution-changes {
   margin: 12px 0;
   padding: 12px 16px;
-  border-inline-start: 3px solid var(--accent, #b25732);
   background: var(--surface-subtle, #faf8f5);
   overflow-wrap: anywhere;
 }
 .execution-changes ul { margin: 6px 0; padding-inline-start: 20px; }
 .execution-changes small { color: var(--ink-muted, #62594f); }
 
-.calculation-choices { margin: 0 0 16px; overflow-wrap: anywhere; }
+.calculation-choices {
+  display: block;
+  font-size: var(--text-reading);
+  margin: 0 0 16px;
+  overflow-wrap: anywhere;
+}
 .calculation-choices > div {
   display: grid;
   grid-template-columns: minmax(7em, 21%) minmax(0, 1fr);

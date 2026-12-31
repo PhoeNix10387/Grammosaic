@@ -2,6 +2,8 @@ import type { components } from "../shared/api/generated";
 import type { Material } from "../shared/api/workspace";
 import { request } from "../shared/api/client";
 import {
+  explorationColumns,
+  explorationIdentity,
   materialExploration,
   type ExplorationReference,
 } from "./explorationPages";
@@ -24,12 +26,10 @@ export function applyPairing(
   if (!match || source.sample_ref !== sample.sample_ref)
     throw new Error("请从原样本中选取一张配对表。");
   const registered = new Map(available.map((m) => [m.id, m]));
+  const pinned = page?.query.input_materials;
   const columns = page
-    ? page.query.variables.map(
-        (id) =>
-          page.query.input_materials?.find((m) => m.id === id) ??
-          registered.get(id),
-      )
+    ? explorationColumns(page.query).map(id =>
+        pinned ? pinned.find(m => m.id === id) : registered.get(id))
     : sample.columns.map((c) => c.material);
   const materials = columns.map((m) => {
     if (!m || !registered.has(m.id))
@@ -51,11 +51,12 @@ export function applyPairing(
     !languages.includes(match.language_source)
   )
     throw new Error("当前观察不含这张表的语言参照库，请先加入对应的语言测量。");
-  const base = materialExploration(materials.map((m) => m.id));
-  return {
+  const base = materialExploration(page?.query.variables ?? materials.map(m => m.id));
+  const next: ExplorationReference = {
     ...base,
     query: {
       ...base.query,
+      sample_variables: page?.query.sample_variables,
       member_list_ref: page ? page.query.member_list_ref : sample.member_list_ref,
       input_materials: materials,
       pairing_from: source,
@@ -63,6 +64,7 @@ export function applyPairing(
       society_collection_id: match.society_collection_id,
     },
   };
+  return page && explorationIdentity(page) === explorationIdentity(next) ? page : next;
 }
 
 export function describeSample(sample: SavedSample) {

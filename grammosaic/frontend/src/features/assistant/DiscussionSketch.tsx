@@ -12,6 +12,17 @@ export type DiscussionSurface = {
 
 type Notice = { index: number; sketch: boolean };
 
+/** Keep the first occurrence of each explanation in every reading of a proposal. */
+export function directionDetails(step: NextStep) {
+  const seen = new Set([step.title.trim()]);
+  function once(text?: string | null) {
+    if (!text?.trim() || seen.has(text.trim())) return;
+    seen.add(text.trim());
+    return text;
+  }
+  return { scope: once(step.sketch?.scope), reason: once(step.reason), consequence: once(step.consequence) };
+}
+
 export function DirectionDraft({
   step,
   onConfirm,
@@ -145,6 +156,7 @@ export function DiscussionSketch({
         <div className="sketch-columns">
           {steps.map((step, index) => {
             const sketch = step.sketch;
+            const { scope, reason, consequence } = directionDetails(step);
             const options = sketch?.groups ?? [];
             return (
               <article key={index} data-scope={index}>
@@ -152,7 +164,7 @@ export function DiscussionSketch({
                   {step.title}
                   {sketch?.preferred && <small>建议先看</small>}
                 </h3>
-                <p>{sketch?.scope ?? step.reason}</p>
+                <p>{scope ?? reason}</p>
                 <div data-scope-target={index} className="sketch-groups">
                   {sketch?.from_group && <span>从「{sketch.from_group}」中细分</span>}
                   {!!options.length && (
@@ -174,10 +186,8 @@ export function DiscussionSketch({
                   )}
                 </div>
                 <div className="sketch-reason">
-                  {sketch && <p>{step.reason}</p>}
-                  {step.consequence && step.consequence !== step.reason && (
-                    <p>{step.consequence}</p>
-                  )}
+                  {scope && reason && <p>{reason}</p>}
+                  {consequence && <p>{consequence}</p>}
                 </div>
                 <div>
                   <button
@@ -213,15 +223,18 @@ export function PastDirections({ steps, selected }: { steps: NextStep[]; selecte
   return (
     <details className="past-directions">
       <summary>当时的建议（{steps.length}）</summary>
-      {steps.map((step, i) => (
-        <div key={i}>
-          <strong>{step.title}</strong>
-          {selected.includes(i) && <small>曾据此提问</small>}
-          {step.sketch?.scope && <p>{step.sketch.scope}</p>}
-          <p>{step.reason}</p>
-          {step.consequence && <p>{step.consequence}</p>}
-        </div>
-      ))}
+      {steps.map((step, i) => {
+        const { scope, reason, consequence } = directionDetails(step);
+        return (
+          <div key={i}>
+            <strong>{step.title}</strong>
+            {selected.includes(i) && <small>曾据此提问</small>}
+            {scope && <p>{scope}</p>}
+            {reason && <p>{reason}</p>}
+            {consequence && <p>{consequence}</p>}
+          </div>
+        );
+      })}
     </details>
   );
 }

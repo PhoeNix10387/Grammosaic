@@ -119,6 +119,7 @@ export function VariableLookup({
               type="button"
               aria-pressed={db === source}
               onClick={() => {
+                if (db === source) return;
                 setSource(db);
                 setPage(0);
               }}

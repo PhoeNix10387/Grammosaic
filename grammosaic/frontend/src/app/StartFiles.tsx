@@ -75,8 +75,8 @@ export function StartFiles({
           {!files.length
             ? "表格、文献或 ZIP，也可以只带材料开始。"
             : question
-              ? "保存到研究后，与问题一起发给助手。"
-              : "先保存到研究并预览，不会向助手提问。"}
+              ? "提交时上传文件，随问题交给助手。"
+              : "开始时上传文件，先看材料，不向助手提问。"}
         </small>
       </div>
       {error && <small role="alert">{error}</small>}

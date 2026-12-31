@@ -417,6 +417,7 @@ class LoggedClient:
                 "call_id": call_id,
                 **({"codex_thread_id": thread} if isinstance(thread, str) and thread else {}),
                 "name": kwargs["name"],
+                **({"draft_title": True} if kwargs.get("draft_title") else {}),
                 **({"tool_exchange": "native"} if native is not None else {}),
                 "input": kwargs["input"],
                 "schema": kwargs.get("schema"),

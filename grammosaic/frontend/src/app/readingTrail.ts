@@ -85,11 +85,23 @@ export const snapshot = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const maximumSteps = 32;
 const maximumClosed = 10;
 
+function figureTable(stop: Stop) {
+  const page = stop.page;
+  if (page.kind === "report") return page.citation?.pin.cursors?.figureTable;
+  if (page.kind !== "reading" && page.kind !== "analysis") return;
+  const file = fileAt(page);
+  const table = stop.cursors?.figureTable;
+  return table && file?.run_id === table.run && file.artifact_name === table.file
+    ? table : undefined;
+}
+
 function addressKey(stop: Stop) {
   const { page, records, source, via } = stop;
+  const table = figureTable(stop);
   return JSON.stringify([
     stop.id,
     via,
+    table && [table.run, table.file, table.sha256],
     records?.selection,
     records?.detail,
     stop.sample,
@@ -174,6 +186,9 @@ export function stopName(stop: Stop) {
   if (stop.source)
     return stop.source.page ? "文献第 " + stop.source.page + " 页" : "文献原文";
   const p = stop.page;
+  const table = figureTable(stop);
+  if (table) return table.source?.kind === "member" ? "成员名单"
+    : table.source?.kind === "plot" ? "绘图原表" : "图表来源记录";
   if (p.kind === "graph") {
     if (p.location.reader.directory) return "成果目录";
     return p.location.reader.graph?.detail ? "节点详情" : "研究图";
@@ -280,8 +295,6 @@ export class ReadingTrail {
   afterClose(id: string, pages: readonly Pick<WorkPage, "id" | "group">[]) {
     const remaining = pages.filter(page => page.id !== id);
     const open = new Set(remaining.map(page => page.id));
-    // A report can be read directly over the graph. Keep its point of entry.
-    if (id === "report") open.add("overview");
     const recent = [...this.pages.keys()].reverse().find(key => open.has(key));
     if (recent) return recent;
     const group = pages.find(page => page.id === id)?.group;
@@ -302,6 +315,35 @@ export class ReadingTrail {
       snapshot(current),
     );
     return snapshot(target);
+  }
+  // An explicit return may cross both the member table and its chart. Keep
+  // Forward usable and never skip a different edition, object or visit.
+  leaveDetail(kind: "table" | "citation", current: Stop) {
+    const previous = this.previous.at(-1);
+    if (!previous || previous.id !== current.id || previous.records || previous.source ||
+        previous.sample || previous.via !== current.via || figureTable(previous)) return;
+    const from = current.page;
+    const to = previous.page;
+    if (kind === "table") {
+      const table = figureTable(current);
+      if (!table || from.kind !== to.kind) return;
+      if (from.kind === "report" && to.kind === "report") {
+        if (!from.citation || from.report !== to.report ||
+            JSON.stringify(from.citation.target) !== JSON.stringify(to.citation?.target)) return;
+      } else {
+        const file = fileAt(to);
+        if (file?.run_id !== table.run || file.artifact_name !== table.file ||
+            ("digest" in to && to.digest && to.digest !== table.sha256)) return;
+      }
+      this.move("previous", current);
+      return;
+    }
+    if (from.kind !== "report" || !from.citation || to.kind !== "report" || from.report !== to.report) return;
+    if (to.citation) {
+      if (!figureTable(current) || JSON.stringify(to.citation.target) !== JSON.stringify(from.citation.target)) return;
+      this.move("previous", current);
+      this.leaveDetail("citation", previous);
+    } else this.move("previous", current);
   }
   close(stop: Stop) {
     const saved = snapshot({ ...stop, records: undefined, source: undefined, sample: undefined });

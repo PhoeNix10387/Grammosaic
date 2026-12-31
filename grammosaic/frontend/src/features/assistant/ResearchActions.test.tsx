@@ -143,7 +143,11 @@ it("keeps a requested upload pending until the researcher submits that file to t
     )!;
   fireEvent.click(within(otherCard).getByRole("button", { name: "填写回答" }));
   expect(props.onWriteReply).toHaveBeenCalledWith("other");
+  const choose = vi.spyOn(HTMLInputElement.prototype, "click");
   fireEvent.click(screen.getByRole("button", {name: "上传或选择文件"}));
+  expect(choose).toHaveBeenCalledOnce();
+  choose.mockRestore();
+  expect(screen.queryByRole("button", { name: "粘贴几行" })).toBeNull();
   fireEvent.change(screen.getByLabelText("选择上传文件"), {
     target: { files: [new File(["a\n1"], "data.csv")] },
   });
@@ -593,6 +597,7 @@ it("keeps a named input discussion free of a separate authorization checklist", 
   }
   render(<View />);
   await waitFor(() => expect(paths).toHaveLength(1));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "研究选择与动作" })).toBeNull());
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(
     screen.queryByRole("button", { name: "保存本次具名输入授权" }),

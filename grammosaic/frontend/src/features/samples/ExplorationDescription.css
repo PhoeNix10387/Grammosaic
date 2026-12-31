@@ -15,7 +15,7 @@
   color: var(--color-text-secondary);
 }
 .description-counts strong {
-  font-size: 16px;
+  font-size: var(--text-section);
   color: var(--color-text);
   margin-left: 4px;
   font-variant-numeric: tabular-nums;
@@ -25,7 +25,7 @@
   border-bottom: 1px solid var(--color-border);
 }
 .description-overview strong {
-  font-size: 24px;
+  font-size: 22px;
 }
 .description-basis {
   color: var(--color-text-secondary);
@@ -155,7 +155,7 @@
   flex-wrap: wrap;
   gap: 10px;
   align-items: center;
-  font-size: 13px;
+  font-size: var(--text-body);
   padding: 6px 0;
 }
 .description-statistics {
@@ -228,7 +228,7 @@
     gap: 12px;
   }
   .description-overview strong {
-    font-size: 19px;
+    font-size: 17px;
   }
   .description-completeness {
     grid-template-columns: 1fr 2fr;
@@ -294,20 +294,20 @@
   padding: 3px 0 7px;
 }
 .description-overview strong {
-  font-size: 20px;
+  font-size: 18px;
 }
 .description-counts,
 .description-basis,
 .description-bar-row,
 .description-completeness,
 .description-category-key {
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .description-reading-picker {
   display: flex;
   gap: 8px;
   align-items: center;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .description-reading-picker select {
   min-width: 0;
@@ -317,7 +317,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .description-pages button {
   min-width: 32px;
@@ -360,7 +360,7 @@
   grid-column: 2 / 4;
 }
 .description-heatmap th {
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .description-plot text {
   font-size: 13px;
@@ -588,7 +588,7 @@
   font-variant-numeric: tabular-nums;
 }
 .description-main.is-small-multiples h3 {
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .description-rugs line {
   stroke-width: 1.5;

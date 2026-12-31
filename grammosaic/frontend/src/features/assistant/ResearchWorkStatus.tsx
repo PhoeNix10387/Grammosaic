@@ -24,7 +24,7 @@ import {
   savedWorkOnFailure,
   type AssistantEventState,
 } from "./AssistantActivity";
-import { FloatingWorkHud } from "./FloatingWorkHud";
+import { Icon, type IconName } from "../../shared/Icon";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import {
   activeTask,
@@ -159,6 +159,11 @@ export type ResearchWorkStatusProps = {
   activity: AssistantEventState;
   onOpenTask: (taskId: string, questionId?: string) => void;
   onOpenProduct?: (target: PathTarget) => void;
+};
+
+const statusIcons: Record<string, IconName> = {
+  queued: "history", waiting: "pause", stopped: "stop",
+  completed: "check", failed: "info", unknown: "info",
 };
 
 /** Research-wide work summary with the original discussion and records on demand. */
@@ -402,21 +407,6 @@ export function ResearchWorkStatus({
                     currentDelegation?.status === "completed"
                   ? "completed"
                   : "idle"));
-  const workTitle =
-    workUnknown || pendingSubmission
-      ? undefined
-      : foreground
-        ? foreground.origin === "host_continuation"
-          ? undefined
-          : foreground.question
-        : taskWarning
-          ? undefined
-          : (activeBackground?.title ??
-            (task?.status === "succeeded" && !taskWarning
-              ? task.result?.candidate_groups?.length
-                ? "变量候选"
-                : undefined
-              : undefined));
   const lastSavedAt = [
     task?.updated_at,
     activity.events.at(-1)?.at,
@@ -495,6 +485,8 @@ export function ResearchWorkStatus({
       ? stopRequest
       : undefined;
   const showStop = stopTarget && stopTarget.status !== "stopping" && onStopTask;
+  const stopDelegation = showStop && currentDelegation?.task_id === stopTarget.id &&
+    currentDelegation.id === stopTarget.delegation_id ? currentDelegation.id : undefined;
   const stopWork = async () => {
     if (!showStop || !stopKey || stop?.pending || stopDisabled) return;
     setStopRequest({ key: stopKey, pending: true });
@@ -551,18 +543,12 @@ export function ResearchWorkStatus({
   const extraStatus = [
     submitting && foreground ? "正在确认发送" : "",
     showQueue ? queuedLabel : "",
+    backgroundCount && !workUnknown ? secondaryWork ?? `后台 ${backgroundCount} 项` : "",
     pending.length ? `有 ${pending.length} 项待回答` : "",
     questionError ? "待答状态待确认" : "",
     secondaryWarning,
-    secondaryWork,
     stop?.error ? "停止未确认" : "",
   ].filter(Boolean);
-  const compactAttention = !!(
-    pending.length ||
-    questionError ||
-    secondaryWarning ||
-    stop?.error
-  );
   const waitingHere = waitingForExpert && !activeBackground && pending.find(question =>
     question.origin.task_id === task?.id && question.origin.generation === task?.generation && question.blocking,
   );
@@ -581,16 +567,106 @@ export function ResearchWorkStatus({
     : undefined;
   const latest = phase?.progress.latest;
   const connectionAt = phase?.progress.connectionAt;
-  const startedAt = discussionStatus && !latest && foreground?.created_at;
+  const startedAt = foreground?.created_at;
   const openProduct = onOpenProduct && ((target: PathTarget) => {
     flushSync(() => closeDetails(false));
     onOpenProduct(target);
   });
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!detailsOpen) return;
+    panel.current?.focus({ preventScroll: true });
+    const outside = (event: EventTarget | null) => {
+      if (event instanceof Node && !panel.current?.contains(event) && !detailsOrigin.current?.contains(event))
+        setDetailsFor(undefined);
+    };
+    const click = (event: PointerEvent) => outside(event.target);
+    const focus = (event: FocusEvent) => outside(event.target);
+    document.addEventListener("pointerdown", click);
+    document.addEventListener("focusin", focus);
+    return () => {
+      document.removeEventListener("pointerdown", click);
+      document.removeEventListener("focusin", focus);
+    };
+  }, [detailsOpen]);
+
+  const label = [stageStatus ?? discussionStatus ?? primary, ...extraStatus].join("，");
+  // Only a change of task outcome or attention needed should show a notice.
+  // Heartbeats and progress updates still update the button description.
+  const milestone = JSON.stringify([
+    research, task?.id, task?.generation, task?.status, outcome,
+    pending.map(q => q.id), workUnknown, !!questionError,
+  ]);
+  const inProgress = !!(foreground || activeBackground || pendingSubmission || waitingOnRuns);
+  const previous = useRef({milestone, research, inProgress});
+  const [notice, setNotice] = useState<string>();
+  useEffect(() => {
+    const prior = previous.current;
+    previous.current = {milestone, research, inProgress};
+    if (prior.milestone === milestone) return;
+    // Opening an existing study can load an already delivered answer after its shell.
+    const alreadyDone = state === "completed" && (prior.research !== research || !prior.inProgress);
+    if (detailsOpen || (!pending.length && !workUnknown && !questionError && !outcome &&
+        (alreadyDone || discussionVisible || state === "running" || state === "queued"))) {
+      setNotice(undefined);
+      return;
+    }
+    setNotice(milestone);
+  }, [milestone, research, inProgress, detailsOpen, pending.length, workUnknown, questionError,
+      outcome, discussionVisible, state]);
+  useEffect(() => {
+    if (!notice) return;
+    if (detailsOpen) {
+      setNotice(undefined);
+      return;
+    }
+    const timeout = window.setTimeout(() => setNotice(undefined), 4500);
+    return () => window.clearTimeout(timeout);
+  }, [notice, detailsOpen]);
+
   const details = detailsOpen && (
     <div className="research-work-details-body">
+      <div className="research-work-actions">
+        {continueKey && !(discussionVisible && task?.status === "failed") && (
+          <button
+            type="button"
+            className="research-work-attention"
+            title={task?.status === "failed" ? "重新尝试未完成的请求，保留已保存的成果" : "接着处理未完成的请求"}
+            disabled={stopDisabled || recovery?.pending}
+            onClick={() => void continueWork()}
+          >
+            {recovery?.pending ? "正在确认" : recoveryLabel}
+          </button>
+        )}
+        {task && !discussionVisible && (
+          <button type="button" onClick={() => openDiscussion(task.id)}>
+            打开对应讨论
+          </button>
+        )}
+        {showStop && (
+          <button
+            type="button"
+            title={stopDelegation
+              ? "停止此委托及其后台计算，保留已保存的成果" + (queuedQuestion ? "，排队的消息仍会处理" : "")
+              : queuedQuestion ? "停止当前任务，保留已保存的成果，排队的消息仍会处理"
+              : stopTarget.status === "waiting_for_input" ? "结束这轮等待，已有成果仍可查看"
+              : "停止当前讨论任务，保留已保存的成果"}
+            disabled={stopDisabled || stop?.pending}
+            onClick={() => void stopWork()}
+          >
+            {stop?.pending
+              ? "正在确认停止"
+              : awaitingHandoff ? "停止原任务"
+              : queuedQuestion ? "停止当前任务"
+              : activeBackground && !foreground
+                ? "停止讨论"
+                : "停止"}
+          </button>
+        )}
+      </div>
       <p role="status">
         {workUnknown
-          ? primary
+          ? mainSummary
           : queuedQuestion
             ? `等待接续：${queuedQuestion.question}`
             : foreground
@@ -600,8 +676,14 @@ export function ResearchWorkStatus({
       {phase && !queuedQuestion && !discussionVisible && (
         <WorkBrief progress={phase.progress} onOpenProduct={openProduct} />
       )}
-      {(latest || connectionAt) && (
+      {foreground && !discussionVisible && foreground.origin !== "host_continuation" && (
+        <p className="research-work-request">{foreground.question}</p>
+      )}
+      {(latest || connectionAt || startedAt) && (
         <div className="research-work-times">
+          {startedAt && Number.isFinite(Date.parse(startedAt)) && (
+            <span>发起 {timestamp(startedAt)}</span>
+          )}
           {latest && <span>{latest.label} {timestamp(latest.at)}</span>}
           {connectionAt && <span>最近连接记录 {timestamp(connectionAt)}</span>}
         </div>
@@ -653,8 +735,13 @@ export function ResearchWorkStatus({
         </p>
       ))}
       {savedOnFailure && <p>{savedOnFailure}</p>}
-      <Delegations compact study={study} tasks={tasks} openTask={openDiscussion} resume={onResumeDelegation}
-        openProduct={openProduct} />
+      <Delegations study={study} tasks={tasks} openTask={openDiscussion} resume={onResumeDelegation}
+        openProduct={openProduct} panel={{
+          taskId: task?.id,
+          stopDelegation,
+          resumeDelegation: onResumeDelegation ? resumeDelegation : undefined,
+          failedDelegation: delegationProblem && currentDelegation?.status === "failed" ? currentDelegation.id : undefined,
+        }} />
       {task && <AssistantOperationHistory task={task} events={activity.events} full />}
       {task && <AssistantWebSources events={activity.events} completed />}
       {settled.length > 0 && (
@@ -730,151 +817,63 @@ export function ResearchWorkStatus({
   ) {
     return null;
   }
+  // A delivered answer already lives in the discussion. Keep an open panel
+  // stable during delivery and retain access to any outstanding work.
+  if (
+    state === "completed" && !detailsOpen && !questionError && !pending.length &&
+    (!currentDelegation || currentDelegation.status === "completed")
+  ) {
+    return notice === milestone
+      ? <div className="research-work-notice" role="status">{summary}</div>
+      : null;
+  }
   return (
-    <FloatingWorkHud
-      state={state}
-      compactLabel={[stageStatus ?? discussionStatus ?? primary, ...extraStatus].join("，")}
-      compactStatus={
-        <>
-          {stageStatus ?? discussionStatus ?? mainSummary}
-          {extraStatus.length > 0 && `，${extraStatus.join("，")}`}
-        </>
-      }
-      needsAnswer={
-        waitingForExpert ||
-        pending.some((q) => q.blocking) ||
-        task?.result?.disposition === "wait_researcher"
-      }
-      compactAttention={compactAttention}
-      detailsId={detailsId}
-      onCloseDetails={closeDetails}
-      details={details}
+    <section
+      className="research-work-status"
+      aria-label="当前研究工作"
+      data-state={state}
+      data-needs-answer={!!pending.length || waitingForExpert || undefined}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !detailsOpen) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeDetails(true);
+      }}
     >
-      <div className="research-work-primary">
-        <span className="research-work-dot" aria-hidden="true" />
-        {discussionStatus && <span className="research-work-summary">{discussionStatus}</span>}
-        {discussionStatus && latest && (
-          <span className="research-work-name">{timestamp(latest.at)} {latest.label}</span>
-        )}
-        {startedAt && Number.isFinite(Date.parse(startedAt)) && (
-          <time className="research-work-name" dateTime={startedAt}>
-            {new Date(startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} 发起
-          </time>
-        )}
-        {!showSummary && waitingHere && (
-          <span className="research-work-name" title={waitingHere.question}>{waitingHere.question}</span>
-        )}
-        {stageStatus && <span className="research-work-summary" role="status">{stageStatus}</span>}
-        {showSummary && (
-          <span className="research-work-summary" role="status">
+      <button type="button" className="icon-button" aria-label="工作详情"
+        title={`工作详情（${label}）`} aria-controls={detailsOpen ? detailsId : undefined}
+        aria-expanded={detailsOpen} aria-describedby={detailsOpen ? undefined : detailsId + "-summary"}
+        onClick={detailsOpen ? () => closeDetails(true) : openDetails}>
+        <Icon name={pending.length || questionError ? "info" : statusIcons[state] ?? "chart"} size={17} />
+      </button>
+      {!detailsOpen && (
+        <div id={detailsId + "-summary"} className={notice === milestone ? "research-work-notice" : "sr-only"}>
+          {discussionStatus && <span>{discussionStatus}</span>}
+          {stageStatus && <span role="status">{stageStatus}</span>}
+          {showSummary && <span role="status">
             {showQueue && discussionVisible && !workUnknown ? queuedLabel : <>
               {mainSummary}
               {showQueue && !workUnknown && `，${queuedLabel}`}
             </>}
-          </span>
-        )}
-        {continueKey && !(discussionVisible && task?.status === "failed") && (
-          <button
-            type="button"
-            className="research-work-attention"
-            title={task?.status === "failed" ? "重新尝试未完成的请求，保留已保存的成果" : "接着处理未完成的请求"}
-            disabled={stopDisabled || recovery?.pending}
-            onClick={() => void continueWork()}
-          >
-            {recovery?.pending ? "正在确认" : recoveryLabel}
-          </button>
-        )}
-        {workUnknown && !lastUpdatedAt && (
-          <span className="research-work-note">尚未收到状态</span>
-        )}
-        {workTitle && !(foreground && (discussionVisible || awaitingHandoff || phase?.quietSince)) && (
-          <span className="research-work-name" title={workTitle}>
-            {workTitle}
-          </span>
-        )}
-      </div>
-      <div className="research-work-actions">
-        {submitting && foreground && (
-          <span role="status" className="research-work-note">
-            正在确认发送
-          </span>
-        )}
-        {pending.length > 0 && (
-          <button
-            type="button"
-            className="research-work-attention"
-            aria-controls={pending.length > 1 ? detailsId : undefined}
-            aria-expanded={pending.length > 1 ? detailsOpen : undefined}
-            onClick={
-              pending.length === 1
-                ? () => openDiscussion(pending[0].origin.task_id, pending[0].id)
-                : openDetails
-            }
-          >
-            有 {pending.length} 项待回答
-          </button>
-        )}
-        {questionError && (
-          <span className="research-work-note" role="status">
-            待答状态待确认
-          </span>
-        )}
-        {secondaryWarning && (
-          <span className={taskWarning ? "research-work-failed" : undefined}>
-            {secondaryWarning}
-          </span>
-        )}
-        {backgroundCount > 0 && !workUnknown && (
-          <span className="research-work-note">
-            {secondaryWork ?? `后台 ${backgroundCount} 项`}
-          </span>
-        )}
-        {stop?.error && (
-          <span className="research-work-failed" role="alert">
-            停止未确认
-          </span>
-        )}
-        {recovery?.error && (
-          <span
-            className="research-work-failed"
-            role="alert"
-            title={recovery.error}
-          >
-            {recoveryLabel}失败
-          </span>
-        )}
-        {task && !discussionVisible && (
-          <button type="button" onClick={() => openDiscussion(task.id)}>
-            打开对应讨论
-          </button>
-        )}
-        {showStop && (
-          <button
-            type="button"
-            title={queuedQuestion ? "停止当前任务，保留已保存的成果，排队的消息仍会处理"
-              : stopTarget.status === "waiting_for_input" ? "结束这轮等待，已有成果仍可查看"
-              : "停止当前讨论任务，保留已保存的成果"}
-            disabled={stopDisabled || stop?.pending}
-            onClick={() => void stopWork()}
-          >
-            {stop?.pending
-              ? "正在确认停止"
-              : awaitingHandoff ? "停止原任务"
-              : queuedQuestion ? "停止当前任务"
-              : activeBackground && !foreground
-                ? "停止讨论"
-                : "停止"}
-          </button>
-        )}
-        <button
-          type="button"
-          aria-controls={detailsId}
-          aria-expanded={detailsOpen}
-          onClick={detailsOpen ? () => closeDetails(true) : openDetails}
-        >
-          工作详情
-        </button>
-      </div>
-    </FloatingWorkHud>
+          </span>}
+          {submitting && foreground && <span>正在确认发送</span>}
+          {pending.length > 0 && <span>有 {pending.length} 项待回答</span>}
+          {questionError && <span>待答状态待确认</span>}
+          {secondaryWarning && <span>{secondaryWarning}</span>}
+          {backgroundCount > 0 && !workUnknown && <span>{secondaryWork ?? `后台 ${backgroundCount} 项`}</span>}
+        </div>
+      )}
+      {detailsOpen && (
+        <section className="research-work-details" aria-label="工作状态" ref={panel} id={detailsId} tabIndex={-1}>
+          <header className="research-work-details-heading">
+            <h2>工作状态</h2>
+            <button type="button" className="icon-button" aria-label="收起工作详情" onClick={() => closeDetails(true)}>
+              <Icon name="close" size={16} />
+            </button>
+          </header>
+          {details}
+        </section>
+      )}
+    </section>
   );
 }

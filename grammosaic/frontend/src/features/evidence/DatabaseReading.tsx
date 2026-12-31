@@ -92,7 +92,7 @@ const notes = [
   ["example_ids", "例句编号"],
 ];
 
-function SourceObservation({ row }: { row: Observation }) {
+export function SourceObservation({ row }: { row: Observation }) {
   const raw = row.raw_record;
   const ordinal = row.source_location?.ordinal;
   const fields = notes.filter(([key]) => raw && key in raw &&
@@ -100,8 +100,8 @@ function SourceObservation({ row }: { row: Observation }) {
   return <div className="database-observation">
     <dl className="variable-definition-facts">
       <div><dt>原值</dt><dd><strong>{row.physical_state === "absent_field" && row.raw_value == null
-        ? "原表无此字段" : literal(row.raw_value)}</strong></dd></div>
-      <div><dt>原码</dt><dd>{literal(row.raw_code)}</dd></div>
+        ? "原表无此字段" : row.raw_value === undefined ? "未记录" : literal(row.raw_value)}</strong></dd></div>
+      {row.raw_code !== undefined && <div><dt>原码</dt><dd>{literal(row.raw_code)}</dd></div>}
       {row.semantic && row.semantic !== "substantive" &&
         <div><dt>当时判读</dt><dd>{interpretationMeaningLabels[row.semantic]}</dd></div>}
       {raw?.year != null && raw.year !== "" && <div><dt>记录时期</dt><dd>{literal(raw.year)}</dd></div>}

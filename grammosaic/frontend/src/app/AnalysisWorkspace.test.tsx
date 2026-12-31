@@ -105,6 +105,7 @@ it("keeps the comparison, sample and underlying calculations scoped to this anal
   expect(screen.getByLabelText("代码产物归属").textContent).toBe("a:code-a");
   expect(screen.getByLabelText("领域视图归属").textContent).toBe("view-a");
   fireEvent.click(screen.getByRole("button", { name: "运行记录" }));
+  expect(screen.getByRole("button", { name: "运行记录" })).toHaveProperty("disabled", true);
   expect(screen.getByLabelText("分析产物").dataset.active).toBe("false");
   expect(screen.queryByText("另一题代码")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /本题代码/ }));
@@ -151,9 +152,24 @@ it("clears an outgoing reference while reading a run's method and restores the s
 it("leaves an empty analysis available for discussion without launching or borrowing another calculation", () => {
   const props = fixtures({ ...analysis, code_run_ids: [] });
   render(<Harness props={props} />);
-  fireEvent.click(screen.getByRole("button", { name: "运行记录" }));
+  expect(screen.queryByRole("button", { name: "运行记录" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看方法" }));
   expect(screen.getByRole("heading", { name: "还没有计算记录" })).toBeTruthy();
   expect(screen.queryByText("本题代码")).toBeNull();
   expect(props.onOpenCode).not.toHaveBeenCalled();
   expect(codeApi.read).not.toHaveBeenCalled();
+});
+it("keeps the work page actions in one place and distinguishes unavailable runs from an empty analysis", () => {
+  const props = fixtures();
+  const bar = document.createElement("header");
+  Object.assign(props.results, { toolbarHome: bar, runs: [], error: "读取中断" });
+  render(<Harness props={props} />);
+  fireEvent.click(screen.getByRole("button", { name: "运行记录" }));
+  expect(bar.querySelectorAll("nav")).toHaveLength(1);
+  expect(screen.getByRole("alert").textContent).toContain("读取中断");
+  expect(screen.queryByText("还没有计算记录")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重试读取" }));
+  expect(props.results.refresh).toHaveBeenCalledOnce();
+  fireEvent.click(bar.querySelector("button")!);
+  expect(bar.childElementCount).toBe(0);
 });

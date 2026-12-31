@@ -19,6 +19,39 @@ def new_task(store, service):
     return study["id"], row
 
 
+def test_draft_rides_the_first_operation_and_does_not_recur_on_follow_up(tools):
+    requests = []
+
+    class Client:
+        async def respond(self, **kwargs):
+            requests.append((kwargs["name"], kwargs.get("draft_title", False)))
+            if len(requests) == 1:
+                read = {"kind": "tool", "name": "research.context", "arguments": {}}
+                return {**response({"step": read}), "research_title": "比较样本中的语言数量"}, {}
+            return response({"step": {"kind": "finish", "disposition": "answer",
+                                      "text": "当前还没有指定一组语言。"}}), {}
+
+        async def close(self):
+            pass
+
+    runtime = AssistantRuntime(tools.service, tools.config, Client)
+    try:
+        rid, task = new_task(runtime.store, tools.service)
+        runtime._execute("alice", rid, task)
+        named = tools.service.get("alice", rid)
+        assert named["title"] == "比较样本中的语言数量"
+        follow = runtime.store.command("alice", rid, "start", StartTask(
+            operation_id=str(uuid4()), expected_version=named["version"], question="为什么？",
+        ))
+        runtime._execute("alice", rid, follow)
+        assert requests == [
+            ("research_opening", True), ("research_step", False), ("research_opening", False),
+        ]
+        assert tools.service.get("alice", rid)["title"] == named["title"]
+    finally:
+        runtime.close()
+
+
 def test_revised_answer_is_linked_without_a_progress_call_or_rewriting_the_stage(tools):
     initial = "我会核对语言清单。"
     because = "同一语言多次出现，需要合并重复项。"

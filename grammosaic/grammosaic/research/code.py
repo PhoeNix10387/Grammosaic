@@ -60,6 +60,7 @@ from grammosaic.research.code_views import CodeViewSummary
 from grammosaic.research.code_workspace import WorkspaceSnapshot, mounted_script, resolve_snapshot
 from grammosaic.research.execution_timing import ExecutionTiming, measured_command, observe
 from grammosaic.research.knowledge import borrowing
+from grammosaic.research.naming import UNTITLED, display_title
 from grammosaic.research.objects import ChoiceOrigin, Operation
 from grammosaic.research.operation_basis import OperationBasis, record_operation, resolve_basis
 from grammosaic.research.private_files import private_directory, remove_tree, writing
@@ -1012,14 +1013,15 @@ def _execute(service, owner, research_id, command, task_context):
             run.background = run.auto_background = True
         from grammosaic.research.analyses import register
 
-        # A run title names an operation. An implicit analysis starts under
-        # its research topic until the author names the specific analysis.
+        # First-turn calculations can precede delivery of the research name.
+        # Keep operation titles separate and avoid persisting the placeholder.
+        topic = display_title(record.payload)
         analysis = register(
             record,
             "code_run_ids",
             run.id,
             command.analysis_id,
-            title=record.payload.get("title") or "研究分析",
+            title=topic if topic and topic != UNTITLED else "研究分析",
         )
         row = CodeRunRow(
             id=run.id,

@@ -716,10 +716,10 @@ it("returns from a source to the same reading width without changing other windo
   const ui = render(view("history", place));
   fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowLeft" });
   const width = screen.getByRole("separator").getAttribute("aria-valuenow");
-  expect(width).toBe("404");
+  expect(width).toBe("366");
   fireEvent.click(screen.getByRole("button", { name: "收起助手" }));
   ui.rerender(view("source"));
-  expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("380");
+  expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe("342");
   ui.rerender(view("history again", place));
   fireEvent.click(screen.getByRole("button", { name: "展开助手" }));
   expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe(width);

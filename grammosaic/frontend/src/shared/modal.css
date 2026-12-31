@@ -3,21 +3,12 @@
 }
 .modal .modal-heading {
   gap: 8px;
-  padding: 8px 16px 8px 24px;
-  min-height: 49px;
+  padding: 6px 14px 6px 21px;
+  min-height: 44px;
   background: var(--color-surface-soft);
-}
-.research-work-dock-content {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 100;
 }
 .modal-heading > .study-work-status {
   flex: none;
-}
-.modal-heading > .study-work-status:not(:has(.research-work-status[data-collapsed="true"]:not([data-moved]))) {
-  display: contents;
 }
 .modal .modal-heading h2 {
   flex: 1;
@@ -40,6 +31,16 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--color-text-secondary);
+}
+.modal .modal-heading .modal-return {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-primary);
+  font-size: var(--text-control);
 }
 .modal .modal-assistant-toggle[aria-expanded="true"] {
   background: var(--color-selected-surface);
@@ -187,12 +188,10 @@
   box-sizing: border-box;
   cursor: col-resize;
   touch-action: none;
-  background: var(--color-surface-soft);
-  border-inline: 1px solid var(--color-border);
+  background: linear-gradient(var(--color-border) 0 0) center / 1px 100% no-repeat;
 }
-.modal-assistant-splitter:hover,
-.modal-assistant-splitter:focus-visible {
-  background: var(--color-focus);
+.modal-assistant-splitter:is(:hover, :active, :focus-visible) {
+  background: linear-gradient(var(--color-primary) 0 0) center / 2px 100% no-repeat;
   outline: none;
 }
 @media (max-width: 700px) {

@@ -215,10 +215,12 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
   );
 }
 
-const scopeLabel = { current: "仍作依据", pending: "待复核", history: "已不再采用" };
-
 function JudgmentNote({ note, view, sharedSubject }: { note: TurnNote; view: Props; sharedSubject?: boolean }) {
   const inquiry = view.catalog?.inquiry;
+  const hypothesis = note.record_id && inquiry?.findings?.some(
+    fact => fact.id === note.record_id && fact.judgment_kind === "hypothesis",
+  );
+  const scopeLabel = { current: hypothesis ? "假设待检验" : "仍作依据", pending: "待复核", history: "已不再采用" };
   const questions = inquiry ? branchesOf(inquiry) : [];
   const scopes = note.scopes ?? [];
   const only = scopes.length === 1 && scopes[0];
@@ -251,7 +253,8 @@ function JudgmentNote({ note, view, sharedSubject }: { note: TurnNote; view: Pro
       <header>
         <strong>{noteLabel(note)}</strong>
         {note.actor && <span>{note.actor === "user" ? "研究者" : "助手"}</span>}
-        {historical ? <span>已不再采用</span> : pending ? <span>待复核</span> : sameUse ? <span>仍作依据</span> : null}
+        {historical ? <span>{scopeLabel.history}</span> : pending ? <span>{scopeLabel.pending}</span>
+          : sameUse ? <span>{scopeLabel.current}</span> : null}
         {note.record_id && openRecord(note.record_id, "查看依据")}
       </header>
       {note.excerpt && <blockquote>{note.excerpt}</blockquote>}

@@ -1,5 +1,7 @@
 import { useContext, useEffect, useState } from "react";
 import { SessionPaused } from "../../shared/session";
+import { ReadFeedback } from "../../shared/ReadFeedback";
+import { useObjectRead } from "../../shared/useObjectRead";
 import { filesApi, type PreparedPdf } from "../../shared/api/files";
 import { PageImageButton } from "../sources/PageImageButton";
 
@@ -22,11 +24,9 @@ export function PdfReading({ research, file }: { research: string; file: string 
   const [error, setError] = useState("");
   const [term, setTerm] = useState("");
   const [search, setSearch] = useState({ query: "", offset: 0 });
-  const [results, setResults] = useState<PreparedPdf | null>(null);
+  const [pageResults, setResults] = useState<PreparedPdf | null>(null);
   const [searchError, setSearchError] = useState("");
-  const [selected, setSelected] = useState<{ id: string } | null>(null);
-  const [passage, setPassage] = useState<PreparedPdf["passage"]>();
-  const [passageError, setPassageError] = useState("");
+  const [selected, setSelected] = useState("");
 
   useEffect(() => {
     if (paused) return;
@@ -64,27 +64,25 @@ export function PdfReading({ research, file }: { research: string; file: string 
     return () => { active = false; };
   }, [research, file, search]);
 
-  useEffect(() => {
-    if (!selected) return;
-    let active = true;
-    filesApi.prepared(research, file, { view: "passage", passage_id: selected.id }).then(
-      (value) => { if (active) setPassage(value.passage); },
-      (cause: Error) => { if (active) setPassageError(cause.message); },
-    );
-    return () => { active = false; };
-  }, [research, file, selected]);
+  const read = useObjectRead(
+    selected ? JSON.stringify([research, file, selected]) : null,
+    () => filesApi.prepared(research, file, { view: "passage", passage_id: selected }),
+    undefined,
+    { reuseCompleted: true },
+  );
+  const passage = read.value?.passage;
 
   function runSearch(query: string, offset = 0) {
     setResults(null);
     setSearchError("");
-    setSelected(null);
-    setPassage(undefined);
-    setPassageError("");
+    setSelected("");
     setSearch({ query, offset });
   }
 
   const metadata = contents?.metadata;
   const fields = metadata?.fields;
+  const isCurrent = !!search.query && search.query === term.trim();
+  const results = isCurrent ? pageResults : null;
   const total = results?.total ?? 0;
   const link = (page?: number) => filesApi.original(research, file, page);
   const partial = contents?.pages?.filter((page) => page.visual_gap) ?? [];
@@ -140,30 +138,29 @@ export function PdfReading({ research, file }: { research: string; file: string 
         <form onSubmit={(event) => { event.preventDefault(); runSearch(term.trim()); }}>
           <label>
             搜索 PDF 文本{" "}
-            <input type="search" value={term} maxLength={500} onChange={(event) => setTerm(event.target.value)} />
+            <input type="search" value={term} maxLength={500} onChange={(event) => {
+              setTerm(event.target.value);
+              if (search.query && !event.target.value.trim()) runSearch("");
+            }} />
           </label>{" "}
           <button type="submit" disabled={!term.trim()}>搜索</button>
         </form>
       )}
-      {searchError && <p role="alert">{searchError}</p>}
-      {search.query && !results && !searchError && <p role="status">正在搜索…</p>}
+      {isCurrent && searchError && <p role="alert">{searchError}</p>}
+      {isCurrent && !results && !searchError && <p role="status">正在搜索…</p>}
       {results?.total === 0 && <p role="status">未找到匹配段落。</p>}
       {Boolean(results?.items?.length) && (
         <ul>
-          {results?.items?.map((item) => (
-            <li key={item.passage_id}>
-              <button type="button" onClick={() => {
-                if (selected?.id === item.passage_id && !passageError) return;
-                setPassage(undefined);
-                setPassageError("");
-                setSelected({ id: item.passage_id });
-              }}>
-                读取文件第 {item.page} 页段落
-                {item.page_label && item.page_label !== String(item.page) && `（页标 ${item.page_label}）`}
-              </button>
-              <p className="file-text">{excerpt(item.text, search.query)}</p>
-              {selected?.id === item.passage_id && (
-                passage ? (
+          {results?.items?.map((item) => {
+            const expanded = selected === item.passage_id;
+            return (
+              <li key={item.passage_id}>
+                <button type="button" aria-expanded={expanded}
+                  onClick={() => setSelected(expanded ? "" : item.passage_id)}>
+                  {expanded ? "收起" : "读取"}文件第 {item.page} 页段落
+                  {item.page_label && item.page_label !== String(item.page) && `（页标 ${item.page_label}）`}
+                </button>
+                {expanded && passage ? (
                   <div>
                     <a href={link(passage.page)} target="_blank" rel="noopener">打开原文件第 {passage.page} 页</a>
                     <PageImageButton research={research} source={{kind: "upload", id: file}}
@@ -171,10 +168,16 @@ export function PdfReading({ research, file }: { research: string; file: string 
                     {passage.visual_gap && <p>本页有部分内容未转成文字。核对图表或例句时，请查看原页。</p>}
                     <pre className="file-text">{passage.text}</pre>
                   </div>
-                ) : passageError ? <p role="alert">{passageError}</p> : <p role="status">正在读取…</p>
-              )}
-            </li>
-          ))}
+                ) : (
+                  <>
+                    <p className="file-text">{excerpt(item.text, search.query)}</p>
+                    {expanded && <ReadFeedback label="段落" {...read} />}
+                    {expanded && read.value && <p>段落暂不可读，可打开原文件核对。</p>}
+                  </>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       {total > PAGE_SIZE && (

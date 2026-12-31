@@ -65,9 +65,10 @@
 
 .assistant-unsent-revision {
   gap: 8px;
-  border-inline-start: 3px solid var(--color-primary);
+  border-radius: var(--radius-control);
   background: var(--color-surface-soft);
 }
+.assistant-unsent-revision > [aria-live]:empty { display: none; }
 .assistant-unsent-text {
   max-height: 8lh;
   overflow: auto;

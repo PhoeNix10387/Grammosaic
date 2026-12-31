@@ -175,8 +175,10 @@ function Detail({
   compare: () => void;
   draws?: ResultSource;
 }) {
-  const related = [item.source, ...item.relations];
-  const grouped = related.length > 3 || item.kind === "validation";
+  const drawSources = item.kind === "resampling"
+    ? item.relations.filter(src => src.role === "draws") : [];
+  const related = [item.source, ...item.relations.filter(src => !drawSources.includes(src))];
+  const grouped = item.relations.length > 2 || item.kind === "validation";
   const sources = (
       <div className="scientific-sources">
         {related.map((src, i) => (
@@ -186,8 +188,7 @@ function Detail({
             onClick={() => open(src)}
             title={src.artifact_name}
           >
-            {item.kind === "resampling" && src.role === "draws"
-              ? "逐轮抽样记录" : src.label ?? roles[src.role] ?? src.role}
+            {src.label ?? roles[src.role] ?? src.role}
             {src.row_indices &&
               src.row_indices.length > 1 &&
               "（" + src.row_indices.length + " 条）"}
@@ -206,9 +207,11 @@ function Detail({
   );
   return (
     <ScientificDetail item={item} title={title} open={open} sources={grouped ? sources : null}>
-      {item.kind === "resampling" && item.relations.filter(src => src.role === "draws").map(src => (
-        <button type="button" className="text-button" key={src.artifact_name} onClick={() => open(src)}>
+      {drawSources.map((src, i) => (
+        <button type="button" className="text-button" key={i} onClick={() => open(src)} title={src.artifact_name}>
           {src === draws ? "查看抽样轮次与成员" : "查看抽样原表"}
+          {drawSources.length > 1 && ` · ${src.label ?? src.artifact_name}`}
+          {src.row_indices && src.row_indices.length > 1 && `（${src.row_indices.length} 条）`}
         </button>
       ))}
       {!grouped && sources}

@@ -3,7 +3,6 @@ import { BrowserDrafts, DraftContext, sessionValue } from "../shared/browserDraf
 import { Modal } from "../shared/Modal";
 import { LocalAccount } from "../shared/ActionHint";
 import { SessionPaused } from "../shared/session";
-import { Icon } from "../shared/Icon";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ApiError, request, operationId } from "../shared/api/client";
@@ -16,12 +15,22 @@ import { reportAddress, reportOriginal } from "../features/report/reportOriginal
 import type { FindingOriginal } from "../features/research-history/ResearchHistoryView";
 import { Auth, AuthLoading } from "./Auth";
 import { useStudy } from "../shared/study";
+import { readSignal } from "../shared/useObjectRead";
 import { ResearchPicker as Picker } from "./ResearchPicker";
 import "../style.css";
 
-// A failed static dependency of Workspace can remain cached for this document.
-// Use the root boundary's reload action before any workspace editor has mounted.
-const Workspace = React.lazy(async () => {
+// Reuse an already loaded editor without suspending the first render. Only
+// component code is shared across sessions. Never cache a study or user here.
+let preparedWorkspace: typeof import("./Workspace").Workspace | undefined;
+function prepareWorkspace() {
+  if (preparedWorkspace) return;
+  void import("./Workspace").then(
+    (module) => { preparedWorkspace = module.Workspace; },
+    () => { /* Let the foreground load handle failure without losing a draft. */ },
+  );
+}
+
+const LazyWorkspace = React.lazy(async () => {
   try {
     return { default: (await import("./Workspace")).Workspace };
   } catch {
@@ -46,6 +55,7 @@ function Active({
   choose: (unsentMessage: boolean) => Promise<void>;
   logout: () => Promise<void>;
 }) {
+  const [Workspace] = useState(() => preparedWorkspace ?? LazyWorkspace);
   const book = React.useContext(DraftContext);
   const [start] = useState(() => startReading(research,book,!!original||!!preview));
   const study = useStudy({...research, view:start.view, processing_drafts:start.editors});
@@ -90,18 +100,7 @@ function Active({
 }
 function EmptyWorkbench({ open }: { open: () => void }) {
   return (
-    <div className="app-shell initial-workbench">
-      <aside className="workspace-sidebar" aria-label="工作台导航">
-        <button
-          className="sidebar-button"
-          aria-label="我的研究／新研究"
-          title="我的研究／新研究"
-          aria-haspopup="dialog"
-          onClick={open}
-        >
-          <Icon name="folder" size={22} />
-        </button>
-      </aside>
+    <div className="app-shell">
       <main className="workspace-empty">
         <button className="primary" onClick={open}>
           打开或新建研究
@@ -117,6 +116,8 @@ export function App() {
   const [auth, setAuth] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [data, setData] = useState<WorkspaceData>();
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogAttempt, retryCatalog] = React.useReducer((n: number) => n + 1, 0);
   const [original, setOriginal] = useState<{ study: string; target: FindingOriginal }>();
   const [research, setResearch] = useState<Research>();
   const [items, setItems] = useState<ResearchSummary[]>([]);
@@ -143,6 +144,7 @@ export function App() {
     setPreview(undefined);
     setOriginal(undefined);
     setData(undefined);
+    setCatalogError("");
     setCreatePending(undefined);
     setPicker(null);
     setConfirmExit(false);
@@ -205,12 +207,8 @@ export function App() {
     const signal = beginRead();
     try {
       setError("");
-      const [d, list] = await Promise.all([
-        data ?? httpAdapter.load(signal),
-        readDirectory(signal),
-      ]);
+      const list = await readDirectory(signal);
       if (signal.aborted) return;
-      setData(d);
       setItems(list.filter(({ id }) => !drafts?.wasDeleted(id)));
       setPicker({ unsentMessage });
     } catch (e) {
@@ -262,13 +260,9 @@ export function App() {
     const resume = drafts?.read<ResearchStart>("creating");
     setCreatePending(resume);
     const signal = beginRead();
-    Promise.all([
-      httpAdapter.load(signal),
-      readDirectory(signal),
-    ])
-      .then(async ([d, list]) => {
+    readDirectory(signal)
+      .then(async (list) => {
         if (signal.aborted) return;
-        setData(d);
         setItems(list.filter(({ id }) => !drafts?.wasDeleted(id)));
         const address = reportAddress();
         const previous = address?.study ?? sessionValue("research:" + user.id);
@@ -278,6 +272,7 @@ export function App() {
         }
         const found = list.find((r) => r.id === previous && !drafts?.wasDeleted(r.id));
         if (found?.available === true) {
+          prepareWorkspace();
           restoring.current = found.id;
           let current: Research;
           try {
@@ -316,6 +311,25 @@ export function App() {
         if (pendingRead.current?.signal === signal) restoring.current = undefined;
       });
   }, [user]);
+  // The picker needs only directory summaries. Keep the catalog request alive
+  // across opening, switching and submitting, but never across logins.
+  useEffect(() => {
+    if (!user || data || auth) return;
+    const controller = new AbortController();
+    setCatalogError("");
+    httpAdapter.load(readSignal(controller))
+      .then((result) => {
+        if (!controller.signal.aborted) setData(result);
+      })
+      .catch((cause) => {
+        if (!controller.signal.aborted)
+          setCatalogError(cause instanceof Error ? cause.message : "变量目录加载失败。");
+      });
+    return () => controller.abort();
+  }, [user, auth, data, catalogAttempt]);
+  useEffect(() => {
+    if (picker && user && !auth) prepareWorkspace();
+  }, [picker, user, auth]);
   const enterCreated = (r: Research, showFile?: string) => {
     if (drafts?.signedOut) return;
     setCreatePending(undefined);
@@ -453,6 +467,14 @@ export function App() {
             />
           </SessionPaused.Provider>
         </LocalAccount.Provider>
+      ) : user && research ? (
+        <div className="loading" role={catalogError ? "alert" : "status"}>
+          {catalogError ? <>
+            研究已保存，变量目录未能载入。{catalogError}
+            <button type="button" onClick={retryCatalog}>重试加载</button>
+            <button type="button" onClick={() => void choose()}>我的研究</button>
+          </> : "正在打开工作台…"}
+        </div>
       ) : user ? (
         <EmptyWorkbench open={() => void choose()} />
       ) : auth && loaded ? (

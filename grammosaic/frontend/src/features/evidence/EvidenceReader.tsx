@@ -374,6 +374,19 @@ function EvidenceBody({ value, research, inspect, database }: {
   if (value.target.kind === "passage" && original.page_image) {
     if (original.web_excerpt)
       return <WebExcerpt key={JSON.stringify(value.target)} research={research} target={value.target} original={original} />;
+    const image = original.page_image as {source?: {kind?: string}; page?: number};
+    if (image.source?.kind === "upload" && value.excerpt) {
+      // The filename is already the heading. Keep the cited text or block as selected.
+      return <>
+        <p className="evidence-note">
+          文件第 {image.page} 页　<ReferencedPage research={research} image={image} inline />
+        </p>
+        {text != null && (text.trim()
+          ? <p className="evidence-text">{text}</p>
+          : <p className="evidence-note">原文此处为空行</p>)}
+        {detail != null && <Reading value={detail} />}
+      </>;
+    }
     const excerpt = value.excerpt?.text || text;
     return <>
       <ReferencedPage research={research} image={original.page_image} />
@@ -1044,17 +1057,7 @@ export function EvidenceReader({
           title: trace?.title,
           pending: !!item.row_indices?.length && read.pending,
         }}
-        headingContent={
-          returnToReport && (
-            <button
-              type="button"
-              className="text-button"
-              onClick={returnToReport}
-            >
-              返回报告
-            </button>
-          )
-        }
+        closeLabel={returnToReport && "返回报告"}
         close={returnToReport ?? close}
       >
         <article key={JSON.stringify(item)} className="evidence-sheet">

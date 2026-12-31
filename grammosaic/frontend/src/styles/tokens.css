@@ -1,12 +1,13 @@
 /* Shared design values */
 :root {
+  /* Keep captions readable while fitting the desktop at its native browser zoom. */
   --text-small: 12px;
-  --text-control: 12.5px;
-  --text-body: 13px;
-  --text-title: 14px;
-  --text-reading: 14px;
-  --text-prose: 15px;
-  --text-section: 16px;
+  --text-control: 12px;
+  --text-body: 12px;
+  --text-title: 12.75px;
+  --text-reading: 12.75px;
+  --text-prose: 13.5px;
+  --text-section: 14.5px;
   --leading-control: 1.5;
   --leading-prose: 1.8;
   /* Resolve missing Han glyphs before a generic UI face can substitute a box. */
@@ -14,10 +15,10 @@
   --font-code: "SFMono-Regular", Menlo, "Cascadia Mono", Consolas, "Liberation Mono", "DejaVu Sans Mono", var(--font-workbench);
   --font-imprint: Georgia, "Times New Roman", serif;
   --research-reading-title-font: Georgia, "Noto Serif SC", "Songti SC", SimSun, "Times New Roman", serif;
-  --research-reading-title-size: clamp(21px, 3cqi, 31px);
-  --analysis-title-size: clamp(19px, 2.45cqi, 27px);
-  --analysis-subtitle-size: clamp(16px, 1.65cqi, 20px);
-  --research-reading-inset: clamp(16px, 2.8cqi, 38px);
+  --research-reading-title-size: clamp(19px, 3cqi, 28px);
+  --analysis-title-size: clamp(17px, 2.45cqi, 24px);
+  --analysis-subtitle-size: clamp(14.5px, 1.65cqi, 18px);
+  --research-reading-inset: clamp(14px, 2.8cqi, 34px);
   /* Basic interface colors; scientific encodings and status cues stay local. */
   --color-page: #f2f1ea;
   --color-surface: #fffdf8;
@@ -50,18 +51,17 @@
   --color-on-primary: #ffffff;
   --color-shadow-rgb: 32, 53, 50;
   --text-muted: var(--color-text-secondary);
-  --workbench-gutter: clamp(14px, 1.85vw, 28px);
-  --workbench-rail: clamp(62px, 5vw, 74px);
-  --workbench-header: clamp(52px, 6.6vh, 64px);
-  --workbench-toolbar-height: 44px;
-  --workbench-panel-padding: 14px;
-  --space: 16px;
-  --space-inline: 8px;
-  --space-related: 12px;
-  --space-section: 24px;
-  --control-height: 32px;
-  --radius-control: 7px;
-  --radius-panel: 12px;
+  --workbench-gutter: clamp(13px, 1.85vw, 25px);
+  --workbench-header: clamp(47px, 6.6vh, 58px);
+  --workbench-toolbar-height: 40px;
+  --workbench-panel-padding: 12px;
+  --space: 14px;
+  --space-inline: 7px;
+  --space-related: 11px;
+  --space-section: 21px;
+  --control-height: 29px;
+  --radius-control: 6px;
+  --radius-panel: 11px;
   --shadow-panel: 0 16px 48px rgba(var(--color-shadow-rgb), .14), 0 2px 8px rgba(var(--color-shadow-rgb), .06);
 
   font-family: var(--font-workbench);

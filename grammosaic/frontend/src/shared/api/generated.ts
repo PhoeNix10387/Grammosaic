@@ -6747,6 +6747,8 @@ export interface components {
             /** Title */
             title: string;
             reference: components["schemas"]["ExplorationReference"];
+            /** Selection Snapshot */
+            selection_snapshot?: boolean;
         };
         /**
          * ExplorationPoint
@@ -11496,6 +11498,7 @@ export interface components {
             id: string;
             /** Title */
             title: string;
+            title_origin?: components["schemas"]["ChoiceOrigin"] | null;
             /** Question */
             question: string;
             goal_origin?: components["schemas"]["ChoiceOrigin"] | null;
@@ -17937,7 +17940,9 @@ export interface operations {
     };
     artifact_api_researches__research_id__code_runs__run_id__files__name__get: {
         parameters: {
-            query?: never;
+            query?: {
+                preview?: boolean;
+            };
             header?: never;
             path: {
                 research_id: string;

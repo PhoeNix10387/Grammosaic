@@ -117,6 +117,7 @@ it("selects a bin, inspects its actual members and reports inclusion against jus
   fireEvent.change(screen.getByLabelText("查找本轮成员"), {
     target: { value: "cccc1" },
   });
+  fireEvent.click(low);
   expect(screen.getByText("找到 1 条原记录，共抽中 2 次")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("查找本轮成员"), {
     target: { value: "aaaa1111" },

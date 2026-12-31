@@ -137,7 +137,25 @@ it("searches a private PDF and reads a located passage with an original page lin
     view: "passage",
     passage_id: "p3-b2",
   });
+  expect(screen.getAllByText(/Observed definition/)).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: /第 3 页段落/, expanded: true }));
+  expect(screen.queryByRole("link", { name: "打开原文件第 3 页" })).toBeNull();
+  expect(screen.getByText(/Observed definition/).textContent?.length).toBeLessThan(160);
+  fireEvent.change(screen.getByLabelText("搜索 PDF 文本"), { target: { value: "" } });
+  expect(screen.queryByText(/Observed definition/)).toBeNull();
+  expect(filesApi.prepared).toHaveBeenCalledTimes(3);
   expect(filesApi.preview).not.toHaveBeenCalled();
+});
+it("does not offer row lookup or same-value checks for a header-only table", async () => {
+  vi.mocked(filesApi.preview).mockResolvedValueOnce(content({
+    format: "csv", offset: 0, columns: ["code", "value"], rows: [], total_rows: 0,
+  }));
+  setup([saved]);
+  fireEvent.click(screen.getByRole("button", { name: saved.filename }));
+  await screen.findByRole("columnheader", { name: "code" });
+  expect(screen.queryByLabelText("原表行号")).toBeNull();
+  expect(screen.queryByText(/点选单元格/)).toBeNull();
+  expect(screen.getByRole("link", { name: "下载原文件" })).toBeTruthy();
 });
 it("offers image inspection for an upload without requesting the image or permitting use", async () => {
   const image = { ...saved, filename:"图表.png", media_type:"image/png" };

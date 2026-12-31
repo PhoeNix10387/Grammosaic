@@ -61,7 +61,7 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
-  font-size: 14px;
+  font-size: var(--text-reading);
   font-weight: 600;
   line-height: 1.4;
 }

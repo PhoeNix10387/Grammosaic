@@ -1,4 +1,4 @@
-import { useEffect, useState, useLayoutEffect, useRef } from "react";
+import { useContext, useEffect, useState, useLayoutEffect, useRef } from "react";
 import {
   filesApi,
   type ArchiveImport,
@@ -18,7 +18,7 @@ import { PageImageButton } from "../sources/PageImageButton";
 import { useObjectRead } from "../../shared/useObjectRead";
 import type { CitedRow } from "../evidence/SourceReadings";
 import { ReadFeedback } from "../../shared/ReadFeedback";
-import { FileUpload, fileSize, SkippedList } from "./FileUpload";
+import { FileUpload, FileUploadForm, MaterialUpload, fileSize, SkippedList } from "./FileUpload";
 import "./FileShelf.css";
 
 const sourceName = (file: ResearchFile) =>
@@ -228,20 +228,30 @@ function ArchiveGroup({
 
 export function FileShelf({ study }: { study: Study }) {
   const files = study.server.files ?? [];
+  const selection = useContext(MaterialUpload);
+  const shelf = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [receipt, setReceipt] = useState<ArchiveImport>();
   const needle = query.trim().toLocaleLowerCase();
   const groups = groupImports(files, needle);
   const [reading, setReading] = useState<ResearchFile | null>(null);
   const open = setReading;
+  const handlers = { study, onArchive: setReceipt, onUploaded: () => setQuery("") };
+  const chosenFile = selection?.pending?.file;
+  const rejected = !chosenFile && !!selection?.error && !selection.notice;
+  useEffect(() => {
+    const node = shelf.current;
+    if (!node || (!chosenFile && !rejected)) return;
+    node.scrollTop = 0;
+    node.querySelector<HTMLElement>(rejected ? ".file-shelf-upload" : ".file-upload-form select")
+      ?.focus({ preventScroll: true });
+  }, [chosenFile, rejected]);
   return (
-    <div className="file-shelf">
-      <FileUpload
-        study={study}
-        onArchive={setReceipt}
-        onUploaded={() => setQuery("")}
-      />
-      {!files.length && (
+    <div className="file-shelf" ref={shelf}>
+      {selection
+        ? <FileUploadForm selection={selection} {...handlers} />
+        : <FileUpload {...handlers} />}
+      {!files.length && !chosenFile && !rejected && (
         <p className="bag-empty">上传文件仅用于本研究，不加入公共文献库。</p>
       )}
       {(files.length > 5 || files.some((file) => file.archive)) && (
@@ -543,7 +553,8 @@ export function FileReader({
           upload={{file_id: reading.id, filename: reading.filename, sha256: reading.sha256}}
           researchId={research} url={filesApi.download(research, reading.id)}
           rowIndices={row && row >= 2 ? [row - 2] : undefined} locateSelection /> : <>
-        {numbered && preview?.columns && (
+        {numbered && preview?.total_rows === 0 && <p>表头下没有数据行。</p>}
+        {numbered && preview?.columns && lastRow >= 2 && (
           <form
             className="file-row-locator"
             onSubmit={(event) => {
@@ -572,7 +583,7 @@ export function FileReader({
               />{" "}
               行
             </label>
-            <button type="submit" disabled={readingPage || lastRow < 2}>
+            <button type="submit" disabled={readingPage}>
               定位
             </button>
             <span>表头为第 1 行</span>

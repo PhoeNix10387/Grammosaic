@@ -122,7 +122,7 @@
   justify-self: end;
 }
 .records-applied {
-  font-size: 13px;
+  font-size: var(--text-body);
   line-height: 1.6;
   color: var(--soft-ink);
   overflow-wrap: anywhere;
@@ -133,7 +133,7 @@
 }
 .records-applied button {
   flex: none;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .turn-index {
   min-height: 0;
@@ -211,7 +211,7 @@
   gap: 4px 11px;
   flex-wrap: wrap;
   color: var(--leaf);
-  font-size: 13px;
+  font-size: var(--text-body);
   align-items: baseline;
 }
 .turn-meta time {
@@ -238,7 +238,7 @@
 .turn-hit {
   -webkit-line-clamp: 2;
   color: var(--soft-ink);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .turn-index mark {
   color: #723400;
@@ -352,7 +352,7 @@
 .turn-message > header time,
 .turn-note > header span,
 .turn-clarification time {
-  font-size: 13px;
+  font-size: var(--text-body);
   color: var(--soft-ink);
 }
 .turn-message > header {
@@ -367,7 +367,7 @@
   align-items: center;
   gap: 4px;
   color: var(--soft-ink);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .turn-message > header button:hover {
   color: var(--leaf);
@@ -399,15 +399,14 @@
 }
 .turn-reading .turn-message .history-source-meta {
   color: var(--soft-ink);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .turn-clarification,
 .turn-note {
   margin: 20px 0 0;
   padding: 17px 20px;
   background: #eef5f1;
-  border-left: 3px solid #6fa597;
-  border-radius: 2px 9px 9px 2px;
+  border-radius: 9px;
   font-size: var(--text-reading);
   line-height: 1.72;
 }
@@ -422,12 +421,11 @@
 }
 .turn-clarification header button {
   margin-left: auto;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .turn-note blockquote {
   margin: 8px 0;
   padding-left: 12px;
-  border-left: 2px solid #819c93;
   color: var(--soft-ink);
 }
 .turn-clarification details {
@@ -442,13 +440,12 @@
   margin-top: 7px;
 }
 .turn-clarification p span {
-  font-size: 13px;
+  font-size: var(--text-body);
   color: var(--soft-ink);
   margin-right: 9px;
 }
 .turn-note.changed {
   background: #f9f5eb;
-  border-color: #bf9067;
 }
 .turn-note .turn-prior,
 .turn-note .turn-context {
@@ -514,7 +511,7 @@
   margin-top: 6px;
 }
 .turn-artifacts button {
-  font-size: 13px;
+  font-size: var(--text-body);
   background: var(--paper);
   border: 1px solid #d8e2d9;
   border-radius: 6px;
@@ -572,7 +569,7 @@
   margin-right: 10px;
 }
 .turn-product .turn-locations > button {
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .turn-fold {
   border-top: 1px solid var(--rule);
@@ -593,7 +590,7 @@
 }
 .turn-fold > summary span {
   margin-left: 6px;
-  font-size: 13px;
+  font-size: var(--text-body);
   font-weight: 450;
   color: var(--soft-ink);
   font-variant-numeric: tabular-nums;
@@ -614,10 +611,6 @@
 .turn-basis > .turn-issue,
 .turn-basis > .turn-clarification {
   margin: 5px 0 16px;
-}
-.turn-basis > .turn-note.changed {
-  border-left: 2px solid var(--accent);
-  padding-left: 16px;
 }
 .turn-fold + .turn-message:not(.from-author) {
   margin-top: 0;
@@ -645,7 +638,7 @@
 .turn-scopes > div > span {
   color: var(--leaf);
   flex: none;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .turn-scopes > div:not([data-status="current"]) > span {
   color: #8d481f;
@@ -718,8 +711,8 @@
 .turn-reading .turn-content { padding-top: 20px; }
 .turn-reading .turn-message.from-author > header { color:var(--leaf); }
 .turn-reading .turn-literal {
-  border-left:3px solid #98c8b3;
-  padding-inline-start:16px;
+  background:#eef5f1;
+  padding:8px 16px;
   font-weight:500;
   line-height:1.7;
   font-size:clamp(17px,1.36cqi,19px);
@@ -736,10 +729,10 @@
 .turn-outcome {
   display:flex;gap:6px 16px;flex-wrap:wrap;align-items:baseline;
   margin-top:16px;line-height:1.6;font-size:15px;
-  border-left:3px solid #ce7415;padding-inline-start:14px;color:#7a4518;
+  color:#7a4518;
 }
 .turn-outcome:is([data-state="fulfilled"],[data-state="working"],[data-state="waiting"]) {
-  border-color:var(--leaf);color:var(--leaf);
+  color:var(--leaf);
 }
 .turn-primary {
   --muted:var(--soft-ink);
@@ -773,8 +766,8 @@
 .turn-runs .turn-product .turn-direct {font-size:15px;}
 .turn-earlier .turn-message + .turn-message {border-top:1px solid var(--rule);padding-top:10px;}
 .turn-reading .turn-message[data-cited] {
-  border-inline-start:3px solid var(--accent);
-  padding-inline-start:14px;
+  background:#fff4de;
+  padding:10px 14px;
   scroll-margin-block:32px;
 }
 .turn-related {
@@ -788,7 +781,7 @@
 .turn-related button:hover {text-decoration:underline;text-underline-offset:4px;}
 .turn-related button svg {flex:none;}
 .turn-content .turn-qualification {
-  margin:14px 0 0;padding-left:12px;border-left:3px solid #98c8b3;
+  margin:14px 0 0;
   font-size:15px;line-height:1.65;color:var(--soft-ink);
 }
 @container (min-width: 921px) {
@@ -835,8 +828,8 @@
 .turn-link {
   margin-top: 16px;
   line-height: 1.65;
-  padding-inline-start: 14px;
-  border-left: 2px solid #98c8b3;
+  padding: 8px 14px;
+  background: #eef5f1;
 }
 .turn-link p span {
   font-size: var(--text-body);
@@ -848,7 +841,7 @@
 .turn-uses,
 .turn-reading .turn-unused,
 .turn-reading .turn-edition {
-  font-size: 13px;
+  font-size: var(--text-body);
   color: var(--soft-ink);
 }
 .turn-link > span {

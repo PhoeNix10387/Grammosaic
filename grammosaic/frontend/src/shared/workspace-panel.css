@@ -82,7 +82,7 @@
 .workspace-panel-host[data-folded] .workspace-auxiliary.floating strong { flex: none; }
 .workspace-panel-host[data-folded] .workspace-auxiliary.floating .workspace-panel-actions { margin-left: auto; }
 .workspace-auxiliary.floating .workspace-panel-handle { padding-inline: 8px; }
-@container (max-width: 310px) {
+@container (max-width: 279px) {
   .workspace-auxiliary.docked .workspace-panel-handle { padding-inline: 7px; }
   .workspace-auxiliary.docked .workspace-panel-handle > svg { display: none; }
   .workspace-auxiliary.docked .workspace-panel-handle > .workspace-detach { display: none; }
@@ -96,7 +96,7 @@
   align-items: center;
   gap: 4px;
   min-height: var(--workbench-toolbar-height);
-  padding: 5px var(--workbench-panel-padding);
+  padding: 4px var(--workbench-panel-padding);
   background: var(--color-surface-soft);
   border-bottom: 1px solid var(--color-border);
   touch-action: none;
@@ -208,8 +208,18 @@
 .workspace-panel-host.right .workspace-panel-divider {
   left: -4px;
 }
-.workspace-panel-divider:hover,
-.workspace-panel-divider:focus-visible {
-  background: var(--color-selected-surface);
-  outline: 1px solid var(--color-primary);
+/* Leave the grab area wide. Only colour the seam. */
+.workspace-panel-divider:focus-visible { outline: none; }
+.workspace-panel-divider:is(:hover, :active, :focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 2px;
+  background: var(--color-primary);
+  pointer-events: none;
+}
+.workspace-panel-host.bottom .workspace-panel-divider::after {
+  width: 100%;
+  height: 2px;
 }

@@ -537,6 +537,26 @@ print("intact")
     assert "succeeded" in missing.error.message and "code.read" in missing.error.message
 
 
+def test_chart_labels_and_the_complete_original_share_one_reusable_artifact(tools):
+    ctx = begin(tools)
+    producer = _script_call(
+        tools, ctx, "code.execute", title="Map", language="python",
+        code="""from pathlib import Path
+svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>后置词</text><path d="M0 1"/></svg>'
+Path("outputs/map.svg").write_text(svg)
+""",
+    )
+    run_id = producer.data["value"]["id"]
+    source = _script_call(tools, ctx, "code.artifact", run_id=run_id, name="map.svg").model_dump()
+    original = source["data"]["value"]
+    view = compact(source)["data"]["value"]
+    assert view["svg_labels"] == "后置词" and "content" not in view
+    assert "<path" in original["content"]
+    assert view["complete_file"] == original["complete_file"]
+    assert view["complete_file"]["run_id"] == run_id
+    assert view["complete_file"]["artifact_name"] == "map.svg"
+
+
 def test_execute_small_table_receipt_reads_the_saved_csv_not_stdout(tools):
     ctx = begin(tools)
     code = r"""from pathlib import Path

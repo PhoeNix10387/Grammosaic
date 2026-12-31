@@ -403,6 +403,63 @@ def test_a_saved_filtered_row_with_missing_source_numbers_never_uses_preview_off
     assert excerpt.row is None and excerpt.unavailable
 
 
+def test_uploaded_pdf_text_keeps_its_page_for_answers_and_report_selections(clients):
+    from grammosaic.research.cited_objects import cited_objects
+    from tests.fixtures.workspace import create
+
+    client, other, _ = clients
+    rid = create(client)["id"]
+    path = f"/api/researches/{rid}/evidence/trace"
+    file = {"filename": "paper.pdf", "purpose": "literature", "id": "one", "sha256": "a" * 64}
+    source = {"upload_id": file["id"], "sha256": file["sha256"]}
+    pdf = {"format": "pdf", "file": file, "source": source, "page_count": 10}
+    block = {"passage_id": "p4", "text": "Full selection", "page": 4}
+    preview = {
+        **pdf, "page": 4, "text": block["text"],
+        "source": {**source, "page_start": 4, "page_end": 4},
+    }
+    readings = [
+        preview,
+        {**preview, "view": "passage", "passage": block},
+        {**pdf, "view": "search", "items": [{**block, "page": 2, "passage_id": "p2"}, block]},
+        {**preview, "source": {**preview["source"], "upload_id": "same-name"}},
+        {**preview, "source": {**preview["source"], "sha256": "b" * 64}},
+        {**preview, "page_count": 3},
+        {**preview, "source": {**preview["source"], "page_end": 5}},
+    ]
+    saved = [
+        {"tool": "research.files", "research_id": rid, "result_ref": "result:" + str(i) * 64,
+         "status": "ok", "data": {"value": value}}
+        for i, value in enumerate(readings)
+    ]
+    save_artifacts(client.app, client.get("/api/auth/me").json()["id"], rid, saved)
+
+    def target(i, suffix):
+        address, = cited_objects(saved[i], "/data/value" + suffix)
+        return address.model_dump()
+
+    def reading(i, suffix):
+        result = client.post(path, json=target(i, suffix))
+        result.raise_for_status()
+        return result.json()["original"]
+
+    image = {
+        "source": {"kind": "upload", "id": "one"}, "version": file["sha256"],
+        "page": 4, "total_pages": 10, "title": "paper.pdf",
+    }
+    assert reading(0, "/text") == {"text": block["text"], "page_image": image}
+    for i, suffix in ((0, "/text/@5:14"), (2, "/items/1/text/@5:14")):
+        assert reading(i, suffix) == {"text": "selection", "page_image": image}
+    assert reading(1, "/passage/text")["page_image"] == image
+    assert reading(2, "/items/1") == {"value": block, "page_image": image}
+    assert reading(2, "/items/0/text")["page_image"]["page"] == 2
+    assert "page_image" not in reading(0, "/file/filename")
+    assert "page_image" not in reading(2, "/items")
+    for i in range(3, len(readings)):
+        assert reading(i, "/text") == {"text": block["text"]}
+    assert other.post(path, json=target(0, "/text")).status_code == 404
+
+
 def test_passage_opens_the_cited_original_unit_only_and_respects_ownership(clients):
     from grammosaic.research.cited_objects import cited_objects
     from tests.fixtures.workspace import create
@@ -437,7 +494,8 @@ def test_passage_opens_the_cited_original_unit_only_and_respects_ownership(clien
     assert result.json()["original"]["content"]["text"] == "The second sample."
     assert "The first sample." not in result.text
     foreign = create(client)["id"]
-    assert client.post(f"/api/researches/{foreign}/evidence/trace", json=address.model_dump()).status_code == 404
+    denied = client.post(f"/api/researches/{foreign}/evidence/trace", json=address.model_dump())
+    assert denied.status_code == 404
 
 
 def test_sample_original_reply_opens_the_read_page_not_the_joint_sample(clients):

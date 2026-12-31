@@ -600,7 +600,8 @@ def replace_message(store, owner, research_id, command):
         old_payload = source.payload
         answered_question_id = event.payload.get("answered_question_id")
         old_question = research.payload.get("question")
-        old_title = research.payload.get("title")
+        title_origin = research.payload.get("title_origin") or {}
+        manual_title = research.payload["title"] if title_origin.get("actor") == "user" else None
         cancelled, dependent, retired_artifacts, carried = withdraw(
             session,
             store,
@@ -634,11 +635,19 @@ def replace_message(store, owner, research_id, command):
                     for item in reference["value"]["artifacts"]
                     if (run_id, item["name"]) not in retired_artifacts
                 ]
+        # A manual rename is independent even when it happens to equal a withdrawn draft.
+        if manual_title is not None:
+            research.payload = {
+                **research.payload, "title": manual_title, "title_origin": title_origin,
+            }
         if input_source == "initial_question" and old_question == message.text:
-            changes = {"question": command.text}
-            if old_title == message.text[:200]:
-                changes["title"] = command.text[:200]
-            research.payload = {**research.payload, **changes}
+            from grammosaic.research.naming import display_title
+
+            research.payload = {
+                **research.payload,
+                "title": display_title(research.payload),
+                "question": command.text,
+            }
         research.version += 1
         research.updated_at = utc_now_iso()
         store.service.revision(session, research, "replace_user_message")

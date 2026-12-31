@@ -559,7 +559,7 @@ export function Card({
           {materialAction}
           {materialReading?.digest && value.material && exploreSaved && (
             <button type="button" className="publication-link"
-              onClick={() => exploreSaved(value.material!)}>探索这个版本</button>
+              title="固定本版材料，已打开时接着看" onClick={() => exploreSaved(value.material!)}>探索这个版本</button>
           )}
           {assessmentAction}
         </header>

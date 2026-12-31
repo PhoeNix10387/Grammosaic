@@ -17,6 +17,7 @@ from grammosaic.research.comparison_links import (
     comparison_runs,
 )
 from grammosaic.research.inquiry_graph import GraphFinding, graph_findings
+from grammosaic.research.naming import display_title
 from grammosaic.research.objects import ChoiceOrigin, CodeSelection, MarkIds, Operation, RowIndices
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
 from grammosaic.research.question_evidence import QuestionEvidence, validate_evidence_uses
@@ -479,7 +480,7 @@ def overview(session, record, files=None, *, entries=None):
         entries = read_records(session, record, include_citations=True)
     items = current_items(session, record.id)
     return InquiryOverview(
-        title=record.payload.get("title"),
+        title=display_title(record.payload),
         findings=list(graph_findings(
             record.payload.get("analyses", []), entries,
             grouped=any(i.content.kind == "question" for i in items),

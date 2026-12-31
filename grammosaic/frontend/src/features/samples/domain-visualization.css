@@ -117,6 +117,10 @@
   overflow: auto;
   margin: 0.5rem 0;
 }
+.domain-groups > span {
+  color: var(--color-text-secondary);
+  font-size: var(--text-control);
+}
 @media (max-width: 900px) {
   .domain-linked {
     grid-template-columns: 1fr;
@@ -150,6 +154,21 @@
 .domain-member-table table {
   width: 100%;
   border-collapse: collapse;
+}
+.domain-member-table .database-records {
+  padding: .5rem;
+  background: var(--color-surface-soft);
+}
+.domain-member-table .database-records header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .8rem;
+}
+.domain-member-table button[aria-expanded] {
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: .18em;
 }
 .domain-member-table th {
   position: sticky;

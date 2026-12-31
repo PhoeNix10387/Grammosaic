@@ -9,6 +9,7 @@ import { navigateRecordRows, rowNavigationHint } from "../../shared/ReadingTable
 import { SavedSampleDistribution, tableDistributionPath } from "../samples/SavedSampleDistribution";
 import { formatNumericText, formatPoints } from "../../shared/formatNumber";
 import { chartReading } from "./chartMeasure";
+import { artifactImageSource } from "./ArtifactCover";
 import type { CodeArtifact, NativeView } from "../../shared/api/code";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -39,6 +40,7 @@ function citationPage(indices?: number[] | null, scope?: number[]) {
 type Order = { column: number; direction: "ascending" | "descending" };
 type TablePlace = {
   selection: string;
+  checked?: number[];
   filter: string;
   search: string;
   full: boolean;
@@ -66,6 +68,7 @@ type PreviewProps = {
   rowCaption?: ReadingCaption;
   rowIndices?: number[] | null;
   locateSelection?: boolean;
+  keepChecks?: boolean;
   visibleRowIndices?: number[];
   companion?: BoundTable;
   groups?: TableExploration["groups"];
@@ -104,6 +107,7 @@ function ArtifactContent({
   onSelectReading,
   onExplore,
   locateSelection = false,
+  keepChecks = false,
   visibleRowIndices,
   companion,
   groups,
@@ -120,7 +124,8 @@ function ArtifactContent({
   const [stored, remember] = useReaderPlace<TablePlace>(placeKey);
   const resume = useRef(stored?.selection === selectionKey ? stored : undefined);
   const priorSelection = useRef(selectionKey);
-  const [selected, setSelected] = useState<number[]>(rowIndices ?? []);
+  const [selected, setSelected] = useState<number[]>(() =>
+    (keepChecks ? resume.current?.checked : undefined) ?? rowIndices ?? []);
   const [distribution, setDistribution] = useState<{path: string; rows?: number[]; subset: boolean}>();
   const userSelected = useRef(false);
   const toggleRow = useCallback((index: number, checked: boolean) => {
@@ -162,7 +167,10 @@ function ArtifactContent({
   }, [remote]);
   const table = useRef<HTMLDivElement>(null);
   useLayoutEffect(
-    () => setSelected(rowIndices ?? []),
+    () => {
+      if (keepChecks && resume.current?.selection === selectionKey) return;
+      setSelected(rowIndices ?? []);
+    },
     [name, url, text, researchId, runId, selectionKey],
   );
   const csv = useMemo(() => {
@@ -280,11 +288,12 @@ function ArtifactContent({
       row_indices: selected.length ? selected : null});
   });
   function savePlace(frame: HTMLDivElement) {
-    remember({ selection: selectionKey, filter, search, full, order, page, top: frame.scrollTop, left: frame.scrollLeft });
+    remember({ selection: selectionKey, filter, search, full, order, page, top: frame.scrollTop, left: frame.scrollLeft,
+      ...(keepChecks && selected !== rowIndices && { checked: selected }) });
   }
   useLayoutEffect(() => {
     if (table.current) savePlace(table.current);
-  }, [remember, selectionKey, filter, search, full, order, page, !!csv]);
+  }, [remember, selectionKey, filter, search, full, order, page, !!csv, keepChecks ? selected : undefined]);
   // Publish the same selection the browser paints before the next input event.
   useLayoutEffect(() => {
     if (paged && !csv) {
@@ -304,7 +313,7 @@ function ArtifactContent({
   }, [researchId, runId, name, csv, distribution, paged, read.error, invalidSelection, selectionKey, JSON.stringify(chartReference), JSON.stringify(visibleIndices), JSON.stringify(selected), !!onReference, rowCaption?.label, rowCaption?.fixed]);
   if (mediaType === "text/html") return <p>HTML 文件可从原文件入口下载。</p>;
   if (mediaType.startsWith("image/"))
-    return <img className="code-artifact-image" src={url} alt={name} />;
+    return <img className="code-artifact-image" src={artifactImageSource(url, mediaType)} alt={name} />;
   if (csv instanceof Error) return <><p role="alert">{csv.message}</p><pre>{text}</pre></>;
   if (paged && !csv) {
     if (!digest || !researchId || (!runId && !upload)) return <p role="alert">缺少原表版本，无法读取。</p>;
@@ -353,6 +362,11 @@ function ArtifactContent({
     const visibleRows = visibleIndices && new Set(visibleIndices);
     const hiddenCount = visibleRows ? chosen.filter(index => !visibleRows.has(index)).length : 0;
     const filtered = !!(filter || search);
+    const choosePairing = (next: string) => {
+      if (next === filter) return;
+      setFilter(next);
+      setPage(0);
+    };
     const rangeLabel = filtered ? `引用筛选的 ${count} 条` : `引用这 ${count} 条`;
     const subset = !!chosen.length || filtered;
     const scopeLabel = chosen.length ? `已勾选 ${chosen.length} 条记录` : filtered ? `筛选的 ${count} 条记录` : undefined;
@@ -360,9 +374,9 @@ function ArtifactContent({
       <>
         {renderTableActions?.(columns, rows)}
         {pairingCounts && <div className="code-table-selection" aria-label="配对范围">
-          <button aria-pressed={!filter} onClick={() => {setFilter(""); setPage(0);}}>全部 {total}</button>
+          <button aria-pressed={!filter} onClick={() => choosePairing("")}>全部 {total}</button>
           {Object.entries(pairingCounts).filter(([,n]) => n > 0).map(([key,n]) =>
-            <button key={key} aria-pressed={filter === key} onClick={() => {setFilter(key); setPage(0);}}>
+            <button key={key} aria-pressed={filter === key} onClick={() => choosePairing(key)}>
               {pairingLabels[key] ?? key} {n}
             </button>)}
         </div>}
@@ -407,7 +421,7 @@ function ArtifactContent({
               <ResearchElement
                 researchId={researchId!}
                 reference={wholeTable}
-                label={visibleIndices ? rangeLabel : "整表加入讨论"}
+                label={visibleIndices ? rangeLabel : "引用整表"}
                 onOpen={() => requestResearchAttachment(researchId!, wholeTable)}
               />
             )}

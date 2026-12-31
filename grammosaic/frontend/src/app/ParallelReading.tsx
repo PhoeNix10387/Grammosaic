@@ -16,12 +16,13 @@ import { SourceExploration } from "../features/samples/LazyExploration";
 import { CommonSampleDialog } from "../features/samples/CommonSampleDialog";
 import type { SampleDisplay, ParallelPosition } from "../features/evidence/ParallelWindow";
 import { OriginalSelection } from "../features/evidence/EvidenceReader";
+import { uploadLocation } from "../features/files/discussionFiles";
 import { Icon } from "../shared/Icon";
 import type { Study } from "../shared/study";
 import type { CodeRunSummary } from "../shared/api/code";
 import type { ResearchObjectReference } from "../shared/api/workspace";
 import { researchReferenceKey } from "../shared/ResearchElement";
-import { ReaderPlaceProvider, type ReaderPlaces } from "../shared/readerPlace";
+import { ReaderPlaceProvider, VisitTableProvider, useVisitTable, type ReaderPlaces } from "../shared/readerPlace";
 import type { FigureReference } from "../features/code/chartMemberTables";
 import {
   explorationIdentity,
@@ -42,13 +43,19 @@ export type ReadingPin = {
   reference: Target;
   label: string;
   sha256?: string;
-  cursors?: ReaderPlaces & { view?: Extract<Target, {kind: "visualization" | "exploration"}> };
+  cursors?: ReaderPlaces & { view?: Extract<Target, {kind: "visualization" | "exploration" | "code"}> };
   sample?: SampleDisplay;
   column?: string;
   // Native readers render their own title. Keep it for navigation only.
   artifactTitle?: string;
   title?: string;
 };
+
+function codeFile(research: string, ref: Extract<Target, {kind: "code"}>, runs: CodeRunSummary[]) {
+  const run = runs.find(r => r.id === ref.run_id && r.research_id === research);
+  const artifact = run?.artifacts?.find(a => a.name === ref.artifact_name);
+  return run && artifact ? {run, artifact} : undefined;
+}
 
 // Keep a locator, never a copy of a result or a second active workspace context.
 export function readingPin(
@@ -70,13 +77,9 @@ export function readingPin(
   if (reference.kind === "exploration" || reference.kind === "visualization")
     return { research, reference, label: "视图", cursors: {} };
   if (reference.kind !== "code") return;
-  const run = runs.find(
-    (r) => r.id === reference.run_id && r.research_id === research,
-  );
-  const artifact = run?.artifacts?.find(
-    (a) => a.name === reference.artifact_name,
-  );
-  if (!run || !artifact) return;
+  const file = codeFile(research, reference, runs);
+  if (!file) return;
+  const {run, artifact} = file;
   const pinned = { research, reference, sha256: artifact.sha256, cursors: {} };
   if (artifact.view || artifact.media_type.startsWith("image/"))
     return { ...pinned, label: "图表", artifactTitle: artifact.view?.title };
@@ -187,10 +190,7 @@ function ReferenceObject({
   // gestures belong to the mounted reader and must not reinitialize it.
   const target = useMemo(() => pin.cursors?.view ?? pin.reference, [pin]);
   if (target.kind === "upload")
-    return <OriginalSelection research={pin.research} target={{
-      kind: "upload", id: target.file_id, version: target.sha256, column: target.column,
-      row_indices: target.row_indices,
-    }} />;
+    return <OriginalSelection research={pin.research} target={uploadLocation(target)} />;
   if (target.kind === "common_sample")
     return (
       <CommonSampleDialog
@@ -208,25 +208,18 @@ function ReferenceObject({
       <DomainVisualizationReading
         research={pin.research}
         id={target.visualization_id}
-        initialView={target.reading}
-        initialCoverage={target.coverage}
-        initialObservationMaterialId={target.observation_material_id}
-        initialPattern={target.missing_pattern}
-        initialScope={target.missing_scope}
-        objectKeys={target.object_keys}
+        opening={target}
         onReference={onReading}
       />
     );
-  const run = resources.runs.find(
-    (r) => r.id === target.run_id && r.research_id === pin.research,
-  );
-  const artifact = run?.artifacts?.find((a) => a.name === target.artifact_name);
-  if (!run || !artifact || artifact.sha256 !== pin.sha256)
+  const file = codeFile(pin.research, target, resources.runs);
+  if (!file || file.artifact.sha256 !== pin.sha256)
     return (
       <p role="status">
         无法读取对应版本的原件。请返回原页面核对来源。
       </p>
     );
+  const {run, artifact} = file;
   if (pin.column)
     return <OriginalSelection research={pin.research} target={{
       kind: "code", id: run.id, artifact_name: artifact.name, column: pin.column,
@@ -238,7 +231,13 @@ function ReferenceObject({
       artifact={artifact}
       figureToolbar={toolbar}
       selectionIds={target.selection_ids}
+      selectionRequest={pin}
       memberFocus={target.member_focus}
+      onSelectReading={position => {
+        // The displayed table publishes its own reference. Keep the user's
+        // figure selection separately from both that table and the citation.
+        if (pin.cursors) pin.cursors.view = position;
+      }}
       onReference={onReading}
     />
   ) : (
@@ -292,6 +291,7 @@ function ReferencePane({
   selected: ResearchObjectReference | null;
 }) {
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
+  const visitTable = useVisitTable();
   const heading = useRef<HTMLElement>(null);
   // Defer loading until there is actually a second object to read.
   const [visited, setVisited] = useState(false);
@@ -319,20 +319,25 @@ function ReferencePane({
         <div ref={setToolbar} />
         {citation ? <button className="text-button citation-open" disabled={!selected}
           onClick={() => selected && citation.open(selected)}>
-          进入分析<Icon name="arrow-right" size={15} />
+          {selected?.kind === "upload" ? "查看上传原行"
+            : selected?.kind === "code" && pin.reference.kind === "code" &&
+              (selected.run_id !== pin.reference.run_id || selected.artifact_name !== pin.reference.artifact_name)
+              ? "打开原表" : "进入分析"}<Icon name="arrow-right" size={15} />
         </button> : <Unpin close={close} />}
       </header>
       <div className="pinned-content" data-kind={pin.reference.kind}>
         {pin.title && <h3>{pin.title}</h3>}
         <ReaderPlaceProvider value={pin.cursors}>
-          <ReferenceObject pin={pin} toolbar={switchTools ?? toolbar} onReading={onReading} close={close} {...resources} />
+          <VisitTableProvider value={citation ? visitTable : undefined}>
+            <ReferenceObject pin={pin} toolbar={switchTools ?? toolbar} onReading={onReading} close={close} {...resources} />
+          </VisitTableProvider>
         </ReaderPlaceProvider>
       </div>
     </aside>
   );
 }
 
-function useReaderSelection(pin?: ReadingPin) {
+function useReaderSelection(pin: ReadingPin | undefined, runs: CodeRunSummary[]) {
   const [point, setPoint] = useState<{ owner: ReadingPin; reference: ResearchObjectReference | null }>();
   const track = useCallback((reference: ResearchObjectReference | null) => {
     if (!pin) return;
@@ -350,7 +355,12 @@ function useReaderSelection(pin?: ReadingPin) {
     }
     setPoint({ owner: pin, reference });
   }, [pin]);
-  return { track, reading: pin && point?.owner === pin ? point.reference : pin?.cursors?.view ?? pin?.reference ?? null };
+  // The title bar and composer must stop offering the same file that the
+  // reader declined to open, including while the directory is refreshing.
+  const unavailable = pin?.reference.kind === "code" &&
+    codeFile(pin.research, pin.reference, runs)?.artifact.sha256 !== pin.sha256;
+  return { track, reading: unavailable ? null : pin && point?.owner === pin
+    ? point.reference : pin?.cursors?.view ?? pin?.reference ?? null };
 }
 
 export function useParallelReading(
@@ -378,8 +388,8 @@ export function useParallelReading(
   // It cannot rewrite the pinned address or the report's citation.
   const [withTable, showTable] = useState(false);
   const pin = saved?.research === research ? saved : undefined;
-  const fixed = useReaderSelection(pin);
-  const original = useReaderSelection(citation?.pin);
+  const fixed = useReaderSelection(pin, runs);
+  const original = useReaderSelection(citation?.pin, runs);
   // The visible original or sample dialog owns the comparison while the work page is
   // behind it. Do not request another reader just because that page differs.
   const [dialogs, setDialogs] = useState(0);

@@ -1,8 +1,30 @@
 import type { Research } from "./api/client";
 import type { components } from "./api/generated";
 import type { Material } from "./api/workspace";
+import type { CardRef } from "./contracts";
 
 export type MaterialReadingSummary = components["schemas"]["MaterialReadingSummary"];
+
+export function materialCard(material: Material, cards: CardRef[]) {
+  const { id, sha256 } = material.measurement;
+  return cards.find(card => card.id === id && card.sha256 === sha256);
+}
+
+export function materialProduct(material: Material, research: Research) {
+  const { id, sha256 } = material.measurement;
+  return research.products?.find(product =>
+    product.measurement.id === id && product.measurement.sha256 === sha256,
+  );
+}
+
+export function materialReference(item: Material, concept?: string) {
+  return {
+    kind: "material" as const,
+    material_id: item.id,
+    ...(concept && { concept }),
+    ...(item.adoption && { adoption_digest: item.adoption.digest }),
+  };
+}
 
 export function readingLabel(reading?: MaterialReadingSummary) {
   if (!reading) return "";

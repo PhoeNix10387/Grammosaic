@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   CiteSelection,
   writeResearchElementDrag,
@@ -52,9 +52,11 @@ type Category = keyof typeof kinds;
 function ObservationTables({
   research,
   refresh,
+  active,
 }: {
   research: string;
   refresh: string;
+  active: boolean;
 }) {
   const [input, setInput] = useState("");
   const [search, setSearch] = useState("");
@@ -77,10 +79,11 @@ function ObservationTables({
         signal,
       }),
     refresh + "/" + revision,
+    { enabled: active, reuseCompleted: true },
   );
   return (
     <>
-      <form
+      {(!!tables.value?.total || !!search || !!input) && <form
         role="search"
         onSubmit={(e) => {
           e.preventDefault();
@@ -101,8 +104,8 @@ function ObservationTables({
             }
           }}
         />
-        <button>查找</button>
-      </form>
+        <button disabled={!offset && input.trim() === search}>查找</button>
+      </form>}
       <ReadFeedback label="多行观察" {...tables} />
       {tables.value?.total === 0 && (
         <p>
@@ -114,6 +117,9 @@ function ObservationTables({
       {tables.value?.items.map((item) => (
         <article key={item.id}>
           <button
+            type="button"
+            className="material-name"
+            title={item.target ? "查看编码与原件" : "原件不可用"}
             disabled={!item.target}
             onClick={() => item.target && choose(item.target)}
           >
@@ -121,12 +127,6 @@ function ObservationTables({
           </button>
           <span>{item.row_count} 条记录</span>
           <small>版本 {item.revision}</small>
-          <button
-            disabled={!item.target}
-            onClick={() => item.target && choose(item.target)}
-          >
-            查看编码与原件
-          </button>
         </article>
       ))}
       {offset > 0 && (
@@ -137,7 +137,7 @@ function ObservationTables({
           下一页
         </button>
       )}
-      {selected && (
+      {active && selected && (
         <EvidenceReader
           research={research}
           target={selected}
@@ -187,17 +187,20 @@ export function TableBrowser({
   const [tab, setTab] = useState<Category>(initial);
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
+  const pane = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (pane.current) pane.current.scrollTop = 0;
+  }, [tab, search, offset]);
   const { research } = actions;
   const read = useObjectRead(
     research,
     (signal) => loadTables(research, signal),
     actions.refresh,
-    { enabled: active && tab !== "observation" },
+    { enabled: active && tab !== "observation", reuseCompleted: true },
   );
-  const filtered = (read.value?.samples ?? []).filter(
-    (s) =>
-      (tab === "samples" || s.matching) &&
-      [title(s), detail(s), ...s.columns.map((c) => c.name)]
+  const samples = (read.value?.samples ?? []).filter((s) => tab === "samples" || s.matching);
+  const filtered = samples.filter(
+    (s) => [title(s), detail(s), ...s.columns.map((c) => c.name)]
         .join(" ")
         .toLocaleLowerCase()
         .includes(search.trim().toLocaleLowerCase()),
@@ -215,10 +218,11 @@ export function TableBrowser({
     tables.set(key, options);
   }
   const matches = [...tables.entries()];
-  const size = compact ? 6 : 12;
+  const size = 12;
   const start = offset >= matches.length ? 0 : offset;
   return (
-    <div className="table-browser" data-compact={compact}>
+    <div className="table-browser" ref={pane} data-compact={compact}
+      data-desk-reader={JSON.stringify([tab, search, start, matches[start]?.[0]])}>
       <div className="table-reader-nav">
         <div role="group" aria-label="表的种类">
           {(Object.keys(kinds) as Category[]).map((key) => (
@@ -227,6 +231,7 @@ export function TableBrowser({
               key={key}
               aria-pressed={key === tab}
               onClick={() => {
+                if (tab === key) return;
                 setTab(key);
                 setOffset(0);
               }}
@@ -236,7 +241,7 @@ export function TableBrowser({
           ))}
         </div>
         <BrowseMembers />
-        {tab !== "observation" && (
+        {tab !== "observation" && samples.length > 0 && (
           <input
             type="search"
             aria-label="查找表中测量"
@@ -250,15 +255,13 @@ export function TableBrowser({
         )}
       </div>
       {tab === "observation" ? (
-        active && (
-          <ObservationTables research={research} refresh={actions.refresh} />
-        )
+        <ObservationTables research={research} refresh={actions.refresh} active={active} />
       ) : (
         <>
           <ReadFeedback label="研究用表" {...read} />
           {read.value && !matches.length && (
             <p>
-              {search
+              {samples.length
                 ? "没有符合条件的表。"
                 : tab === "pairs"
                   ? "一起探索语言和社会测量后，可在这里查看和复用配对。"
@@ -289,7 +292,9 @@ export function TableBrowser({
                 <div className="table-title">
                   <button
                     type="button"
-                    title={sample.columns.map((c) => c.name).join(" × ")}
+                    className="material-name"
+                    title={`${paired ? "核对配对" : "查看原表"}　${sample.columns.map((c) => c.name).join(" × ")}`}
+                    aria-description={paired ? "核对配对" : "查看原表"}
                     onClick={() => actions.open(sample, paired)}
                   >
                     {label}
@@ -325,18 +330,12 @@ export function TableBrowser({
                   )}
                 </div>
                 <div className="table-controls">
-                  <button
-                    type="button"
-                    onClick={() => actions.open(sample, paired)}
-                  >
-                    {paired ? "核对配对" : "查看原表"}
-                  </button>
                   {paired && (
                     <button
                       type="button"
                       onClick={() => actions.apply(sample, false)}
                     >
-                      另开探索
+                      探索原表
                     </button>
                   )}
                   {paired && actions.canApply && (

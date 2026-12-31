@@ -42,7 +42,7 @@ input,
 select {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-control);
-  padding: 7px 10px;
+  padding: 6px 9px;
   background: var(--color-surface);
   color: var(--color-text);
   min-width: 0;
@@ -67,10 +67,14 @@ h3 > span {
 }
 dl {
   display: grid;
-  grid-template-columns: 75px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px 8px;
   margin: 0;
   font-size: var(--text-small);
+}
+/* 分组的 div 自行排列标题和值，只有直接相邻的 dt、dd 共用两列。 */
+dl:where(:has(> dt)) {
+  grid-template-columns: 75px minmax(0, 1fr);
 }
 dt {
   color: var(--color-text-secondary);

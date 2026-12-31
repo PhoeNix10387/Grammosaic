@@ -54,6 +54,12 @@ export function useHistoryWindow(
   const [selection, select] = useState<HistorySelection>(
     initial && !initial.detail ? initial.selection : {},
   );
+  // A question visit can own the active reader and the Back destination
+  // without replacing the sidebar's study-wide search and selected source.
+  const allRecords = useMemo<{ place?: HistoryReadingPlace; selection: HistorySelection }>(
+    () => ({ selection: {} }),
+    [research],
+  );
   useEffect(() => {
     if (owner.current === research) return;
     owner.current = research;
@@ -66,6 +72,10 @@ export function useHistoryWindow(
   function close() {
     // Closing a dialog makes its scroll containers non-measurable.
     if (reader.capture) reader.place = reader.capture();
+    if (mode === "records" && !reader.place?.filter?.questionId) {
+      allRecords.place = reader.place;
+      allRecords.selection = selection;
+    }
     setMode(undefined);
   }
   return {
@@ -85,7 +95,13 @@ export function useHistoryWindow(
       setMode(location.detail ? "detail" : "records");
     },
     close,
-    open: () => setMode("records"),
+    open: () => {
+      if (records.place?.filter?.questionId) {
+        records.place = allRecords.place;
+        select(allRecords.selection);
+      }
+      setMode("records");
+    },
     openQuestion: (questionId: string) => {
       records.place = {
         count: 0,

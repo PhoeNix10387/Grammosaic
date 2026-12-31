@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import { ReaderPlaceProvider, type ReaderPlaces } from "../../shared/readerPlace";
+import { RESEARCH_ATTACHMENT_EVENT } from "../../shared/ResearchElement";
 import { CodeArtifactPreview, csvRows } from "./CodeArtifactPreview";
 afterEach(cleanup);
 
@@ -36,6 +37,7 @@ it("resumes the filtered, sorted page and both scroll positions only for the sam
   expect(first()).toBe("0");
   changed.unmount();
   const restored = mount(places);
+  fireEvent.click(screen.getByText("已取值 512"));
   expect(first()).toBe("261");
   expect(screen.getByText("已取值 512").getAttribute("aria-pressed")).toBe("true");
   expect(screen.getByText("score").closest("th")?.getAttribute("aria-sort")).toBe("descending");
@@ -60,6 +62,12 @@ it("orders numeric values and blanks without changing the original reference or 
   expect(order()).toEqual([1, 0, 3, 2]);
   fireEvent.click(screen.getAllByRole("checkbox")[0]);
   expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [1] }));
+  const attached = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attached, { once: true });
+  fireEvent.click(screen.getByRole("button", {name:"引用整表"}));
+  expect(attached.mock.calls[0][0].detail.references).toEqual([
+    {kind:"code", run_id:"r", artifact_name:"rows.csv"},
+  ]);
   const calls = read.mock.calls.length;
   sort();
   expect(order()).toEqual([3, 0, 1, 2]);
@@ -337,7 +345,7 @@ it("keeps intermediate HTML available as a file without embedding a page", () =>
   expect(document.querySelector("iframe")).toBeNull();
   expect(screen.getByText("HTML 文件可从原文件入口下载。")).toBeTruthy();
 });
-it("reads original SVG through an image element", () => {
+it("requests the SVG display copy through an isolated image element", () => {
   render(
     <CodeArtifactPreview
       name="figure.svg"
@@ -346,7 +354,8 @@ it("reads original SVG through an image element", () => {
       url="/original.svg"
     />,
   );
-  expect(screen.getByRole("img").getAttribute("src")).toBe("/original.svg");
+  expect(screen.getByRole("img").getAttribute("src")).toBe("/original.svg?preview=true");
+  expect(document.querySelector("svg")).toBeNull();
   expect(document.querySelector("iframe")).toBeNull();
 });
 it("renders CSV and JSON as literal text rather than markup", () => {

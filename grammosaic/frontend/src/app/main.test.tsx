@@ -92,7 +92,7 @@ vi.mock("./ResearchPicker", () => ({
 
 beforeEach(() => {
   mocks.request.mockReset();
-  mocks.load.mockResolvedValue({});
+  mocks.load.mockReset().mockResolvedValue({});
   sessionStorage.clear();
   localStorage.clear();
 });
@@ -268,6 +268,7 @@ it("ignores an earlier directory response after a user has opened a study", asyn
   });
   render(<App />);
   await waitFor(() => expect(started).toBeDefined());
+  expect(screen.queryByRole("button", {name: "我的研究／新研究"})).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "打开或新建研究"}));
   fireEvent.click(await screen.findByRole("button", {name: "Open saved"}));
   await screen.findByText("Opened saved");
@@ -497,14 +498,36 @@ it("does not strand a study when the detail request is interrupted", async () =>
   expect(attempt).toBe(2);
 });
 
-it("retries the essential workbench data after the first load was interrupted", async () => {
+it("opens the picker and submits the first question while the catalog is still loading", async () => {
+  let finish!: (value: unknown) => void;
+  mocks.load.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  mocks.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === "/auth/me") return {id:"user", username:"User"};
+    if (path === "/researches" && !init?.method) return [];
+    if (path === "/researches" && init?.method === "POST")
+      return {id:"new", version:1, view_version:0, view:{}};
+    throw new Error(path);
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByText("Create study"));
+  await screen.findByText("正在打开工作台…");
+  expect(mocks.load).toHaveBeenCalledTimes(1);
+  expect(mocks.load.mock.calls[0][0].aborted).toBe(false);
+  await act(async () => finish({manifest:{cards:[]}}));
+  await screen.findByText("Opened new");
+  expect(mocks.request.mock.calls.filter(([,init]) => init?.method==="POST")).toHaveLength(1);
+});
+
+it("retries only the catalog when the study has already opened", async () => {
   setup(true);
   mocks.load.mockRejectedValueOnce(new Error("材料读取中断"));
   render(<App />);
-  await screen.findByText("材料读取中断");
-  fireEvent.click(screen.getByRole("button", { name: "打开或新建研究" }));
   fireEvent.click(await screen.findByRole("button", { name: "Open saved" }));
+  await screen.findByText(/材料读取中断/);
+  fireEvent.click(screen.getByRole("button", { name: "重试加载" }));
   await screen.findByText("Opened saved");
+  expect(mocks.load).toHaveBeenCalledTimes(2);
+  expect(mocks.request.mock.calls.filter(([path]) => path === "/researches/saved")).toHaveLength(1);
 });
 
 it("keeps a report address on failed opening and clears it after a successful switch and reload", async () => {

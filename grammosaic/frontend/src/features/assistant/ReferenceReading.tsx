@@ -6,7 +6,7 @@ import { DomainVisualizationReading } from "../samples/LazyDomainVisualization";
 import { CodeRunReading, CodeSelectionSource } from "../code/CodeRunsPanel";
 import { FileReferenceReading } from "../files/DiscussionFiles";
 import { OriginalSelection } from "../evidence/EvidenceReader";
-import type { UploadReference } from "../files/discussionFiles";
+import { uploadLocation, type UploadReference } from "../files/discussionFiles";
 import { SavedReportPreview } from "../report/SavedReportPreview";
 import { codeApi } from "../../shared/api/code";
 import { reportApi } from "../../shared/api/report";
@@ -47,10 +47,7 @@ type Props = {
 };
 
 function UploadRows({ research, source }: { research: string; source: UploadReference }) {
-  return <OriginalSelection research={research} target={{
-    kind: "upload", id: source.file_id, version: source.sha256,
-    row_indices: source.row_indices, column: source.column,
-  }} />;
+  return <OriginalSelection research={research} target={uploadLocation(source)} />;
 }
 
 export function PendingReferenceReading({
@@ -586,14 +583,7 @@ export function ReferenceReading({
           <DomainVisualizationReading
             research={research}
             id={snapshot.request.visualization_id}
-            initialView={snapshot.request.reading}
-            objectKeys={snapshot.request.object_keys ?? null}
-            initialCoverage={snapshot.request.coverage}
-            initialPattern={snapshot.request.missing_pattern}
-            initialScope={snapshot.request.missing_scope}
-            initialObservationMaterialId={
-              snapshot.request.observation_material_id
-            }
+            opening={{ ...snapshot.request, object_keys: snapshot.request.object_keys ?? null }}
           />
         </>
       )}

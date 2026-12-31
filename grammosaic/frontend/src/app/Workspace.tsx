@@ -1,5 +1,5 @@
 import { ReadingControls } from "./ReadingControls";
-import { ReaderChanges, ReaderPlaceProvider } from "../shared/readerPlace";
+import { ReaderChanges, ReaderPlaceProvider, VisitTableProvider } from "../shared/readerPlace";
 import { cannotReopen, citedReport, fileAt, savedDigest, type PageAddress, type Stop, type startReading } from "./readingTrail";
 import { useReadingTrail } from "./useReadingTrail";
 import { followingKey, useBrowserDrafts } from "../shared/browserDrafts";
@@ -51,15 +51,17 @@ import {
 } from "./workspaceNavigation";
 import type { FindingOriginal } from "../features/research-history/ResearchHistoryView";
 import { StandaloneReading } from "./StandaloneReading";
-import { VariableBag } from "../features/measurements/VariableBag";
 import { ExplorationWorkspace } from "./ExplorationWorkspace";
 import {
   changeExplorationMaterials,
   explorationIdentity,
   explorationLabel,
+  explorationTarget,
   explorationTitle,
+  findExploration,
   materialExploration,
-  pinnedSubject,
+  explorationSubject,
+  updateExplorationPage,
   type ExplorationReference,
 } from "./explorationPages";
 import { ResearchChoices } from "../features/analysis/ResearchChoices";
@@ -145,7 +147,9 @@ import {
 import { questionForTask } from "../features/assistant/discussionMessages";
 import { useAssistant } from "../features/assistant/useAssistant";
 import { ReplyReading, type UploadReading } from "../features/assistant/ReplyReading";
+import { uploadLocation } from "../features/files/discussionFiles";
 import { FileReader } from "../features/files/FileShelf";
+import { MaterialUpload, useFileUpload } from "../features/files/FileUpload";
 import {
   currentReportWork,
   reportRequest,
@@ -245,11 +249,8 @@ export function Workspace({
   } | undefined>(() => startingIndependent?.kind === "reading"
     ? { position: startingIndependent.position, requested: true } : undefined);
   const savedStandalone = independent?.position;
-  const [candidatePageOpen, setCandidatePageOpen] = useState(
-    study.context.center === "candidates" || !!savedPage("candidates"),
-  );
-  const [candidateVisited, setCandidateVisited] = useState(
-    study.context.center === "candidates" || !!savedPage("candidates"),
+  const [candidatePage, setCandidatePage] = useState<"open" | "closed" | undefined>(
+    () => study.context.center === "candidates" || savedPage("candidates") ? "open" : undefined,
   );
   const [requestedCandidateGroup, setRequestedCandidateGroup] = useState<{
     id: string;
@@ -313,7 +314,7 @@ export function Workspace({
   // Reading a report is local to this desk. Keep the underlying work page
   // intact, including a partially edited transformation or selected rows.
   const [reopen] = useState(() => initialOriginal || initialUpload ? null : study.context.reading_place);
-  const [reportTab, setReportTab] = useState<"active" | "background" | "closed" | undefined>(
+  const [reportTab, setReportTab] = useState<"active" | "background" | undefined>(
     reopen?.report ? "active" : startingReport ? "background" : undefined,
   );
   const reportOpen = reportTab === "active";
@@ -329,29 +330,37 @@ export function Workspace({
     setReportTab(tab => tab === "active" ? "background" : tab);
     setInspection(undefined);
   };
-  const [requestedEdition, setRequestedEdition] = useState<{manual: boolean; id?: string}>(
+  const [requestedEdition, setRequestedEdition] = useState<{manual: boolean; id?: string; withinReport?: boolean}>(
     { manual: false, id: reopen?.report?.report_id ?? (startingReport?.kind==="report" ? startingReport.report : undefined) },
   );
   const openReport = (id?: string, manual = true) => {
-    if (manual) trail.begin();
+    // Within the same reader the new document may still fail to load.
+    // ReportPanel records that move when the edition actually changes.
+    const withinReport = reportOpen && !history.isOpen && !inspection && !card && context.center !== "source";
+    if (manual && !withinReport) trail.begin();
     // The assistant can be opened inside the source reader. Only an explicit
     // navigation should dismiss it, without reopening its materials shelf.
     if (manual && card) setCard(undefined);
     else if (manual && context.center === "source") closeSourceReading(false);
     setInspection(undefined);
-    setRequestedEdition({ id, manual });
+    setRequestedEdition({ id, manual, withinReport: withinReport && manual });
     setReportTab("active");
   };
   const [displayedReport, setDisplayedReport] = useState<ProgressReport | null>(
     null,
   );
+  const restoreReport = (page: Extract<PageAddress, { kind: "report" }>) => {
+    openReport(page.report);
+    setInspection(page.citation);
+    study.updateContext({ reading_place: { report: page.place ?? null } });
+  };
   useEffect(() => {
     // While an explicitly requested edition is loading, its original is
     // already pinned. Only a different, loaded report invalidates that pin.
     if (displayedReport)
       setInspection(previous => previous?.reportId === displayedReport.id ? previous : undefined);
   }, [displayedReport?.id]);
-  const [sourceFromShelf, setSourceFromShelf] = useState(false);
+  const [literatureReturn, setLiteratureReturn] = useState<string>();
   const display = useRef<HTMLElement>(null);
   const centralStage = useRef<HTMLElement>(null);
   const [requestedTask, setRequestedTask] = useState<{
@@ -386,8 +395,7 @@ export function Workspace({
     context.center === "source" ? context.reader_return : context.center;
   useEffect(() => {
     if (viewedCenter === "candidates") {
-      setCandidatePageOpen(true);
-      setCandidateVisited(true);
+      setCandidatePage("open");
     }
   }, [viewedCenter]);
   const analyses = study.server.analyses ?? [];
@@ -440,7 +448,7 @@ export function Workspace({
     if (open) {
       pauseFollowing();
       if (layout.narrow) layout.show(false);
-      desk.full();
+      desk.openLibrary();
     } else desk.leave();
   };
   const [asking, setAsking] = useState<"short" | "full">();
@@ -557,39 +565,36 @@ export function Workspace({
   };
   const openExploration = (
     reference: ExplorationReference,
-    restoreSelection = true,
+    intent: "resume" | "locate" = "locate",
   ) => {
     if (!reference.query.variables.length) return;
     pauseFollowing();
     const pages = latestContext.current.explorations ?? [];
-    const existing = pages.find(
-      (page) =>
-        explorationIdentity(page.reference) === explorationIdentity(reference),
-    );
-    const page = existing
-      ? {
-          ...existing,
-          reference: restoreSelection
-            ? reference
-            : { ...existing.reference, reading: reference.reading },
-        }
-      : {
-          id: `exploration:${operationId()}`,
-          title: explorationTitle(reference,study.snapshot().materials),
-          reference,
-        };
+    const materials = study.snapshot().materials;
+    const existing = findExploration(pages, reference, materials, latestContext.current.active_exploration_id);
+    // Ordinary entry points only choose a page. An evidence link also
+    // specifies the reading to reveal, even if its page was already open.
+    const page = existing && intent === "resume" ? existing : {
+      id: existing?.id ?? `exploration:${operationId()}`,
+      title: explorationTitle(reference, materials),
+      reference,
+    };
     navigateDisplay({
       center: "exploration",
       active_exploration_id: page.id,
-      explorations: existing
-        ? pages.map((p) => (p.id === page.id ? page : p))
-        : [...pages, page],
+      ...(existing === page ? {} : {explorations: existing
+        ? pages.map(p => p.id === page.id ? page : p)
+        : [...pages, page]}),
     });
     setMaterialsOpen(false);
   };
   const openMaterialsExploration = (ids: string[]) =>
-    openExploration(materialExploration(ids), false);
-  const updateExploration = (id: string, reference: ExplorationReference) => {
+    openExploration(materialExploration(ids), "resume");
+  const openSavedExploration = (materials: Material[]) => {
+    const ref = materialExploration(materials.map(m => m.id));
+    openExploration({...ref, query:{...ref.query, input_materials:materials}}, "resume");
+  };
+  const updateExploration = (id: string, reference: ExplorationReference, intent?: "compose") => {
     const pages = latestContext.current.explorations ?? [];
     const current = pages.find((page) => page.id === id);
     if (
@@ -597,11 +602,17 @@ export function Workspace({
       JSON.stringify(current.reference) === JSON.stringify(reference)
     )
       return;
-    study.updateContext({
-      explorations: pages.map((page) =>
-        page.id === id ? { ...page, reference, title: explorationTitle(reference,study.snapshot().materials) } : page,
-      ),
-    });
+    const materials = study.snapshot().materials;
+    const updated = updateExplorationPage(current, reference, materials);
+    if (intent === "compose") {
+      const target = explorationTarget(updated, materials);
+      const existing = findExploration(pages, target, materials, id);
+      if (existing) {
+        if (existing.id !== id) openExploration(target, "resume");
+        return;
+      }
+    }
+    study.updateContext({explorations: pages.map(page => page.id === id ? updated : page)});
   };
   const closeExploration = (id: string) => {
     const pages = latestContext.current.explorations ?? [];
@@ -705,24 +716,27 @@ export function Workspace({
       returnFromProcessing(page?.source_exploration_id);
     else selectWorkPage(fallback);
   };
-  const variableCards: CardRef[] = [
-    ...data.manifest.cards,
-    ...(study.server.products ?? []).map((product) => ({
-      ...product.measurement,
-      name: product.name,
-      database: "加工产物",
-      description: `来源 ${product.input_variable_ids.join("、")}；加工 ${product.method.kind}`,
-      path: "",
-    })),
-  ];
+  const { variableCards, variableNames } = React.useMemo(() => {
+    const variableCards: CardRef[] = [
+      ...data.manifest.cards,
+      ...(study.server.products ?? []).map((product) => ({
+        ...product.measurement,
+        name: product.name,
+        database: "加工产物",
+        description: `来源 ${product.input_variable_ids.join("、")}；加工 ${product.method.kind}`,
+        path: "",
+      })),
+    ];
+    const variableNames = Object.fromEntries(
+      variableCards.flatMap((value) => [
+        [value.id, value.name],
+        [`${value.id}@${value.sha256}`, value.name],
+      ]),
+    );
+    return { variableCards, variableNames };
+  }, [data.manifest.cards, study.server.products]);
   const findVariable = (id: string) =>
     variableCards.find((value) => value.id === id);
-  const variableNames = Object.fromEntries(
-    variableCards.flatMap((value) => [
-      [value.id, value.name],
-      [`${value.id}@${value.sha256}`, value.name],
-    ]),
-  );
   const card = variableCards.find(
     (c) => c.id === context.card?.id && c.sha256 === context.card.sha256,
   );
@@ -831,7 +845,7 @@ export function Workspace({
   );
   const [inDirectory, setInDirectory] = useState(false);
   const [inspected, setInspected] = useState<import("../features/research-history/InquiryDossier").Dossier>();
-  const [editingInquiry, setEditingInquiry] = useState<string>();
+  const [editingInquiry, setEditingInquiry] = useState<{ id: string; materialsOnly?: boolean }>();
   const [returnReader, setReturnReader] = useState<
     GraphReturn | "records" | "detail" | undefined
   >(startingStop?.via ? {kind:"graph", questionId:startingStop.via} : undefined);
@@ -983,7 +997,7 @@ export function Workspace({
   const available = registered.filter(material => !materialExcluded(study.server, material));
   const readings = useMaterialReadings(study.server.id, registered, questions,
     desk.mode !== "closed" || !!editingInquiry || activeTab === "candidates" || !!card,
-    explorationPages.flatMap(page => pinnedSubject(page.reference) ?? []));
+    explorationPages.flatMap(page => explorationSubject(page.reference, registered) ?? []), desk.located);
   const catalogueState = card ? sourceMaterialState(study.server,card,readings.values) : undefined;
   const cardAction = card && !viewedMaterial && !readings.pending &&
     catalogueState !== "pinned" && catalogueState !== "saved" &&
@@ -1048,7 +1062,19 @@ export function Workspace({
       setEvidence({ target: destination.target, reportId: fromReport });
       return;
     }
-    if (destination.kind !== "task" && destination.kind !== "common_sample") trail.begin();
+    if (destination.kind === "common_sample") {
+      // This dialog sits above the original question, report or timeline.
+      // Closing it reveals the exact same reading, including its filters.
+      pauseFollowing();
+      setCommonSample(destination);
+      return;
+    }
+    if (
+      desk.mode === "full" &&
+      (destination.kind === "report" || destination.kind === "analysis" || destination.kind === "reading")
+    ) desk.leave();
+    if (destination.kind !== "task" && destination.kind !== "report")
+      trail.begin();
     leaveReader(readerExit);
     pauseFollowing();
     if (destination.kind === "reading") {
@@ -1072,9 +1098,6 @@ export function Workspace({
         else setCommandError("这项分析已无法打开。");
         break;
       }
-      case "common_sample":
-        setCommonSample(destination);
-        break;
       case "report":
         openReport(id);
         break;
@@ -1113,8 +1136,6 @@ export function Workspace({
       openWorkspaceDestination(originalDestination(initialOriginal));
     }
   }, [initialOriginal]);
-  const openPathTarget = (target: PathTarget) =>
-    openWorkspaceDestination(pathDestination(target));
   const openPathNode = (node: PathNode, questionId?: string) => {
     const destination = nodeDestination(node);
     if (destination) openWorkspaceDestination(
@@ -1134,6 +1155,7 @@ export function Workspace({
   );
   const openStandalone = (position: ReadingPosition, restore = false) => {
     navigateDisplay({ center: "analysis", active_analysis_id: null });
+    if (!restore) delete trail.cursors("reading").figureTable;
     // Returning to an unchanged page keeps its live filters and member table.
     if (!restore || JSON.stringify(savedStandalone) !== JSON.stringify(position))
       setIndependent({ position: { ...position }, requested: true });
@@ -1150,15 +1172,14 @@ export function Workspace({
         if (!await trail.whileCurrent(study.refresh())) return;
         owner = analysisForReading(study.snapshot().analyses ?? [], position);
       }
-      if (owner)
-        openAnalysis(owner, {
-          analysis_section: "results",
-        });
-      else if (product) {
+      if (owner) {
+        openAnalysis(owner, { analysis_section: "results" });
+        delete trail.cursors(owner.id).figureTable;
+      } else if (product) {
         openStandalone(position);
         return;
       }
-      if (product || position.kind === "source") navigateDisplay({});
+      if (position.kind === "source") navigateDisplay({});
       applyReadingPosition(study, position);
       setRequestedPosition({ ...position });
     });
@@ -1178,8 +1199,7 @@ export function Workspace({
     leaveReport();
     setCoverageId(undefined);
     setRequestedCandidateGroup(undefined);
-    setCandidatePageOpen(true);
-    setCandidateVisited(true);
+    setCandidatePage("open");
     setStandaloneOpen(false);
     const savedDraft = context.candidates;
     const taskId = task?.id ?? "";
@@ -1260,6 +1280,7 @@ export function Workspace({
     );
     if (owner) {
       openAnalysis(owner, { analysis_section: "results" });
+      delete trail.cursors(owner.id).figureTable;
       applyReadingPosition(study, target.position);
       setRequestedPosition({ ...target.position });
     } else {
@@ -1283,6 +1304,7 @@ export function Workspace({
         )
       : latestTurn?.products?.[0]);
   const openProgressTarget = (target: ResearchFollowingTarget) => {
+    if (desk.mode === "full") desk.leave();
     leaveReader("returnable");
     pauseFollowing();
     showTarget(target);
@@ -1311,6 +1333,7 @@ export function Workspace({
   const followingInterruption = previousWork && (previousWork.id === latestTurn?.id || previousWork.id === working?.id);
   const autoReading =
     !followingInterruption &&
+    desk.mode !== "full" &&
     following &&
     !draftPausedFollow.current &&
     !upload &&
@@ -1396,7 +1419,7 @@ export function Workspace({
   const newProduct = !!(arrival && (progressProduct || progressTarget));
   // The researcher can also open the exact edition from the reply, history,
   // or version picker. A request to open it is not yet a successful reading.
-  const seenOnCanvas = !history.isOpen && !upload && !evidence && !commonSample &&
+  const seenOnCanvas = desk.mode !== "full" && !history.isOpen && !upload && !evidence && !commonSample &&
     deliveredReading(progressProduct?.target, visibleReading?.reference);
   const alreadyShown = seenOnCanvas || (
     !!progressTarget &&
@@ -1564,8 +1587,8 @@ export function Workspace({
       center: context.reader_return ?? "overview",
       reader: null,
     });
-    if (returnToShelf && sourceFromShelf) desk.full("literature");
-    setSourceFromShelf(false);
+    if (literatureReturn && !returnToShelf) desk.leave();
+    setLiteratureReturn(undefined);
   };
   const openResearchGraph = (questionId?: string, analysisId?: string, judgment = false) => {
     trail.begin();
@@ -1579,7 +1602,15 @@ export function Workspace({
     if (activeTab !== "overview" || context.center !== "overview")
       navigateDisplay({ center: "overview" });
   };
-  const visitGraphFromPage = () => openResearchGraph();
+  const visitGraphFromPage = () => {
+    openResearchGraph();
+    // The permanent entry always shows the map. Back still restores a
+    // directory filter and the exact item that led out of the map.
+    if (graph.reader.directory) {
+      const { directory, ...reader } = graph.reader;
+      graph.restore({ question: graph.focus.questionId, explicit: graph.focus.explicit, reader });
+    }
+  };
   const revealChange = (change: GraphChange) => {
     if (change.report) {
       pauseFollowing();
@@ -1632,13 +1663,6 @@ export function Workspace({
         if (detached) window.focus();
       }}
       onExplore={openExploration}
-      expanded={
-        !detached &&
-        layout.assistant === "floating" &&
-        !layout.narrow &&
-        assistantExpanded
-      }
-      embeddedHeader
       quick={quick}
       questionHost={quick ? questionHost : null}
       onRequireDiscussion={() =>
@@ -1736,7 +1760,7 @@ export function Workspace({
           const measurement = findVariable(id);
           if (!measurement) return;
           pauseFollowing();
-          setSourceFromShelf(false);
+          setLiteratureReturn(undefined);
           study.updateContext({
             card: { id: measurement.id, sha256: measurement.sha256 },
             card_material_id: null, card_adoption_digest: null,
@@ -1745,8 +1769,8 @@ export function Workspace({
           });
         }}
         embedded={!!card}
-        returnLabel={sourceFromShelf ? "文献资料" : reportOpen ? "报告" : undefined}
-        onReturn={sourceFromShelf ? closeSourceReading : undefined}
+        returnLabel={literatureReturn ?? (reportOpen ? "报告" : undefined)}
+        onReturn={literatureReturn ? closeSourceReading : undefined}
       />
     ) : undefined;
   function readingTitle(analysis: ResearchAnalysis) {
@@ -1808,7 +1832,7 @@ export function Workspace({
     ...explorationPages.map((page) => ({
       id: page.id,
       ...explorationLabel(
-        page.reference, study.server.materials, readings.values,
+        explorationTarget(page, study.server.materials), study.server.materials, readings.values,
         listTitles.get(page.reference.query.member_list_ref),
       ),
       group: "materials" as const,
@@ -1821,7 +1845,7 @@ export function Workspace({
         tooltip: page.title,
         group: "processing" as const,
       })),
-    ...(candidatePageOpen
+    ...(candidatePage === "open"
       ? [
           {
             id: "candidates",
@@ -1848,7 +1872,7 @@ export function Workspace({
           },
         ]
       : []),
-    ...(reportTab && reportTab !== "closed"
+    ...(reportTab
       ? [{ id: "report", title: "研究报告", tooltip: displayedReport?.title, group: "reports" as const }]
       : []),
   ];
@@ -1864,8 +1888,13 @@ export function Workspace({
     const via = trail.last(id)?.via;
     setReturnReader(via ? {kind: "graph", questionId: via} : undefined);
     pauseFollowing();
-    if (id === "report") openReport();
-    else if (reportOpen && id === workTab) leaveReport();
+    if (id === "report") {
+      // Closing a temporary page returns to the edition behind it. Only
+      // the fixed sidebar command asks for the study's current report.
+      const previous = trail.last(id)?.page;
+      if (previous?.kind === "report") restoreReport(previous);
+      else openReport(displayedReport?.id ?? requestedEdition.id);
+    } else if (reportOpen && id === workTab) leaveReport();
     else if (id.startsWith("coverage:")) openCoverage(id.slice(9));
     else if (processing.find(id)) viewEditor(processing.find(id)!);
     else if (explorationPages.some((page) => page.id === id))
@@ -1913,15 +1942,19 @@ export function Workspace({
   const citation = reportOpen && displayedReport && inspection?.reportId === displayedReport.id
     ? {
         pin: inspection.pin,
-        close: () => setInspection(undefined),
+        close: () => {
+          trail.leaveCitation();
+          setInspection(undefined);
+        },
         open: (reading: ResearchObjectReference) => {
-          const target: FindingOriginal = reading.kind === "code"
-            ? { kind: "code", id: reading.run_id, artifact_name: reading.artifact_name,
-                ...codeLocator(reading) }
-            : reading.kind === "visualization"
-              ? { kind: "visualization", id: reading.visualization_id, reading }
-              : inspection.target;
-          openReportOriginal(target, displayedReport, true);
+          if (reading.kind === "upload") {
+            setEvidence({target: uploadLocation(reading), reportId: displayedReport.id});
+          } else if (reading.kind === "code") {
+            openReportOriginal({kind: "code", id: reading.run_id, artifact_name: reading.artifact_name,
+              ...codeLocator(reading)}, displayedReport, true);
+          } else if (reading.kind === "visualization") {
+            openReportOriginal({kind: "visualization", id: reading.visualization_id, reading}, displayedReport, true);
+          }
         },
       }
     : undefined;
@@ -1932,7 +1965,7 @@ export function Workspace({
     openMaterials: () => setMaterialsOpen(true),
   }, layout.sideBySide, citation, activeTab, saved?.pages.find(p=>p.id===saved.active)?.pin);
   function stopAt(id: string): Stop | undefined {
-    const title =
+    let title =
       navigationItems.find((page) => page.id === id)?.title ?? "研究图";
     const at = id === activeTab;
     const analysis = analyses.find((a) => a.id === id);
@@ -1953,6 +1986,10 @@ export function Workspace({
       const place = context.reading_place?.report;
       const report =
         place?.report_id ?? displayedReport?.id ?? requestedEdition.id;
+      if (displayedReport && report === displayedReport.id) {
+        const edition = displayedReport.edition?.number;
+        title = "《" + (displayedReport.title || "研究报告") + "》" + (edition ? "第 " + edition + " 版" : "");
+      }
       page = { kind: "report", report, place, citation: inspection };
     } else if (exploration) page = { kind: "exploration", page: exploration };
     else if (editor)
@@ -2029,6 +2066,7 @@ export function Workspace({
         codeRuns.runs,
         !!processing.find(target.id),
       ),
+    captureReport: () => study.readingPlace?.()?.report,
     captureRecords: () =>
       history.isOpen
         ? {
@@ -2110,13 +2148,11 @@ export function Workspace({
         });
         break;
       case "report":
-        openReport(page.report);
-        setInspection(page.citation);
-        study.updateContext({ reading_place: { report: page.place ?? null } });
+        restoreReport(page);
         break;
       case "candidates":
         navigateDisplay({ center: "candidates", candidates: page.position });
-        setCandidatePageOpen(true);
+        setCandidatePage("open");
         break;
       case "coverage":
         openCoverage(page.task);
@@ -2156,8 +2192,9 @@ export function Workspace({
     if (kind === "variables") {
       desk.leave();
       openCandidates();
-    } else desk.full(kind === "all" ? "variables" : kind);
+    } else desk.openLibrary(kind === "all" ? "variables" : kind);
   };
+  const materialUpload = useFileUpload(study, { onPick: () => openResource("files") });
   const tableHere = activeExploration?.id === activeTab ? activeExploration : undefined;
   const addToExploration = (materials: Material[]) => {
     if (!tableHere) return;
@@ -2167,29 +2204,32 @@ export function Workspace({
     const ref = current.reference;
     const variables = [...new Set([...ref.query.variables, ...materials.map((item) => item.id)])];
     const next = changeExplorationMaterials(ref, variables, study.server.materials, materials);
-    if (next !== ref) updateExploration(tableHere.id, next);
+    if (next !== ref) updateExploration(tableHere.id, next, "compose");
     setCommandError("");
     if (desk.mode === "full") desk.leave();
   };
   const applyTable = (sample: SavedSample, ref: PairingReference, here: boolean) => {
     try {
-      if (here && (!tableHere || !latestContext.current.explorations?.some(
-        (p) => p.id === tableHere.id && explorationIdentity(p.reference) === explorationIdentity(tableHere.reference)
+      if (here && (!tableHere || latestContext.current.active_exploration_id !== tableHere.id ||
+        !latestContext.current.explorations?.some(
+        (p) => p.id === tableHere.id && JSON.stringify(p.reference) === JSON.stringify(tableHere.reference)
       ))) return;
       const next = applyPairing(sample, ref, available, here ? tableHere?.reference : undefined);
       setCommandError("");
       setCommonSample(undefined);
       if (here && tableHere) {
         setMaterialsOpen(false);
-        updateExploration(tableHere.id, next);
-      } else openExploration(next, false);
+        updateExploration(tableHere.id, next, "compose");
+      } else openExploration(next, "resume");
     } catch (e) {
       setCommandError((e as Error).message);
     }
   };
   const reuseTable = async (ref: PairingReference, here: boolean) => {
     try {
-      const {samples} = await loadTables(study.server.id);
+      const loaded = await trail.whileCurrent(loadTables(study.server.id));
+      if (!loaded) return;
+      const {samples} = loaded.value;
       const sample = samples?.find(s=>s.sample_ref === ref.sample_ref);
       if (!sample) throw new Error("在这项研究中没有找到原配对表。");
       applyTable(sample,ref,here);
@@ -2200,7 +2240,7 @@ export function Workspace({
   // Only the visible page can name the run. Reopening an analysis from
   // the directory does not inherit yesterday's question about the same table.
   const materialReading = comparison.visibleReference ?? (reportOpen ? undefined : resultReference);
-  const graphVisible = !reportOpen && activeTab === "overview" && !inDirectory && !history.isOpen;
+  const graphVisible = !reportOpen && activeTab === "overview" && !inDirectory;
   const deskSource: DeskSource | undefined =
     selectedSource(materialReading, !!citation) ??
     (reportOpen && displayedReport
@@ -2247,16 +2287,6 @@ export function Workspace({
     const fallback = activeTab === id ? trail.afterClose(id, navigationItems) : activeTab;
     trail.close(id,stopAt(id));
     if (activeTab === id) pauseFollowing();
-    if (id === "report") {
-      setReportTab("closed");
-      if (!reportOpen) return;
-      if (fallback === workTab) leaveReport();
-      else selectWorkPage(fallback);
-      if (returnReader === "records") history.open();
-      if (returnReader === "detail") history.openAt();
-      if (typeof returnReader === "string") setReturnReader(undefined);
-      return;
-    }
     // The report stays in front. Its bookmark must not restore a closed
     // reader underneath it, including on a refresh before leaving the report.
     if (reportOpen && id === workTab) {
@@ -2272,7 +2302,7 @@ export function Workspace({
       );
     } else if (explorationPages.some((page) => page.id === id))
       closeExploration(id);
-    else if (id === "candidates") setCandidatePageOpen(false);
+    else if (id === "candidates") setCandidatePage("closed");
     else if (id === "reading") {
       setIndependent(undefined);
       setStandaloneOpen(false);
@@ -2361,7 +2391,7 @@ export function Workspace({
             pauseFollowing();
             const first = target.row_indices?.[0];
             setUpload({ reading, row: first == null ? undefined : first + 2 });
-          }
+          } else setCommandError("找不到引用时的文件版本。请从原来的研究记录核对来源。");
         } else if (target.kind === "code" || target.kind === "common_sample")
           openFindingOriginal({ ...target, kind: target.kind });
         else if (target.kind === "report")
@@ -2437,7 +2467,7 @@ export function Workspace({
         {assistantWindow.view && (
           <AssistantWindowBar
             view={assistantWindow.view}
-            title={study.server.title || study.server.question || "新研究"}
+            title={study.draft.title || "未命名研究"}
             onReturn={recallAssistant}
             onReply={seeReply}
             onResult={seeResult}
@@ -2489,13 +2519,13 @@ export function Workspace({
               );
               setChoicesOpen(false);
               setShelfFocus(selected.map((m) => m.id));
-              desk.full("variables");
+              desk.openLibrary("variables");
             }}
             beforeAdopt={study.flush}
           />
           {editingInquiry && inquiry && (
             <Modal
-              title="整理问题与概念"
+              title={editingInquiry.materialsOnly ? "整理材料用途" : "整理问题与概念"}
               layout="reading"
               className="inquiry-edit-window"
               close={() => setEditingInquiry(undefined)}
@@ -2503,7 +2533,8 @@ export function Workspace({
               <InquiryEditor
                 research={study.server.id}
                 overview={inquiry}
-                initial={editingInquiry}
+                initial={editingInquiry.id}
+                materialsOnly={editingInquiry.materialsOnly}
                 materials={available}
                 readings={readings.values}
                 onRefresh={catalog.retry}
@@ -2541,7 +2572,7 @@ export function Workspace({
               onOpen={openPathNode}
               onOpenFinding={openFindingOriginal}
               onOpenSource={(source) => {
-                setSourceFromShelf(false);
+                setLiteratureReturn(undefined);
                 openWorkspaceDestination(
                   { kind: "source", source },
                   "returnable",
@@ -2557,8 +2588,13 @@ export function Workspace({
               }}
             />
           )}
+          {materialUpload.picker}
           <WorkspaceNavigation
-            title={study.server.title || study.server.question || "新研究"}
+            title={study.draft.title || "未命名研究"}
+            onRename={(title) => {
+              study.edit({title});
+              void study.flush().catch(() => {});
+            }}
             active={activeTab}
             pages={navigationItems}
             readingTools={<ReadingControls trail={trail} resume={resume && activeTab === "overview" && !trail.back ? () => {
@@ -2622,7 +2658,8 @@ export function Workspace({
             questions={questions}
             activeQuestion={activeQuestion?.id}
             onQuestion={id => openResearchGraph(id)}
-            onResource={openResource}
+            uploading={materialUpload.busy}
+            onResource={kind => kind === "upload" ? materialUpload.choose() : openResource(kind)}
             onClosePage={closeWorkPage}
             running={working ? {label: discussionTitle(working) || "助手正在处理", open: () => openDiscussion(working.id)} : undefined}
             assistantOpen={assistantOpen || !!asking}
@@ -2728,6 +2765,7 @@ export function Workspace({
                 } openEdition={openReport} openChart={chart => {
                   openWorkspaceDestination({kind: "reading", position: {kind: "code", ...chart, scroll: 0}}, "returnable");
                 }} />}
+              <VisitTableProvider value={trail.visitTable}>
               <ReadingStage ref={display} comparison={comparison}>
                 {reportTab && (
                   <section className="workspace-page report-reading" role="tabpanel"
@@ -2738,6 +2776,7 @@ export function Workspace({
                       initialPlace={startingReport?.kind === "report" ? startingReport.place : undefined}
                       closeWindowRef={closeReportWindow}
                       active={reportOpen}
+                      covered={comparison.primaryHidden}
                       findingVersion={findingVersion}
                       savedEvent={JSON.stringify([
                         workVersion,
@@ -2770,12 +2809,12 @@ export function Workspace({
                         })
                       }
                       onReportChange={setDisplayedReport}
+                      onEditionSwitch={trail.begin}
                     />
                   </section>
                 )}
                 {activeTab === "overview" &&
                   (currentDelivery ||
-                  latestTarget ||
                   overviewContent ||
                   (catalog.error && !history.isOpen) ? (
                     <ResearchOverview
@@ -2787,7 +2826,7 @@ export function Workspace({
                       reader={graph.reader}
                       inquiryFocus={graph.focus}
                       runs={codeRuns.runs}
-                      onEdit={setEditingInquiry}
+                      onEdit={id => setEditingInquiry({ id })}
                       research={study.server.id}
                       version={pathVersion}
                       analyses={analyses}
@@ -2864,20 +2903,6 @@ export function Workspace({
                           "returnable",
                         )
                       }
-                      onResume={
-                        latestTarget
-                          ? () => openProgressTarget(latestTarget)
-                          : undefined
-                      }
-                      onDiscussion={
-                        latestTurn && latestTurn.id !== deliveredReply?.task_id
-                          ? () =>
-                              openPathTarget({
-                                kind: "task",
-                                id: latestTurn.id,
-                              })
-                          : undefined
-                      }
                     />
                   ) : (
                     <section
@@ -2912,26 +2937,12 @@ export function Workspace({
                           {inquiry && (
                             <button
                               className="text-button"
-                              onClick={() => setEditingInquiry("question")}
+                              onClick={() => setEditingInquiry({ id: "question" })}
                             >
                               <Icon name="edit" size={15} />
                               整理问题与概念
                             </button>
                           )}
-                          {context.inspector_collapsed &&
-                            latestTurn?.status === "succeeded" && (
-                              <button
-                                className="text-button"
-                                onClick={() =>
-                                  openPathTarget({
-                                    kind: "task",
-                                    id: latestTurn.id,
-                                  })
-                                }
-                              >
-                                阅读助手回复 <Icon name="arrow-right" />
-                              </button>
-                            )}
                         </div>
                         <div className="frontispiece-plate" aria-hidden="true">
                           <img
@@ -2974,9 +2985,10 @@ export function Workspace({
                       study={study}
                       cards={data.manifest.cards}
                       reference={page.reference}
+                      selectionSnapshot={page.selection_snapshot}
                       active={activeTab === page.id && !reader && !card}
-                      onChange={(reference) =>
-                        updateExploration(page.id, reference)
+                      onChange={(reference, intent) =>
+                        updateExploration(page.id, reference, intent)
                       }
                       onProcessing={() =>
                         openProcessing(
@@ -3091,7 +3103,7 @@ export function Workspace({
                     )}
                   </section>
                 ))}
-                {candidateVisited && (
+                {candidatePage && (
                   <section
                     className="workspace-page candidate-page"
                     role="tabpanel"
@@ -3126,23 +3138,8 @@ export function Workspace({
                         );
                         if (added.length) {
                           await study.flush();
-                          const saved = await workspaceApi.add(
-                            study.server.id,
-                            added,
-                          );
+                          await workspaceApi.add(study.server.id, added);
                           await study.refresh();
-                          setShelfFocus(
-                            bagMaterials(saved)
-                              .filter((m) =>
-                                added.some(
-                                  (ref) =>
-                                    ref.id === m.measurement.id &&
-                                    ref.sha256 === m.measurement.sha256,
-                                ),
-                              )
-                              .map((m) => m.id),
-                          );
-                          desk.full("variables");
                         }
                       }}
                       retry={async (description, supplement) => {
@@ -3191,6 +3188,7 @@ export function Workspace({
                         if (activeTab !== "reading" || savedStandalone?.kind !== "code" ||
                             savedStandalone.run_id !== run_id) return;
                         if (savedStandalone.artifact_name) trail.begin();
+                        delete trail.cursors("reading").figureTable;
                         setIndependent({
                           position: { kind: "code", run_id, artifact_name, scroll: 0 },
                           requested: false,
@@ -3268,6 +3266,7 @@ export function Workspace({
                         onOpen: (run_id, artifact_name = null) => {
                           if (active) {
                             trail.begin();
+                            delete trail.cursors(analysis.id).figureTable;
                             setRequestedPosition(undefined);
                           }
                           scopedStudy.updateContext({code_reading:{run_id,artifact_name}, analysis_scroll:0, continuity:null});
@@ -3279,55 +3278,42 @@ export function Workspace({
                   );
                 })}
               </ReadingStage>
+              </VisitTableProvider>
             </main>
-            <MaterialDesk
-              evidence={deskSource && { source: deskSource, inspect: target => setEvidence({target}) }}
-              relations={relations} onLocate={locateMaterial} inputs={materialInput} tableActions={tableActions} research={study.server.id} desk={desk} questions={questions} active={activeQuestion}
-              registered={registered} available={available} readings={readings} focused={focused}
-              onEdit={setEditingInquiry} onOpen={id => openResearchGraph(id)}
-              currentExploration={activeExploration?.id === activeTab ? activeExploration.reference : undefined}
-              onAdd={material => {
-                try {
-                  addToExploration([material]);
-                } catch (e) {
-                  setCommandError((e as Error).message);
-                }
-              }}
-              onRead={inspectVariable}
-              onExplore={materials => {
-                const ref = materialExploration(materials.map(m => m.id));
-                openExploration({...ref, query:{...ref.query,input_materials:materials}},false);
-              }}
-              onSearch={() => openResource("variables")}>
-              <VariableBag
-                tableActions={tableActions}
-                entry={desk.entry}
-                visible={desk.mode === "full"}
-                readings={readings.values}
-                onLocate={locateMaterial}
-                onAddToExploration={tableHere ? addToExploration : undefined}
-                onExplore={openMaterialsExploration}
-                onProcess={(ids) => {
-                  setMaterialsOpen(false);
-                  openProcessing(ids);
+            <MaterialUpload.Provider value={materialUpload}>
+              <MaterialDesk
+                evidence={deskSource && { source: deskSource, inspect: target => setEvidence({target}) }}
+                relations={relations} onLocate={locateMaterial} inputs={materialInput} tableActions={tableActions} research={study.server.id} desk={desk} questions={questions} active={activeQuestion}
+                registered={registered} available={available} readings={readings} focused={focused}
+                onEdit={id => setEditingInquiry({ id, materialsOnly: true })} onOpen={id => openResearchGraph(id)}
+                currentExploration={activeExploration?.id === activeTab ? activeExploration.reference : undefined}
+                onAdd={material => {
+                  try {
+                    addToExploration([material]);
+                  } catch (e) {
+                    setCommandError((e as Error).message);
+                  }
                 }}
-                embedded
-                study={study}
-                focusMaterials={shelfFocus}
-                cards={variableCards}
-                openCard={inspectVariable}
-                discover={() => {
-                  pauseFollowing();
-                  setMaterialsOpen(false);
-                  openCandidates();
-                }}
-                openSource={(source) => {
-                  setSourceFromShelf(true);
-                  setMaterialsOpen(false);
-                  openSource(source);
+                onRead={inspectVariable}
+                onExplore={openSavedExploration}
+                onSearch={() => openResource("variables")}
+                library={{
+                  study, cards: variableCards, focusMaterials: shelfFocus,
+                  onAddToExploration: tableHere ? addToExploration : undefined,
+                  onExplore: openMaterialsExploration,
+                  onProcess: (ids) => {
+                    setMaterialsOpen(false);
+                    openProcessing(ids);
+                  },
+                  openSource: (source, origin) => {
+                    // A source is a modal reader. Keep its exact parent, including
+                    // the live catalogue results and any expanded question, in place.
+                    setLiteratureReturn(origin);
+                    openSource(source);
+                  },
                 }}
               />
-            </MaterialDesk>
+            </MaterialUpload.Provider>
             </div>
             {quick && <SelectionQuestion trigger={questionTrigger.current}
               mount={setQuestionHost} close={closeQuestion} expand={toggleQuestion} />}
@@ -3390,7 +3376,8 @@ export function Workspace({
                 evidence.reportId
                   ? () => {
                       setEvidence(undefined);
-                      openReport(evidence.reportId);
+                      if (citation && inspection?.reportId === evidence.reportId) citation.close();
+                      else openReport(evidence.reportId);
                     }
                   : undefined
               }
@@ -3460,10 +3447,7 @@ export function Workspace({
                   <Card
                     key={cardPositionKey}
                     materialAction={cardAction}
-                    exploreSaved={saved => {
-                      const page = materialExploration([saved.id]);
-                      openExploration({ ...page, query: { ...page.query, input_materials: [saved] } });
-                    }}
+                    exploreSaved={saved => openSavedExploration([saved])}
                     reference={card}
                     materialReading={
                       context.card_material_id

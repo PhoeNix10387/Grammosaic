@@ -182,9 +182,8 @@ it("keeps the old answer and focus while a background result arrives, then retur
   panel.unmount();
 });
 
-it("keeps the same assistant and limits expansion to its home across nested modals", () => {
+it("keeps one draft across nested modals and leaves expansion to the workspace", () => {
   mock.mockResolvedValue([]);
-  const expand = vi.fn();
   function View() {
     const [open, setOpen] = useState(false);
     const [nested, setNested] = useState(false);
@@ -201,8 +200,6 @@ it("keeps the same assistant and limits expansion to its home across nested moda
             openCard={vi.fn()}
             prompt="Draft stays"
             setPrompt={vi.fn()}
-            expanded
-            onExpand={expand}
           />
         }
       >
@@ -223,32 +220,27 @@ it("keeps the same assistant and limits expansion to its home across nested moda
   }
   const view = render(<View />);
   const assistant = screen.getByRole("region", { name: "研究助手" });
-  expect(screen.getByRole("button", { name: "缩小阅读" })).toBeTruthy();
+  const draft = within(assistant).getByRole("textbox", { name: "助手消息" });
+  expect(within(assistant).queryByText("研究助手")).toBeNull();
   fireEvent.click(screen.getByText("Open modal"));
-  expect(
-    within(assistant).queryByRole("button", { name: /缩小阅读|放大阅读/ }),
-  ).toBeNull();
-  expect(assistant.hasAttribute("data-expanded")).toBe(false);
+  expect(within(assistant).getByText("研究助手")).toBeTruthy();
   fireEvent.click(screen.getByText("Open nested"));
-  expect(
-    within(assistant).queryByRole("button", { name: /缩小阅读|放大阅读/ }),
-  ).toBeNull();
+  expect(within(screen.getByRole("dialog", { name: "Inner" })).getByRole("textbox")).toBe(draft);
   fireEvent.click(
     within(screen.getByRole("dialog", { name: "Inner" })).getByRole("button", {
       name: "关闭窗口",
     }),
   );
-  expect(
-    within(assistant).queryByRole("button", { name: /缩小阅读|放大阅读/ }),
-  ).toBeNull();
+  expect(within(screen.getByRole("dialog", { name: "Outer" })).getByRole("textbox")).toBe(draft);
   fireEvent.click(
     within(screen.getByRole("dialog", { name: "Outer" })).getByRole("button", {
       name: "关闭窗口",
     }),
   );
   expect(screen.getByRole("region", { name: "研究助手" })).toBe(assistant);
-  fireEvent.click(screen.getByRole("button", { name: "缩小阅读" }));
-  expect(expand).toHaveBeenCalledOnce();
+  expect(within(assistant).queryByRole("button", { name: /缩小阅读|放大阅读/ })).toBeNull();
+  expect(within(assistant).getByRole("textbox")).toBe(draft);
+  expect(draft).toHaveProperty("value", "Draft stays");
   view.unmount();
 });
 

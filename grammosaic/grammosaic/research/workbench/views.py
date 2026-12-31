@@ -58,6 +58,9 @@ class ExplorationPage(Model):
     id: str
     title: str
     reference: ExplorationReference
+    # A selection holds the inputs the reader actually saw. Only that page can
+    # resume following the materials when the selection is cleared.
+    selection_snapshot: bool = Field(default_factory=bool, exclude_if=lambda value: not value)
 
 
 class ProcessingTransformDraft(Model):

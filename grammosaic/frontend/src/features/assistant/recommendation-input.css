@@ -119,8 +119,9 @@
 }
 .reply-revision summary { cursor: pointer; }
 .reply-revision[open] {
-  padding-inline-start: 10px;
-  border-inline-start: 2px solid var(--color-border);
+  padding: 6px 10px;
+  background: var(--color-surface-soft);
+  border-radius: var(--radius-control);
 }
 .assistant-output .reply-revision p { margin: 4px 0 0; }
 .assistant-direction:hover, .assistant-direction:focus-visible {

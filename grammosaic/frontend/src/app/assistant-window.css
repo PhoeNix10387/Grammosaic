@@ -29,7 +29,7 @@
   align-items: center;
   gap: 8px;
 }
-.assistant-window-title strong { font: 600 18px/1.45 var(--research-reading-title-font); }
+.assistant-window-title strong { font: 600 16px/1.45 var(--research-reading-title-font); }
 .assistant-window-title svg { color: var(--color-primary); }
 .assistant-window-title span {
   display: -webkit-box;
@@ -42,7 +42,7 @@
   overflow: hidden;
   margin-top: 3px;
 }
-.assistant-window-return { font-size: 13px; padding: 6px 10px; }
+.assistant-window-return { font-size: var(--text-body); padding: 6px 10px; }
 .assistant-window-arrival {
   display: inline-flex;
   align-items: center;

@@ -18,38 +18,49 @@ import {
 } from "./explorationMap";
 import type { RecordMapPoint } from "./FrozenRecordMap";
 import { availabilityLabel, sampleReason } from "./sampleReasons";
-import { inside, n, patternDimensions, type MissingScope } from "./patternComparison";
+import { inside, n, patternDimensions, scopeMembers, type MissingScope } from "./patternComparison";
 
 type Observation = VisualizationPlotData["observations"][number];
 type PointColor = Pick<RecordMapPoint, "state" | "stateLabel"> & {
   color: string;
 };
 
-export function selectedCoverageSites(
-  data: VisualizationPlotData,
-  pattern?: Record<string, string> | null,
-  coverage?: GroupCoverageSelection | null,
-  selectedInGroup?: string[],
-) {
+type Selection = {
+  site_indices?: number[] | null;
+  object_keys?: string[] | null;
+  missing_pattern?: Record<string, string> | null;
+  missing_scope?: MissingScope | null;
+  coverage?: GroupCoverageSelection | null;
+};
+
+/** Use the same saved sites for map highlights and the audit. Two sites can
+ * share a language, so object membership alone cannot identify a pair. */
+export function selectedCoverageSites(data: VisualizationPlotData, selection: Selection) {
+  const {site_indices, object_keys, coverage, missing_pattern: pattern, missing_scope: scope} = selection;
   const sites = data.descriptive.sample_sites ?? [];
+  if (site_indices?.length) return new Set(site_indices.flatMap(index => sites[index] ?? []));
   if (pattern != null) {
-    const member = selectedInGroup && new Set(selectedInGroup);
-    return new Set(sites.filter(site => matchesPattern(site, pattern) &&
-      (!member || site.object_keys.some(key => member.has(key)))));
+    if (scope?.group) return new Set(scopeMembers(data.descriptive, pattern, scope,
+      patternDimensions(data.descriptive, data.observations)));
+    return new Set(sites.filter(site => matchesPattern(site, pattern)));
   }
-  if (!coverage) return undefined;
-  const indices = selectedBucket(data.descriptive, coverage)?.indices ?? [];
-  return new Set(indices.map(index => sites[index]));
+  if (coverage) {
+    const indices = selectedBucket(data.descriptive, coverage)?.indices ?? [];
+    return new Set(indices.flatMap(index => sites[index] ?? []));
+  }
+  if (object_keys?.length) return new Set(selectedExplorationSites(sites, object_keys));
 }
 
-/** Project exact visual candidates. Reusing only endpoint IDs would admit sibling societies. */
-export function selectedSampleReading(
-  data: VisualizationPlotData,
-  pattern?: Record<string, string> | null,
-  coverage?: GroupCoverageSelection | null,
-  selectedInGroup?: string[],
-) {
-  const selection = selectedCoverageSites(data, pattern, coverage, selectedInGroup);
+/** A cited bucket can omit the expanded object list. Resolve it from the
+ * same frozen sites, including the group and any exact correspondence slice. */
+export function selectionObjects(data: VisualizationPlotData, reading: Selection) {
+  if (reading.object_keys) return reading.object_keys;
+  const sites = selectedCoverageSites(data, reading);
+  return sites && [...new Set(Array.from(sites).flatMap(site => site.object_keys))];
+}
+
+export function selectedSampleReading(data: VisualizationPlotData, reading: Selection) {
+  const selection = selectedCoverageSites(data, reading);
   const sites = data.descriptive.sample_sites ?? [];
   return {
     weighting: "members" as const,

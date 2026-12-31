@@ -39,7 +39,7 @@ function readLayout(id: string): Layout {
   } catch {
     // The panel remains usable without browser storage.
   }
-  return { width: 344 };
+  return { width: 310 };
 }
 
 /** Keep the child mounted, including when resizing, folding, or temporarily hiding a panel. */
@@ -81,7 +81,7 @@ export function WorkspacePanel({
   const min = horizontal ? 172 : 260;
   const max = Math.max(min, horizontal ? Math.floor(screen.h * .55) : Math.min(720, Math.floor((screen.w - 80) / 3)));
   // Fit the drawn rectangle only. A temporary reduction must not overwrite a user's preferred dimensions.
-  const size = bound(horizontal ? layout.bottomHeight ?? 224 : layout.width, min, max);
+  const size = bound(horizontal ? layout.bottomHeight ?? 202 : layout.width, min, max);
   const sign = edge === "left" ? 1 : -1;
   const adjust = (value: number) => {
     const next = bound(value, min, max);

@@ -568,7 +568,7 @@ export function ResearchPicker({
                   className="picker-search"
                   ref={search}
                   aria-label="查找研究"
-                  placeholder="查找研究问题、文件名或报告标题"
+                  placeholder="查找研究名称、问题、文件名或报告标题"
                   value={query}
                   disabled={locked}
                   onChange={(event) => setQuery(event.target.value)}

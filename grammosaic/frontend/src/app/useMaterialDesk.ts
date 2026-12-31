@@ -33,44 +33,54 @@ export function questionMaterials(
   );
 }
 
-/** The full library covers the current reader. Dismissing it restores the exact previous layout. */
+/** Sizing the current reader never requests a new tab. The resource menu can
+ * temporarily cover either size without losing its question or location. */
 export function useMaterialDesk() {
-  const [mode, setMode] = useState<Mode>("closed");
-  const prior = useRef<Exclude<Mode, "full">>("closed");
+  const [docked, setDocked] = useState(false);
+  const [enlarged, setEnlarged] = useState(false);
   const [entry, setEntry] = useState<MaterialEntry>();
+  const serial = useRef(0);
+  const mode: Mode = entry || enlarged ? "full" : docked ? "below" : "closed";
   const [target, setTarget] = useState<{ material: Material } | { table: SavedSample }>();
   const opener = useRef<HTMLElement | null>(null);
-  const full = (tab?: ResourceTab) => {
-    if (mode !== "full") {
-      prior.current = mode;
+  const openLibrary = (tab: ResourceTab = "variables") => {
+    if (!entry) {
       const trigger = document.activeElement;
       opener.current = trigger instanceof HTMLElement && trigger.id === "workspace-resource-toggle" ? trigger : null;
     }
-    if (tab) setEntry((old) => ({ tab, serial: (old?.serial ?? 0) + 1 }));
-    setMode("full");
+    setEntry({ tab, serial: ++serial.current });
+  };
+  const exitOverlay = () => {
+    setEntry(undefined);
+    setEnlarged(false);
+    opener.current = null;
   };
   return {
     mode,
+    docked,
+    enlarged,
     entry,
-    full,
+    openLibrary,
     located: target && "material" in target ? target.material : undefined,
     locatedTable: target && "table" in target ? target.table : undefined,
     opener,
     clearLocation: () => setTarget(undefined),
-    restore: () => setMode(mode === "full" ? prior.current : "closed"),
-    toggle: () => setMode(mode === "closed" ? "below" : "closed"),
+    expand: () => setEnlarged(true),
+    restore: () => entry ? setEntry(undefined) : setEnlarged(false),
+    toggle: () => setDocked(open => !open),
     leave: () => {
-      if (mode === "full") setMode(prior.current);
-      opener.current = null;
+      exitOverlay();
       setTarget(undefined);
     },
     reveal: (material: Material) => {
+      exitOverlay();
       setTarget({ material });
-      setMode("below");
+      setDocked(true);
     },
     revealTable: (table: SavedSample) => {
+      exitOverlay();
       setTarget({ table });
-      setMode("below");
+      setDocked(true);
     },
   };
 }
@@ -83,6 +93,7 @@ export function useMaterialReadings(
   questions: MaterialQuestion[],
   active: boolean,
   pinned: Material[] = [],
+  located?: Material,
 ) {
   const references = new Map<
     string,
@@ -100,6 +111,8 @@ export function useMaterialReadings(
       for (const use of question.uses)
         references.set(use.adoption.digest, use.adoption);
     }
+    if (located?.adoption)
+      references.set(located.adoption.digest, located.adoption);
   }
   // Names can change independently of a scientific adoption. Resolve them locally.
   const key = JSON.stringify([...references.values()]);

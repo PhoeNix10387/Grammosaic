@@ -18,6 +18,12 @@
   border-top: 1px solid var(--color-border);
   container: materials / inline-size;
 }
+.desk-space {
+  /* Keep the canvas at its reading height under the enlarged panel. */
+  flex: none;
+  height: calc(var(--workbench-toolbar-height) + 1px);
+}
+.desk-space,
 .material-desk[data-mode="below"] {
   max-height: 70%;
 }
@@ -68,7 +74,8 @@
   font-size: var(--text-title);
   font-weight: 600;
   color: var(--color-text);
-  margin: 0 auto 0 6px;
+  margin: 0 6px;
+  white-space: nowrap;
 }
 [data-mode="full"] > .desk-heading {
   min-height: 52px;
@@ -107,12 +114,6 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   font-size: var(--text-small);
-}
-.desk-library {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
 }
 .desk-preserved:not([hidden]) {
   min-height: 0;
@@ -182,8 +183,15 @@
   font-size: var(--text-control);
   cursor: grab;
 }
-.desk-row:hover {
+.desk-row:hover,
+.desk-row:has(input:checked) {
   background: var(--color-surface-soft);
+}
+@container materials (min-width: 741px) {
+  .desk-row:has(input[type="checkbox"]) {
+    grid-template-columns: minmax(0, 1.55fr) minmax(148px, 1fr) auto auto;
+    padding-block: 7px;
+  }
 }
 .desk-row > :not(.desk-row-actions) {
   min-width: 0;
@@ -195,6 +203,11 @@
   gap: 2px 8px;
   align-items: baseline;
 }
+.desk-material-main input {
+  margin: 0 2px 0 0;
+  align-self: center;
+  accent-color: var(--color-primary);
+}
 .desk-material-main small[data-role="adopted"] {
   color: var(--color-primary);
 }
@@ -205,13 +218,13 @@
   font-size: var(--text-small);
   color: var(--color-text-secondary);
 }
-.desk-rows .desk-material-main button:not(.cite-selection) {
+.desk-rows .desk-material-main .material-name {
   min-height: 0;
   font-weight: 600;
   text-align: left;
   padding: 2px 0;
   white-space: normal;
-  color: var(--color-text);
+  color: var(--color-primary);
 }
 .desk-purpose,
 .desk-use {
@@ -259,7 +272,7 @@
   .desk-place {
     display: none;
   }
-  .desk-all {
+  .desk-expand {
     margin-left: auto;
   }
   .desk-row-actions {

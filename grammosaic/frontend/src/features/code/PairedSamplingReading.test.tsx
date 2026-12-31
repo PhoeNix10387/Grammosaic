@@ -152,6 +152,10 @@ it("opens only the chosen paired estimate from its saved reading and restores th
   const { read, focus } = openReading();
   fireEvent.click(await screen.findByRole("button", { name: /^对照方案/ }));
   expect(read).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("核查计算依据"));
+  expect(screen.getByRole("button", { name: "计算设计" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "参与记录" })).toBeTruthy();
+  expect(screen.getAllByTitle(draws.name)).toHaveLength(1);
   fireEvent.click(screen.getByText("查看抽样轮次与成员"));
   const view = within(await screen.findByRole("region", { name: "抽样结果" }));
   expect(view.getByRole("button", { name: "对照方案" })).toBeTruthy();
@@ -164,6 +168,9 @@ it("opens only the chosen paired estimate from its saved reading and restores th
   fireEvent.change(view.getByLabelText("查看轮次"), { target: { value: "4" } });
   expect(focus).toHaveBeenLastCalledWith({ kind: "code", run_id: "r", artifact_name: draws.name, row_indices: [4] });
   fireEvent.click(view.getByText("本轮成员名单"));
+  fireEvent.click(view.getByRole("button", { name: "对照方案" }));
+  expect(view.getByLabelText("查看轮次")).toHaveProperty("value", "4");
+  expect(focus).toHaveBeenLastCalledWith({ kind: "code", run_id: "r", artifact_name: draws.name, row_indices: [4] });
   expect(view.getByText("乙")).toBeTruthy();
   expect(view.queryByText("甲")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "返回逐项结果" }));
@@ -192,7 +199,9 @@ it.each(unrelated)("does not join an unrelated or partial %s source to the full 
       sha256:query.sha256, total_rows:3, count:indices.length, offset:0, deferred:[],
     };
   });
-  fireEvent.click(await screen.findByRole("button", { name: "查看抽样原表" }));
+  const raw = await screen.findByRole("button", { name: "查看抽样原表" });
+  expect(screen.getAllByTitle(draws.name)).toEqual([raw]);
+  fireEvent.click(raw);
   expect(await screen.findByRole("link", { name: "下载 " + draws.name })).toBeTruthy();
   expect(read).not.toHaveBeenCalled();
   expect(page).toHaveBeenCalledOnce();

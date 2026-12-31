@@ -16,7 +16,7 @@
   border-radius: 12px;
   background: #f7dfb3;
   line-height: 1.42;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .graph-progress > section {
   position: absolute;
@@ -37,14 +37,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 15px;
+  font-size: var(--text-prose);
 }
 .graph-progress > section button {
   background: transparent;
   border: 0;
   color: #17695e;
   padding: 5px;
-  font-size: 14px;
+  font-size: var(--text-reading);
   text-align: left;
 }
 .graph-progress > section > div {
@@ -62,7 +62,7 @@
   color: #233c37;
   border-radius: 0;
   line-height: 1.6;
-  font-size: 15px;
+  font-size: var(--text-prose);
 }
 .graph-progress > section button:hover {
   background: #faf6ee;

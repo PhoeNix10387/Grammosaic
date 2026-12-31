@@ -153,8 +153,7 @@ it("uses authoritative missing reasons and restores original reading and members
   render(
     <DomainVisualization
       value={value}
-      initialView="missing"
-      objectKeys={["S1"]}
+      opening={{kind:"visualization",visualization_id:value.id,reading:"missing",object_keys:["S1"]}}
     />,
   );
   expect(screen.getByText("1 条社会记录")).toBeTruthy();
@@ -227,7 +226,7 @@ it("selects common members and carries their coverage context from the paired sa
       },
     },
   } as Visualization;
-  render(<DomainVisualization value={composed} initialView="sample" />);
+  render(<DomainVisualization value={composed} opening={{kind:"visualization",visualization_id:composed.id,reading:"sample"}} />);
   fireEvent.click(screen.getByRole("button", { name: "候选 1" }));
   expect(dragged("候选 1 个语言侧对象（Family One）")?.references[0]).toMatchObject({
     object_keys: ["L1", "S1"],
@@ -266,4 +265,25 @@ it("publishes the current domain reading and exact original selection", () => {
       reading: "linked",
     }),
   );
+});
+
+it.each(["linked", "phylogeny"] as const)("keeps the cited %s reading but omits empty tree controls without languages", (reading) => {
+  const onReference = vi.fn();
+  const data = {...value.data, topology: {...value.data.topology, languages: []}};
+  const opening = {kind:"visualization" as const, visualization_id:value.id, reading, object_keys:["S1"]};
+  render(<DomainVisualization value={{...value, data}} opening={opening} onReference={onReference} />);
+  expect(screen.queryByRole("button", {name:/谱系/})).toBeNull();
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining(opening));
+  if (reading === "phylogeny") {
+    expect(screen.getByRole("status").textContent).toContain("没有可绘制谱系的语言条目");
+    expect(screen.queryByRole("combobox", {name:"地图与谱系观察测量"})).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name:"地图"}));
+    expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({...opening, reading:"map"}));
+  }
+  const map = screen.getByRole("button", {name:"地图", pressed:true});
+  fireEvent.click(map);
+  expect(onReference).toHaveBeenCalledTimes(reading === "linked" ? 1 : 2);
+  expect(screen.getByText('map ["L1","S1"]').getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", {name:"共同样本"}));
+  expect(screen.queryByText(/原观察与状态/)).toBeNull();
 });

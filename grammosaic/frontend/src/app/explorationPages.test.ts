@@ -3,7 +3,9 @@ import {
   changeExplorationMaterials,
   explorationIdentity,
   explorationLabel,
+  findExploration,
   materialExploration,
+  updateExplorationPage,
 } from "./explorationPages";
 import { material } from "../test/materials";
 
@@ -36,11 +38,12 @@ it("names same-title versions by their own scope and does not relabel a differen
     ...original, query: { ...original.query, input_materials: [copy] },
   }, [source], summaries);
   const scoped = label(saved);
-  expect(scoped.title).toBe("排除 Sino-Tibetan，仅取 SOV　WALS 81A");
+  expect(scoped.title).toBe("固定 WALS 81A　排除 Sino-Tibetan，仅取 SOV");
   expect(scoped.tooltip).toContain("Sino-Tibetan (sino1245)，仅取 SOV (81A-1)");
-  expect(label({...saved, scope: source.scope}).title).toBe("仅取 SOV　WALS 81A");
+  expect(label({...saved, scope: source.scope}).title).toBe("固定 WALS 81A　仅取 SOV");
   expect(label({...saved, included_codes: ["81A-2"]}).title).not.toContain("SOV");
-  expect(label({...source, adoption: {id: source.id, digest: "all"}}).title).toBe("全部语系　WALS 81A");
+  expect(label({...source, adoption: {id: source.id, digest: "all"}}).title).toBe("固定 WALS 81A　全部语系");
+  expect(explorationLabel(original, [saved], summaries).title).toBe("探索 WALS 81A　排除 Sino-Tibetan，仅取 SOV");
   expect(explorationLabel(original, [source], summaries).title).toBe("探索 " + source.name);
 });
 
@@ -72,6 +75,69 @@ it("opens joint distribution only for distinct materials", () => {
   expect(materialExploration(["a", "a"]).reading?.view).toBe("map");
   expect(materialExploration(["b", "a"]).reading?.view).toBe("distribution");
   expect(materialExploration(["b", "a"]).query.variables).toEqual(["b", "a"]);
+});
+
+const a = material({ id: "wals:81A", sha256: "1" }, "主宾动");
+const b = material({ id: "wals:85A", sha256: "2" }, "介词");
+const c = material({ id: "dplace:EA076", sha256: "3" }, "继承");
+const adopted = {...a, adoption: { id: a.id, digest: "initial" }};
+
+it("identifies the columns actually read, including hidden sample columns, independently of supplied copy order", () => {
+  const base = materialExploration([a.id, b.id]);
+  const query = {
+    ...base.query,
+    sample_variables: [a.id, b.id, c.id],
+    input_materials: [adopted, b, c],
+  };
+  const key = (patch: Partial<typeof base.query>) => explorationIdentity({...base, query:{...query, ...patch}});
+  const normalized = {...adopted, scope:{kind:"language" as const}};
+  expect(key({input_materials:[c, normalized, b], offset: 20, limit: 20})).toBe(key({}));
+  expect(key({sample_variables:null})).toBe(key({sample_variables:null, input_materials:[b, adopted]}));
+  for (const patch of [
+    {variables:[b.id, a.id]}, {sample_variables:null}, {sample_variables:[a.id, b.id]},
+    {input_materials:null}, {input_materials:[adopted, b]},
+    {input_materials:[adopted, b, {...c, included_codes:[1]}]},
+    {input_materials:[a, b, c]}, {member_list_ref:"list:1"},
+    {society_collection_id:"ea"}, {matching_language_source:"wals" as const},
+    {pairing_from:{sample_ref:"abc", scenario_ref:"alternative"}},
+  ]) expect(key(patch)).not.toBe(key({}));
+});
+
+it("resumes the selected live page only while every input is still current, including across a reload", () => {
+  const ref = materialExploration([a.id]);
+  const live = {id:"current", title:"观察", reference:ref};
+  const fixed = {...ref, query:{...ref.query, input_materials:[adopted]}};
+  const selection = {
+    ...fixed, object_keys:["language:a"], common_sample_ref:"old:s", reading:{view:"table" as const},
+  };
+  const held = updateExplorationPage(live, selection, [adopted]);
+  const explicit = updateExplorationPage({...live, id:"saved", reference:fixed}, selection, [adopted]);
+  const pages = JSON.parse(JSON.stringify([explicit, held]));
+  expect(findExploration(pages, ref, [adopted], explicit.id)).toEqual(held);
+  expect(findExploration(pages, fixed, [adopted], held.id)).toEqual(explicit);
+  expect(updateExplorationPage(held, fixed, [adopted]).reference).toEqual(ref);
+  expect(updateExplorationPage(explicit, fixed, [adopted]).reference).toEqual(fixed);
+  const changed = [{...adopted, included_codes:["1"]}];
+  expect(findExploration(pages, ref, changed)).toBeUndefined();
+  expect(findExploration(pages, fixed, changed, held.id)).toEqual(held);
+  expect(updateExplorationPage(held, fixed, changed).reference).toEqual(fixed);
+  expect(findExploration([held], ref, [])).toBeUndefined();
+  expect(held.reference).toEqual(selection);
+});
+
+it("keeps registered additions live, preserves other versions and never overwrites a working scope", () => {
+  const other = {...b, adoption:{id:b.id, digest:"other"}};
+  const inputs = [adopted, other];
+  const ref = materialExploration([a.id]);
+  const next = [a.id,b.id];
+  expect(changeExplorationMaterials(ref, next, inputs, [adopted, other]).query.input_materials).toBeUndefined();
+  const old = {...other, adoption:{id:b.id, digest:"first"}};
+  expect(changeExplorationMaterials(ref, next, inputs, [old]).query.input_materials).toEqual([adopted, old]);
+  expect(() => changeExplorationMaterials(ref, next, inputs, [old, other])).toThrow("另一版本");
+  const subset = {...adopted, included_codes:["1"]};
+  const working = {...ref, query:{...ref.query, input_materials:[subset]}};
+  expect(() => changeExplorationMaterials(working, next, inputs, inputs)).toThrow("范围");
+  expect(changeExplorationMaterials(working, next, inputs, [other]).query.input_materials).toEqual([subset, other]);
 });
 
 it("keeps a retained adoption on add and remove and never swaps versions on a duplicate drop", () => {

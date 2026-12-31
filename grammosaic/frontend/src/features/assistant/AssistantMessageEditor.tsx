@@ -5,7 +5,7 @@ import {
   type ResearchAttachment,
 } from "../../shared/ResearchElement";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
-import { copyMessage } from "./AssistantMessageActions";
+import { useCopyMessage } from "./AssistantMessageActions";
 import { ApiError } from "../../shared/api/client";
 import "./assistant-message-editor.css";
 
@@ -19,7 +19,7 @@ export function UnsentRevision({ draft, onDismiss, referenceLabel }: {
   onDismiss: () => void;
   referenceLabel: (reference: ResearchObjectReference) => string;
 }) {
-  const [status, setStatus] = useState("");
+  const { copied, copy } = useCopyMessage(draft.text);
   return (
     <section className="assistant-edit-message assistant-unsent-revision" aria-label="未发送的修改">
       <h3 role="status">最近的消息已更新，这份修改未发送</h3>
@@ -27,10 +27,9 @@ export function UnsentRevision({ draft, onDismiss, referenceLabel }: {
       {draft.references.length > 0 && <p>原草稿引用了{draft.references.map(referenceLabel).join("、")}</p>}
       <div className="assistant-edit-message-actions">
         <button type="button" onClick={onDismiss}>放弃草稿</button>
-        <button type="button" onClick={async (event) =>
-          setStatus(await copyMessage(draft.text, event.currentTarget) ? "已复制" : "请选中文字复制")
-        }>{status || "复制草稿文字"}</button>
+        <button type="button" onClick={event => void copy(event.currentTarget)}>复制草稿文字</button>
       </div>
+      <span aria-live="polite">{copied === undefined ? "" : copied ? "已复制" : "请选中文字复制"}</span>
     </section>
   );
 }

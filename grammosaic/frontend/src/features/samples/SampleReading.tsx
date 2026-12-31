@@ -163,7 +163,9 @@ export function RecordReading({
     list.current.scrollTop = scroll?.at === at ? scroll.top : 0;
     list.current.scrollLeft = scroll?.at === at ? scroll.left : 0;
   }, [at]);
-  const choose = (next: typeof filter) => update({ filter: next, page: 0 });
+  const choose = (next: typeof filter) => {
+    if (next !== current) update({ filter: next, page: 0 });
+  };
   return (
     <section className="sample-reading" aria-label="成员原行">
       <div className="sample-reading-bar">

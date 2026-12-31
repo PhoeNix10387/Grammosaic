@@ -100,7 +100,7 @@ export function useMaterialRelations(
 ) {
   const adoption = desk.located?.adoption ?? undefined;
   const reference = desk.locatedTable?.sample_ref;
-  const enabled = !!(reference || adoption) && desk.mode === "below";
+  const enabled = !!(reference || adoption) && (desk.docked || desk.enlarged);
   const links = useSampleLinks(research, refresh, enabled);
   const directory = useObjectRead(
     JSON.stringify([research, refresh]),

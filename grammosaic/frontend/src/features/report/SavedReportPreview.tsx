@@ -254,7 +254,9 @@ function useReportPosition(content: Document | undefined, key: string, active: b
     let frame = 0;
     const engage = () => { engaged = true; };
     const remember = (review: string | undefined, publish: boolean, link?: Element) => {
-      if (!width || width !== view.innerWidth || !view.innerHeight) return;
+      // Hiding a document behind its citation can emit one last scroll at
+      // zero before the already queued focus or scroll frame runs.
+      if (!width || width !== view.innerWidth || !view.innerHeight || view.frameElement?.closest("[hidden]")) return;
       const edge = readingInset(content);
       const visible = (el: Element) => {
         const box = el.getBoundingClientRect();
@@ -277,7 +279,9 @@ function useReportPosition(content: Document | undefined, key: string, active: b
     const schedule = () => {
       if (!frame) frame = view.requestAnimationFrame(() => {
         frame = 0;
-        remember(positions.get(key)?.review, engaged);
+        // When a side-by-side reader reflows it may clamp the scroll offset.
+        // Keep the saved link as the anchor until the reader interacts again.
+        if (engaged || !positions.has(key)) remember(positions.get(key)?.review, engaged);
       });
     };
     const restore = () => {

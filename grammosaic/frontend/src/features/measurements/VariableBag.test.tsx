@@ -168,12 +168,61 @@ it("moves keyboard focus between material tabs and exposes the selected panel", 
   );
 });
 
-it("selects a material without opening a redundant detail panel", () => {
-  setup();
+it("only checks via the checkbox and never changes that state while inspecting the name", () => {
+  const { openCard, study } = setup();
   const checkbox = screen.getByRole("checkbox", { name: "选择 语言现象" });
+  const name = screen.getByRole("button", { name: "语言现象" });
+  fireEvent.click(name);
+  expect(openCard).toHaveBeenCalledWith(study.server.materials[0]);
+  expect(checkbox).toHaveProperty("checked", false);
   fireEvent.click(checkbox);
+  expect(openCard).toHaveBeenCalledTimes(1);
+  fireEvent.click(name);
+  expect(openCard).toHaveBeenCalledTimes(2);
   expect(checkbox).toHaveProperty("checked", true);
   expect(screen.queryByRole("region", { name: "所选材料详情" })).toBeNull();
+});
+
+it("keeps Shift anchored across a definition, but forgets the anchor after deselection", () => {
+  const { openCard } = setup(["A", "B", "C", "D"].map(id => card(id)));
+  const boxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+  fireEvent.click(boxes[0]);
+  fireEvent.click(boxes[0]);
+  fireEvent.click(boxes[3], { shiftKey: true });
+  expect(boxes.map(box => box.checked)).toEqual([false, false, false, true]);
+  fireEvent.click(screen.getByRole("button", { name: "A" }), { shiftKey: true });
+  expect(openCard).toHaveBeenCalledOnce();
+  fireEvent.click(boxes[1], { shiftKey: true });
+  expect(boxes.map(box => box.checked)).toEqual([false, true, true, true]);
+  boxes[3].focus();
+  fireEvent.keyDown(boxes[3], { key: "ArrowUp" });
+  expect(document.activeElement).toBe(boxes[2]);
+  expect(boxes.map(box => box.checked)).toEqual([false, true, true, true]);
+  fireEvent.click(screen.getByRole("button", { name: "清除选择" }));
+  expect(document.activeElement).toBe(boxes[1]);
+  expect(boxes.some(box => box.checked)).toBe(false);
+});
+
+it("removes a hidden selection individually without changing the filter or the remaining payload", () => {
+  const { view, props } = setup(["A", "B", "C"].map(id => card(id)));
+  const onProcess = vi.fn();
+  view.rerender(<VariableBag {...props} onProcess={onProcess} />);
+  for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "无匹配" } });
+  const review = screen.getByRole("button", { name: "含 3 项未显示" });
+  fireEvent.click(review);
+  const list = screen.getByRole("list", { name: "未显示的所选材料" });
+  expect(review.getAttribute("popovertarget")).toBe(list.id);
+  expect(list.getAttribute("popover")).toBe("auto");
+  expect(within(list).getAllByText(/^筛选外/)).toHaveLength(3);
+  fireEvent.click(within(list).getByRole("button", { name: "取消勾选 B" }));
+  expect(search).toHaveProperty("value", "无匹配");
+  expect(screen.getByText("已选 2")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "加工与范围" }));
+  expect(onProcess).toHaveBeenCalledWith(["A", "C"]);
+  fireEvent.change(search, { target: { value: "" } });
+  expect(screen.getByRole("checkbox", { name: "选择 B" })).toHaveProperty("checked", false);
 });
 
 it("keeps unpinning independent of editing and exclusion reasons", async () => {
@@ -301,23 +350,27 @@ it("filters sources and processed materials while keeping names separate from co
   view.rerender(<VariableBag {...props} />);
   fireEvent.click(screen.getByRole("button", { name: "社会" }));
   expect(
-    screen.getByRole("button", { name: /^社会现象 ?社会 ?D-PLACE EA002$/ }),
+    screen.getByRole("button", { name: "社会现象" }),
   ).toBeTruthy();
   expect(screen.queryByRole("checkbox", { name: "选择 生计合并" })).toBeNull();
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 社会现象" }));
   expect(screen.queryByRole("region", { name: "所选材料详情" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "加工产物" }));
-  const variable = screen.getByRole("button", { name: /^生计合并 ?加工产物$/ });
+  const variable = screen.getByRole("button", { name: "生计合并" });
   expect(variable.textContent).not.toContain("derived_x");
   expect(within(variable).queryByText("来自 社会现象")).toBeNull();
   expect(screen.queryByRole("region", { name: "所选材料详情" })).toBeNull();
+  expect(variable.getAttribute("aria-description")).toBe("查看定义与加工前后");
   fireEvent.click(variable);
-  expect(screen.queryByRole("button", { name: "查看 生计合并 的加工依据" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "查看 生计合并 的定义与加工前后" }));
+  expect(openCard).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("checkbox", { name: "选择 生计合并" })).toHaveProperty("checked", false);
   expect(openCard).toHaveBeenCalledWith(study.server.materials[2]);
   expect(study.context.active_analysis_id).toBe("analysis");
   view.rerender(<VariableBag {...props} cards={cards.slice(0, 2)} />);
-  fireEvent.click(screen.getByRole("button", { name: "查看 生计合并 的加工依据" }));
+  const withoutCard = screen.getByRole("button", { name: "生计合并" });
+  expect(withoutCard.getAttribute("aria-description")).toBe("查看加工依据");
+  fireEvent.click(withoutCard);
+  expect(openCard).toHaveBeenCalledTimes(1);
   const provenance = within(screen.getByRole("dialog", { name: "生计合并 · 加工依据" }));
   expect(provenance.getByText("社会现象")).toBeTruthy();
   expect(provenance.getByText("已保存原类别到新类别的固定映射。")).toBeTruthy();
@@ -417,6 +470,7 @@ it("adds a cross-page selection to the current exploration by click or drop, inc
   fireEvent.click(screen.getByRole("button", { name: "变量下一页" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 v3" }));
   expect(screen.getByText("含 1 项未显示")).toBeTruthy();
+  expect(screen.getByText(/^其他页，/)).toBeTruthy();
   expect(screen.getByRole("button", target)).toBe(button);
   drop("v3");
   expect(add).toHaveBeenLastCalledWith([first, third]);
@@ -572,9 +626,10 @@ it("shows the complete variable name on keyboard focus and labels icon actions",
   expect(screen.queryByRole("tooltip")).toBeNull();
   fireEvent.click(variable);
   expect(screen.queryByRole("region", { name: "所选材料详情" })).toBeNull();
-  expect(
-    screen.getByRole("button", { name: `查看 ${name} 的定义` }).title,
-  ).toBe("查看定义");
+  expect(variable.title).toContain("查看定义");
+  expect(variable.title).toContain(name);
+  expect(variable.hasAttribute("aria-pressed")).toBe(false);
+  expect(screen.queryByRole("button", { name: `查看 ${name} 的定义` })).toBeNull();
   expect(screen.getByRole("button", { name: `编辑材料：${name}` }).title).toBe(
     "编辑材料",
   );
@@ -582,6 +637,8 @@ it("shows the complete variable name on keyboard focus and labels icon actions",
 
 it("switches material tabs and preserves variable search and selection", () => {
   setup();
+  expect(screen.queryByRole("combobox", { name: "材料排序" })).toBeNull();
+  expect(screen.queryByText(/按住 Shift/)).toBeNull();
   fireEvent.change(screen.getByRole("searchbox", { name: "查找本研究变量" }), {
     target: { value: "语言" },
   });
@@ -653,10 +710,10 @@ it("explores scoped material IDs and leaves selection and definition opening ind
   const onExplore = vi.fn();
   view.rerender(<VariableBag {...props} onExplore={onExplore} />);
 
-  expect(screen.queryByRole("button", { name: "探索共同分布" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "探索所选" })).toBeNull();
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 语言现象" }));
-  const explore = screen.getByRole("button", { name: "探索分布：语言现象" });
-  expect(explore.textContent).toBe("探索分布");
+  const explore = screen.getByRole("button", { name: "探索所选：语言现象" });
+  expect(explore.textContent).toBe("探索所选");
   fireEvent.click(explore);
   expect(onExplore).toHaveBeenLastCalledWith([first.id]);
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 另一谱系材料" }));
@@ -668,7 +725,7 @@ it("explores scoped material IDs and leaves selection and definition opening ind
   expect(onExplore).toHaveBeenLastCalledWith([first.id, second.id]);
 
   fireEvent.click(
-    screen.getByRole("button", { name: "查看 另一谱系材料 的定义" }),
+    screen.getByRole("button", { name: "另一谱系材料" }),
   );
   expect(openCard).toHaveBeenCalledWith(second);
   expect(onExplore).toHaveBeenCalledTimes(2);
@@ -685,7 +742,7 @@ it("finds a renamed material by either its adopted name or its source name", () 
     fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
     expect(screen.getByRole("checkbox", { name: "选择 本研究的读法" })).toBeTruthy();
   }
-  fireEvent.click(screen.getByRole("button", { name: "查看 本研究的读法 的定义" }));
+  fireEvent.click(screen.getByRole("button", { name: "本研究的读法" }));
   expect(openCard).toHaveBeenCalledWith(adopted);
 });
 
@@ -815,8 +872,9 @@ it("keeps exploration and pinning in a bottom action bar including filtered sele
   fireEvent.click(within(footer).getByText("含 1 项未显示"));
   const hidden = within(footer).getByRole("list", { name: "未显示的所选材料" });
   expect(within(hidden).getByText("语言30")).toBeTruthy();
+  expect(within(hidden).getByText(/筛选外，WALS 30A/)).toBeTruthy();
   expect(within(hidden).queryByText("社会33")).toBeNull();
-  fireEvent.click(within(footer).getByRole("button", { name: "探索共同分布" }));
+  fireEvent.click(within(footer).getByRole("button", { name: "探索所选" }));
   expect(onExplore).toHaveBeenCalledWith(["dplace:EA033", "wals:30A"]);
   fireEvent.click(within(footer).getByRole("button", { name: "加工与范围" }));
   expect(onProcess).toHaveBeenCalledWith(["dplace:EA033", "wals:30A"]);
@@ -844,6 +902,10 @@ it("opens each library entry on demand and remembers the reader and unfinished n
   expect(discover).toHaveBeenCalledOnce();
   enter("files", 3);
   expect(screen.getByRole("button", { name: "上传文件" })).toBeTruthy();
+  study.server.literature = [{
+    work_id: "work", origin: "library", release: "r", document_id: null,
+    title: "Kinship", authors: [], year: 2025, doi: null, file_sha256: null, readable: false,
+  }];
   enter("literature", 4);
   const search = screen.getByRole("searchbox", { name: "查找本研究文献" });
   fireEvent.change(search, { target: { value: "kinship" } });
@@ -877,7 +939,7 @@ it("keeps unpinned materials available for exploration, editing and processing",
   expect(screen.getByRole("checkbox", {name: "选择 语言现象"})).toBe(checkbox);
   expect(checkbox).toHaveProperty("checked", false);
   fireEvent.click(checkbox);
-  fireEvent.click(screen.getByRole("button", { name: "探索分布：语言现象" }));
+  fireEvent.click(screen.getByRole("button", { name: "探索所选：语言现象" }));
   fireEvent.click(screen.getByRole("button", { name: "加工与范围" }));
   expect(onExplore).toHaveBeenCalledWith(["grambank:GB001"]);
   expect(onProcess).toHaveBeenCalledWith(["grambank:GB001"]);
@@ -925,7 +987,7 @@ it("identifies same-name readings by scope, interpretation and basis and cites t
   expect(other.getByText("只计独立双数标记")).toBeTruthy();
   expect(other.getByText("排除可选形式")).toBeTruthy();
   expect(document.body.textContent).not.toContain("scientific-version");
-  fireEvent.click(other.getByRole("button", { name: "查看 语言现象 的定义" }));
+  fireEvent.click(other.getByRole("button", { name: "语言现象" }));
   expect(openCard).toHaveBeenCalledWith(second);
   fireEvent.click(other.getByRole("button", { name: "查看 语言现象 的用途" }));
   expect(onLocate).toHaveBeenCalledWith(second);
@@ -936,7 +998,7 @@ it("identifies same-name readings by scope, interpretation and basis and cites t
   const dataTransfer = transfer();
   fireEvent.dragStart(rows[1], {dataTransfer});
   expect(readResearchElementsDrop(dataTransfer)?.references).toEqual(expected);
-  const cite = screen.getByRole("button", {name: "就此提问"});
+  const cite = screen.getByRole("button", {name: "就所选提问"});
   const attach = vi.fn();
   cite.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
   fireEvent.click(cite);
@@ -945,12 +1007,12 @@ it("identifies same-name readings by scope, interpretation and basis and cites t
     fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
     expect(screen.getByRole("checkbox").closest("li")?.dataset.materialId).toEqual(second.id);
   }
-  fireEvent.click(screen.getByRole("button", {name: "探索共同分布"}));
+  fireEvent.click(screen.getByRole("button", {name: "探索所选"}));
   expect(onExplore).toHaveBeenCalledWith([first.id, second.id]);
   study.server.exclusions = [{...study.server.exclusions[0], id: base.measurement.id}];
   view.rerender(<VariableBag {...props} readings={readings} onExplore={onExplore} />);
   expect(screen.queryByRole("checkbox")).toBeNull();
-  expect(screen.queryByRole("button", {name: "探索共同分布"})).toBeNull();
+  expect(screen.queryByRole("button", {name: "探索所选"})).toBeNull();
 });
 
 it("moves to exact requested materials only on explicit navigation", () => {

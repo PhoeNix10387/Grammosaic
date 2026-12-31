@@ -948,9 +948,7 @@ class CodeTools:
             content = data.decode("utf-8")
             if suffix == ".csv":
                 value.update(table_access(args.run_id, args.name))
-            elif suffix == ".tsv" or (
-                suffix == ".json" and content.lstrip().startswith("[")
-            ):
+            else:
                 value["complete_file"] = artifact_mount(args.run_id, args.name)
             if args.name.endswith(".arrays.json"):
                 value.update(_array_bundle(self.service, ctx, args.run_id, args.name, content))

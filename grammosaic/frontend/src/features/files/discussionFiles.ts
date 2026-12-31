@@ -2,7 +2,14 @@ import type { ResearchObjectReference } from "../../shared/api/workspace";
 import type { ResearchFile } from "../../shared/api/files";
 
 export type UploadReference = Extract<ResearchObjectReference, { kind: "upload" }>;
-export type DraftAddition = { references: UploadReference[]; text?: string };
+export type DraftAddition = { references: UploadReference[] };
+
+export function uploadLocation(source: UploadReference) {
+  return {
+    kind: "upload" as const, id: source.file_id, version: source.sha256,
+    row_indices: source.row_indices, column: source.column,
+  };
+}
 
 export function fileReference(file: ResearchFile, sheet?: string): UploadReference {
   return { kind: "upload", file_id: file.id, sha256: file.sha256, ...(sheet && { sheet }) };

@@ -1,22 +1,27 @@
 import { DraftSettings } from "../shared/browserDrafts";
 import { studyHeading } from "../shared/studyHeading";
 import { Wordmark } from "./Wordmark";
+import { dismissOutside } from "./dismissOutside";
 import { useEffect, useRef, useState, type DragEventHandler, type ReactNode, type RefObject } from "react";
 import { DisclosureIcon, Icon } from "../shared/Icon";
 import { hasResearchElementDrag } from "../shared/ResearchElement";
 import { WorkPageTabs, useWorkPageClose, type WorkPage } from "./WorkPageTabs";
 import "./workspace-navigation.css";
 
-const resources = [
+const resourceActions = [
   { kind: "variables", label: "查找变量", icon: "search" },
-  { kind: "files", label: "上传文件", icon: "folder" },
-  { kind: "literature", label: "查看文献", icon: "book" },
-  { kind: "readings", label: "研究笔记", icon: "edit" },
-  { kind: "all", label: "全部材料", icon: "library" },
+  { kind: "upload", label: "上传文件", icon: "upload" },
 ] as const;
+const resourceViews = [
+  { kind: "all", label: "全部材料", icon: "library" },
+  { kind: "literature", label: "已收藏文献", icon: "book" },
+  { kind: "readings", label: "研究笔记", icon: "edit" },
+] as const;
+type Resource = (typeof resourceActions | typeof resourceViews)[number];
 
 type Props = {
   title: string;
+  onRename: (title: string) => void;
   username: string;
   active: string;
   pages: WorkPage[];
@@ -32,7 +37,8 @@ type Props = {
   questions: { id: string; text: string }[];
   activeQuestion?: string;
   onQuestion: (id: string) => void;
-  onResource: (kind: typeof resources[number]["kind"]) => void;
+  onResource: (kind: Resource["kind"]) => void;
+  uploading?: boolean;
   onClosePage: (id: string) => void;
   running?: { label: string; open: () => void };
   assistantOpen: boolean;
@@ -52,7 +58,44 @@ type Props = {
   pinned?: ReactNode;
 };
 
-function ResourceMenu({ onResource }: Pick<Props, "onResource">) {
+function StudyName({ title, onRename }: Pick<Props, "title" | "onRename">) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const finishKey = useRef<"Enter" | "Escape" | null>(null);
+  const [original, setOriginal] = useState<string>();
+  useEffect(() => {
+    if (finishKey.current) {
+      finishKey.current = null;
+      trigger.current?.focus();
+    }
+  }, [original]);
+
+  if (original === undefined) {
+    return <button type="button" className="study-name" ref={trigger}
+      aria-label={`编辑研究名称，${title}`} title={title}
+      onClick={() => setOriginal(title.replace(/[\r\n]+/g, " ").trim())}>
+      <span dir="auto">{title}</span><Icon name="edit" size={13}/>
+    </button>;
+  }
+  return <input dir="auto" aria-label="研究名称" aria-description="按 Enter 保存，按 Esc 取消"
+    autoFocus defaultValue={original} maxLength={200} onFocus={event => event.currentTarget.select()}
+    onKeyDown={event => {
+      if (event.key !== "Enter" && event.key !== "Escape") return;
+      event.stopPropagation();
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      event.preventDefault();
+      finishKey.current = event.key;
+      event.currentTarget.blur();
+    }}
+    onBlur={event => {
+      const name = event.currentTarget.value.trim();
+      setOriginal(undefined);
+      if (finishKey.current === "Escape" || !name || name.length > event.currentTarget.maxLength) return;
+      // An assistant title can arrive while the original is still selected.
+      if (name !== original && name !== title) onRename(name);
+    }}/>;
+}
+
+function ResourceMenu({ onResource, uploading }: Pick<Props, "onResource" | "uploading">) {
   const host = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [entry, setEntry] = useState<"first" | "last">();
@@ -61,18 +104,18 @@ function ResourceMenu({ onResource }: Pick<Props, "onResource">) {
     trigger.current?.focus();
   };
   useEffect(() => {
-    if (!entry) return;
-    const outside = (event: Event) => {
-      if (!host.current?.contains(event.target as Node)) setEntry(undefined);
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    host.current?.querySelector<HTMLButtonElement>(`[role="menuitem"]:${entry}-child`)?.focus();
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-    };
+    if (!entry || !host.current) return;
+    const items = host.current.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+    items[entry === "first" ? 0 : items.length - 1]?.focus();
+    return dismissOutside(host.current, () => setEntry(undefined));
   }, [entry]);
+  const itemButton = (item: Resource) => (
+    <button type="button" role="menuitem" tabIndex={-1} key={item.kind}
+      disabled={item.kind === "upload" && uploading}
+      onClick={() => { dismiss(); onResource(item.kind); }}>
+      <Icon name={item.icon} size={16}/>{item.kind === "upload" && uploading ? "正在上传…" : item.label}
+    </button>
+  );
   return (
     <div className="resource-picker" ref={host}>
       <button type="button" id="workspace-resource-toggle" ref={trigger} className="study-tool"
@@ -99,7 +142,7 @@ function ResourceMenu({ onResource }: Pick<Props, "onResource">) {
             dismiss();
             return;
           }
-          const items = [...event.currentTarget.querySelectorAll("button")];
+          const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled")];
           const index = items.indexOf(event.target as HTMLButtonElement);
           const next = {
             Home: 0,
@@ -111,12 +154,8 @@ function ResourceMenu({ onResource }: Pick<Props, "onResource">) {
           event.preventDefault();
           items[next].focus();
         }}>
-        {resources.map(item => (
-          <button type="button" role="menuitem" tabIndex={-1} key={item.kind}
-            onClick={() => { dismiss(); onResource(item.kind); }}>
-            <Icon name={item.icon} size={16}/>{item.label}
-          </button>
-        ))}
+        <div role="group" aria-label="获取材料">{resourceActions.map(itemButton)}</div>
+        <div role="group" aria-label="查看已有材料">{resourceViews.map(itemButton)}</div>
       </div>}
     </div>
   );
@@ -126,27 +165,43 @@ export function WorkspaceNavigation(props: Props) {
   const { title, active, pages, focused, assistantOpen, questions, running } = props;
   const report = pages.find(page => page.id === "report");
   const closePage = useWorkPageClose(pages, active, props.onClosePage);
-  const [desktop, setDesktop] = useState(() => window.innerWidth >= 960);
-  const [wideOpen, setWideOpen] = useState(true);
-  const [narrowOpen, setNarrowOpen] = useState(false);
-  const expanded = desktop ? wideOpen : narrowOpen;
-  const setExpanded = desktop ? setWideOpen : setNarrowOpen;
+  const [mobile, setMobile] = useState(() => window.innerWidth < 760);
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const directoryHidden = focused || (mobile && !directoryOpen);
+  const account = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
-    const resize = () => {
-      setDesktop(window.innerWidth >= 960);
-      if (window.innerWidth >= 960) setNarrowOpen(false);
+    const menu = account.current;
+    if (!menu) return;
+    const close = () => {
+      if (menu.open) menu.open = false;
     };
+    close();
+    if (!directoryHidden) return dismissOutside(menu, close);
+  }, [active, directoryHidden]);
+  const dismissAccount = () => {
+    if (!account.current?.open) return;
+    account.current.open = false;
+    account.current.querySelector("summary")?.focus();
+  };
+  const directoryToggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const resize = () => setMobile(window.innerWidth < 760);
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
-  const dismissNarrowDirectory = () => {
-    if (!desktop) setNarrowOpen(false);
+  useEffect(() => {
+    if (!mobile || focused) setDirectoryOpen(false);
+  }, [mobile, focused]);
+  const dismissMobileDirectory = () => {
+    if (directoryOpen) {
+      setDirectoryOpen(false);
+      directoryToggle.current?.focus();
+    }
   };
   const activeTitle = pages.find(page => page.id === active)?.title ?? "研究图";
-  const heading = focused ? activeTitle : title;
   const focusLabel = focused ? "退出专注" : "专注画布";
   const select = (id: string) => {
-    dismissNarrowDirectory();
+    dismissMobileDirectory();
     props.onSelect(id);
   };
   return <>
@@ -155,17 +210,26 @@ export function WorkspaceNavigation(props: Props) {
         aria-haspopup="dialog" onClick={props.onChoose} hidden={focused}>
         <Wordmark />
       </button>
+      {mobile && !focused && <button type="button" className="study-tool" ref={directoryToggle} data-preserve-following
+        aria-label="研究目录" title="研究目录" aria-controls="study-directory" aria-expanded={directoryOpen}
+        onClick={() => setDirectoryOpen(!directoryOpen)}
+        onKeyDown={event => {
+          if (event.key === "Escape" && directoryOpen) {
+            event.stopPropagation();
+            dismissMobileDirectory();
+          }
+        }}>
+        <Icon name={directoryOpen ? "close" : "panel-left"} size={18}/>
+      </button>}
       {props.readingTools}
-      <div className="study-heading" title={heading}>
-        {focused && <Icon name="expand" size={16}/>}
-        <span aria-label={heading}>{studyHeading(heading)}</span>
+      <div className="study-heading">
+        {focused ? <>
+          <Icon name="expand" size={16}/>
+          <span aria-label={activeTitle} title={activeTitle}>{studyHeading(activeTitle)}</span>
+        </> : <StudyName title={title} onRename={props.onRename}/>}
       </div>
       {props.graphToolbarRef && <div className="study-graph-tools" ref={props.graphToolbarRef}/>}
       <div className="study-work-status" ref={props.statusRef} />
-      {!focused && <ResourceMenu onResource={kind => {
-        dismissNarrowDirectory();
-        props.onResource(kind);
-      }} />}
       {props.progress}
       {props.pinned}
       {props.returnReport && <button type="button" className="study-tool study-reply"
@@ -180,6 +244,10 @@ export function WorkspaceNavigation(props: Props) {
         aria-label="查看新回复" title="查看新回复" onClick={props.onReply}>
         <span role="status">新回复</span><Icon name="reply" size={16}/>
       </button>}
+      {!focused && <ResourceMenu uploading={props.uploading} onResource={kind => {
+        dismissMobileDirectory();
+        props.onResource(kind);
+      }} />}
       <button className="study-tool workspace-follow" hidden={focused}
         aria-pressed={props.following} aria-label="跟随助手"
         title={props.following ? "正在跟随已保存的研究成果，点击暂停" : "返回最新成果并继续跟随"}
@@ -203,25 +271,22 @@ export function WorkspaceNavigation(props: Props) {
           if (!props.onRecall && hasResearchElementDrag(event.dataTransfer)) props.onAssistant(true);
         }}
         onDragOver={props.onDragOver} onDrop={props.onDrop}
-        onClick={() => { dismissNarrowDirectory(); props.onAssistant(!assistantOpen); }}>
+        onClick={() => { dismissMobileDirectory(); props.onAssistant(!assistantOpen); }}>
         <Icon name={props.onRecall ? "window" : "chat"} size={17} /><span>{props.onRecall ? "独立助手" : "助手"}</span>
       </button>
       {props.onRecall && <button type="button" className="study-tool" aria-label="收回助手" title="收回助手"
         onClick={props.onRecall}><Icon name="contract" size={16} /><span>收回</span></button>}
     </header>
-    <aside className="workspace-sidebar study-directory" aria-label="工作台导航"
-      hidden={focused} data-expanded={expanded} onKeyDown={event => {
-        if (event.key !== "Escape" || !expanded) return;
+    <aside className="workspace-sidebar study-directory" id="study-directory" aria-label="工作台导航"
+      hidden={directoryHidden} onKeyDown={event => {
+        if (event.key !== "Escape" || !directoryOpen) return;
         event.preventDefault();
         event.stopPropagation();
-        setExpanded(false);
-        event.currentTarget.querySelector<HTMLButtonElement>(".directory-switch")?.focus();
+        dismissMobileDirectory();
       }}>
-      <button className="sidebar-button directory-switch" aria-expanded={expanded} data-preserve-following
-        aria-label={expanded ? "收起目录" : "展开目录"} title={expanded ? "收起目录" : "展开目录"}
-        onClick={() => setExpanded(!expanded)}>
+      <div className="directory-heading">
         <Icon name="panel-left" size={18}/><span>研究目录</span>
-      </button>
+      </div>
       <div className="study-index">
         <button id="workspace-overview" className="sidebar-button" aria-label="研究图"
           aria-current={active === "overview" ? "page" : undefined}
@@ -231,31 +296,24 @@ export function WorkspaceNavigation(props: Props) {
         <button id="workspace-history-toggle" className="sidebar-button"
           aria-label="研究记录" title="研究记录" aria-controls="workspace-panel-history"
           aria-haspopup="dialog" aria-expanded={props.historyOpen}
-          onClick={() => { dismissNarrowDirectory(); props.onHistory(); }}>
-          <Icon name="history" size={18}/><span>{expanded ? "研究记录" : "记录"}</span>
+          onClick={() => { dismissMobileDirectory(); props.onHistory(); }}>
+          <Icon name="history" size={18}/><span>研究记录</span>
         </button>
-        <div className="directory-report">
-          <button className="sidebar-button" aria-label="打开研究报告"
-            title={report?.tooltip ? "研究报告\n" + report.tooltip : "研究报告"}
-            aria-current={active === "report" ? "page" : undefined}
-            aria-controls={report ? "workspace-panel-report" : undefined}
-            onClick={() => { dismissNarrowDirectory(); props.onReport(); }}>
-            <Icon name="book" size={18}/>
-            <span hidden={!expanded} id={report && !focused ? "workspace-tab-report" : undefined}>研究报告</span>
-            {!expanded && <span>报告</span>}
-          </button>
-          {report && <button type="button" aria-label="关闭工作页 研究报告" title="关闭工作页 研究报告"
-            className="directory-close" onClick={() => closePage("report")}>
-            <Icon name="close" size={14}/>
-          </button>}
-        </div>
+        <button className="sidebar-button" aria-label="打开研究报告"
+          title="打开当前研究报告"
+          aria-current={active === "report" ? "page" : undefined}
+          aria-controls={report ? "workspace-panel-report" : undefined}
+          onClick={() => { dismissMobileDirectory(); props.onReport(); }}>
+          <Icon name="book" size={18}/>
+          <span id={report && !focused ? "workspace-tab-report" : undefined}>研究报告</span>
+        </button>
         <div className="directory-scroll">
           {questions.length > 0 && <nav aria-label="研究问题" className="directory-questions">
-            <strong>{expanded ? "研究问题" : "问题"}</strong>
+            <strong>研究问题</strong>
             {questions.map((question, index) => (
               <button key={question.id} type="button" title={question.text} aria-label={question.text}
                 aria-current={question.id === props.activeQuestion ? "location" : undefined}
-                onClick={() => { dismissNarrowDirectory(); props.onQuestion(question.id); }}>
+                onClick={() => { dismissMobileDirectory(); props.onQuestion(question.id); }}>
                 <span className="directory-number" aria-hidden="true">{index + 1}</span>
                 <span className="directory-label">{question.text}</span>
               </button>
@@ -267,19 +325,23 @@ export function WorkspaceNavigation(props: Props) {
       </div>
       {running && <button type="button" className="sidebar-button directory-running"
         aria-label={`正在处理，${running.label}`} title={`正在处理，${running.label}`}
-        onClick={() => { dismissNarrowDirectory(); running.open(); }}>
+        onClick={() => { dismissMobileDirectory(); running.open(); }}>
         <Icon name="loader" size={16}/>
-        <span>{expanded ? <>正在处理<span className="directory-label">{running.label}</span></> : "运行中"}</span>
+        <span>正在处理<span className="directory-label">{running.label}</span></span>
       </button>}
-      <details className="account-menu" onKeyDown={event => {
-        if (event.key !== "Escape") return;
-        event.currentTarget.open = false;
-        event.currentTarget.querySelector("summary")?.focus();
+      <details ref={account} className="account-menu" onKeyDown={event => {
+        if (event.key !== "Escape" || !event.currentTarget.open) return;
         event.stopPropagation();
+        dismissAccount();
       }}>
         <summary className="sidebar-button" aria-label={"账户 " + props.username}
           title={"账户 " + props.username}><Icon name="user" size={19}/></summary>
-        <div><DraftSettings/><button onClick={props.onLogout}>退出账户</button></div>
+        <div onClick={event => {
+          if ((event.target as Element).closest("button")) dismissAccount();
+        }}>
+          <DraftSettings/>
+          <button type="button" onClick={props.onLogout}>退出账户</button>
+        </div>
       </details>
     </aside>
   </>;

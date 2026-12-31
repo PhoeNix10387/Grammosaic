@@ -35,15 +35,6 @@
   color: var(--color-rail-text);
   cursor: pointer;
 }
-.workspace-sidebar:not(.study-directory) > .sidebar-button {
-  width: 40px;
-  height: 43px;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 11px;
-  line-height: 1.15;
-  font-weight: 500;
-}
 .sidebar-button:hover:not(:disabled) {
   background: var(--color-surface);
   color: var(--color-primary);
@@ -58,15 +49,9 @@
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
-.sidebar-divider {
-  width: 24px;
-  height: 1px;
-  background: var(--color-decoration-line);
-  flex-shrink: 0;
-}
 .account-menu {
   position: relative;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .account-menu summary {
   list-style: none;
@@ -104,7 +89,7 @@
   padding: 9px 20px;
   background: #fff4e9;
   color: #88532f;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .independent-page > .research-results {
   flex: 1;
@@ -149,15 +134,9 @@
   border-bottom: 1px solid var(--color-border);
   min-height: var(--workbench-toolbar-height);
 }
-.analysis-local-navigation h2 {
-  margin: 0;
-  font-size: var(--text-title);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .analysis-detail-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-left: auto;
 }
@@ -189,6 +168,8 @@
 .analysis-detail-actions button[aria-pressed="true"] {
   background: var(--color-selected-surface);
   color: var(--color-primary);
+  cursor: default;
+  opacity: 1;
 }
 .analysis-section {
   min-height: 0;
@@ -235,19 +216,6 @@
   padding: 16px;
   align-content: start;
 }
-.analysis-executions > button {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  text-align: left;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
-  padding: 12px;
-}
-.analysis-executions > button > span:first-of-type {
-  flex: 1;
-  min-width: 0;
-}
 .analysis-section > .research-results {
   min-height: 0;
   flex: 1;
@@ -255,9 +223,6 @@
 .research-page-navigation > button {
   flex-shrink: 0;
   margin-bottom: 2px;
-}
-.analysis-executions > button:hover {
-  outline: 1px solid var(--color-primary);
 }
 .research-display {
   flex: 1;
@@ -295,7 +260,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
+  font-size: var(--text-body);
   font-weight: 550;
   margin: 0;
 }
@@ -379,7 +344,7 @@
     font-size: var(--text-title);
   }
   .brand .logo {
-    font-size: 23px;
+    font-size: 21px;
   }
   .app-header {
     gap: 10px;
@@ -398,7 +363,7 @@
     gap: 0;
   }
   .brand .logo {
-    font-size: 24px;
+    font-size: 22px;
   }
   .account-menu summary {
     max-width: 65px;

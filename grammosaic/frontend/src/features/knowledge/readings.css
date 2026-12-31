@@ -36,7 +36,6 @@
   text-align: left;
   gap: 4px;
   border: 0;
-  border-left: 2px solid var(--color-primary);
   background: transparent;
   padding: 5px 10px;
   overflow-wrap: anywhere;
@@ -185,8 +184,8 @@
   margin-block: 12px;
 }
 .knowledge-source blockquote {
-  border-inline-start: 2px solid var(--color-primary);
-  padding-left: 12px;
+  padding: 8px 12px;
+  background: var(--color-surface-soft);
   margin: 8px 0;
 }
 .knowledge-controls {
@@ -237,8 +236,8 @@
 }
 .knowledge-entry .knowledge-included-data {
   margin: 0;
-  padding-inline-start: 10px;
-  border-inline-start: 2px solid var(--color-primary);
+  padding: 6px 10px;
+  background: var(--color-surface-soft);
   font-size: var(--text-body);
   overflow-wrap: anywhere;
 }
@@ -299,8 +298,8 @@
   unicode-bidi: plaintext;
 }
 .knowledge-source-check {
-  padding-inline-start: 12px;
-  border-inline-start: 2px solid var(--color-primary);
+  padding: 8px 12px;
+  background: var(--color-surface-soft);
 }
 .knowledge-source-check p {
   margin-block: 4px;
@@ -454,7 +453,7 @@
 .contrast-members {
   padding: 8px;
   background: var(--color-surface, white);
-  border-left: 2px solid var(--color-primary);
+  border: 1px solid var(--color-border);
 }
 .knowledge-grid table {
   width: 100%;

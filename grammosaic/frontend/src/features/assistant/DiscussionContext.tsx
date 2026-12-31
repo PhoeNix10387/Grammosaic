@@ -4,6 +4,8 @@ import { viewLabel } from "../samples/readingLabels";
 import { quoteCaption } from "../../shared/MessageDiscussion";
 import { locatedSampleTitle } from "../samples/sampleReadings";
 import { memberFocusLabel } from "../code/chartMemberTables";
+import { isTable } from "../code/runOutputs";
+import type { CodeRunSummary } from "../../shared/api/code";
 import {
   ReferenceReading,
   PendingReferenceReading,
@@ -26,15 +28,8 @@ import {
   applyReadingPosition,
   type ReadingPosition,
 } from "../sources/evidenceNavigation";
-import {
-  discussionPosition,
-  originalChartPosition,
-} from "./discussionPosition";
-
-import {
-  workspaceApi,
-  type ResearchObjectReference,
-} from "../../shared/api/workspace";
+import { discussionPosition, readingForReference } from "./discussionPosition";
+import type { ResearchObjectReference } from "../../shared/api/workspace";
 
 type Snapshot = components["schemas"]["TaskOut"]["references"][number];
 export function SampleHistory({
@@ -174,8 +169,9 @@ export function hasDiscussionReference(request: ResearchObjectReference) {
 }
 
 type SummaryReference = components["schemas"]["TaskSummary"]["references"][number];
+type RunDirectory = ReadonlyMap<string, CodeRunSummary>;
 
-function discussionTargets<T extends Snapshot | SummaryReference>(refs: T[]) {
+function discussionTargets<T extends Snapshot | SummaryReference>(refs: T[], runs?: RunDirectory) {
   const seen = new Set<string>();
   // Keep the original index so a summary opens the same captured reference.
   const counts = new Map<string, number>();
@@ -186,7 +182,7 @@ function discussionTargets<T extends Snapshot | SummaryReference>(refs: T[]) {
     if (seen.has(key)) return [];
     seen.add(key);
     const caption = "label" in item ? item.label : capturedCaption(item);
-    const label = originalFigureLabel(ref, caption);
+    const label = originalReadingLabel(ref, runs, caption);
     if (label) counts.set(label, (counts.get(label) ?? 0) + 1);
     return [{ item, index, label }];
   });
@@ -214,10 +210,13 @@ function selectedLabel(ref: Extract<ResearchObjectReference, {kind:"code"}>) {
   return memberFocusLabel(f, (ref.selection_ids?.length ?? 0) > 1);
 }
 
-function originalFigureLabel(ref: ResearchObjectReference, title?: string) {
+function originalReadingLabel(ref: ResearchObjectReference, runs?: RunDirectory, title?: string) {
   if (ref.kind === "visualization")
     return "回到原图，" + viewLabel(ref, { title });
-  if (ref.kind !== "code") return;
+  if (ref.kind !== "code" || !ref.artifact_name) return;
+  const file = runs?.get(ref.run_id)?.artifacts?.find(item => item.name === ref.artifact_name);
+  // When the original is unavailable the discussion still has its captured rows.
+  if (runs && !file) return;
   const caption = title && title !== ref.artifact_name ? title : undefined;
   if (ref.selection_ids?.length) {
     const detail = ref.member_focus || ref.selection_ids.length > 1 || !caption
@@ -226,61 +225,33 @@ function originalFigureLabel(ref: ResearchObjectReference, title?: string) {
   }
   if (ref.artifact_name?.endsWith(".view.json"))
     return caption ? "提问时的图，" + caption : "查看提问时的图";
+  if (file && isTable(file)) {
+    const rows = ref.row_indices;
+    const detail = rows?.length === 1 ? `第 ${rows[0] + 1} 条记录`
+      : rows?.length ? `所选 ${rows.length} 条记录` : undefined;
+    return ["提问时的原表", file.name, detail].filter(Boolean).join("，");
+  }
 }
 
-function OriginalFigureLink({
-  research,
+function OriginalReadingLink({
   reference,
-  snapshot,
   label,
   onResume,
 }: {
-  research: string;
   reference: ResearchObjectReference;
-  snapshot?: Snapshot;
   label: string;
   onResume: (position: ReadingPosition) => void;
 }) {
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const pending = useRef<AbortController | null>(null);
-  const identity = JSON.stringify([research, reference]);
-  useEffect(() => () => pending.current?.abort(), [identity]);
+  // The summary already contains the saved location. Only the destination
+  // reader needs to load the original file and its members.
+  const position = readingForReference(reference);
+  if (!position) return null;
   return (
     <div className="discussion-original">
-      <button
-        type="button"
-        disabled={busy}
-        onClick={async () => {
-          const controller = new AbortController();
-          pending.current = controller;
-          setBusy(true);
-          setError("");
-          try {
-            const original =
-              snapshot ??
-              (await workspaceApi.readReference(
-                research,
-                reference,
-                controller.signal,
-              ));
-            const position = originalChartPosition(original);
-            if (!position) throw new Error("无法定位这次讨论所用的原图。");
-            if (!controller.signal.aborted) onResume(position);
-          } catch (failure) {
-            if (!controller.signal.aborted)
-              setError(
-                failure instanceof Error ? failure.message : "读取原图失败",
-              );
-          } finally {
-            if (!controller.signal.aborted) setBusy(false);
-          }
-        }}
-      >
+      <button type="button" onClick={() => onResume(position)}>
         {label}
         <span aria-hidden="true">↗</span>
       </button>
-      {error && <span role="alert">{error}</span>}
     </div>
   );
 }
@@ -300,6 +271,7 @@ function ReferencedVariable({research, measurement}: {
 function FullDiscussionContext({
   task,
   study,
+  runsById,
   onResume,
   variableNames = {},
   openSource,
@@ -308,6 +280,7 @@ function FullDiscussionContext({
 }: {
   task?: TaskDetail;
   study?: Study;
+  runsById?: RunDirectory;
   onResume?: (position: ReadingPosition) => void;
   variableNames?: Record<string, string>;
   openSource?: (source: { document_id: string; release: string }) => void;
@@ -316,7 +289,7 @@ function FullDiscussionContext({
 }) {
   return (
     <>
-      {task && discussionTargets(task.references).map(({ item: snapshot, index, label }) =>
+      {task && discussionTargets(task.references, runsById).map(({ item: snapshot, index, label }) =>
         snapshot.kind === "variable" ? (
           <ReferencedVariable key={index} research={task.research_id} measurement={snapshot.request.measurement} />
         ) : snapshot.kind === "common_sample" ? (
@@ -328,12 +301,10 @@ function FullDiscussionContext({
         ) : onResume &&
           task.result?.text &&
           label ? (
-          <OriginalFigureLink
+          <OriginalReadingLink
             key={index}
-            research={task.research_id}
             reference={snapshot.request}
             label={label}
-            snapshot={snapshot}
             onResume={onResume}
           />
         ) : snapshot.kind === "research_path" ||
@@ -427,7 +398,7 @@ function uploadLabel(ref: UploadReference, study?: Study) {
 }
 
 export function DiscussionContext(props: DiscussionProps) {
-  if (!props.task) return null;
+  if (!props.task || (props.study && props.task.research_id !== props.study.server.id)) return null;
   const { task } = props;
   const reading = task.viewing;
   const originalReading = () => {
@@ -436,9 +407,9 @@ export function DiscussionContext(props: DiscussionProps) {
       return <ReferencedVariable research={task.research_id} measurement={reading.measurement} />;
     if (reading.kind === "common_sample")
       return <SampleHistory study={task.research_id} reference={reading} />;
-    const label = originalFigureLabel(reading);
+    const label = originalReadingLabel(reading, props.runsById);
     if (props.onResume && label)
-      return <OriginalFigureLink label={label} research={task.research_id} reference={reading} onResume={props.onResume} />;
+      return <OriginalReadingLink label={label} reference={reading} onResume={props.onResume} />;
     return (
       <AssistantDetail title={`提问时的${reading.kind === "exploration" || reading.kind === "visualization"
         ? viewLabel(reading) : discussionLabel(reading.kind)}`}
@@ -509,7 +480,7 @@ function LazyDiscussionContext({
     );
   return (
     <>
-      {discussionTargets(task.references).map(({ item: reference, index, label }) =>
+      {discussionTargets(task.references, props.runsById).map(({ item: reference, index, label }) =>
         reference.request.kind === "variable" ? (
           <ReferencedVariable key={index} research={task.research_id} measurement={reference.request.measurement} />
         ) : reference.request.kind === "common_sample" ? (
@@ -521,9 +492,8 @@ function LazyDiscussionContext({
         ) : props.onResume &&
           task.result?.text &&
           label ? (
-          <OriginalFigureLink
+          <OriginalReadingLink
             key={index}
-            research={task.research_id}
             reference={reference.request}
             label={label}
             onResume={props.onResume}
@@ -585,7 +555,6 @@ export function AssistantDetail({
   title,
   children,
   className,
-  triggerIcon,
   discussionReference,
   initiallyOpen = false,
 }: {
@@ -593,7 +562,6 @@ export function AssistantDetail({
   title: ReactNode;
   children: ReactNode | ((close: () => void) => ReactNode);
   className?: string;
-  triggerIcon?: ReactNode;
   discussionReference?: ResearchObjectReference | null | "inherit";
 }) {
   const [open, setOpen] = useState(initiallyOpen);
@@ -610,9 +578,6 @@ export function AssistantDetail({
         type="button"
         className="assistant-detail-trigger"
         title={typeof title === "string" ? title : undefined}
-        aria-label={
-          triggerIcon && typeof title === "string" ? title : undefined
-        }
         onClick={(event) => {
           setHeading(
             typeof title === "string"
@@ -622,7 +587,7 @@ export function AssistantDetail({
           setOpen(true);
         }}
       >
-        {triggerIcon ?? title}
+        {title}
       </button>
       {open &&
         createPortal(

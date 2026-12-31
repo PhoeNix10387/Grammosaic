@@ -92,7 +92,6 @@
     var(--color-selection, #f49a21) 10%,
     transparent
   );
-  box-shadow: inset 3px 0 0 var(--color-selection, #ed921b);
 }
 .pattern-scroll button:focus-visible {
   outline-offset: -2px;

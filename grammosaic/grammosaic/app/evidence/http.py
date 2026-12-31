@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Response
 
 COOKIE = "grammosaic_session"
 
@@ -11,7 +11,7 @@ def install_routes(app, auth, researches, evidence, runtime, config, user):
     @app.get("/api/evidence/manifest")
     def manifest(current: CurrentUser):
         evidence.check()
-        return evidence.manifest
+        return Response(content=evidence.manifest_bytes, media_type="application/json")
 
 
 def install_navigation_routes(app, navigation, user):

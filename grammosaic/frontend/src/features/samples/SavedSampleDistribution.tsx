@@ -412,7 +412,7 @@ function Distribution({
               </div>
             </Modal></ModalAssistantContext.Provider>}
             {catalogOnly && <span>仅用 Glottolog 坐标</span>}
-            {source && !!missing.size && (
+            {source && reading !== "members" && !!missing.size && (
               <button
                 className="text-button"
                 onClick={() => openRecords("missing")}
@@ -421,7 +421,7 @@ function Distribution({
                 未定位 {missing.size} 条
               </button>
             )}
-            {source && !!incomplete.size && (
+            {source && reading !== "members" && !!incomplete.size && (
               <button type="button" className="text-button" onClick={() => openRecords("incomplete")}>
                 分类不全 {incomplete.size} 条
               </button>
@@ -461,7 +461,7 @@ function Distribution({
                   <button
                     type="button"
                     aria-pressed={reading === "members"}
-                    onClick={() => openRecords(selectedRows.size ? "selected" : "all")}
+                    onClick={() => reading !== "members" && openRecords(selectedRows.size ? "selected" : "all")}
                   >
                     成员
                   </button>

@@ -12,11 +12,11 @@ const artifact: CodeArtifact = {
 
 it("uses the saved image and makes failure visible without losing the parent action", () => {
   const {container, rerender} = render(<ArtifactCover artifact={artifact}/>);
-  expect(container.querySelector("img")?.getAttribute("src")).toBe(artifact.url);
+  expect(container.querySelector("img")?.getAttribute("src")).toBe(artifact.url + "?preview=true");
   fireEvent.error(container.querySelector("img")!);
   expect(screen.getByText("预览未加载")).toBeTruthy();
   rerender(<ArtifactCover artifact={{...artifact,url:"/api/saved/new.svg",sha256:"new"}}/>);
-  expect(container.querySelector("img")?.getAttribute("src")).toBe("/api/saved/new.svg");
+  expect(container.querySelector("img")?.getAttribute("src")).toBe("/api/saved/new.svg?preview=true");
   expect(screen.queryByText("预览未加载")).toBeNull();
 });
 

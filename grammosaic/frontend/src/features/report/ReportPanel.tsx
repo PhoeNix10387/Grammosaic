@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { currentEdition, defaultReport, deliveredOn, reportDate as shortDate, versionLabel } from "./reportEdition";
 import { ReportEditing } from "./ReportEditing";
@@ -26,6 +26,7 @@ function publicationLabel(item: Pick<ReportSummary, "publication" | "final_for_d
 export function ReportPanel({
   study,
   active: inWorkbench = true,
+  covered = false,
   onGenerate,
   work,
   reportId,
@@ -33,6 +34,7 @@ export function ReportPanel({
   request,
   onLeave,
   onReportChange,
+  onEditionSwitch,
   onEdit,
   onOriginal,
   checking,
@@ -44,14 +46,16 @@ export function ReportPanel({
 }: {
   study: Study;
   active?: boolean;
+  covered?: boolean;
   savedEvent?: string;
   findingVersion?: string;
   reportId?: string;
   initialPlace?: NonNullable<ViewState["reading_place"]>["report"];
-  request?: { manual: boolean };
+  request?: { manual: boolean; withinReport?: boolean };
   onLeave?: () => void;
   onEdit?: () => void;
   onReportChange?: (report: ProgressReport | null) => void;
+  onEditionSwitch?: () => void;
   onOriginal?: (target: FindingOriginal, report: ProgressReport, enter?: boolean) => void;
   checking?: boolean;
   onEscape?: () => void;
@@ -102,7 +106,7 @@ export function ReportPanel({
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [failedStep, setFailedStep] = useState<"generate" | "read">("read");
-  const [failedReport, setFailedReport] = useState("");
+  const [readAttempt, setReadAttempt] = useState(0);
   const [stage, setStage] = useState<"generate" | "read">("read");
   const [retry, setRetry] = useState(0);
   const [comparison, setComparison] = useState<RevisionView>();
@@ -149,6 +153,7 @@ export function ReportPanel({
     return () => controller.abort();
   }, [active, research, current, checkKey]);
   const needsList = !reportId || Boolean(current) || !!error;
+  const listKey = JSON.stringify([research, retry, deliveredReports, savedEvent]);
   useEffect(() => {
     if (listedResearch.current !== research) {
       setReports([]);
@@ -160,12 +165,6 @@ export function ReportPanel({
       listedResearch.current = research;
     }
     if (!active) loadedList.current = "";
-    const listKey = JSON.stringify([
-      research,
-      retry,
-      deliveredReports,
-      savedEvent,
-    ]);
     if (!active || !needsList || loadedList.current === listKey) {
       setListBusy(false);
       return;
@@ -195,7 +194,7 @@ export function ReportPanel({
         if (!controller.signal.aborted) setListBusy(false);
       });
     return () => controller.abort();
-  }, [active, research, needsList, retry, deliveredReports, savedEvent]);
+  }, [active, research, needsList, listKey]);
 
   const preferred = listedResearch.current === research ? defaultReport(reports) : undefined;
   const listed = reports.find(item => item.id === current?.id) ?? current;
@@ -205,10 +204,16 @@ export function ReportPanel({
     setPinned(null);
     setComparison(undefined);
   }, [research, reportId, request]);
-  const automaticReportId =
-    pinned && pinned.research === research && pinned.request === reportId && pinned.opening === request
-      ? pinned.id
-      : (reportId ?? (keepReading && current ? current.id : preferred?.id));
+  const selection = pinned && pinned.research === research && pinned.request === reportId && pinned.opening === request
+    ? pinned : null;
+  const intent = selection ?? (request?.manual ? request : undefined);
+  const acknowledged = useRef<typeof intent>(undefined);
+  // Only a new visit through the permanent entry asks for today's primary
+  // edition. Later saves must not move the reader away from the open text.
+  const openingCurrent = request?.manual && !reportId && acknowledged.current !== request;
+  const automaticReportId = selection?.id ?? reportId ?? (openingCurrent
+    ? loadedList.current === listKey ? preferred?.id : undefined
+    : keepReading && current ? current.id : preferred?.id);
   const choose = (id: string) => setPinned({ research, request: reportId, opening: request, id });
   const changes = listed && revisionView(listed);
   const openChanges = (focus?: string) => {
@@ -223,10 +228,7 @@ export function ReportPanel({
     onEdit?.();
     setRetry(value => value + 1);
   };
-  const intent = pinned && pinned.id === automaticReportId && pinned.opening === request
-    ? pinned : request?.manual ? request : undefined;
-  const acknowledged = useRef<typeof intent>(undefined);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!inWorkbench || !intent || intent === acknowledged.current ||
         !current || current.id !== automaticReportId) return;
     acknowledged.current = intent;
@@ -236,6 +238,7 @@ export function ReportPanel({
   const selectionVersion =
     selectedSummary?.publication ?? selectedSummary?.final_for_delegation_id;
   useEffect(() => {
+    if (current && current.id === automaticReportId && failedStep === "read") setError(null);
     if (
       !active ||
       generating.current === research ||
@@ -252,19 +255,18 @@ export function ReportPanel({
       controller.abort();
       if (reading === sequence.current) setBusy(false);
     };
-  }, [active, research, reportId, automaticReportId, selectionVersion, retry]);
+  }, [active, research, reportId, automaticReportId, selectionVersion, retry, readAttempt]);
 
-  async function select(id: string, signal?: AbortSignal) {
+  async function select(id: string, signal: AbortSignal) {
     const seq = ++sequence.current;
     setBusy(true);
     setError(null);
     setStage("read");
     setFailedStep("read");
-    setFailedReport(id);
     try {
       const saved = await reportApi.read(research, id, signal);
       if (
-        !signal?.aborted &&
+        !signal.aborted &&
         identity.current === research &&
         seq === sequence.current
       ) {
@@ -274,7 +276,7 @@ export function ReportPanel({
       }
     } catch (cause) {
       if (
-        !signal?.aborted &&
+        !signal.aborted &&
         identity.current === research &&
         seq === sequence.current
       )
@@ -283,7 +285,7 @@ export function ReportPanel({
         );
     } finally {
       if (
-        !signal?.aborted &&
+        !signal.aborted &&
         identity.current === research &&
         seq === sequence.current
       )
@@ -316,7 +318,13 @@ export function ReportPanel({
       }
     }
   }
-  useEffect(() => {
+  const shown = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    // Record a step only once the requested text has actually replaced
+    // another edition in this reader. A failed load leaves Back untouched.
+    if (inWorkbench && shown.current && current && shown.current !== current.id &&
+        (selection || request?.withinReport)) onEditionSwitch?.();
+    shown.current = current?.id;
     onReportChange?.(current);
     return () => onReportChange?.(null);
   }, [current?.id, onReportChange]);
@@ -393,9 +401,7 @@ export function ReportPanel({
               className="text-button"
               type="button"
               disabled={busy}
-              onClick={() => {
-                void select(failedReport);
-              }}
+              onClick={() => setReadAttempt(value => value + 1)}
             >
               重试读取这份报告
             </button>
@@ -506,7 +512,7 @@ export function ReportPanel({
       </p>}
       {current && (
         <SavedReportPreview report={current} summary={listed ?? current}
-          onReview={listed?.edition ? openChanges : undefined} active={inWorkbench} positions={positions} onOriginal={onOriginal}
+          onReview={listed?.edition ? openChanges : undefined} active={inWorkbench && !covered} positions={positions} onOriginal={onOriginal}
           onRead={place => remember(current.id, place)}
           checking={checking} onEscape={onEscape} />
       )}

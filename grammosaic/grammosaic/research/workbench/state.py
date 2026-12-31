@@ -7,6 +7,7 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research.analyses import ResearchAnalysis
 from grammosaic.research.delegations import ResearchDelegation
 from grammosaic.research.files import ResearchFile
+from grammosaic.research.naming import UNTITLED, ResearchTitle
 from grammosaic.research.objects import (
     ChoiceOrigin,
     LiteratureMaterial,
@@ -24,7 +25,7 @@ from grammosaic.research.workbench.views import ProcessingPage, ViewState
 class CreateResearch(Operation):
     web_search_enabled: bool = True
     template: Literal["blank"] = "blank"
-    title: str = Field(default="未命名研究", min_length=1, max_length=200)
+    title: ResearchTitle = UNTITLED
     question: str | None = Field(default=None, max_length=20000)
     start_discussion: bool = False
 
@@ -32,7 +33,7 @@ class CreateResearch(Operation):
 class EditResearch(Operation):
     web_search_enabled: bool | None = None
     expected_version: int = Field(ge=1)
-    title: str = Field(min_length=1, max_length=200)
+    title: ResearchTitle
     question: str = Field(max_length=20000)
     notes: str = Field(max_length=200000)
 
@@ -65,6 +66,7 @@ class ResearchOut(Model):
     web_search_enabled: bool = False
     id: str
     title: str
+    title_origin: ChoiceOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
     question: str
     goal_origin: ChoiceOrigin | None = None
     notes: str

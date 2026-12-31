@@ -16,6 +16,7 @@ import {
   type ReferenceSnapshot,
 } from "./ReferenceReading";
 import { codeApi, type CodeRun } from "../../shared/api/code";
+import type { VisualizationReference } from "../../shared/api/visualizations";
 import { workspaceApi } from "../../shared/api/workspace";
 import { fileTitle } from "../files/discussionFiles";
 import { isResearchReference } from "../../shared/ResearchElement";
@@ -24,15 +25,13 @@ import { ReplyReading } from "./ReplyReading";
 vi.mock("../samples/LazyDomainVisualization", () => ({
   DomainVisualizationReading: ({
     id,
-    initialView,
-    objectKeys,
+    opening,
   }: {
     id: string;
-    initialView: string;
-    objectKeys: string[];
+    opening: VisualizationReference;
   }) => (
-    <div>
-      原图 {id} · {initialView} · {objectKeys.join(",")}
+    <div data-selection={JSON.stringify(opening)}>
+      原图 {id} · {opening.reading} · {opening.object_keys?.join(",")}
     </div>
   ),
 }));
@@ -505,6 +504,8 @@ it("restores the saved domain reading and exact original keys", () => {
           visualization_id: "old",
           selection_label: "Austronesian · 2 种语言",
           reading: "missing",
+          selection_mode: "compare",
+          site_indices: [5, 3],
           object_keys: ["source:A", "source:B"],
         },
         value: {
@@ -526,9 +527,10 @@ it("restores the saved domain reading and exact original keys", () => {
   expect(
     screen.getByRole("heading", { name: "Austronesian · 2 种语言" }),
   ).toBeTruthy();
-  expect(
-    screen.getByText("原图 old · missing · source:A,source:B"),
-  ).toBeTruthy();
+  const figure = screen.getByText("原图 old · missing · source:A,source:B");
+  expect(JSON.parse(figure.dataset.selection!)).toMatchObject({
+    selection_mode: "compare", site_indices: [5, 3], selection_label: "Austronesian · 2 种语言",
+  });
 });
 
 it("restores the cited member scope and keeps repeated languages on separate original rows", async () => {

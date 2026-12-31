@@ -177,6 +177,7 @@ function SamplingReader({
   );
   const current = subset.find((d) => d.index === chosen) ?? subset[0];
   function select(next: typeof filter) {
+    if (next.scheme === filter.scheme && next.bin === filter.bin && next.failed === filter.failed) return;
     setFilter(next);
     setExplicit(false);
     setChosen(undefined);
