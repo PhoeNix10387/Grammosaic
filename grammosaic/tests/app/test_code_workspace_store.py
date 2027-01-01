@@ -174,7 +174,11 @@ def test_withdrawn_revisions_keep_snapshot_but_yield_active_head(study):
 
 
 @pytest.mark.parametrize(
-    "name", ["../main.py", "x/sub/main.py", "x/../main.py", "/main.py", r"x\main.py", ".hidden.py", "main.txt"]
+    "name",
+    [
+        "../main.py", "x/./main.py", "x//main.py", "x/../main.py", "/main.py", r"x\main.py",
+        ".hidden.py", "main.txt",
+    ],
 )
 def test_workspace_requires_scoped_safe_script_names(study, name):
     service, owner, research, *_ = study
@@ -231,3 +235,17 @@ def test_script_link_opens_exact_owned_active_revision_not_current_head(study, c
     # The archival read path for a run's immutable working copy remains distinct.
     archived = workspace.read_file(*scope, "checks/main.py", revised["revision"])
     assert archived["text"] == "print('new')\n"
+
+
+def test_script_path_ambiguities_are_rejected_before_writing(tmp_path):
+    for invalid in ("a:\\x.py", "a\x00x.py", "a/一" + "二" * 85 + ".py", "e\u0301/ok.py"):
+        with pytest.raises(InvalidInputError):
+            workspace.write_script(tmp_path, invalid, b"")
+    with pytest.raises(ValidationError, match="directory"):
+        workspace.WorkspaceSnapshot(entry="a.py", files={"a.py": "1", "a.py/main.py": "2"})
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "links").symlink_to(tmp_path)
+    with pytest.raises(ConflictError):
+        workspace.write_script(scripts, "links/main.py", b"")
+    assert not (tmp_path / "main.py").exists()

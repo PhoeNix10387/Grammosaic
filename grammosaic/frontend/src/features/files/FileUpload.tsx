@@ -7,7 +7,7 @@ import {
 import { operationId } from "../../shared/api/client";
 import type { Study } from "../../shared/study";
 import { Icon } from "../../shared/Icon";
-import { acceptedUploads, uploadProblem, uploadPurpose, uploadOriginal } from "./uploadOriginal";
+import { acceptedUploads, archiveType, uploadProblem, uploadPurpose, uploadOriginal } from "./uploadOriginal";
 import "./FileShelf.css";
 
 export const fileSize = (size: number) =>
@@ -57,7 +57,7 @@ export function useFileUpload(study: Study, {
       if (result) {
         setReceipt(result);
         onArchive?.(result);
-        setNotice(`已从 ${file.name} 导入 ${saved.length} 份文件`);
+        setNotice(`已保存项目 ${file.name}，共 ${result.project.file_count} 个文件`);
       } else {
         setNotice(`已上传 ${saved[0].filename}`);
       }
@@ -133,7 +133,7 @@ export function FileUploadForm({
   study, selection, onUploaded, onArchive,
 }: UploadHandlers & { study: Study; selection: ReturnType<typeof useFileUpload> }) {
   const { busy, disabled, pending, purpose, error, notice, receipt } = selection;
-  const archive = /\.zip$/i.test(pending?.file.name ?? "");
+  const archive = archiveType(pending?.file.name ?? "");
   const pdfLiterature =
     purpose !== "data" && (archive || /\.pdf$/i.test(pending?.file.name ?? ""));
   const web =
@@ -141,16 +141,16 @@ export function FileUploadForm({
   const inShelf =
     receipt &&
     onArchive &&
-    study.server.files?.some((f) => f.id === receipt.files[0]?.id);
+    study.server.projects?.some((project) => project.id === receipt.project.id);
   return (
     <>
       <div className="file-upload-heading">
-        <small>{onArchive && pending ? "确认后保存在本研究，不会自动附到消息。" : "单个文件或 ZIP 压缩包"}</small>
+        <small>{onArchive && pending ? "确认后保存在本研究，不会自动附到消息。" : "单个文件或项目包（ZIP、TAR、TAR.GZ、TGZ）"}</small>
         <button
           type="button"
           disabled={busy || disabled}
           className="file-shelf-upload"
-          title="选择数据、参考文献或 ZIP 压缩包，最大 50 MiB"
+          title="选择数据、参考文献或项目包，最大 50 MiB"
           onClick={selection.choose}
         >
           <Icon name="upload" size={15} /> {pending ? "更换文件" : "上传文件"}
@@ -164,10 +164,10 @@ export function FileUploadForm({
           </div>
           {archive && (
             <details>
-              <summary>仅保存包内文件，查看导入规则</summary>
+              <summary>保留原包和项目副本，查看导入规则</summary>
               <small>
-                可含子文件夹，最多 200 个文件。解压后每个文件不超过 50
-                MiB，合计不超过 200 MiB。跳过空文件、不支持的格式和内嵌压缩包。
+                项目保留目录、脚本、空文件等内容，上传不会执行脚本。文件用途只影响可单独查看的材料。
+                最多 512 个文件，连同目录最多 2,000 项。解压后每个文件不超过 50 MiB，合计不超过 200 MiB。
               </small>
             </details>
           )}
@@ -222,7 +222,7 @@ export function FileUploadForm({
       )}
       {!inShelf && receipt && receipt.skipped.length > 0 && (
         <details className="file-upload-skipped">
-          <summary>有 {receipt.skipped.length} 份文件未导入，查看原因</summary>
+          <summary>有 {receipt.skipped.length} 份文件仅随项目保留，查看原因</summary>
           <SkippedList skipped={receipt.skipped} />
         </details>
       )}

@@ -95,6 +95,15 @@ it("reads frozen details by stage and material, with original records and pagina
       weighting: "equal_language",
       stages: [
         {
+          stage: "enumerated_population",
+          column_id: "a",
+          unit: "original_language",
+          count: 3,
+          language_count: 3,
+          society_count: 0,
+          object_counts: { with_record: 3, with_value: 2, eligible: 2, contributing: 1 },
+        },
+        {
           stage: "source_records",
           column_id: "a",
           unit: "source_observation_record",
@@ -130,6 +139,14 @@ it("reads frozen details by stage and material, with original records and pagina
   };
   vi.mocked(request).mockImplementation(async (_url, options) => {
     const query = JSON.parse(String(options?.body));
+    if (query.stage === "enumerated_population")
+      return {
+        formation_rows: [
+          { id: "u1", object_key: "lang:1", member_indices: [0, 1] },
+          { id: "u2", object_key: "lang:2", member_indices: [] },
+          { id: "u3", object_key: "lang:3", member_indices: [], exclusions: [{ reason: "unknown" }] },
+        ],
+      };
     if (query.stage === "source_records")
       return {
         formation_rows: [
@@ -237,6 +254,12 @@ it("reads frozen details by stage and material, with original records and pagina
     offset: 0,
     limit: 20,
   });
+
+  fireEvent.click(screen.getByRole("button", { name: /范围内对象\s+材料甲/ }));
+  expect(await screen.findByText("进入共同样本 2 行")).toBeTruthy();
+  expect(screen.getByText("单列可用，未进入共同样本")).toBeTruthy();
+  const counts = screen.getByRole("group", { name: "按该材料的原始对象计数" });
+  expect(counts.textContent).toContain("进入共同样本 1");
 
   const candidates = screen.getByRole("button", { name: "候选总体" });
   expect(candidates.textContent).toContain("21 条记录（配对与未配对对象）");
@@ -620,6 +643,7 @@ it("keeps diagnostic identity when viewing a complement and asking about it", as
     />,
   );
   expect(await screen.findByText("Lamenu 与 Epi")).toBeTruthy();
+  expect(vi.mocked(request).mock.calls.every(([url]) => url.includes("/diagnose"))).toBe(true);
   expect(screen.getByText("1 个语言侧对象、1 个社会，其中 1 条共同可用")).toBeTruthy();
   expect(JSON.parse(String(vi.mocked(request).mock.calls.find(([url]) => url.includes("/diagnose"))?.[1]?.body))).toMatchObject({
     sample_ref: "s",
@@ -629,6 +653,7 @@ it("keeps diagnostic identity when viewing a complement and asking about it", as
   expect(await screen.findByText("另一对")).toBeTruthy();
   expect(screen.getByText("2 个语言侧对象（方言 1、层级未明 1）、2 个社会，其中 1 条共同可用")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /用这组选区继续研究/ }));
+  expect(take.mock.calls[0][0].detail.intent).toBe("ask");
   expect(take.mock.calls[0][0].detail.references[0]).toEqual({
     kind: "common_sample",
     sample_ref: "s",
@@ -637,6 +662,48 @@ it("keeps diagnostic identity when viewing a complement and asking about it", as
       audit: { base: "corresponding", site_indices: [2], complement: true },
     },
   });
+});
+
+it("asks about an observed zero at the selected pair without making a gap citable or closing the sample", async () => {
+  const take = vi.fn(), close = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, take, { once: true });
+  const counts = {units: 802, joint: 731, languages: 679, societies: 802};
+  const focus = { base: "corresponding" as const, site_indices: [536], complement: false };
+  vi.mocked(request).mockImplementation(async (_url, options) => {
+    const { audit } = JSON.parse(String(options?.body));
+    const filtered = audit.members?.length === 3;
+    return {
+      unit: "language_society_pair", base: counts,
+      selected: {units: filtered ? 3 : 1, joint: filtered ? 2 : 0, languages: 1, societies: filtered ? 3 : 1},
+      columns: {x: {name: "语法", measurement_id: "grambank:GB051"}},
+      atlas: {points: [], nodes: {}}, shared_measurements: [], patterns: [], base_patterns: [],
+      pairing_context: {lost: 0, retained: 1, retained_sites: [536], lost_sites: [],
+        repeated: {a: {joint: 2, members: ["one", "two", "three"]}}},
+      rows: [{
+        id: "one", language_key: "a", label: "Akan → Akyem",
+        causes: [{column_id: "y", reason: "source_missing"}],
+        original: {materials: {
+          x: {object_keys: ["a"], records: [{kind: "original", object_key: "a",
+            observation_id: "GB051-akan1250", location, raw_code: 0}]},
+          y: {object_keys: ["b"], records: [{kind: "gap", object_key: "b", location}]},
+        }},
+      }],
+    };
+  });
+  render(<CommonSampleDialog research="r" sampleRef="s" close={close}
+    focus={{weighting: "members", audit: focus}} />);
+  fireEvent.click(await screen.findByText("查看同一语言的 3 对"));
+  expect(await screen.findByText(/其中 2 对共同可用/)).toBeTruthy();
+  fireEvent.click(screen.getByText("返回上一步"));
+  fireEvent.click(await screen.findByText("查看来源记录"));
+  expect(screen.getByText("原始编码：0")).toBeTruthy();
+  expect(screen.getByRole("button", {name: /核对原注与出处/})).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name: /就这条提问/}));
+  expect(take.mock.calls[0][0].detail).toMatchObject({intent: "ask", references: [{
+    kind: "common_sample", sample_ref: "s", sample_reading: {weighting: "members", audit: focus},
+    source_record: {column_id: "x", object_key: "a", observation_id: "GB051-akan1250", ordinal: 37},
+  }]});
+  expect(close).not.toHaveBeenCalled();
 });
 
 it("loads only the requested member's geography and distinguishes inherited grafts from original leaves", async () => {

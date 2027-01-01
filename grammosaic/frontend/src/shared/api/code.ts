@@ -33,6 +33,8 @@ export function projectColumns(path: string, query: ProjectTable, signal?: Abort
   });
 }
 export const codeApi = {
+  rebuildPath: (research: string, id: string) =>
+    `${root(research)}/${encodeURIComponent(id)}/rebuild`,
   table: (research: string, run: string, name: string, query: ReadTablePage, signal?: AbortSignal) =>
     readTablePage(tablePath(research, run, "table", name), query, signal),
   columns: (research: string, run: string, name: string, query: ProjectTable, signal?: AbortSignal) =>

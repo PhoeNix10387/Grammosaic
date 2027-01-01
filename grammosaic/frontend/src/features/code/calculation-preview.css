@@ -1,0 +1,24 @@
+.calculation-preview {
+  min-width: 0;
+  margin-block: 4px;
+  overflow-wrap: anywhere;
+  font-size: var(--text-small);
+}
+.calculation-preview summary {
+  width: fit-content;
+  color: var(--color-primary);
+  cursor: pointer;
+}
+.calculation-preview small {
+  color: var(--color-text-secondary);
+  font-size: inherit;
+}
+.calculation-preview pre {
+  max-height: 12rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 6px 0;
+  padding: 8px 12px;
+  background: var(--color-surface-soft);
+  font-size: inherit;
+}

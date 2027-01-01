@@ -18,6 +18,7 @@ Statistical tools for Python and R. Choose the sample, model and statistic to su
 | Entire groups missing a binary society measurement | [Find attainable shares and tipping counts, then assess supported group scenarios](docs/whole-groups.md) |
 | A partially recorded mean or category share | [Generate supported donor completions and pool a fixed estimate](docs/imputation.md), then [validate the same imputer on held-out units](docs/imputation-validation.md) |
 | Several records for one language, possibly in different groups | [Allocate contributions, restrict members and recover the rows behind a contrast](docs/sensitivity.md#allocating-contributions-and-estimating-a-contrast) |
+| Multiple features with uneven coverage | [Recover each eligible set, their intersection and overlapping reasons for exclusion](docs/feature-support.md) |
 | Named samples with stable units, values and weights | [Compare estimates, support and replacement paths](docs/sensitivity.md#a-fixed-statistic-on-aligned-records) and [inspect paired bootstrap results](docs/sensitivity.md#paired-language-bootstrap) |
 | A sampling frame with repeated contributions | [Draw units, reuse selections across estimators and inspect unsuccessful draws](docs/sensitivity.md#stratified-random-draws) |
 | A disputed coding or a conversion shared by several records | [Check a change in reading, omission or scope at each original decision](docs/sensitivity.md#checking-one-source-decision-at-a-time) |

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-import re
 
 from research_literature.catalog.concordance import Concordance
+from research_literature.reading.text import numbered_prefix
 from research_literature.search.structure import heading_key, normalized
 
 
@@ -66,9 +66,7 @@ def _labels(unit):
             captions = [text.splitlines()[0]]
         for caption in captions:
             yield "caption", caption, 3
-    if kind in {"table", "code", "text"} and re.match(
-        r"^\s*(?:\(\d+[a-z]?\)|Example \d+)\s+", text, re.I
-    ):
+    if numbered_prefix(unit):
         yield "example", text.splitlines()[0], 2
 
 

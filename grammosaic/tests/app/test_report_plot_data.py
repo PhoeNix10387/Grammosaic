@@ -17,6 +17,7 @@ from grammosaic.app.code_reports import (
     render_saved_artifact,
 )
 from grammosaic.research.code_views import SaveChart, save_chart
+from grammosaic.research.report_content import ReportDraft
 from tests.fixtures.saved_chart import add_csv
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients
@@ -46,8 +47,8 @@ def test_declared_cells_survive_delivery_without_promoting_them_to_verified_coun
         ]) for i, k in enumerate(("A", "B"))],
     )
     chart = save_chart(service, owner, research, run.id, command)
-    ref = SimpleNamespace(run_id=run.id, name=chart.name)
-    draft = SimpleNamespace(findings=[SimpleNamespace(artifacts=[ref], visualizations=[])])
+    ref = dict(kind="artifact", run_id=run.id, name=chart.name)
+    draft = ReportDraft(title="Chart evidence", blocks=[ref])
     (item,) = collect_artifacts(service, owner, research, draft)
     html = render_saved_artifact(item)
     assert "制图时标为分子的列　hits" in html and "制图时标为分母的列　n" in html
@@ -93,11 +94,14 @@ def test_verified_member_counts_are_independent_of_source_names_and_not_weights(
         return save_chart(service, owner, research, run.id, command).name
 
     artifacts = [
-        SimpleNamespace(run_id=run.id, name=name)
-        for name in [plot("verified", [2]), plot("weighted", [2], "group weights"),
-                     plot("inconsistent", [1, 2])]
+        dict(kind="artifact", run_id=run.id, name=name)
+        for name in [
+            plot("verified", [2]),
+            plot("weighted", [2], "group weights"),
+            plot("inconsistent", [1, 2]),
+        ]
     ]
-    draft = SimpleNamespace(findings=[SimpleNamespace(artifacts=artifacts, visualizations=[])])
+    draft = ReportDraft(title="Chart evidence", blocks=artifacts)
     valid, weighted, mismatch = collect_artifacts(service, owner, research, draft)
     data = valid["chart_data"]
     assert valid["chart_data_columns"] == ["label", "percent"]
@@ -123,8 +127,8 @@ def test_grouped_proportions_preserve_member_weight_column_without_measure(saved
     command.chart.group = "side"
     command.chart.contributions.focal = None
     command.selections = []
-    ref = SimpleNamespace(run_id=ctx[-1], name=save_chart(*ctx, command).name)
-    draft = SimpleNamespace(findings=[SimpleNamespace(artifacts=[ref], visualizations=[])])
+    ref = dict(kind="artifact", run_id=ctx[-1], name=save_chart(*ctx, command).name)
+    draft = ReportDraft(title="Chart evidence", blocks=[ref])
     (item,) = collect_artifacts(*ctx[:3], draft)
     html = render_saved_artifact(item)
     assert "按成员表的「wt」列加权" in html and "权重和" in html
@@ -201,8 +205,10 @@ def test_rounded_percentages_keep_linked_rows_separate_from_rate_arithmetic(save
             ),
             selections=[dict(id="A", label="A", unit="share", sources=sources)],
         )
-        return SimpleNamespace(
-            run_id=run.id, name=save_chart(service, owner, research, run.id, command).name,
+        return dict(
+            kind="artifact",
+            run_id=run.id,
+            name=save_chart(service, owner, research, run.id, command).name,
         )
 
     plots = [
@@ -211,7 +217,7 @@ def test_rounded_percentages_keep_linked_rows_separate_from_rate_arithmetic(save
         plot("incomplete", None, "n", None),
         plot("different", None, "different_n", 7),
     ]
-    draft = SimpleNamespace(findings=[SimpleNamespace(artifacts=plots, visualizations=[])])
+    draft = ReportDraft(title="Chart evidence", blocks=plots)
     equal, weighted, incomplete, different = collect_artifacts(service, owner, research, draft)
     assert equal["chart_data_key"] != weighted["chart_data_key"]
     for item, n in ((equal, "7"), (weighted, "5")):
@@ -258,8 +264,8 @@ def test_other_bars_covering_the_group_cannot_supply_missing_links(saved_csv):
             selections=marks,
         )
         plot = save_chart(service, owner, research, run.id, command)
-        item = SimpleNamespace(run_id=run.id, name=plot.name)
-        draft = SimpleNamespace(findings=[SimpleNamespace(artifacts=[item], visualizations=[])])
+        item = dict(kind="artifact", run_id=run.id, name=plot.name)
+        draft = ReportDraft(title="Chart evidence", blocks=[item])
         saved, = collect_artifacts(service, owner, research, draft)
         assert _download(render_saved_artifact(saved)) == [
             ["source_row_index", "label", "p", "item", "n"],
@@ -288,10 +294,10 @@ def test_interval_download_keeps_both_population_counts_only_where_displayed(sav
             ),
         )
         name = save_chart(service, owner, research, run.id, command).name
-        return SimpleNamespace(run_id=run.id, name=name)
+        return dict(kind="artifact", run_id=run.id, name=name)
 
     plots = [plot("point_interval", lower="lo", upper="hi"), plot("bar")]
-    draft = SimpleNamespace(findings=[SimpleNamespace(artifacts=plots, visualizations=[])])
+    draft = ReportDraft(title="Chart evidence", blocks=plots)
     interval, bar = collect_artifacts(service, owner, research, draft)
     svg = ElementTree.fromstring(base64.b64decode(interval["content_base64"]))
     assert "用 91 languages拟合，在 66 languages上取平均" in " ".join(svg.itertext())
@@ -364,7 +370,7 @@ def test_exact_counts_are_not_published_for_out_of_range_or_clipped_rates(saved_
         key_comparisons=[dict(kind="proportion", scope="all", focal=group, outcome="presence")],
     )
     name = save_chart(service, owner, research, run.id, request).name
-    item = SimpleNamespace(run_id=run.id, name=name)
-    draft = SimpleNamespace(findings=[SimpleNamespace(artifacts=[item], visualizations=[])])
+    item = dict(kind="artifact", run_id=run.id, name=name)
+    draft = ReportDraft(title="Chart evidence", blocks=[item])
     table = collect_artifacts(service, owner, research, draft)[0]["chart_data"]
     assert ("count_columns" in table) == verified

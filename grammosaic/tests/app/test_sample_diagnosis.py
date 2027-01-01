@@ -118,6 +118,34 @@ def test_disjoint_gaps_aggregate_to_joint_and_selection_reopens_in_code_and_dial
     assert len(json.dumps(tool)) < len(json.dumps(paired)) // 10
 
 
+def test_chart_group_and_column_denominator_survive_member_and_complement_reads(foundation_app):
+    run, ctx, ref = reader(foundation_app, ["wals:81A", "wals:85A"])
+    group = {"dimension": "wals.languages.macroarea", "key": "Australia"}
+    scope = {"base": "column", "column_id": "wals:81A", "group": group}
+    population = run("members", base_scope={"base": "all", "group": group})
+    assert population["total"] == 183
+    assert run(base_scope={"base": "any", "group": group})["base"]["units"] == 108
+    chosen = [
+        r["site_index"] for r in population["rows"] if r["unavailable"] == ["wals:85A"]
+    ]
+    assert len(chosen) == 46
+    audit = AuditPosition(base_scope=scope, site_indices=chosen)
+    value = read_sample_location(*ctx, ref, SampleReading(audit=audit))
+    args = common_sample_locator("exploration.sample", value)["diagnosis"]["records"]["arguments"]
+    query = AuditQuery.model_validate(args)
+    assert query.audit == audit
+    result = diagnose_sample(*ctx, query.model_copy(update={"limit": 50}), atlas=True)
+    assert result["base"]["units"] == 95
+    assert [r["site_index"] for r in result["rows"]] == chosen
+    rest = run("members", base_scope=scope, site_indices=chosen, complement=True)
+    assert rest["total"] == rest["selected"]["joint"] == 49
+    assert not set(chosen).intersection(r["site_index"] for r in rest["rows"])
+    with pytest.raises(InvalidInputError, match="Unknown column"):
+        run(base_scope={**scope, "column_id": "not-a-column"})
+    with pytest.raises(InvalidInputError, match="grouping field"):
+        run(base_scope={**scope, "group": {"dimension": "absent", "key": None}})
+
+
 def test_observed_proxy_disagreement_does_not_erase_attested_constructions(foundation_app):
     run, _, _ = reader(foundation_app, ["wals:144F", "wals:81A"])
     args = dict(
@@ -227,6 +255,49 @@ def test_zero_occurrences_keep_reference_groups_but_never_add_support(foundation
     assert page["within_group"] == one["within_group"]
     assert sum(item["units"] for item in page["base_patterns"]) == 196
     assert sum(point["selected"] for point in page["atlas"]["points"]) == 1
+
+
+def test_selected_losses_retain_other_links_in_the_same_reference(foundation_app):
+    run, ctx, ref = reader(foundation_app, ["grambank:GB051", "dplace:EA011"])
+    with pytest.raises(InvalidInputError, match="base=corresponding"):
+        run(base_scope={"base": "any"})
+    all_rows = run("members", base="corresponding")["rows"]
+    losses = [row for row in all_rows if not row["usable"]]
+    akan = next(row for row in losses if row["language_key"] == "grambank:akan1250")
+    selected = AuditPosition(
+        base="corresponding",
+        pattern={"connection": "connected", "unavailable": []},
+        complement=True,
+    )
+    page = diagnose_sample(
+        *ctx, AuditQuery(sample_ref=ref, view="records", audit=selected,
+                         offset=losses.index(akan), limit=1), atlas=True,
+    )
+    context = page["pairing_context"]
+    assert (context["lost"], context["retained"]) == (63, 3)
+    assert set(context["lost_sites"]).isdisjoint(context["retained_sites"])
+    assert sorted(context["lost_sites"] + context["retained_sites"]) == [
+        row["site_index"] for row in losses
+    ]
+    retained = run("members", base="corresponding", site_indices=context["retained_sites"])
+    assert retained["selected"]["languages"] == 3 and retained["selected"]["joint"] == 0
+    assert set(context["repeated"]) == {"grambank:akan1250"}
+    entry = context["repeated"]["grambank:akan1250"]
+    assert len(entry["members"]) == 3 and entry["joint"] == 2
+    linked = run("members", base="corresponding", members=entry["members"])
+    assert {r["label"] for r in linked["rows"]} == {
+        "Akan → Akyem", "Akan → Ashanti", "Akan → Fante",
+    }
+    assert linked["selected"]["joint"] == 2
+    # A restriction on the reference changes how many other links remain eligible.
+    restricted = AuditPosition(
+        base="corresponding", base_codes=[{"column_id": "dplace:EA011", "codes": ["EA011-1"]}]
+    )
+    page = diagnose_sample(
+        *ctx, AuditQuery(sample_ref=ref, view="records", audit=restricted, limit=1000), atlas=True
+    )
+    entry = page["pairing_context"]["repeated"]["grambank:akan1250"]
+    assert akan["id"] not in entry["members"] and len(entry["members"]) == 2
 
 
 def test_external_assignments_remain_in_originals_without_adding_languages(foundation_app):

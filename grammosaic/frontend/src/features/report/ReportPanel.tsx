@@ -2,10 +2,10 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type
 import { createPortal } from "react-dom";
 import { currentEdition, defaultReport, deliveredOn, reportDate as shortDate, versionLabel } from "./reportEdition";
 import { ReportEditing } from "./ReportEditing";
-import { ReportRevision, revisionView, type RevisionView } from "./ReportRevision";
+import { ReportRevision, revisionView, type RevisionView, type RevisionReturn } from "./ReportRevision";
 import { useReadingWindow } from "../../shared/useReadingWindow";
 import { Icon } from "../../shared/Icon";
-import { ResearchElement } from "../../shared/ResearchElement";
+import { CiteSelection } from "../../shared/ResearchElement";
 import "./report.css";
 import { ReportDownload } from "./ReportDownload";
 import { SavedReportPreview, reportKey, type EditionPosition, type ReportPositions } from "./SavedReportPreview";
@@ -40,6 +40,7 @@ export function ReportPanel({
   checking,
   onEscape,
   closeWindowRef,
+  revisionReturn,
   keepReading = false,
   savedEvent,
   findingVersion,
@@ -60,6 +61,7 @@ export function ReportPanel({
   checking?: boolean;
   onEscape?: () => void;
   closeWindowRef?: Ref<() => void>;
+  revisionReturn?: { current: RevisionReturn | undefined };
   keepReading?: boolean;
   onGenerate?: () => Promise<unknown>;
   work?: { pending: boolean; text: string };
@@ -215,12 +217,35 @@ export function ReportPanel({
     ? loadedList.current === listKey ? preferred?.id : undefined
     : keepReading && current ? current.id : preferred?.id);
   const choose = (id: string) => setPinned({ research, request: reportId, opening: request, id });
-  const changes = listed && revisionView(listed);
-  const openChanges = (focus?: string) => {
-    if (!changes || !listed) return;
+  const localReturn = useRef<RevisionReturn>(undefined);
+  const returnPoint = revisionReturn ?? localReturn;
+  const suggestion = listed && revisionView(listed, true);
+  const previous = listed && revisionView(listed, false);
+  const openChanges = (pending: boolean, focus?: string) => {
+    const target = pending ? suggestion : previous;
+    if (!target || !listed) return;
+    returnPoint.current = undefined;
     choose(listed.id);
-    setComparison({ ...changes, focus });
+    setComparison({ ...target, focus });
   };
+  // A visit to a source may unmount the report reader. Restore its comparison
+  // only after this exact edition is back in front, then reread the proposal.
+  useEffect(() => {
+    const back = returnPoint.current;
+    if (!back) return;
+    if (back.research !== research) {
+      returnPoint.current = undefined;
+      return;
+    }
+    if (!inWorkbench || checking || covered || !current || current.id !== automaticReportId) return;
+    returnPoint.current = undefined;
+    const { view } = back;
+    if ((view.pending ? view.base : view.revision) === current.id) {
+      choose(current.id);
+      setComparison(view);
+    }
+  }, [research, request, automaticReportId, current?.id, inWorkbench, checking, covered, returnPoint]);
+
   const saved = (id: string) => {
     if (identity.current !== research) return;
     setComparison(undefined);
@@ -452,7 +477,7 @@ export function ReportPanel({
         )}
         {current && (
           <div className="report-current">
-            <ResearchElement
+            <CiteSelection
               researchId={research}
               reference={{ kind: "report", report_id: current.id }}
               label="引用报告"
@@ -472,14 +497,14 @@ export function ReportPanel({
           <ReportEditing item={listed} reports={reports} key={listed.id} superseded={!!newer}
             onOpen={() => choose(listed.id)} onSaved={saved} />
         )}
-        {!changes && listed?.edition?.previous_id && (
+        {!previous && listed?.edition?.previous_id && (
           <button type="button" className="text-button"
             onClick={() => choose(listed.edition!.previous_id!)}>阅读上一版</button>
         )}
-        {changes && <button type="button" className="text-button report-review-change"
-          aria-haspopup="dialog" onClick={() => openChanges()}>
-          {changes.pending ? "查看修订建议" : "对照上一版"}
-        </button>}
+        {previous && <button type="button" className="text-button report-review-change"
+          aria-haspopup="dialog" onClick={() => openChanges(false)}>对照上一版</button>}
+        {suggestion && <button type="button" className="text-button report-review-change"
+          aria-haspopup="dialog" onClick={() => openChanges(true)}>查看修订建议</button>}
         {current && <ReportDownload report={current} key={research} newer={newer}
           suggestion={!!listed?.suggestion}
           distinction={distinguish(choices.findIndex(item => item.id === current.id))} />}
@@ -517,7 +542,15 @@ export function ReportPanel({
           checking={checking} onEscape={onEscape} />
       )}
       {comparison && current && (comparison.pending ? comparison.base : comparison.revision) === current.id &&
-        <ReportRevision view={comparison} report={current} onOriginal={onOriginal}
+        <ReportRevision key={JSON.stringify([research, comparison.base, comparison.revision])}
+          view={comparison} report={current}
+          replaced={!!listed && listed.suggestion?.report_id !== comparison.revision}
+          onOriginal={onOriginal && ((target, resume) => {
+            returnPoint.current = { research, view: resume };
+            setComparison(undefined);
+            onOriginal(target, current);
+          })}
+          onRead={id => { setComparison(undefined); choose(id); }}
           onSaved={saved} onClose={() => { setComparison(undefined); setRetry(value => value + 1); }} />}
       {current && view && <>
         {createPortal(<>
@@ -526,12 +559,14 @@ export function ReportPanel({
           {listed?.edition && <span>第 {listed.edition.number} 版　{shortDate(deliveredOn(listed))}</span>}
           {newer && <button className="text-button" type="button" onClick={() => choose(newer.id)}>
             查看第 {newer.edition?.number} 版</button>}
-          {changes?.pending && <button className="text-button" type="button"
-            onClick={() => { window.focus(); openChanges(); }}>查看修订建议</button>}
+          {previous && <button className="text-button" type="button" aria-haspopup="dialog"
+            onClick={() => { window.focus(); openChanges(false); }}>对照上一版</button>}
+          {suggestion && <button className="text-button" type="button" aria-haspopup="dialog"
+            onClick={() => { window.focus(); openChanges(true); }}>查看修订建议</button>}
           <button type="button" className="text-button" onClick={() => { window.focus(); separate.release(); }}>关闭独立窗口</button>
         </>, view.header)}
         {createPortal(<SavedReportPreview report={current} summary={listed ?? current} positions={new Map(positions)}
-          onReview={listed?.edition ? path => { window.focus(); openChanges(path); } : undefined}
+          onReview={listed?.edition ? (pending, path) => { window.focus(); openChanges(pending, path); } : undefined}
           onRead={place => remember(current.id, place)}
           onOriginal={onOriginal && ((target, version) => {
             onOriginal(target, version, true);

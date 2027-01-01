@@ -32,7 +32,7 @@ def _observation(source, receipt, *, code_work):
         code_work
         and isinstance(arguments, dict)
         and (
-            name in {"code.edit", "code.execute"}
+            name in {"code.edit", "code.execute", "project.edit"}
             or (name == "code.workspace" and arguments.get("action") in {"create", "fork"})
         )
         and receipt.get("status") == "ok"

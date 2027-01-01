@@ -88,6 +88,7 @@ def _last_event(turn):
 def _sample_key(sample):
     """A membership may be read in several directions within a single exchange."""
     focus = sample.get("sample_reading") or {}
+    source = sample.get("source_record") or {}
     return (
         sample["sample_ref"],
         # Whole tables are views collected under "tables". Only a cell needs
@@ -96,6 +97,7 @@ def _sample_key(sample):
         tuple(focus.get("cell") or ()),
         focus.get("metric"),
         focus.get("member_index"),
+        tuple(source.get(k) for k in ("column_id", "object_key", "observation_id", "ordinal")),
         focus.get("weighting", "members"),
         json.dumps(focus.get("audit"), sort_keys=True),
         json.dumps(focus.get("estimate"), sort_keys=True),
@@ -129,7 +131,7 @@ def _focused_samples(by_turn, latest, adjacent, parent_id, references):
     focused = {
         _sample_key(r)
         for r in references
-        if r.get("kind") == "common_sample" and r.get("sample_reading")
+        if r.get("kind") == "common_sample" and (r.get("sample_reading") or r.get("source_record"))
     }
     samples = {}
     last_seen = {}
@@ -138,7 +140,9 @@ def _focused_samples(by_turn, latest, adjacent, parent_id, references):
             if sample["sample_ref"] not in selected:
                 continue
             ref = _sample_key(sample)
-            if focused and sample.get("sample_reading") and ref not in focused:
+            if focused and ref not in focused and (
+                sample.get("sample_reading") or sample.get("source_record")
+            ):
                 continue
             current = samples.setdefault(ref, {})
             current.update({k: v for k, v in sample.items() if k != "tables"})
@@ -297,6 +301,7 @@ def focus_ids(refs):
         for k in (
             "sample_ref",
             "file_id",
+            "project_id",
             "source_ref",
             "material_id",
             "analysis_id",
@@ -468,10 +473,12 @@ def study_counts(state):
         if isinstance(state.get(key), list)
     }
     if isinstance(files := state.get("files"), list):
-        # The opening directory groups ZIP members. Follow-ups see individual files.
+        # The opening directory groups archive members. Follow-ups see individual files.
         counts["files"] = sum(
             item["count"] if item.get("kind") == "zip_import" else 1 for item in files
         )
+    if projects := state.get("projects"):
+        counts["projects"] = len(projects)
     return counts
 
 

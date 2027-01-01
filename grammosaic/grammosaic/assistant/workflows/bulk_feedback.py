@@ -112,7 +112,7 @@ def _rows_view(rows, reference, kind, *, offset=0):
 
 def _directory(rows, reference, kind, offset):
     identities = _IDENTITIES.get(kind, ())
-    return {
+    directory = {
         "count": len(rows),
         "offset": offset,
         "fields": list(dict.fromkeys(key for row in rows for key in row)),
@@ -135,6 +135,58 @@ def _directory(rows, reference, kind, offset):
             "Append a field as a JSON pointer token to read only that field."
         ),
     }
+    if page := _identity_page(rows, kind):
+        directory.pop("preview")
+        directory["page_identities"] = page
+        directory["reading_note"] = (
+            "All identities on this page, in saved order. For more fields use evidence.result "
+            "with INDEX replaced by the zero-based row on this page."
+        )
+        if "site_index" in page["columns"]:
+            directory["reading_note"] += " site_index is the position for audit.site_indices."
+        if any(r.get("language_key") and r.get("language_object_level") != "language"
+               for r in rows):
+            directory["reading_note"] += (
+                " This page includes language entries at other or unknown levels. "
+                "Distinct language keys count entries, not necessarily distinct languages."
+            )
+    return directory
+
+
+def _identity_page(rows, kind):
+    """Keep the two sides of a small selection usable without re-reading every row."""
+    from .tabular_feedback import COMPLETE_TABLE_ROWS, compact_table
+
+    if len(rows) > COMPLETE_TABLE_ROWS:
+        return
+    if kind == "exploration.diagnose" and "site_index" in rows[0]:
+        # Labels can repeat. Preserve both endpoints and the original position.
+        keys = (
+            "site_index", "label", "language_key", "language_object_level", "society_key",
+            "family_name", "connection", "unavailable", "usable",
+        )
+        columns = [key for key in keys if all(key in row for row in rows)]
+        table = [[row[key] for key in columns] for row in rows]
+    elif kind == "exploration.pairing" and all(
+        isinstance(row.get("selected"), dict) and "joint_society_keys" in row["selected"]
+        for row in rows
+    ):
+        # An assignment and a jointly observed pair answer different questions.
+        keys = ("language_key", "language_name", "language_object_level")
+        sides = ["selected"]
+        if any(row.get("baseline") != row["selected"] for row in rows):
+            sides.insert(0, "baseline")
+        paths = [(s, k) for s in sides for k in ("society_keys", "joint_society_keys")]
+        columns = list(keys) + [f"{side}.{field}" for side, field in paths]
+        table = [
+            [row.get(k) for k in keys]
+            + [(row.get(side) or {}).get(field) for side, field in paths]
+            for row in rows
+        ]
+    else:
+        return
+    if compact_table(table):
+        return {"columns": columns, "rows": table}
 
 
 def _page(value, reference, field, kind):
@@ -296,6 +348,14 @@ def _value_view(name, value, reference):
 
 def observation_targets(tool, value, reference):
     """Only issue addresses for actual observations in the visible, unabridged rows."""
+    if tool == "data.connections" and value.get("kind") == "observation":
+        record = value.get("observation") or {}
+        if record.get("observation_id"):
+            yield {
+                "observation_id": record["observation_id"],
+                "target": {"kind": "observation", "id": reference + "#/data/value/observation"},
+            }
+        return
     if tool == "data.connections" and value.get("kind") == "object_features":
         items = value.get("items")
         if not isinstance(items, list):

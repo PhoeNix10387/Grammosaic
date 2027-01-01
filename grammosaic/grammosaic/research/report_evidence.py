@@ -7,13 +7,19 @@ from sqlalchemy import func, or_, select
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.report_content import located_claims, located_parts, part_field
+from grammosaic.research.report_products import report_blocks
 from grammosaic.storage.workspace import ArtifactRow, ReportRow, TaskRow
 
 
 def report_origin():
-    """Only the live generation that delivered this edition may complete its scope."""
+    """Only the turn that delivered a new draft can complete a missing question.
+
+    An accepted proposal is delivered by the reader. Its originating task still
+    owns the work for withdrawal, but cannot reinterpret a citation after review.
+    """
     return (
         (TaskRow.id == ReportRow.payload["source_task_id"].as_string())
+        & ReportRow.payload["proposal", "state"].as_string().is_(None)
         & (TaskRow.generation == ReportRow.payload["source_task_generation"].as_integer())
         & (TaskRow.research_id == ReportRow.research_id)
         & (func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False))
@@ -234,6 +240,8 @@ def part_targets(part, references):
             id=ref["record_id"],
             pointer=f"/key_comparisons/{ref['comparison_index']}",
         )
+    for use in part.get("judgment_uses", ()):
+        yield RecordTarget(kind="record", id=use["record_id"])
 
 
 def follows_adoption():
@@ -245,7 +253,7 @@ def follows_adoption():
 
 
 def _cited_documents(session, research_id, report_id, *, current_only=False):
-    """Read only the narrative and the locations, without the report HTML or the evidence bodies."""
+    """Read passage addresses and locations without the text, tables or evidence bodies."""
     from grammosaic.research.code_basis import array_fields
 
     row = ReportRow
@@ -259,22 +267,22 @@ def _cited_documents(session, research_id, report_id, *, current_only=False):
         row, "materials.evidence",
         {"ref": "reference", "targets": "workbench_objects", "quantity": "quantities[0].kind"},
     )
-    for identity, title, created_at, narrative, items in session.execute(
+    for identity, title, created_at, blocks, items in session.execute(
         select(
             row.id,
             row.payload["title"].as_string(),
             row.payload["created_at"].as_string(),
-            row.payload["materials"]["narrative"],
+            report_blocks(),
             evidence,
         ).where(*where)
     ):
-        if narrative:
+        if blocks:
             targets = {
                 item["ref"]: [RecordTarget.model_validate(t) for t in item["targets"] or ()]
                 for item in items
             }
             contrasts = {i["ref"] for i in items if i["quantity"] == "sample_contrast"}
-            yield identity, title, created_at, narrative, targets, contrasts
+            yield identity, title, created_at, {"blocks": blocks}, targets, contrasts
 
 
 def cited_passages(session, research_id, report_id=None):

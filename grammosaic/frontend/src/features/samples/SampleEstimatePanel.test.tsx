@@ -401,7 +401,8 @@ it("distinguishes retained and redistributed exact weights and preserves removed
   const take = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, take, { once: true });
   click(/用所选记录继续讨论/);
-  expect(close).toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  expect(take.mock.calls[0][0].detail.intent).toBe("ask");
   expect(take.mock.calls[0][0].detail.references).toEqual([
     {
       kind: "common_sample",

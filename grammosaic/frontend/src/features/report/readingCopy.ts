@@ -1,6 +1,8 @@
 import { csvRows } from "../code/csvRows";
+import { archiveType } from "../files/uploadOriginal";
 import readingStyle from "./report-reading.css?raw";
 import notesStyle from "./report-notes.css?raw";
+import printStyle from "./report-print.css?raw";
 
 export type Attachment = {
   filename: string;
@@ -8,6 +10,7 @@ export type Attachment = {
   bytes?: number;
   rows?: number;
   columns?: number;
+  archive?: boolean;
 };
 
 function attachment(link: HTMLAnchorElement): Attachment {
@@ -29,6 +32,10 @@ function attachment(link: HTMLAnchorElement): Attachment {
         : "随文附件",
   };
   const url = link.getAttribute("href") ?? "";
+  // Inventory the outer attachment only. Do not unpack embedded archives here.
+  if (archiveType(filename) || /^data:application\/(?:zip|x-zip-compressed|x-tar|gzip)(?:[;,]|$)/i.test(url)) {
+    item.archive = true;
+  }
   const comma = url.indexOf(",");
   if (!url.startsWith("data:") || comma < 0) return item;
   const meta = url.slice(0, comma);
@@ -113,7 +120,9 @@ const allowed = new Set(
 const classes = new Set(
   (
     "report-eyebrow report-meta report-claim report-figure report-note-call report-attachment " +
-    "finding figure-number figure-reading comparison-reading comparison-scope comparison-outcome " +
+    "report-article report-paragraph report-example report-quotation report-table glosses gloss-pair " +
+    "original claim-reading reading-call reading-label table-scroll attachment-block " +
+    "form gloss verbatim translation locator transcription-note figure-number figure-reading comparison-reading comparison-scope comparison-outcome " +
     "comparison-results contrast citation-location judgment-basis basis-number basis-links source-access " +
     "qualification judgment-limit source-position citation-return result-reading source-label plot-origin"
   ).split(" "),
@@ -289,6 +298,7 @@ const printed = [
   "img{display:block;max-width:100%;height:auto;margin:1rem auto}table{border-collapse:collapse;max-width:100%}" +
     "td,th{padding:.4rem .6rem;border-bottom:1px solid #ddd}pre{white-space:pre-wrap;overflow-wrap:anywhere}" +
     ".plot-origin{font-size:.86rem;color:#53625f}.reading-imprint{font-size:.86rem;color:#53625f;border-top:1px solid #e1dfd5;padding:1.5rem 0}",
+  printStyle,
 ].join("\n");
 
 /** Start from an empty document. Only reading text, permitted structure,
@@ -303,7 +313,7 @@ export async function readingCopy(html: string, date: string, render = paint) {
   const policy = output.createElement("meta");
   policy.httpEquiv = "Content-Security-Policy";
   policy.content =
-    "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+    "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
   const style = output.createElement("style");
   style.textContent = printed;
   output.head.prepend(charset, policy);
@@ -337,6 +347,7 @@ export async function readingCopy(html: string, date: string, render = paint) {
       return;
     if (!allowed.has(kind)) throw new Error(unsupported);
     const element = output.createElement(kind === "svg" ? "img" : kind);
+    if (original.getAttribute("dir") === "auto") element.setAttribute("dir", "auto");
     const id = ids.get(original.id);
     if (id && !output.getElementById(id)) element.id = id;
     for (const item of original.classList) if (classes.has(item)) element.classList.add(item);

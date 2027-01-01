@@ -13,9 +13,11 @@ from grammosaic.research.judgment_impacts import (
     needs_independent_review,
     project_impacts,
     question_impacts,
+    record_impacts,
     support_ids,
 )
 from grammosaic.research.judgment_state import (
+    EvidencePosition,
     FactCorrection,
     JudgmentReading,
     JudgmentTransition,
@@ -26,7 +28,9 @@ from grammosaic.research.judgment_state import (
     QuestionAssessment,
     QuestionChange,
     QuestionUse,
+    RecordObjection,
     ReviewCause,
+    remaining_evidence,
 )
 from grammosaic.research.knowledge.projections import Projection, projections
 from grammosaic.research.memory_contracts import JudgmentImpact
@@ -214,6 +218,39 @@ class _Use:
     objections: list[ReviewCause] = field(default_factory=list)
     pending_impacts: list[JudgmentImpact] = field(default_factory=list)
 
+    def weigh(self, event):
+        """Scope each argument to its application. Past arguments stay in the journal."""
+        decision = event.decision
+        pos = self.position
+        changes = decision.evidence_roles
+        revised = {e.source.location_key() for e in changes if e.role != "challenge"}
+
+        def active(item):
+            if item.role == "challenge":
+                return item.decision_id not in self.addressed
+            return item.source.location_key() not in revised
+
+        pos.evidence_roles = [item for item in pos.evidence_roles if active(item)]
+        pos.evidence_roles.extend(
+            EvidencePosition(
+                **item.model_dump(), decision_id=event.id, origin=event.origin,
+                instruction=event.instruction,
+            )
+            for item in changes
+        )
+        challenged = [e for e in changes if e.role == "challenge"]
+        if decision.kind == "challenge" or challenged:
+            self.objections.append(ReviewCause(
+                id=event.id, kind="objection", reason=event.reason,
+                source=challenged[0].source if len(challenged) == 1 else None,
+            ))
+
+    def local_support(self):
+        return {
+            item.source.id for item in self.position.evidence_roles
+            if item.role == "support" and item.source.kind == "record" and not item.source.pointer
+        }
+
     def require(self, cause):
         if self.position.status == "history" or cause.id in self.addressed:
             return False
@@ -252,6 +289,8 @@ def _applications(events, records):
             adoptions[decision.question_id] = event
         elif isinstance(decision, QuestionApplication):
             attach(event, decision.record_id, decision.scope_basis)
+            if use := uses.get((decision.question_id, decision.record_id)):
+                use.weigh(event)
         elif isinstance(decision, QuestionAssessment):
             use = uses.get((decision.question_id, decision.record_id))
             if not use or use.position.decision_id != decision.previous_id:
@@ -265,11 +304,8 @@ def _applications(events, records):
             if decision.kind in {"retain", "narrow"} and event.by_researcher:
                 pos.researcher_confirmed = True
             use.addressed.update(decision.addressed)
-            if decision.kind == "challenge":
-                use.objections.append(
-                    ReviewCause(id=event.id, kind="objection", reason=event.reason)
-                )
-            elif decision.kind == "narrow":
+            use.weigh(event)
+            if decision.kind == "narrow":
                 # The observation is still usable under its original conditions.
                 # Keep the limitation even if a later review supplies a new reason.
                 pos.scope_basis = "frozen"
@@ -408,7 +444,7 @@ def _local_checks(use, entry, adoption, versions, records):
 
 def _support_chain(uses, records, qid, identity):
     """Follow intermediate records until a use with its own review in this question."""
-    stack = sorted(support_ids(records[identity]))
+    stack = sorted(set(support_ids(records[identity])) | uses[qid, identity].local_support())
     seen = {identity}
     while stack:
         parent = stack.pop()
@@ -477,6 +513,11 @@ def project(session, research, entries, events, dispositions, *, reads=None):
             cause = correction_cause(event, areas, entry.evidence_objects, record_id=entry.id)
             if cause:
                 entry.fact_checks.append(cause)
+        # A ground added for this question cannot make the finding depend on it everywhere.
+        for use in uses.values():
+            locations = [e.source for e in use.position.evidence_roles]
+            if locations and (cause := correction_cause(event, areas, locations)):
+                use.require(cause)
     if not uses:
         return
     versions = defaultdict(dict)
@@ -496,8 +537,18 @@ def project(session, research, entries, events, dispositions, *, reads=None):
         if impact.kind == "supporting_record" and impact.trigger_record_id not in records
     )
     for (qid, identity), use in uses.items():
-        use.addressed.difference_update(unreadable)
         use.pending_impacts = question_impacts(records, uses, qid, identity)
+        # A source may support just this claim without being a judgment in its own
+        # right here. Respect reviews along its path, never another question's use.
+        for parent in sorted(use.local_support().difference(support_ids(records[identity]))):
+            if (qid, parent) in uses:
+                continue
+            use.pending_impacts.extend(record_impacts(records, parent, unreadable))
+            if parent in records:
+                use.pending_impacts.extend(question_impacts(records, uses, qid, parent))
+            else:
+                use.addressed.discard(parent)
+        use.addressed.difference_update(unreadable)
         if use.position.scope_basis != "frozen":
             use.pending_impacts.extend(additional.get(identity, ()))
         _local_checks(use, records[identity], adoptions.get(qid), versions, records)
@@ -545,14 +596,39 @@ def latest_adoption(local):
     return next((e for e in reversed(local) if isinstance(e.decision, QuestionAdoption)), None)
 
 
-def reading_context(session, research, question_id, mode: Mode = "current", *, reads=None):
+def _record_objections(entries, position, local):
+    from grammosaic.research.records import unresolved_challenges
+
+    if position.status == "history":
+        return
+    for entry in unresolved_challenges(entries, position.record_id):
+        if entry.id in local:
+            continue
+        if entry.question_uses and not any(
+            u.question_id == position.question_id and u.status != "history"
+            for u in entry.question_uses
+        ):
+            continue
+        yield RecordObjection(
+            record_id=entry.id,
+            summary=entry.summary or entry.content or entry.text,
+            origin=entry.origin,
+            challenges_record_ids=entry.challenges_record_ids,
+        )
+
+
+def reading_context(
+    session, research, question_id, mode: Mode = "current", *, reads=None, items=None,
+):
     """Keep the question and its decisions with the reading for same-snapshot projections."""
     from grammosaic.research.records import read_records
 
+    if items is None:
+        items = inquiry.current_items(session, research.id)
     question = next(
         (
             item
-            for item in inquiry.current_items(session, research.id)
+            for item in items
             if item.id == question_id and item.content.kind == "question"
         ),
         None,
@@ -565,6 +641,7 @@ def reading_context(session, research, question_id, mode: Mode = "current", *, r
     )
     answers = []
     triggers = set()
+    has_objections = any(e.challenges_record_ids for e in entries)
     for entry in entries:
         for position in entry.question_uses:
             if position.question_id != question_id:
@@ -572,6 +649,9 @@ def reading_context(session, research, question_id, mode: Mode = "current", *, r
             triggers.update(c.id for c in position.causes)
             if position.status == "history" and mode == "current":
                 continue
+            local_records = {
+                item.source.id for item in position.evidence_roles if item.source.kind == "record"
+            }
             answers.append(
                 QuestionAnswer(
                     **position.model_dump(),
@@ -583,7 +663,18 @@ def reading_context(session, research, question_id, mode: Mode = "current", *, r
                     judgment_kind=entry.judgment_kind,
                     evidence_scope=entry.evidence_scope,
                     limitations=entry.limitations,
-                    evidence=entry.evidence_objects,
+                    record_objections=(
+                        list(_record_objections(entries, position, local_records))
+                        if has_objections else []
+                    ),
+                    evidence=[
+                        source for source in remaining_evidence(
+                            entry.evidence_objects, position.evidence_roles
+                        )
+                        if not (
+                            source.kind == "record" and source.id in entry.challenges_record_ids
+                        )
+                    ],
                 )
             )
     local = [
@@ -607,7 +698,7 @@ def reading_context(session, research, question_id, mode: Mode = "current", *, r
         version=question.version,
         adoption=latest_adoption(local),
         answers=answers,
-        has_comparison=any(not isinstance(e.decision, QuestionApplication) for e in relevant)
+        has_judgment_changes=any(not isinstance(e.decision, QuestionApplication) for e in relevant)
         or any(a.causes for a in answers),
         changes=relevant if mode != "current" else [],
         transitions=list(_compare(relevant)) if mode == "changes" else [],

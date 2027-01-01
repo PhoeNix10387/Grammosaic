@@ -126,49 +126,73 @@ def test_report_uses_local_and_web_sources_expert_guidance_and_saved_analysis(to
 
     draft = {
         "title": "名词复数与社会组织：已有资料能回答什么",
-        "answer": claim(
-            "本次观察涉及12种语言；这些观察尚不能区分社会组织与接触的作用。",
-            "inference",
-            [numeric_ref, web_ref],
-        ),
-        "introduction": [
-            claim(
-                "研究关注full nouns的plural marking，测量定义将其与personal pronouns区分。",
-                "source",
-                [local_ref],
-            ),
-            claim(
-                "接触提供了一个值得考虑的解释方向，当前掌握的只是检索摘要。", "source", [web_ref]
-            ),
-        ],
-        "process": [
-            claim(
-                "根据专家指导，研究范围限于full nouns。", "researcher_decision", [expert.result_ref]
-            )
-        ],
-        "findings": [
+        "blocks": [
             {
-                "title": "观察范围与解释边界",
-                "claim": claim("保存的分析包含12种语言。", "program_fact", [numeric_ref]),
-            }
-        ],
-        "limitations": [
-            claim(
-                "本次没有直接检验接触机制，因此将其保留为待检验解释。",
-                "inference",
-                [web_ref, numeric_ref],
-            )
+                "kind": "paragraph",
+                "claims": [
+                    claim(
+                        "本次观察涉及12种语言；这些观察尚不能区分社会组织与接触的作用。",
+                        "inference",
+                        [numeric_ref, web_ref],
+                    )
+                ],
+            },
+            {
+                "kind": "paragraph",
+                "claims": [
+                    claim(
+                        "研究关注full nouns的plural marking，测量定义将其与personal pronouns区分。",
+                        "source",
+                        [local_ref],
+                    )
+                ],
+            },
+            {
+                "kind": "paragraph",
+                "claims": [
+                    claim(
+                        "接触提供了一个值得考虑的解释方向，当前掌握的只是检索摘要。",
+                        "source",
+                        [web_ref],
+                    )
+                ],
+            },
+            {
+                "kind": "paragraph",
+                "claims": [
+                    claim(
+                        "根据专家指导，研究范围限于full nouns。",
+                        "researcher_decision",
+                        [expert.result_ref],
+                    )
+                ],
+            },
+            {"kind": "heading", "title": "观察范围与解释边界"},
+            {
+                "kind": "paragraph",
+                "claims": [claim("保存的分析包含12种语言。", "program_fact", [numeric_ref])],
+            },
+            {
+                "kind": "paragraph",
+                "claims": [
+                    claim(
+                        "本次没有直接检验接触机制，因此将其保留为待检验解释。",
+                        "inference",
+                        [web_ref, numeric_ref],
+                    )
+                ],
+            },
         ],
     }
     saved = call(tools, ctx, "workspace.report.generate", report=draft)
     report = read_report(tools.service, ctx.owner, ctx.research_id, saved.data["value"]["id"])
     narrative = report.materials.narrative
-    assert narrative["introduction"][0]["evidence_refs"] == [local_ref]
-    assert narrative["introduction"][1]["evidence_refs"] == [web_ref]
-    assert narrative["process"][0]["basis"] == "researcher_decision"
-    assert narrative["findings"][0]["claim"]["basis"] == "program_fact"
-    assert narrative["answer"]["basis"] == "inference"
-    assert narrative["findings"][0]["claim"]["citation_status"] == "resolved"
+    assert narrative["blocks"][1]["claims"][0]["evidence_refs"] == [local_ref]
+    assert narrative["blocks"][2]["claims"][0]["evidence_refs"] == [web_ref]
+    assert narrative["blocks"][3]["claims"][0]["basis"] == "researcher_decision"
+    assert narrative["blocks"][5]["claims"][0]["basis"] == "program_fact"
+    assert narrative["blocks"][0]["claims"][0]["basis"] == "inference"
+    assert narrative["blocks"][5]["claims"][0]["citation_status"] == "resolved"
     assert "Nominal plurality reference" in report.html
     assert "https://example.org/alternative" in report.html
     assert report.html.index("研究关注full nouns") < report.html.index("根据专家指导")

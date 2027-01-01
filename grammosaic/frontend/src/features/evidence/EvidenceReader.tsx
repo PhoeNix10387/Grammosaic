@@ -1,3 +1,4 @@
+import { ObservationLookup } from "./ObservationDetail";
 import { codePart } from "./codeLocator";
 import { CurrentQuestion, QuestionLink } from "../research-history/QuestionLink";
 import { ParallelWindow } from "./ParallelWindow";
@@ -8,7 +9,7 @@ import { auditBasis, auditFocus, auditObjects, languageEntries, sampleReason, ty
 import {
   RecordIdentity,
   type FormationRecord,
-} from "../samples/CommonSampleFormation";
+} from "../samples/RecordIdentity";
 import { QuestionAdoptions } from "../measurements/AdoptionDetails";
 import { EstimateFigure } from "../samples/EstimateFigure";
 import { allocationExplanation, contributionWeight, denominators, locatedSampleTitle } from "../samples/sampleReadings";
@@ -19,6 +20,7 @@ import {useEditionChanges} from "../knowledge/editions";
 import {ContrastFigure,type Comparison} from "../knowledge/ContrastFigure";
 import {PairView,type Paired} from "../knowledge/CompareEditions";
 import { CitedMessage, CitedRows } from "./SourceReadings";
+import { record } from "./BasisReading";
 import { databaseReading } from "./DatabaseReading";
 import { OriginalValue } from "./OriginalValue";
 import {
@@ -32,6 +34,7 @@ import { codeApi } from "../../shared/api/code";
 import { filesApi } from "../../shared/api/files";
 import { formatNumber } from "../../shared/formatNumber";
 import { Icon } from "../../shared/Icon";
+import { CiteSelection, researchReferenceKey } from "../../shared/ResearchElement";
 import { Modal } from "../../shared/Modal";
 import { ModalAssistantContext } from "../../shared/ModalAssistant";
 import { MarkdownReading } from "../../shared/MarkdownReading";
@@ -75,6 +78,9 @@ const roles = {
   available: "可供读取",
   declared: "作者注明使用",
   cited: "引用",
+  support: "支持判断",
+  limit: "限制解释",
+  challenge: "质疑判断",
   discusses: "讨论对象",
   unknown: "依据未明",
 };
@@ -136,6 +142,39 @@ export function TraceButton({
         />
       )}
     </>
+  );
+}
+
+// Keep the exact source and the surrounding selection together when asking.
+// A gap has no original row. A computed value can depend on many originals.
+export function ObservationActions({
+  research, sampleRef, column, record, audit, label,
+}: {
+  research: string;
+  sampleRef: string;
+  column: string;
+  record: FormationRecord;
+  label?: string | null;
+  audit?: S["AuditPosition"];
+}) {
+  const ordinal = record.location?.ordinal ?? record.uploaded_file?.ordinal;
+  if (record.kind !== "original" || !record.object_key ||
+      (!record.observation_id && ordinal == null)) return null;
+  const source_record: S["SourceRecord"] = {
+    column_id: column, object_key: record.object_key,
+    observation_id: record.observation_id, ordinal,
+  };
+  return (
+    <div className="source-row-actions">
+      <TraceButton research={research} label="核对原注与出处"
+        target={{ kind: "observation", id: sampleRef, source_record }} />
+      <CiteSelection researchId={research} label="就这条提问"
+        selectionLabel={[label, record.observation_id || record.object_key].filter(Boolean).join("　")}
+        reference={{
+          kind: "common_sample", sample_ref: sampleRef, source_record,
+          ...(audit && { sample_reading: { weighting: "members", audit } }),
+        }} />
+    </div>
   );
 }
 
@@ -362,6 +401,30 @@ function AuditSummary({ audit, diagnosis }: {
   );
 }
 
+function savedTextReading(target: Location, detail: unknown, research: string) {
+  if (target.kind !== "passage" || !record(detail)) return;
+  // A citation can address the whole response or just its file content.
+  const preview = target.pointer === "/data" ? detail.value : target.pointer === "/data/value" ? detail : null;
+  if (!record(preview) || preview.format !== "text" || typeof preview.text !== "string") return;
+  const { file, source, text, offset, total_rows: total, next_offset: next } = preview;
+  if (!record(file) || !record(source) || typeof file.id !== "string" || !file.id ||
+      file.id !== source.upload_id || file.sha256 !== source.sha256) return;
+  const known = typeof offset === "number" && typeof total === "number";
+  const end = known ? offset + text.split("\n").length : 0;
+  const partial = !known || offset > 0 || next != null || end < total;
+  return <>
+    {partial && <p className="evidence-note">
+      {known && offset < total
+        ? `仅显示当时读取的第 ${offset + 1}${end > offset + 1 ? "–" + end : ""} 行，共 ${total} 行。`
+        : "仅显示当时保存的预览。"}
+    </p>}
+    {text.trim() ? <p className="evidence-text" lang="und">{text}</p>
+      : <p className="evidence-note">这次读取的内容为空白。</p>}
+    <a href={filesApi.download(research, file.id)} download>下载完整原件</a>
+    <details><summary>原始读件</summary><pre>{JSON.stringify(detail, null, 2)}</pre></details>
+  </>;
+}
+
 function EvidenceBody({ value, research, inspect, database }: {
   value: Trace; research: string; inspect: (target: Location) => void;
   database?: ReactNode;
@@ -370,7 +433,7 @@ function EvidenceBody({ value, research, inspect, database }: {
   const table = original.table as S["CodeTableSelection"] | undefined;
   const text = typeof original.text === "string" ? original.text : undefined;
   const result = original.scientific_result as ScientificReading | undefined;
-  const detail = original.value ?? original.preview ?? original.content;
+  const detail = original.observation_detail ?? original.value ?? original.preview ?? original.content;
   if (value.target.kind === "passage" && original.page_image) {
     if (original.web_excerpt)
       return <WebExcerpt key={JSON.stringify(value.target)} research={research} target={value.target} original={original} />;
@@ -462,6 +525,8 @@ function EvidenceBody({ value, research, inspect, database }: {
     <p className="evidence-text">{value.excerpt.text}</p>
     <details><summary>原始读数</summary><Reading value={original.value}/></details>
   </>;
+  const savedText = savedTextReading(value.target, detail, research);
+  if (savedText) return savedText;
   const passages = original.passages as { text?: string; table?: PublishedTable }[] | undefined;
   if (value.publication && passages?.length) return (
     <section className="evidence-publication" lang="und">
@@ -602,6 +667,7 @@ function EvidenceBody({ value, research, inspect, database }: {
               >
                 <strong>{columns?.[key] ?? key}</strong>
                 <RecordIdentity record={record} />
+                <ObservationActions research={research} sampleRef={value.target.id} column={key} record={record} />
               </div>
             ))}
           <details>
@@ -660,7 +726,7 @@ function EvidenceBody({ value, research, inspect, database }: {
           </details>
         ) : value.target.kind === "observation" &&
           (value.target.source_record || /^\/data\/value\/observation_evidence(?:\/(?:observations|matches)\/\d+)?$/.test(value.target.pointer ?? "")) ? (
-          <ObservationReading value={detail} />
+          <ObservationReading value={detail} research={research} />
         ) : database ? (
           <>
             {database}
@@ -708,6 +774,7 @@ function EvidenceBody({ value, research, inspect, database }: {
 }
 
 type Observation = {
+  provenance_read?: unknown;
   object_key: string; column_id: string; measurement_id?: string;
   raw_code?: unknown; observation_id?: string; category_label?: string;
   value?: unknown; kind?: string; status?: string;
@@ -726,7 +793,7 @@ function readableObservation(row: Observation) {
       Object.values(notes).every(note => typeof note === "string")));
 }
 
-function ObservationReading({ value }: { value: unknown }) {
+function ObservationReading({ value, research }: { value: unknown; research: string }) {
   const page = value as {
     label?: string;
     object_key?: string; observations?: Observation[]; matches?: Observation[];
@@ -775,6 +842,7 @@ function ObservationReading({ value }: { value: unknown }) {
                   {Object.entries(row.source_notes ?? row.notes ?? {}).map(([key, note]) =>
                     <div key={key}><span className="evidence-role">{labels[key] ?? key}　</span>{note}</div>)}
                   {context.length > 0 && <small>{context.join("　")}</small>}
+                  <ObservationLookup research={research} read={row.provenance_read} />
                 </td>
               </tr>;
             })}</tbody>
@@ -811,22 +879,33 @@ function Reading({ value }: { value: unknown }) {
   );
 }
 
+function sourceLabel(source: Location) {
+  const rows = source.row_indices;
+  if (!rows?.length || (source.kind === "code" && rows.length === 1))
+    return [describe(source), source.pointer].filter(Boolean).join("　");
+  const numbers = rows.slice(0, 5).map(i => i + (source.kind === "upload" ? 2 : 1));
+  return describe(source) + "（第 " + numbers.join("、") + (rows.length > 5 ? " 等行）" : " 行）");
+}
+
 export function Relations({
   links,
   heading,
   select,
   reverse,
+  current,
 }: {
   links: Link[];
   heading: string;
   select: (t: Location) => void;
   reverse?: boolean;
+  current?: Location;
 }) {
   if (!links.length) return null;
+  const currentKey = current && researchReferenceKey(current);
   return (
     <section className="evidence-relations">
       <h3>{heading}</h3>
-      {links.map(({ label, role, detail, target }, index) => {
+      {links.map(({ label, role, detail, target, source }, index) => {
         const name = target && describe(target);
         const caption = !reverse && role === "cited" && detail;
         const labelText =
@@ -857,13 +936,23 @@ export function Relations({
             </span>
           </>
         );
-        return target ? (
+        if (!target) return <p key={index}>{body}</p>;
+        const destination = (
           <button type="button" key={index} onClick={() => select(target)}>
             {body}
             <Icon name="arrow-right" size={15} />
           </button>
-        ) : (
-          <p key={index}>{body}</p>
+        );
+        if (!reverse || !source || researchReferenceKey(source) === currentKey) return destination;
+        return (
+          <div key={index} role="group" aria-label={labelText}>
+            {destination}
+            <button type="button" onClick={() => select(source)}>
+              <span className="evidence-role">查看所引原件</span>
+              <span>{sourceLabel(source)}</span>
+              <Icon name="arrow-right" size={15} />
+            </button>
+          </div>
         );
       })}
     </section>
@@ -1153,6 +1242,7 @@ export function EvidenceReader({
                 links={uses}
                 select={select}
                 reverse
+                current={trace.target}
               />
               {possible.length > 0 && (
                 <details>

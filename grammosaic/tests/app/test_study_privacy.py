@@ -26,6 +26,7 @@ from grammosaic.storage.workspace import (
     EventRow,
     ModelRequestRow,
     ModelResponseRow,
+    ProjectRevisionRow,
     ReceiptRecord,
     ResearchDeletion,
     TaskRow,
@@ -34,6 +35,7 @@ from grammosaic.storage.workspace import (
 from scripts.ops.maintain_privacy import maintain
 from scripts.ops.restore_workspace import restore, restore_runtime, snapshot_runtime
 from scripts.ops.workspace_maintenance import backup_sqlite
+from tests.fixtures.research_archives import packed, send
 from tests.fixtures.workspace import ORIGIN, create, op
 from tests.fixtures.workspace import clients as clients
 
@@ -86,6 +88,55 @@ def snapshot(config, target):
     for name in ("uploads", "code-runs", "privacy"):
         if (source / name).exists():
             shutil.copytree(source / name, target / name, symlinks=True)
+
+
+def test_deleted_project_revisions_stay_deleted_but_selected_independent_copy_survives(
+    clients, recovery_root,
+):
+    owner, other, cfg = clients
+    source, retained = create(owner)["id"], create(owner)["id"]
+    external = create(other)["id"]
+    archive = packed(("code/main.py", b"before"), ("secret.csv", b"private\nvalue"))
+    imported = send(owner, source, archive)
+    imported.raise_for_status()
+    project = imported.json()["project"]
+    path = "code/main.py"
+    source_url = f"/api/researches/{source}/projects/{project['id']}"
+    edited = owner.post(source_url, json=op(
+        base_revision=project["revision"], action="edit", path=path, text="selected revision"
+    ))
+    edited.raise_for_status()
+    selected = dict(
+        source_research_id=source, project_id=project["id"],
+        revision=edited.json()["revision"], path=path,
+    )
+    forbidden = other.post(f"/api/researches/{external}/projects", json=op(**selected))
+    assert forbidden.status_code == 404
+    copied = owner.post(f"/api/researches/{retained}/projects", json=op(**selected))
+    copied.raise_for_status()
+    copied_url = f"/api/researches/{retained}/projects/{copied.json()['id']}"
+    root, saved, target = cfg.runtime_root, recovery_root / "before", recovery_root / "after"
+    snapshot_runtime(root, saved)
+    assert delete(owner, source, deletion(owner, source)).is_success
+    assert not (root / "uploads" / source).exists()
+    assert owner.get(source_url).status_code == 404
+    with owner.app.state.database.session() as db:
+        assert db.get(ProjectRevisionRow, project["revision"]) is None
+        assert db.get(ProjectRevisionRow, edited.json()["revision"]) is None
+        assert db.get(ProjectRevisionRow, copied.json()["revision"]) is not None
+    assert owner.get(copied_url + "/download", params={
+        "revision": copied.json()["revision"], "path": "main.py"
+    }).content == b"selected revision"
+    # The destination is independent. An erased source must never be opened during recovery.
+    shutil.rmtree(saved / "uploads" / source)
+    restore_runtime(saved, target, current=root)
+    assert not (target / "uploads" / source).exists()
+    files = target / "uploads" / retained
+    assert [(d / "original").read_bytes() for d in files.iterdir()] == [b"selected revision"]
+    with closing(sqlite3.connect(target / "state/accounts.sqlite3")) as db:
+        assert db.execute("SELECT research_id,id FROM workspace_project_revisions").fetchall() == [
+            (retained, copied.json()["revision"])
+        ]
 
 
 def test_verified_snapshot_replays_only_retained_work_and_requires_a_new_login(

@@ -222,7 +222,7 @@ class ArtifactInput(NamedInput):
 
 
 class RecoveryFileInput(NamedInput):
-    """Explicitly inspect a file left by a failed calculation in this study.
+    """Inspect an interrupted job's checkpoint or a file from a failed calculation.
 
     Copy the mount supplied by code.read. File integrity does not imply a correct or complete
     fit. Check inputs, shape, chain count, settings and diagnostics before using the data.
@@ -281,6 +281,15 @@ class UploadInput(NamedInput):
     file_id: str = Field(min_length=1)
 
 
+class ProjectFileInput(NamedInput):
+    """One text file at the exact project revision supplied by research.files."""
+
+    kind: Literal["project_file"]
+    project_id: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+
+
 CodeFileInput = Annotated[
     MaterialsInput
     | ObservationsInput
@@ -296,6 +305,7 @@ CodeFileInput = Annotated[
     | ChartMembersInput
     | FrozenRunInput
     | KnowledgeInput
+    | ProjectFileInput
     | UploadInput,
     Field(discriminator="kind"),
 ]
@@ -308,6 +318,14 @@ def _mount_name(filename, identity):
     suffix = path.suffix if re.fullmatch(r"\.[a-zA-Z0-9]{1,12}", path.suffix) else ""
     tag = hashlib.sha256(f"{identity}/{filename}".encode()).hexdigest()[:10]
     return f"{stem[:56]}_{tag}{suffix}"
+
+
+def project_mount(project_id, revision, path):
+    return {
+        "kind": "project_file",
+        "name": _mount_name(path, ("project_file", project_id, revision)),
+        "project_id": project_id, "revision": revision, "path": path,
+    }
 
 
 def upload_mount(item):
@@ -382,6 +400,7 @@ class ResolvedCodeFile(Model):
         "recovery_file",
         "chart_members",
         "knowledge",
+        "project_file",
         "upload",
     ]
     path: str
@@ -700,7 +719,8 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                     name=item.name,
                     path=path,
                     read_examples=read_examples(
-                        path, original.format, upload=data if original.kind == "upload" else None
+                        path, original.format,
+                        upload=data if original.kind in {"upload", "project_file"} else None,
                     ),
                 )
             resolved.append(original.model_copy(update=updates))
@@ -1102,6 +1122,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt, rows = "json", sum(len(t["rows"]) for t in payload["tables"])
             provenance = item.model_dump(exclude={"name", "kind"})
+            provenance["source_runs"] = sorted(source_runs)
         elif item.kind == "recovery_file":
             grants = code_images.dependencies(*scope, [item.run_id])
             data, saved = code.recovery_input(
@@ -1110,12 +1131,29 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             fmt = path_format(item.filename)
             provenance = {
                 "run_id": item.run_id,
-                "failed_output": saved.model_dump(),
+                "checkpoint" if saved.checkpoint else "failed_output": saved.model_dump(),
                 "requires_validation": True,
             }
         elif item.kind == "knowledge":
             from grammosaic.research.knowledge.assets import mount
             data, fmt, rows, provenance = mount(service,owner,research_id,item)
+        elif item.kind == "project_file":
+            from grammosaic.research.projects import read_member, textual_member
+
+            project, member, data = read_member(
+                *scope, item.project_id, item.revision, item.path
+            )
+            if textual_member(data, member.path) is None:
+                raise InvalidInputError("请选择项目中的文本文件。图文资料请从已登记的原件读取。")
+            fmt = path_format(member.path)
+            if fmt not in {"csv", "tsv", "json"}:
+                fmt = "text"
+            provenance = {
+                "project_file": {
+                    "project_id": project.id, "revision": project.revision,
+                    "path": member.path, "sha256": member.sha256,
+                },
+            }
         elif item.kind == "upload":
             from grammosaic.research.files import verified_original
 
@@ -1218,7 +1256,8 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 layout=layout,
                 preview=None if borrowed else file_preview(data, fmt, payload),
                 read_examples=read_examples(
-                    "/work/files/" + item.name, fmt, upload=data if item.kind == "upload" else None
+                    "/work/files/" + item.name, fmt,
+                    upload=data if item.kind in {"upload", "project_file"} else None,
                 ),
             )
         )

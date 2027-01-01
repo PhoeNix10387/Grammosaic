@@ -127,31 +127,33 @@ function file(browse: Browse, source: S["AnalysisReading"]) {
   );
 }
 
-export function InputUse({
-  item,
-  run,
-  sample,
-  browse,
-}: {
-  item: Input;
-  run: Run;
-  sample?: SavedSample;
-  browse: Browse;
-}) {
+export function indexSampleInputs(links: Links) {
+  const files = new Map<string, { run: Run; item: Input }>();
+  for (const run of links.runs ?? []) {
+    for (const item of run.inputs) {
+      if (!item.source && item.kind !== "value") {
+        files.set(JSON.stringify([run.run_id, item.name]), { run, item });
+      }
+    }
+  }
+  return (input: Input) =>
+    (input.origins ?? []).flatMap(({ run_id, name }) => {
+      const source = files.get(JSON.stringify([run_id, name]));
+      return source?.item.sample_ref === input.sample_ref ? [source] : [];
+    });
+}
+
+function sampleButton(browse: Browse, item: Input, sample?: SavedSample) {
   const reading = item.sample_reading;
   const audit = reading?.audit;
-  const selected = item.selected_rows;
-  const source = item.source;
-  const sibling = source && source.run_id === run.run_id;
   const mode = item.weighting ?? reading?.weighting;
+  const selection = reading?.cell || reading?.member_index != null;
+  const showReading = audit || reading?.estimate || selection;
+  const weightInTitle =
+    reading?.estimate || (selection && reading?.weighting === "equal_language");
   const label = [
-    reading?.audit ||
-    reading?.cell ||
-    reading?.estimate ||
-    reading?.member_index != null
-      ? sampleTitle(reading)
-      : sampleInputLabel(item),
-    (reading?.estimate || reading?.audit || reading?.cell || reading?.member_index != null) && item.sample_ref.endsWith(exact) && "仅精确匹配",
+    showReading ? sampleTitle(reading) : sampleInputLabel(item),
+    showReading && item.sample_ref.endsWith(exact) && "仅精确匹配",
     reading?.design && "方案「" + reading.design.use + "」",
     reading?.cell?.join(" × "),
     ...(audit?.codes ?? []).map((c) => {
@@ -159,10 +161,48 @@ export function InputUse({
       const name = col && (sourceNumber(col.measurement_id) ?? col.name);
       return [name, c.codes.join("、")].filter(Boolean).join(" ");
     }),
-    !audit && !reading?.cell && !reading?.estimate && weight(sample, mode),
+    !audit && !weightInTitle && weight(sample, mode),
   ]
     .filter(Boolean)
     .join("，");
+  return (
+    <button
+      type="button"
+      onClick={() =>
+        browse({
+          kind: "sample",
+          id: item.sample_ref,
+          ...(reading
+            ? { reading }
+            : mode
+              ? { reading: { weighting: mode } }
+              : {}),
+          ...(item.scenario_ref && { scenario: item.scenario_ref }),
+        })
+      }
+    >
+      {label}
+    </button>
+  );
+}
+
+export function InputUse({
+  item,
+  run,
+  sample,
+  browse,
+  originals,
+}: {
+  item: Input;
+  run: Run;
+  sample?: SavedSample;
+  browse: Browse;
+  originals: ReturnType<typeof indexSampleInputs>;
+}) {
+  const selected = item.selected_rows;
+  const source = item.source;
+  const sibling = source && source.run_id === run.run_id;
+  const origins = originals(item);
   return (
     <div className="table-use-input">
       <span>
@@ -174,27 +214,7 @@ export function InputUse({
               ? "引用"
               : "挂载"}
       </span>
-      {source ? (
-        file(browse, source)
-      ) : (
-        <button
-          type="button"
-          onClick={() =>
-            browse({
-              kind: "sample",
-              id: item.sample_ref,
-              ...(reading
-                ? { reading }
-                : mode
-                  ? { reading: { weighting: mode } }
-                  : {}),
-              ...(item.scenario_ref && { scenario: item.scenario_ref }),
-            })
-          }
-        >
-          {label}
-        </button>
-      )}
+      {source ? file(browse, source) : sampleButton(browse, item, sample)}
       {!sibling && item.kind !== "value" && <span>{item.name}</span>}
       {selected != null && <span>{selected.toLocaleString()} 行</span>}
       {!!item.pointer && <span>选取部分内容</span>}
@@ -220,6 +240,18 @@ export function InputUse({
       ) : (
         <span>未注明计算用途</span>
       )}
+      {!!origins.length && (
+        <details>
+          <summary>回查原输入（{origins.length}）</summary>
+          {origins.map(({ item: input, run: parent }) => (
+            <div className="table-use-line" key={JSON.stringify([parent.run_id, input.name])}>
+              <span>{parent.title}　{input.name}</span>
+              {sampleButton(browse, input, sample)}
+            </div>
+          ))}
+          <span>这里显示原输入的范围和权重。本次计算可能重新选样或计权，请核对脚本。</span>
+        </details>
+      )}
     </div>
   );
 }
@@ -243,10 +275,12 @@ function RunUses({
   run,
   sample,
   browse,
+  originals,
 }: {
   run: Run;
   sample: SavedSample;
   browse: Browse;
+  originals: ReturnType<typeof indexSampleInputs>;
 }) {
   const declared = run.inputs.filter((item) => item.outputs?.length);
   const labels = new Set(
@@ -281,6 +315,7 @@ function RunUses({
           run={run}
           sample={sample}
           browse={browse}
+          originals={originals}
         />
       ))}
       <RunNotes run={run} browse={browse} />
@@ -357,6 +392,7 @@ function Uses({
 }: Props & { links: Links }) {
   const ref = sample.sample_ref;
   const subset = ref + exact;
+  const originals = indexSampleInputs(links);
   const matches = (id: string) => id === ref || id === subset;
   const runs = (links.runs ?? []).flatMap((run) => {
     const inputs = run.inputs.filter((input) => matches(input.sample_ref));
@@ -390,7 +426,7 @@ function Uses({
     return title + "，" + describeSample(table);
   };
   const runUse = (run: Run) => (
-    <RunUses key={run.run_id} run={run} sample={sample} browse={browse} />
+    <RunUses key={run.run_id} run={run} sample={sample} browse={browse} originals={originals} />
   );
   return (
     <>

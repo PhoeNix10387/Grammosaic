@@ -217,7 +217,7 @@ def test_stopped_calculation_finishing_after_deletion_cannot_publish(clients, mo
     rid = create(client)["id"]
     started, release = Event(), Event()
 
-    def late_script(args, stdout, stderr, active, deadline, timing, stop):
+    def late_script(args, stdout, stderr, job, deadline, stop):
         started.set()
         assert release.wait(10)
         return 0

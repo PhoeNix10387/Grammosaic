@@ -478,11 +478,64 @@ it("keeps an opened figure mounted across reading switches without navigating wh
   expect(codeApi.text).toHaveBeenCalledTimes(1);
 });
 
+it("shows an explicitly saved checkpoint after interruption without offering it as a result", async () => {
+  const saved = {
+    ...run, status: "stopped" as const, interrupted_at: "running" as const, recovery_state: "checkpoint" as const,
+    artifacts: [], recovery_file_count: 1,
+  };
+  vi.mocked(codeApi.read).mockResolvedValue({
+    ...saved, recovery_files: [{ name: "iteration.json", size: 13, sha256: "binary", checkpoint: true }],
+  });
+  render(<CodeRunReading run={saved} />);
+  expect(screen.getByText(/接续前需先核对保存的进度和输入/)).toBeTruthy();
+  expect(screen.queryByText(/尚无保存产物/)).toBeNull();
+  fireEvent.click(screen.getByText("文件、代码与运行记录"));
+  const summary = await screen.findByText("查看保存的检查点");
+  fireEvent.click(summary);
+  expect(screen.getByText("iteration.json")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: /iteration.json/ })).toBeNull();
+  expect(screen.queryByText("原始文件与下载")).toBeNull();
+});
+
+it("keeps a failed recovery check visible without prescribing a duplicate run", async () => {
+  const interrupted = {
+    ...run, status: "stopped" as const, interrupted_at: "running" as const,
+    recovery_state: "rerun_required" as const, artifacts: [],
+    error: "已确认程序退出，但无法核对本次运行的原件。请检查运行记录，系统未重新执行。",
+  };
+  vi.mocked(codeApi.read).mockResolvedValue(interrupted);
+  render(<CodeRunReading run={interrupted} />);
+  expect(screen.getByRole("alert").textContent).toBe(interrupted.error);
+  fireEvent.click(screen.getByText("文件、代码与运行记录"));
+  expect(await screen.findByText(/中断，无法直接接续/)).toBeTruthy();
+  expect(screen.getAllByText(interrupted.error)).toHaveLength(1);
+  expect(screen.queryByText(/须重新运行/)).toBeNull();
+});
+
+it("updates a live preview without publishing it, then clears it when the run ends", () => {
+  const props = { research: "study-1", busy: false, error: "", refresh: vi.fn(), onOpen: vi.fn() };
+  const active = (text: string) => ({
+    ...run, status: "running" as const, background: true, auto_background: true, artifacts: [],
+    progress: { phase: "running" as const, preview: { name: "current.txt", text, size: 12, sha256: text } },
+  });
+  const page = render(<CodeRunsPanel {...props} runs={[active("<b>3</b>")]} />);
+  expect(screen.getByRole("status").textContent).toContain("已转入后台");
+  expect(screen.queryByText("这次执行尚无保存产物。")).toBeNull();
+  fireEvent.click(screen.getByText("查看中间结果"));
+  expect(screen.getByText("<b>3</b>").tagName).toBe("PRE");
+  expect(screen.queryByRole("link", { name: /current/ })).toBeNull();
+  page.rerender(<CodeRunsPanel {...props} runs={[active("已取样 6 组")]} />);
+  expect(screen.getByText("已取样 6 组").closest("details")?.open).toBe(true);
+  page.rerender(<CodeRunsPanel {...props} runs={[{ ...active("已取样 6 组"), status: "stopped" }]} />);
+  expect(screen.queryByText("已取样 6 组")).toBeNull();
+  expect(screen.queryByText("查看中间结果")).toBeNull();
+});
+
 it("keeps files awaiting verification out of the published results", async () => {
   const failed = { ...run, status: "failed" as const, artifacts: [] };
   vi.mocked(codeApi.read).mockResolvedValue({
     ...failed,
-    recovery_files: [{ name: "base/draws.csv", size: 42, sha256: "check" }],
+    recovery_files: [{ name: "base/draws.csv", size: 42, sha256: "check", checkpoint: false }],
   });
   render(<CodeRunReading run={failed}/>);
   expect(screen.queryByText("base/draws.csv")).toBeNull();
@@ -526,12 +579,15 @@ it("shows resolved file scope and provenance only in on-demand execution details
     }, {
       ...file, name: "prior_fit", kind: "recovery_file", rows: null,
       provenance: { failed_output: { name: "all/draws.csv" }, requires_validation: true },
+    }, {
+      ...file, name: "prior_state", kind: "recovery_file", rows: null,
+      provenance: { checkpoint: { name: "iteration.json" }, requires_validation: true },
     }],
   });
   render(<CodeRunReading run={run}/>);
   expect(codeApi.read).not.toHaveBeenCalled();
   expect(
-    screen.queryByRole("list", { name: "执行使用的文件输入", hidden: true }),
+    screen.queryByRole("list", { name: "可供程序读取的文件", hidden: true }),
   ).toBeNull();
   fireEvent.click(screen.getByText("文件、代码与运行记录"));
   await waitFor(() =>
@@ -541,9 +597,9 @@ it("shows resolved file scope and provenance only in on-demand execution details
       expect.any(AbortSignal),
     ),
   );
-  await screen.findByRole("list", { name: "执行使用的文件输入" });
+  await screen.findByRole("list", { name: "可供程序读取的文件" });
   const inputs = screen.getByRole("list", {
-    name: "执行使用的文件输入",
+    name: "可供程序读取的文件",
     hidden: true,
   });
   expect(inputs.textContent).toContain("observations.json json，42 行观察");
@@ -551,6 +607,7 @@ it("shows resolved file scope and provenance only in on-demand execution details
   expect(inputs.textContent).toContain("逐项预测资料，包含适用但缺少记录的对象（预测目标为婚后居处）");
   expect(inputs.textContent).toContain("逐项预测资料，仅含共同样本中已有记录的对象");
   expect(inputs.textContent).toContain("从未完成的计算中取回，使用前需核验：all/draws.csv");
+  expect(inputs.textContent).toContain("来自中断计算的检查点，使用前需核验：iteration.json");
   expect(inputs.closest("details")?.open).toBe(true);
   expect(screen.getByText(/original-file-digest/).textContent).toContain(
     "family-original",

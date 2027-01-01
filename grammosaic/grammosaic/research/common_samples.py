@@ -12,6 +12,7 @@ from pydantic import Field, JsonValue, model_validator
 from sqlalchemy import select, text, tuple_
 from sqlalchemy.dialects.sqlite import insert
 
+from grammosaic.data.exploration.formation import member_order
 from grammosaic.data.exploration.sampling import contribution_weights
 from grammosaic.data.exploration.types import SampleMatchingBinding
 from grammosaic.data.measurements.models import ContentReference
@@ -53,7 +54,8 @@ class CommonSampleRead(SampleSelection):
         default=None,
         min_length=1,
         description=(
-            "For observations, one original endpoint including those outside joint support. "
+            "For observations, one original endpoint, its column eligibility, candidate "
+            "positions and contributions, including objects outside joint support. "
             "For relationships, inspect one original endpoint within joint support."
         ),
     )
@@ -169,6 +171,15 @@ class SampleColumn(Model):
     )
 
 
+class ObjectCounts(Model):
+    """Distinct original objects in one measurement's enumerated population."""
+
+    with_record: int = Field(description="At least one row, including blank values.")
+    with_value: int = Field(description="At least one interpretable value before selection.")
+    eligible: int = Field(description="A unique usable value under this column's selection.")
+    contributing: int = Field(description="Represented in the joint sample before any estimator.")
+
+
 class SampleFormationStage(Model):
     stage: str
     column_id: str | None = None
@@ -188,6 +199,7 @@ class SampleFormationStage(Model):
         default_factory=dict,
         exclude_if=lambda counts: not counts,
     )
+    object_counts: ObjectCounts | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class SampleFormationStages(Model):
@@ -331,6 +343,15 @@ def source_categories(service, columns):
         }
 
 
+def list_alignment(kept):
+    """List entries can converge on one endpoint, or match without providing a value."""
+    return {
+        "requested": kept.count,
+        "matched": kept.matched,
+        "unmatched_by_reason": dict(Counter(row.reason for row in kept.unmatched)),
+    }
+
+
 def prepared_sample(population, sample, *, counterfactual=None, assets=None):
     """Build outside the write transaction, including for multi-set comparisons."""
     from grammosaic.data.exploration.formation import build_sample_formation
@@ -384,7 +405,7 @@ def prepared_sample(population, sample, *, counterfactual=None, assets=None):
         if sample["matching"]:
             member["qualification"] = qualifications.get(row["society_key"])
         members.append(member)
-    members.sort(key=lambda row: (row["language_key"] or "", row["society_key"] or ""))
+    members.sort(key=member_order)
     body = {
         "read_assets_id": population.read_assets_id,
         # Content identity excludes presentation order. A read without axes must
@@ -418,6 +439,7 @@ def prepared_sample(population, sample, *, counterfactual=None, assets=None):
             body["counterfactual"] = {**counterfactual, "excluded": affected}
     if kept := getattr(population, "member_list", None):
         body["selection"]["member_list_ref"] = kept.ref
+        body["selection"]["list_alignment"] = list_alignment(kept)
 
     def canonical(value):
         return json.dumps(
@@ -788,6 +810,8 @@ def read_sample(service, owner, study, query, *, expand_table=True):
         weighting=query.weighting,
         include_members=query.estimate is not None
         or query.cell is not None
+        or (query.view == "observations" and query.object_key is not None
+            and query.note_terms is None)
         or query.view in {"members", "table", "levels", "relationships"},
         levels_only=query.view == "levels",
         estimate_query=query if query.estimate else None,
@@ -835,7 +859,9 @@ def read_sample(service, owner, study, query, *, expand_table=True):
     elif query.view == "observations" and not query.cell:
         from .observation_scope import original_scope
 
-        value["observation_evidence"] = original_scope(service, study, value, query)
+        value["observation_evidence"] = original_scope(
+            service, study, value, query, members=members
+        )
     elif query.view == "formation" and query.stage:
         rows = _formation_rows(service, study, query, value.get("formation"))
         if query.weighting == "members":
@@ -883,9 +909,28 @@ def read_sample(service, owner, study, query, *, expand_table=True):
     return value
 
 
-def read_sample_location(service, owner, study, ref, reading):
-    if not reading:
+def _source_occurrences(rows, source):
+    """A frozen record may occur in several pairs. Never match on label or endpoint alone."""
+    from grammosaic.data.exploration.formation import source_record_id
+
+    identity = source_record_id(
+        source.column_id, source.object_key, source.ordinal, source.observation_id
+    )
+    occurrences = joint = 0
+    for row in rows:
+        material = row["original"]["materials"].get(source.column_id)
+        if material and any(record["id"] == identity for record in material["records"]):
+            occurrences += 1
+            joint += row["usable"]
+    if not occurrences:
+        raise ConflictError("这条原始记录不在所选范围内，请回到当前选区核对。")
+    return {"selected_candidates": occurrences, "selected_joint": joint}
+
+
+def read_sample_location(service, owner, study, ref, reading, *, source_record=None):
+    if not reading and not source_record:
         return read_sample(service, owner, study, CommonSampleRead(sample_ref=ref))
+    reading = reading or SampleReading()
     member = reading.member_index
     exact_contributor = reading.estimate is not None and reading.estimate.parent_index is not None
     value = read_sample(
@@ -910,13 +955,35 @@ def read_sample_location(service, owner, study, ref, reading):
         expand_table=not reading.cell,
     )
     value["sample_reading"] = reading.model_dump(mode="json", exclude_none=True)
-    if reading.audit is not None:
+    occurrences = {}
+    if reading.audit is not None or (source_record and value["match_filter"]):
         from grammosaic.research.sample_diagnosis import diagnose_sample
-        from grammosaic.research.sample_filters import AuditQuery
+        from grammosaic.research.sample_filters import AuditPosition, AuditQuery
 
-        value["diagnosis"] = diagnose_sample(
-            service, owner, study, AuditQuery(sample_ref=ref, audit=reading.audit)
+        audit = reading.audit or AuditPosition(base="joint")
+        diagnosis = diagnose_sample(
+            service, owner, study, AuditQuery(sample_ref=ref, audit=audit),
+            mount=source_record is not None,
         )
+        if source_record:
+            # The mount is the entire selection. Keep only the verified occurrence
+            # counts and the normal diagnostic summary in the frozen attachment.
+            occurrences = _source_occurrences(diagnosis.pop("rows"), source_record)
+            diagnosis.pop("sample_reading")
+            diagnosis.pop("columns")  # Already present on the sample.
+        value["diagnosis"] = diagnosis
+    if source_record:
+        from grammosaic.research.evidence_trace import read_original
+        from grammosaic.research.objects import RecordTarget
+
+        target = RecordTarget.sample_source(ref, source_record)
+        original = read_original(service, owner, study, target)
+        value["observation_evidence"] = {
+            "scope": "frozen_source_record",
+            "target": target.model_dump(mode="json", exclude_none=True),
+            **original.original["value"],
+            **occurrences,
+        }
     if (member is not None or exact_contributor) and not value["members"]:
         raise InvalidInputError("The member is outside the frozen population.")
     return value

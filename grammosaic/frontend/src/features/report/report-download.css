@@ -1,9 +1,10 @@
-dialog.report-download-window {
+dialog.modal.report-download-window {
   width: min(640px, 95vw);
-  max-height: min(780px, 92vh);
+  max-width: calc(100vw - 24px);
+  max-height: min(780px, calc(100dvh - 24px));
 }
 .report-download-body {
-  padding: 4px 12px 0;
+  padding: 4px clamp(12px, 3vw, 24px) 8px;
   overflow-wrap: anywhere;
   font-size: var(--text-body);
   line-height: 1.65;
@@ -20,7 +21,7 @@ dialog.report-download-window {
   font: 600 19px/1.55 var(--research-reading-title-font);
   margin: 0 0 14px;
 }
-.report-download-body fieldset {
+.report-download-body > fieldset {
   margin: 18px 0 10px;
   padding: 0;
   border: 0;
@@ -43,6 +44,8 @@ dialog.report-download-window {
   border-radius: 10px;
 }
 .report-download-body input {
+  flex: none;
+  min-height: 0;
   accent-color: var(--color-primary);
   margin: 6px 0 0;
 }
@@ -95,4 +98,69 @@ dialog.report-download-window {
   color: var(--color-text-secondary);
   padding-top: 12px;
   border-top: 1px solid var(--color-border);
+}
+.report-handover {
+  border-top: 1px solid var(--color-border);
+  margin-top: 16px;
+}
+.report-handover fieldset {
+  border: 0;
+  margin: 14px 0;
+  padding: 0;
+  min-width: 0;
+}
+.report-handover legend {
+  font-weight: 600;
+  margin-bottom: 0;
+}
+.report-handover label,
+.report-handover ul,
+.report-handover details,
+.report-handover p {
+  font-size: var(--text-control);
+}
+.report-handover ul {
+  margin: 10px 0;
+  padding-inline-start: 1.25em;
+}
+.report-handover details > div {
+  padding: 8px 12px;
+  background: var(--color-surface-soft);
+}
+.report-handover summary {
+  line-height: var(--control-height);
+  color: var(--color-primary);
+}
+.report-handover label:has(:disabled) {
+  background: var(--color-surface-soft);
+  cursor: default;
+}
+.handover-file {
+  margin: 10px 0;
+}
+.handover-file label {
+  padding-block: 9px;
+}
+.handover-file details {
+  margin-inline: 12px;
+}
+.handover-file pre {
+  max-height: 32vh;
+  overflow: auto;
+  margin: 4px 0;
+}
+.handover-confirm {
+  flex-basis: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--text-control);
+  line-height: 1.6;
+  cursor: pointer;
+}
+.handover-confirm input {
+  flex: none;
+  min-height: 0;
+  margin: 4px 0 0;
+  accent-color: var(--color-primary);
 }

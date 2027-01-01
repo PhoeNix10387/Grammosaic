@@ -13,11 +13,12 @@ import {
   type OpenExploration,
 } from "./ReferenceReading";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { TraceButton } from "../evidence/EvidenceReader";
 import { CommonSampleDialog } from "../samples/CommonSampleDialog";
 import { Modal } from "../../shared/Modal";
 import { createPortal } from "react-dom";
 import type { ResearchContinuity } from "../../shared/api/continuity";
-import { fileTitle, selectedFile, type UploadReference } from "../files/discussionFiles";
+import { fileTitle, projectTitle, selectedFile, type UploadReference } from "../files/discussionFiles";
 import type { components } from "../../shared/api/generated";
 
 import type { Study } from "../../shared/study";
@@ -42,8 +43,15 @@ export function SampleHistory({
   title?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const source = reference.source_record;
+  const original = source && <TraceButton research={study}
+    label={title ?? "查看原观察 " + (source.observation_id ?? source.object_key)}
+    target={{ kind: "observation", id: reference.sample_ref, source_record: source }}
+  />;
+  if (original && title) return original;
   return (
     <>
+      {original}
       <span className={title ? "assistant-detail" : undefined}>
         <button type="button" className={title ? "assistant-detail-trigger" : "text-button"}
           title={title} onClick={() => setOpen(true)}>
@@ -309,6 +317,7 @@ function FullDiscussionContext({
           />
         ) : snapshot.kind === "research_path" ||
           snapshot.kind === "upload" ||
+          snapshot.kind === "project" ||
           snapshot.kind === "activity" ||
           snapshot.kind === "report" ||
           snapshot.kind === "reduction" ||
@@ -328,6 +337,7 @@ function FullDiscussionContext({
               <>
                 {" "}
                 {snapshot.kind === "upload" ? (uploadLabel(snapshot.request, study) || snapshot.value.filename) :
+                snapshot.kind === "project" ? projectTitle(snapshot.value) :
                 snapshot.kind === "activity"
                   ? (quoteLabel(snapshot.request, snapshot.value.source_title) ?? snapshot.value.activity?.title ??
                     snapshot.value.source_title ??
@@ -447,6 +457,7 @@ function discussionLabel(kind: string) {
     activity: "研究记录",
     research_path: "研究图",
     report: "研究报告",
+    project: "上传项目",
     reduction: "降维结果",
     transform: "加工前后",
     material: "研究材料",

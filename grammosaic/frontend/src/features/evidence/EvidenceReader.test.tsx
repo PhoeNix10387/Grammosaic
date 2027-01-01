@@ -450,6 +450,47 @@ it("distinguishes an empty source line from an unreadable original", async () =>
   expect(await screen.findByText("原文此处为空行")).toBeDefined();
 });
 
+const savedText = {
+  file: { id: "f", filename: "notes.txt", sha256: "saved" },
+  source: { upload_id: "f", sha256: "saved", download_url: "https://example.org/other" },
+  format: "text", offset: 0, text: "校订记录\n  <img src=x>  原样保留", total_rows: 2, next_offset: null,
+};
+
+it("opens a saved text receipt as literal lines and keeps the report return action", async () => {
+  const target = { kind: "passage", id: "receipt", pointer: "/data" } as const;
+  const back = vi.fn();
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "notes.txt", excerpt: { label: "notes.txt" }, original: { value: { value: savedText } },
+  });
+  render(<EvidenceReader research="study" target={target} close={vi.fn()} returnToReport={back} />);
+  expect((await screen.findByText(/^校订记录/)).textContent).toBe(savedText.text);
+  expect(document.querySelector(".evidence-sheet img")).toBeNull();
+  expect(screen.queryByText(/仅显示/)).toBeNull();
+  const details = screen.getByText("原始读件").closest("details")!;
+  expect(details.open).toBe(false);
+  expect(JSON.parse(details.querySelector("pre")!.textContent!)).toEqual({ value: savedText });
+  expect(screen.getByRole("link", {name: "下载完整原件"}).getAttribute("href"))
+    .toBe("/api/researches/study/files/f/download");
+  fireEvent.click(screen.getByRole("button", {name: "返回报告"}));
+  expect(back).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [0, 2, "第 1–2 行"],
+  [8, null, "第 9–10 行"],
+])("marks a partial text reading at offset %i, including the last page", async (offset, next_offset, lines) => {
+  const target = { kind: "passage", id: "receipt", pointer: "/data/value" } as const;
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "notes.txt", excerpt: { label: "notes.txt" },
+    original: { value: { ...savedText, offset, next_offset, text: "正文\n", total_rows: 10 } },
+  });
+  open(target);
+  expect((await screen.findByText("正文")).textContent).toBe("正文\n");
+  expect(screen.getByText(/仅显示/).textContent).toContain(lines + "，共 10 行");
+  expect(screen.getByRole("link", {name: "下载完整原件"})).toBeTruthy();
+});
+
 it("keeps the aggregation reason and opens an exact version of the source with header numbering", async () => {
   const target = {kind: "code", id: "r", artifact_name: "groups.csv", row_indices: [0]} as const;
   const original = {kind: "upload", id: "u", version: "frozen", row_indices: [2]};
@@ -754,6 +795,121 @@ it("preserves distinct citation captions and identifies the original page", asyn
   expect(screen.getByText("Original wording.")).toBeTruthy();
 });
 
+it("names observations and empty query scopes before opening only the chosen reading", async () => {
+  const task = { kind: "task", id: "answer" } as const;
+  const inputs = [
+    ["wals", "Kambera　WALS 90A", "/data/value/observation"],
+    ["grambank", "Kambera　Grambank GB328", "/data/value/items/0/observations/0"],
+    ["scope", "WALS　Glottocode agut1237　未找到对应条目", "/data/value/items"],
+  ].map(([id, detail, pointer]) => ({
+    role: "cited", label: "助手答复", detail, target: { kind: "observation", id, pointer },
+  }));
+  vi.mocked(request).mockResolvedValueOnce({ target: task, title: "助手答复", inputs })
+    .mockResolvedValueOnce({
+      target: inputs[2].target, title: "查询范围",
+      original: { query_scope: true, text: "这次查询无法判断该现象是否存在。" },
+    });
+  open(task);
+  const scope = await screen.findByRole("button", { name: /Glottocode agut1237.*未找到对应条目/ });
+  expect(screen.getByRole("button", { name: /Kambera.*WALS 90A/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Kambera.*Grambank GB328/ })).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.click(scope);
+  await screen.findByRole("heading", { name: "查询范围" });
+  expect(JSON.parse(String(vi.mocked(request).mock.calls[1][1]?.body))).toEqual(inputs[2].target);
+});
+
+it("shows every question and role on both sides of a judgment's evidence", async () => {
+  const record = { kind: "record", id: "finding" } as const;
+  const source = { kind: "code" as const, id: "run", artifact_name: "counts.csv", row_indices: [8] };
+  const positions = [
+    { question_id: "q1", label: "频数是否一致？四格相同", role: "support", detail: "逐格复核相等" },
+    { question_id: "q1", label: "频数是否一致？四格相同", role: "limit", detail: "仅含可分类条目" },
+    { question_id: "q2", label: "名单是否相同？沿用名单", role: "challenge", detail: "存在新增条目" },
+  ];
+  vi.mocked(request).mockResolvedValueOnce({
+    target: record, title: "研究判断", inputs: positions.map(item => ({ ...item, target: source })),
+  }).mockResolvedValueOnce({
+    target: source, title: "counts.csv", uses: positions.map(item => ({ ...item, target: record })),
+  });
+  open(record);
+  for (const heading of ["这项内容依据什么", "在哪里用到"]) {
+    const section = (await screen.findByRole("heading", { name: heading })).closest("section")!;
+    const links = within(section).getAllByRole("button");
+    expect(links).toHaveLength(3);
+    links.forEach((link, i) => {
+      expect(link.textContent).toContain(["支持判断", "限制解释", "质疑判断"][i]);
+      expect(link.textContent).toContain(positions[i].label);
+      expect(link.textContent).toContain(positions[i].detail);
+    });
+    if (heading === "这项内容依据什么") {
+      expect(links[2].textContent).toContain("第 9 行");
+      fireEvent.click(links[2]);
+    }
+  }
+});
+
+it("opens each distinct source of the same judgment from a whole file, without linking back to itself", async () => {
+  const file = { kind: "code", id: "run", artifact_name: "counts.csv" } as const;
+  const judgment = { kind: "record", id: "finding" };
+  const uses = [[3, 8], [8, 18]].map(row_indices => ({
+    target: judgment, role: "support", label: "哪些条目入选？名单有差异", detail: "逐项核对",
+    question_id: "q", decision_id: "d", source: { ...file, row_indices },
+  }));
+  vi.mocked(request).mockResolvedValueOnce({ target: file, title: file.artifact_name, uses })
+    .mockResolvedValueOnce({
+      target: { ...file, row_indices: [18, 8] }, title: file.artifact_name, uses,
+    }).mockResolvedValueOnce({ target: judgment, title: "名单有差异" });
+  open(file);
+  const buttons = await screen.findAllByRole("button", { name: /查看所引原件/ });
+  expect(buttons.map(button => button.textContent)).toEqual([
+    expect.stringContaining("第 4、9 行"), expect.stringContaining("第 9、19 行"),
+  ]);
+  fireEvent.click(buttons[1]);
+  await screen.findByText(/原表选区.*2 行/);
+  expect(JSON.parse(String(vi.mocked(request).mock.calls[1][1]?.body))).toEqual(uses[1].source);
+  expect(screen.getAllByRole("button", { name: /查看所引原件/ })).toHaveLength(1);
+  const destinations = screen.getAllByRole("button", { name: /支持判断/ });
+  expect(destinations).toHaveLength(2);
+  fireEvent.click(destinations[1]);
+  await screen.findByRole("heading", { name: "名单有差异" });
+  expect(JSON.parse(String(vi.mocked(request).mock.calls[2][1]?.body))).toEqual(judgment);
+});
+
+it("keeps sparse answer rows distinct from a citation of the same complete table", async () => {
+  const task = { kind: "task", id: "answer" } as const;
+  const file = { kind: "code", id: "run", artifact_name: "comparison.csv" } as const;
+  const selection = { ...file, row_indices: [3, 8, 18] };
+  const answer = {
+    target: task, title: "助手答复",
+    inputs: [file, selection].map(target => ({ role: "cited", label: "依据", target })),
+  };
+  const table = {
+    columns: ["id", "name", "a", "b", "group"], row_indices: selection.row_indices,
+    rows: ["brq", "gbs", "nng"].map(id => [id, "", "", "", "included"]),
+  };
+  vi.mocked(request).mockResolvedValueOnce(answer)
+    .mockResolvedValueOnce({ target: selection, title: file.artifact_name, original: { table } })
+    .mockResolvedValueOnce(answer)
+    .mockResolvedValueOnce({ target: file, title: file.artifact_name });
+  const visit = open(task);
+  fireEvent.click(await screen.findByRole("button", { name: /comparison\.csv.*3 行/ }));
+  const grid = within(await screen.findByRole("table"));
+  expect(grid.getAllByRole("columnheader").map(cell => cell.textContent).slice(1))
+    .toEqual(["数据第 4 行", "数据第 9 行", "数据第 19 行"]);
+  expect(grid.getAllByRole("cell", { name: /^(brq|gbs|nng)$/ }).map(cell => cell.textContent))
+    .toEqual(["brq", "gbs", "nng"]);
+  expect(screen.getByRole("link", { name: "下载完整原表" }).getAttribute("href"))
+    .toBe("/api/researches/study/code-runs/run/files/comparison.csv");
+  fireEvent.click(screen.getByRole("button", { name: /返回上一处/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /comparison\.csv$/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /打开原件/ }));
+  expect(visit).toHaveBeenCalledWith(file);
+  expect(screen.queryByText("gbs")).toBeNull();
+  expect(vi.mocked(request).mock.calls.map(([, options]) => JSON.parse(String(options?.body))))
+    .toEqual([task, selection, task, file]);
+});
+
 it("preserves the cited mark when navigating through the same answer twice", async () => {
   const task = { kind: "task", id: "answer" } as const;
   const answer = {
@@ -1025,4 +1181,88 @@ it("distinguishes a section fallback from an exact original passage", async () =
   const visit = open(target);
   fireEvent.click(await screen.findByRole("button", { name: "查看原小节 →" }));
   expect(visit).toHaveBeenCalledWith(target, publication);
+});
+
+const pinned = {
+  tool: "data.connections",
+  arguments: {kind: "observation", source: "dplace", version: "v1", ordinal: 5060, observation_id: period.observation_id},
+};
+const receipt = {
+  kind: "observation", observation: {...period.raw_record, observation_id: period.observation_id, value_raw: "6.82"},
+  source_location: {source: {source: "dplace", version: "v1"}, ordinal: 5060, table: "observations"},
+  society: {name: household.name, main_focal_year: "1900"}, dataset: {contributor: "Binford"},
+  variable: {name: household.measurement_name, description: "Persons per household"},
+  source_citations: ["bishop1969[52]"], works: [{key: "bishop1969", status: "key_not_found"}],
+};
+
+it("reads one object feature only on demand and separates observation year from society reference year", async () => {
+  const value = {...period, provenance_read: pinned};
+  vi.mocked(request).mockResolvedValueOnce({target: periodTarget, original: {value, source_object: household}})
+    .mockResolvedValueOnce(receipt);
+  open(periodTarget);
+  const summary = await screen.findByText("核对原码、编者与出处");
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.click(summary);
+  const reading = await screen.findByLabelText("观察与出处");
+  expect(request).toHaveBeenCalledWith("/researches/study/data-connections/read",
+    expect.objectContaining({method: "POST", readOnly: true}));
+  expect(JSON.parse(String(vi.mocked(request).mock.calls[1][1]?.body))).toEqual(pinned.arguments);
+  for (const fact of ["观察所附年份1870", "社会参考年份1900", "数据集编者Binford", "该版书目中未查到此键",
+    "Persons per household", "观察引文bishop1969[52]"]) expect(reading.textContent).toContain(fact);
+  checkOriginal(value);
+});
+
+it("rejects a different edition for a selected observation and allows retry", async () => {
+  const target = {...observationTarget, pointer: observationTarget.pointer + "/observations/0"};
+  const value = {object_key: household.object_id, column_id: household.measurement_id,
+    observation_id: period.observation_id, provenance_read: pinned};
+  vi.mocked(request).mockResolvedValueOnce({target, original: {value}})
+    .mockResolvedValueOnce({...receipt, source_location: {...receipt.source_location,
+      source: {source: "dplace", version: "v2"}}})
+    .mockResolvedValueOnce(receipt);
+  open(target);
+  fireEvent.click(await screen.findByText("核对原码、编者与出处"));
+  expect((await screen.findByRole("alert")).textContent).toContain("无法确认");
+  expect(screen.queryByLabelText("观察与出处")).toBeNull();
+  fireEvent.click(screen.getByText("重试读取"));
+  expect(await screen.findByLabelText("观察与出处")).toBeTruthy();
+});
+
+it("reads saved WALS examples without reusing an example source as the observation citation", async () => {
+  const target = {...observationTarget, pointer: "/data"};
+  const detail = {
+    kind: "observation", observation: {observation_id: "39A-abi", language_id: "abi", value_raw: "3", code_id: "39A-3"},
+    source_location: {source: {source: "wals", version: "v1"}, ordinal: 104, table: "observations"},
+    language: {name: "Abipón"}, chapter: {contributor: "Michael Cysouw"},
+    examples: [{example_id: "igt-3399", primary_text: "aim", gloss: "1sg", source: "example[2]"}, null],
+    source_citations: ["Najlis-1966[53-56]"], works: [{key: "Najlis-1966", title: "Grammar"}],
+  };
+  vi.mocked(request).mockResolvedValueOnce({target, original: {value: detail.observation, observation_detail: detail}});
+  open(target);
+  const reading = await screen.findByLabelText("观察与出处");
+  expect(within(reading).getByText("观察引文").nextElementSibling?.textContent).toBe("Najlis-1966[53-56]");
+  expect(within(reading).getByLabelText("原例 1").textContent).toContain("例句出处example[2]");
+  for (const fact of ["第 2 个原例未查到", "Abipón", "39A-3", "Michael Cysouw", "Grammar"])
+    expect(reading.textContent).toContain(fact);
+  checkOriginal(detail);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("keeps Grambank dialect, coding attribution and unknown value on their own row", async () => {
+  const args = {kind: "observation", source: "grambank", ordinal: 9, version: "v", observation_id: "GB020-test"};
+  const row = {object_key: "grambank:test", column_id: "grambank:GB020", observation_id: args.observation_id,
+    provenance_read: {tool: "data.connections", arguments: args}};
+  const value = {object_key: row.object_key, observations: [row, {...row, provenance_read: undefined}]};
+  vi.mocked(request).mockResolvedValueOnce({target: observationTarget, original: {value}})
+    .mockResolvedValueOnce({
+      kind: "observation", observation: {observation_id: args.observation_id, value_raw: "?", coders: "RHA"},
+      source_location: {source: {source: "grambank", version: "v"}, ordinal: 9, table: "observations"},
+      coders: [{name: "Rebekah Hayes"}], code: null, language: {level: "dialect", language_level_id: "akla1240"},
+    });
+  open(observationTarget);
+  fireEvent.click(await screen.findByText("核对原码、编者与出处"));
+  const reading = await screen.findByLabelText("观察与出处");
+  expect(reading.closest("tr")).toBe(screen.getAllByRole("rowheader")[0].closest("tr"));
+  for (const fact of ["原值?", "原表层级dialect", "所属语言编号akla1240", "编码者Rebekah Hayes"])
+    expect(reading.textContent).toContain(fact);
 });

@@ -16,8 +16,11 @@ from grammosaic.research.evidence_parts import EvidencePart, SampleReading
 from grammosaic.research.materials import material_identity, same_material
 from grammosaic.research.memory_contracts import JudgmentCheck, JudgmentImpact, JudgmentKind
 from grammosaic.research.objects import RecordTarget, VisualizationReference
+from grammosaic.research.report_content import located_parts
 from grammosaic.research.report_editions import ReportEditionRef
-from grammosaic.research.report_evidence import visible_report
+from grammosaic.research.report_evidence import report_origin, visible_report
+from grammosaic.research.report_judgments import DeliveredCitations
+from grammosaic.research.report_products import report_blocks
 from grammosaic.storage.workspace import (
     PATH_ARTIFACT_FIELDS,
     PATH_ARTIFACT_FILTER_SQL,
@@ -93,7 +96,9 @@ class PathEdge(Model):
     id: str
     source: str
     target: str
-    kind: Literal["uses", "basis", "motivates", "revises", "challenges", "available", "declared", "discusses"]
+    kind: Literal[
+        "uses", "basis", "motivates", "revises", "challenges", "available", "declared", "discusses"
+    ]
     label: str
     reason: str
 
@@ -149,6 +154,53 @@ def _unpack(row):
         else:
             value[key] = item
     return value
+
+
+def _report_rows(session, rid):
+    # Saved records include background, counterexamples and closure reviews.
+    # Only the citations of this particular edition establish passage links.
+    report_rows = session.execute(
+        select(
+            ReportRow.id,
+            TaskRow.id.label("task_id"),
+            *_fields(
+                ReportRow,
+                {
+                    "title": "title",
+                    "created_at": "created_at",
+                    "edition": "edition",
+                    "citations": "materials.judgment_citations",
+                },
+            ),
+            report_blocks(),
+            array_fields(
+                ReportRow, "materials.evidence",
+                {"reference": "reference", "targets": "workbench_objects"},
+            ).label("evidence"),
+            array_fields(
+                ReportRow,
+                "materials.science.results",
+                {
+                    "run_id": "run_id",
+                    "manifest": "manifest",
+                    "item": "item.key",
+                    "uses": "uses",
+                },
+            ).label("science_refs"),
+        ).select_from(ReportRow).outerjoin(TaskRow, report_origin())
+        .where(ReportRow.research_id == rid, visible_report())
+    ).mappings()
+    for projected in report_rows:
+        report = _unpack(projected)
+        evidence = {item["reference"]: item["targets"] or () for item in report.pop("evidence")}
+        report["sources"] = [
+            (path, ref, evidence[ref])
+            for path, part in located_parts(report)
+            for field in ("evidence_refs", "source_refs", "result_refs")
+            for ref in part[field]
+            if ref in evidence
+        ]
+        yield report
 
 
 def read(service, owner, research_id):
@@ -260,7 +312,8 @@ def _read(session, record, *, node_id=None, edge_id=None):
                 mount_fields(CodeRunRow, include_materials=True),
                 array_fields(CodeRunRow, "artifacts", {
                     "name": "name", "sha256": "sha256",
-                    "source_run": "view.chart.source.run_id", "source_name": "view.chart.source.artifact_name",
+                    "source_run": "view.chart.source.run_id",
+                    "source_name": "view.chart.source.artifact_name",
                 }),
             ).where(CodeRunRow.research_id == rid)
         ).mappings()
@@ -363,9 +416,10 @@ def _read(session, record, *, node_id=None, edge_id=None):
         if not isinstance(original, str):
             continue
         root, _, pointer = original.partition("#")
-        if pointer in {"", "/data", "/original"} or pointer.startswith(("/data/", "/original/")):
-            if target := references.get(root):
-                references[artifact["ref"]] = target
+        if (
+            pointer in {"", "/data", "/original"} or pointer.startswith(("/data/", "/original/"))
+        ) and (target := references.get(root)):
+            references[artifact["ref"]] = target
 
     def referenced(reference):
         return references.get(reference.partition("#")[0])
@@ -389,7 +443,20 @@ def _read(session, record, *, node_id=None, edge_id=None):
         for analysis in record.payload.get("analyses", [])
         for ref in analysis.get("common_sample_refs", [])
     )
-    sample_refs.update(t.id for e in entries for t in [*e.targets, *e.evidence_objects] if t.kind == "common_sample")
+    sample_refs.update(
+        t.id
+        for e in entries
+        for t in [*e.targets, *e.evidence_objects]
+        if t.kind == "common_sample"
+    )
+    reports = list(_report_rows(session, rid))
+    sample_refs.update(
+        target["id"]
+        for report in reports
+        for _, _, targets in report["sources"]
+        for target in targets
+        if target["kind"] == "common_sample"
+    )
     samples = sample_summaries(session, rid, sample_refs)
     for ref, info in samples.items():
         unit = {
@@ -429,7 +496,10 @@ def _read(session, record, *, node_id=None, edge_id=None):
         for source in run["source_refs"] or []:
             if not isinstance(source.get("reference"), str):
                 continue  # Descriptive supplied-material metadata is not a canonical reference.
-            edge(referenced(source["reference"]), identity, "available", "提供给脚本", source["reference"])
+            edge(
+                referenced(source["reference"]), identity, "available", "提供给脚本",
+                source["reference"],
+            )
         declared = {d["name"] for d in declarations(run)}
         for source in run["resolved_files"]:
             role, label = (("declared", "作者注明使用") if source["name"] in declared
@@ -489,8 +559,8 @@ def _read(session, record, *, node_id=None, edge_id=None):
         )
         # A reason can request an inspection, and a closure can list every read
         # made during delivery. Neither makes those executions scientific analyses.
-        # Promote only explicitly adopted findings; views, measurements and report
-        # finding artifacts independently retain their scientific role above/below.
+        # Views, measurements and selected report products independently retain
+        # their scientific role above/below.
         work_targets = (
             entry.targets if entry.record_type == "finding" and not entry.closure_review else []
         )
@@ -502,42 +572,8 @@ def _read(session, record, *, node_id=None, edge_id=None):
             ):
                 scientific_code.add(target.id)
 
-    # Keep evidence values inside SQLite. The graph needs only exact references;
-    # extracting the evidence array would serialize old reports and prediction draws.
-    evidence = func.json_each(ReportRow.payload, "$.materials.evidence").table_valued("value")
-    evidence_refs = (
-        select(func.json_group_array(func.json_extract(evidence.c.value, "$.reference")))
-        .select_from(evidence)
-        .correlate(ReportRow)
-        .scalar_subquery()
-    )
-    report_rows = session.execute(
-        select(
-            ReportRow.id,
-            *_fields(
-                ReportRow,
-                {
-                    "title": "title",
-                    "created_at": "created_at",
-                    "edition": "edition",
-                    "records": "materials.records",
-                    "findings": "materials.narrative.findings",
-                },
-            ),
-            array_fields(
-                ReportRow,
-                "materials.science.results",
-                {
-                    "run_id": "run_id",
-                    "manifest": "manifest",
-                    "item": "item.key",
-                },
-            ).label("science_refs"),
-            func.json_quote(evidence_refs, type_=JSON).label("evidence_refs"),
-        ).where(ReportRow.research_id == rid, visible_report())
-    ).mappings()
-    for projected in report_rows:
-        report = _unpack(projected)
+    citations = DeliveredCitations(session, rid)
+    for report in reports:
         edition = ReportEditionRef.project(report["edition"])
         identity = node(
             "report:" + report["id"],
@@ -550,31 +586,52 @@ def _read(session, record, *, node_id=None, edge_id=None):
             created=(edition and edition.delivered_at) or report["created_at"],
             edition=edition,
         )
-        adopted_artifacts = [
-            {"run_id": artifact.get("run_id"), "name": artifact.get("name")}
-            for finding in report["findings"] or []
-            for artifact in finding.get("artifacts", [])
-        ]
-
-        for saved in [*report["science_refs"], *adopted_artifacts]:
-            run_id = saved["run_id"]
-            name = saved.get("name") or saved.get("manifest")
-            if name in catalogs.get(run_id, {}):
+        parts = set()
+        for path, part in located_parts(report):
+            parts.add(path)
+            if part.get("kind") == "artifact" and part["name"] in catalogs.get(part["run_id"], {}):
+                run_id = part["run_id"]
                 scientific_code.add(run_id)
+                edge("code:" + run_id, identity, "uses", "纳入原结果", f"{path} · {part['name']}")
+            elif part.get("kind") == "visualization":
                 edge(
-                    "code:" + run_id,
-                    identity,
-                    "uses",
-                    "纳入原结果",
-                    name + (" / " + saved["item"] if saved.get("item") else ""),
+                    "visualization:" + part["visualization_id"], identity, "uses", "纳入视图", path
                 )
-        for value in report["records"] or []:
+        for path, ref, targets in report["sources"]:
+            if not targets:
+                edge(referenced(ref), identity, "basis", "引用原证据", f"{path} · {ref}")
+            for saved in targets:
+                kind = saved["kind"]
+                if kind not in {"input", "code", "visualization", "common_sample"}:
+                    continue
+                source = saved["id"]
+                if kind == "common_sample":
+                    reading = RecordTarget.model_validate(saved).sample_reading
+                    source = sample_node(source, reading)
+                else:
+                    source = ("code" if kind == "input" else kind) + ":" + source
+                label = "引用运行时输入" if kind == "input" else "引用原证据"
+                detail = " · ".join(filter(None, (path, saved.get("artifact_name"), ref)))
+                edge(source, identity, "basis", label, detail)
+        for saved in report["science_refs"]:
+            run_id, name = saved["run_id"], saved["manifest"]
+            if name not in catalogs.get(run_id, {}):
+                continue
+            for path in saved["uses"] or ():
+                if path in parts:
+                    scientific_code.add(run_id)
+                    detail = " · ".join(filter(None, (path, name, saved["item"])))
+                    edge("code:" + run_id, identity, "uses", "纳入原结果", detail)
+        for citation in citations.read(report["citations"], report["task_id"]):
+            if citation.claim_path not in parts:
+                continue
+            historical = citation.use == "historical"
             edge(
-                "finding:" + value["id"], identity, "uses", "采用保存判断", "报告保存的研究记录身份"
+                record_nodes.get(citation.record_id), identity,
+                "discusses" if historical else "basis",
+                "引述历史判断" if historical else "引用判断",
+                " · ".join(filter(None, (citation.claim_path, citation.question_id))),
             )
-        for reference in report["evidence_refs"] or []:
-            if isinstance(reference, str):
-                edge(referenced(reference), identity, "uses", "采用原证据", reference)
     for run_id in scientific_code:
         identity = "code:" + run_id
         nodes[identity]["role"] = "analysis"
@@ -610,7 +667,9 @@ def _read(session, record, *, node_id=None, edge_id=None):
             ),
             None,
         )
-        if explicit and explicit.kind == "code" and not (explicit.row_indices or explicit.selection_ids):
+        if explicit and explicit.kind == "code" and not (
+            explicit.row_indices or explicit.selection_ids
+        ):
             selections = [source for source in entry.evidence_objects if (
                 source.kind == "code" and source.id == explicit.id
                 and (not explicit.artifact_name or explicit.artifact_name == source.artifact_name)
@@ -619,10 +678,15 @@ def _read(session, record, *, node_id=None, edge_id=None):
             if len(selections) == 1:
                 explicit = selections[0]
         primary = (
-            PathTarget(kind=explicit.kind, id=explicit.id, artifact_name=explicit.artifact_name,
-                       selection_ids=explicit.selection_ids, row_indices=explicit.row_indices, **explicit.part())
+            PathTarget(
+                kind=explicit.kind, id=explicit.id, artifact_name=explicit.artifact_name,
+                selection_ids=explicit.selection_ids, row_indices=explicit.row_indices,
+                **explicit.part(),
+            )
             if explicit
-            else next((nodes[target]["target"] for target in targets if nodes[target]["target"]), None)
+            else next(
+                (nodes[target]["target"] for target in targets if nodes[target]["target"]), None
+            )
         )
         if primary is None:
             direct = next(
@@ -713,13 +777,12 @@ def _read(session, record, *, node_id=None, edge_id=None):
 
     def describe(identity):
         fields = nodes[identity]
-        if entry := records_by_id.get(fields["record_id"]):
-            if identity == record_nodes[entry.id]:
-                fields.update(
-                    judgment_kind=entry.judgment_kind, qualification=entry.qualification,
-                    limitations=entry.limitations, judgment_checks=entry.judgment_checks,
-                    pending_impacts=entry.pending_impacts,
-                )
+        if (entry := records_by_id.get(fields["record_id"])) and identity == record_nodes[entry.id]:
+            fields.update(
+                judgment_kind=entry.judgment_kind, qualification=entry.qualification,
+                limitations=entry.limitations, judgment_checks=entry.judgment_checks,
+                pending_impacts=entry.pending_impacts,
+            )
         return PathNode(**fields)
 
     def ordered(identities):
@@ -729,9 +792,13 @@ def _read(session, record, *, node_id=None, edge_id=None):
 
     relations = sorted(edges.values(), key=lambda edge: edge.id)
     if node_id is not None or edge_id is not None:
-        if (node_id is not None and node_id not in nodes) or (edge_id is not None and edge_id not in edges):
+        if (node_id is not None and node_id not in nodes) or (
+            edge_id is not None and edge_id not in edges
+        ):
             raise NotFoundError("本研究中没有该路径选择")
-        adjacent = {identity for relation in relations for identity in (relation.source, relation.target)}
+        adjacent = {
+            identity for relation in relations for identity in (relation.source, relation.target)
+        }
         adjacent.discard(node_id)
         return PathSelection(
             research_id=rid, node=describe(node_id) if node_id is not None else None,

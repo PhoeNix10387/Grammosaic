@@ -48,6 +48,9 @@ class SourceReference(Model):
     work_id: str
     document_id: str
     file_sha256: str
+    reading_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    representation_sha256: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    numbered_prefix: str | None = Field(default=None, exclude_if=lambda v: v is None)
     title: str | None = None
     authors: list = Field(default_factory=list)
     year: str | int | None = None
@@ -122,14 +125,22 @@ def located_source(value, reference=None):
         return None
     chapter = hit.get("chapter") or source.get("chapter")
     heading = (hit.get("section_path") or [None])[-1]
+    # A reader may open a multi-page block at its first page. That alone does
+    # not locate the selected passage on that particular physical page.
+    pages = set(hit.get("pages") or [])
+    pages.update(hit[key] for key in ("page", "page_start", "page_end") if hit.get(key))
     return SourceReference.model_validate(
         {
             **{key: item for key, item in source.items() if key in SourceReference.model_fields},
             "result_ref": ref,
             "release": release,
             "identity": hit["id"],
+            **{
+                key: hit[key] for key in ("numbered_prefix", "representation_sha256")
+                if hit.get(key)
+            },
             "chapter": chapter,
             "section": heading if chapter and heading != chapter.get("title") else None,
-            "page": None if chapter else hit.get("page", (hit.get("pages") or [None])[0]),
+            "page": next(iter(pages)) if not chapter and len(pages) == 1 else None,
         }
     ).model_dump()

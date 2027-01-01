@@ -41,6 +41,15 @@ it("keeps a saved table row list in its original order independently of visible 
 it("does not substitute today's chart when there is no original calculation or visualization",()=>{
  expect(discussionPosition(task({kind:"variable",request:{kind:"variable",measurement:{id:"v",sha256:"s"}}}))).toBeUndefined();
 });
+it("offers the exact project version named by a discussion after subsequent edits", () => {
+  const reference={kind:"project", project_id:"source", revision:"first"};
+  const value={id:"source", revision:"first", generation:1, filename:"校对.zip", file_count:5};
+  const study={server:{id:"owned",projects:[{...value,generation:2,revision:"next"}]}} as unknown as Study;
+  render(<DiscussionContext task={task({kind:"project",request:reference,value})} study={study}/>);
+  fireEvent.click(screen.getByRole("button", {name:/校对.zip.*第 1 版/}));
+  expect(screen.getByRole("button",{name:"查看引用的项目"})).toBeTruthy();
+  expect(screen.queryByText(/第 2 版/)).toBeNull();
+});
 it.each(["from:c:to:a","first:second","second:first","family-1"])("keeps a directed selection on the exact original file for %s",id=>{
  const original={kind:"code",run_id:"saved",artifact_name:"check.view.json",selection_ids:[id]};
  expect(discussionPosition(task({kind:"code",request:original}))).toEqual({...original,row_indices:null,scroll:0});

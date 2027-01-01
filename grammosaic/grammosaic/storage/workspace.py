@@ -248,7 +248,9 @@ TABLES = [
 
 class CommonSampleRow(Base):
     __tablename__ = "workspace_common_samples"
-    research_id: Mapped[str] = mapped_column(ForeignKey("workspace_researches.id", ondelete="CASCADE"), primary_key=True)
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE"), primary_key=True
+    )
     ref: Mapped[str] = mapped_column(String, primary_key=True)
     basis: Mapped[dict] = mapped_column(JSON)
     members: Mapped[bytes] = mapped_column(LargeBinary)
@@ -676,6 +678,25 @@ class CodeWorkingRunRow(Base):
 
 
 TABLES += [CodeFileRevisionRow.__table__, CodeWorkingRunRow.__table__]
+
+
+class ProjectRevisionRow(Base):
+    """Immutable directory manifest. Payload refers only to this study's upload blobs."""
+
+    __tablename__ = "workspace_project_revisions"
+    __table_args__ = (UniqueConstraint("research_id", "project_id", "generation"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE")
+    )
+    project_id: Mapped[str] = mapped_column(String)
+    generation: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[str] = mapped_column(String)
+    action: Mapped[str] = mapped_column(String)
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
+TABLES.append(ProjectRevisionRow.__table__)
 
 
 class ResearchActivityRow(Base):

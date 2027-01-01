@@ -88,8 +88,13 @@ it("keeps the opening deliverable beside live work only for its own running gene
   const running = [intent, event(3, "tool_started", { tool: "variables.semantic" })];
   const view = render(activity(running));
   expect(within(screen.getByLabelText("助手工作进展")).getByText(text)).toBeTruthy();
-  view.rerender(activity([...running, event(4, "model_started")]));
+  view.rerender(activity([
+    ...running, event(4, "model_started"),
+    event(5, "work_intent", { scope: "step", text }),
+    event(6, "work_intent", { scope: "step", text: "旧任务的查证目的。" }, 0),
+  ]));
   expect(screen.getAllByText(text)).toHaveLength(1);
+  expect(screen.getByRole("note").textContent).toBe(text);
   view.rerender(activity([event(2, "work_intent", { text }, 0)]));
   expect(screen.queryByText(text)).toBeNull();
   for (const status of ["succeeded", "failed", "waiting_for_input"] as const) {
@@ -236,6 +241,106 @@ it("uses confirmed model and research operations for current progress", () => {
     view.rerender(activity(events));
     expect(screen.getByRole("status").textContent).toContain(label);
   }
+});
+
+it("keeps a separate reader's calls within the review until its tool receipt arrives", () => {
+  const review = { tool: "research.review", invocation_id: "private-invocation" };
+  const parent = event(1, "model_started", { name: "research" });
+  const start = event(2, "tool_started", { ...review, arguments: {
+    mode: "independent", allow_calculation: true, question: "private question", title: "private title",
+  } });
+  const events = [parent, start];
+  expect(assistantPhase(task, [parent]).label).not.toMatch(/复核|复算/);
+  expect(assistantPhase(task, events).label).toBe("请另一位助手独立复核争点");
+  const reader = { review_step: "initial" };
+  events.push(event(3, "model_started", reader),
+    event(4, "model_progress", { ...reader, state: "responding", writing: true }));
+  expect(assistantPhase(task, events).label).toBe("另一位助手正在复核争点");
+  events.push(event(5, "model_completed", {
+    ...reader, messages: ["private assessment"],
+    web_sources: [{ url: "https://example.org/private", scope: "search_snippet" }],
+  }));
+  expect(assistantPhase(task, events)).toMatchObject({ active: true, label: "复核助手已回应，正在核对反馈" });
+  expect(interimActivityEvents(task, events)).toEqual([parent, start]);
+  const view = render(<>
+    <AssistantMessages events={events} /><AssistantWebSources events={events} />
+    <AssistantOperationHistory task={task} events={events} full />
+  </>);
+  expect(view.container.textContent).toContain("进行中：请另一位助手独立复核争点");
+  expect(view.container.textContent).not.toMatch(/private|research.review|已收到|复算/);
+  events.push(event(6, "tool_completed", { ...review, status: "ok" }));
+  expect(assistantPhase(task, events)).toMatchObject({ active: true, label: "已收到复核意见" });
+  view.rerender(<AssistantOperationHistory task={{ ...task, status: "succeeded" }} events={events} />);
+  expect(screen.getByText("研究与复核操作")).toBeTruthy();
+  expect(view.container.textContent).not.toMatch(/private|复算/);
+  view.rerender(<AssistantOperationHistory task={task} events={events.slice(-1)} full />);
+  expect(screen.getByText("已收到意见：请另一位助手复核争点")).toBeTruthy();
+});
+
+it.each([
+  ["succeeded", "单独复算已完成"],
+  ["failed", "单独复算失败"],
+  ["timed_out", "单独复算超时"],
+])("reports a %s review calculation separately from the opinion and the study", (status, description) => {
+  const tool = "research.review";
+  const events = [
+    event(1, "tool_started", { tool, arguments: { mode: "challenge", allow_calculation: true } }),
+    event(2, "model_started", { review_step: "after_calculation" }),
+  ];
+  expect(assistantPhase(task, events).label).toBe("复核助手正在查看单独复算的反馈");
+  events.push(event(3, "tool_completed", { tool, status: "ok", calculation_status: status }));
+  expect(assistantPhase(task, events)).toMatchObject({ active: true, label: "已收到复核意见，" + description });
+  render(<AssistantOperationHistory task={task} events={events} full />);
+  expect(screen.getByText("已收到意见：请另一位助手检查论证漏洞（" + description + "）")).toBeTruthy();
+});
+
+it("keeps a failed review separate from a failure in the parent model", () => {
+  const events = [event(1, "model_failed", { review_step: "initial", outcome: "unknown" })];
+  expect(assistantPhase(task, events)).toMatchObject({ active: true, label: "复核请求未成功，本轮仍在进行" });
+  events.push(event(2, "tool_completed", { tool: "research.review", status: "error" }));
+  expect(assistantPhase(task, events)).toMatchObject({ active: true, label: "未取得复核意见，本轮仍在进行" });
+  events.push(event(3, "model_started"));
+  expect(assistantPhase(task, events).label).toBe("助手正在工作");
+  events.push(event(4, "model_failed", { outcome: "unknown" }));
+  expect(assistantPhase(task, events)).toMatchObject({ active: false, label: "尚未收到完整答复，正在核对任务状态" });
+});
+
+it("distinguishes project operations without exposing file contents or command arguments", () => {
+  vi.setSystemTime(new Date(event(20, "model_progress").at));
+  const project = { project_id: "p", revision: "version" };
+  const phases = [
+    ["research.files", project, "读取项目目录"],
+    ["research.files", { ...project, path: "main.R" }, "读取项目文件"],
+    ["project.inspect", { ...project, action: "search", query: "private" }, "搜索项目"],
+    ["project.inspect", { ...project, action: "diff" }, "比较项目版本"],
+    ["project.inspect", { ...project, action: "software", path: "private" }, "核对软件环境"],
+    ["project.inspect", { ...project, action: "components", query: "private" }, "查找科研组件"],
+    ["project.edit", { ...project, action: "create", new_text: "private" }, "新建项目文件"],
+    ["project.edit", { ...project, action: "replace" }, "修改项目文件"],
+    ["project.edit", { ...project, action: "rename" }, "更改项目路径"],
+    ["code.execute", { project: { ...project, argv: ["private"] }, title: "重跑" }, "运行项目命令（重跑）"],
+  ] as const;
+  const events: Event[] = [];
+  for (const [tool, args, label] of phases) {
+    events.push(event(events.length + 1, "tool_started", { tool, arguments: args }));
+    expect(assistantPhase(task, events).label).toBe(label);
+    events.push(event(events.length + 1, "tool_completed", {
+      tool, status: "ok",
+      execution: tool === "code.execute" ? { title: "重跑", status: "queued" } : undefined,
+    }));
+    if (tool === "project.edit") expect(assistantPhase(task, events).label).toBe("项目新版本已保存");
+    if ("action" in args && args.action === "software")
+      expect(assistantPhase(task, events).label).toBe("已核对软件环境");
+    if ("action" in args && args.action === "components")
+      expect(assistantPhase(task, events).label).toBe("已查阅科研组件目录");
+  }
+  render(<AssistantOperationHistory task={{ ...task, status: "succeeded" }} events={events} />);
+  expect(screen.getByText("项目与分析操作")).toBeTruthy();
+  expect(screen.getByText("已完成：读取项目文件")).toBeTruthy();
+  expect(screen.getByText("已完成：核对软件环境")).toBeTruthy();
+  expect(screen.getByText("已完成：查找科研组件")).toBeTruthy();
+  expect(screen.getByText("已返回执行反馈：运行项目命令（重跑）")).toBeTruthy();
+  expect(screen.queryByText(/private/)).toBeNull();
 });
 
 it("keeps confirmed sample and script outcomes in historical discussion", () => {
@@ -912,6 +1017,16 @@ it("does not describe a deliberate stop as an execution problem or retry", () =>
   const events = [event(1, "code_work", {status:"stopped"})];
   expect(assistantPhase(task, events).label).toContain("已停止");
   expect(assistantPhase(task, [...events, event(2, "model_completed")]).label).not.toMatch(/问题|重试/);
+});
+
+it.each([
+  ["running", "reconnected", "已接回原计算"],
+  ["succeeded", "completed_offline", "已取回原计算结果，等待助手继续"],
+  ["stopped", "checkpoint", "计算中断，已保留检查点"],
+  ["stopped", "rerun_required", "计算中断，无法直接接续"],
+])("reports %s after %s without assuming a new run or final delivery", (status, recovery_state, phrase) => {
+  const events = [event(1, "code_work", { status, recovery_state })];
+  expect(assistantPhase(task, events).label).toContain(phrase);
 });
 
 it.each([

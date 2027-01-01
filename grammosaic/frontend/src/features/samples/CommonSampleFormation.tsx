@@ -2,58 +2,23 @@ import { useState } from "react";
 import { request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
 import { formatNumber } from "../../shared/formatNumber";
+import { sourceNumber } from "../../shared/materials";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { PairingReview } from "./PairingReview";
 import { languageEntries, sampleReason, stageNames, unitNames } from "./sampleReasons";
-
-type SourceIdentity = { source: string; version: string | null };
-type SourceLocation = {
-  source: SourceIdentity;
-  table: string;
-  ordinal: number;
-  path: (string | number)[];
-};
-type UploadedFile = {
-  file?: string;
-  sheet?: string;
-  worksheet_row?: number;
-};
-export type FormationRecord = {
-  id?: string;
-  kind?: "original" | "derived" | "gap";
-  observation_id?: string | null;
-  observation_time?: { raw: number | string | null; year: number | null };
-  location?: SourceLocation | null;
-  uploaded_file?: UploadedFile | null;
-  source?: SourceIdentity | null;
-  execution_ref?: string | null;
-  value?: string | number | null;
-  raw_value?: components["schemas"]["JsonValue"];
-  raw_code?: components["schemas"]["JsonValue"];
-  inputs?: FormationInput[];
-  origins?: {
-    file: string;
-    variable_id: string;
-    scope: string;
-    record_indices?: number[];
-    anchor_indices?: number[];
-  }[];
-};
-
-type FormationInput = Pick<
-  FormationRecord,
-  "observation_id" | "location" | "uploaded_file" | "source" | "execution_ref" | "raw_code" | "raw_value"
-> & { measurement_id: string; object_key: string; roles?: string[] };
+import { RecordIdentity, type FormationRecord } from "./RecordIdentity";
+import { ObservationActions } from "../evidence/EvidenceReader";
 
 type FormationStage = components["schemas"]["SampleFormationStage"];
 
 export type FormationRow = FormationRecord & {
   id: string;
   label?: string | null;
-  object_key?: string | null;
   language_key?: string | null;
   society_key?: string | null;
+  member_indices?: number[];
+  source_groups?: Record<string, string>;
   exclusions?: { column_id?: string | null; reason: string }[];
   records?: FormationRecord[];
   materials?: Record<
@@ -123,125 +88,30 @@ function FormationSummary({
   );
 }
 
-export function RecordIdentity({ record }: { record: FormationRecord }) {
-  const {
-    location,
-    uploaded_file: uploadedFile,
-    observation_id: observationId,
-    execution_ref: executionRef,
-  } = record;
-  if (record.kind === "gap") return <>无原观察</>;
-  const source = location?.source ?? record.source;
-  return (
-    <>
-      {record.kind === "derived" && <span>加工记录</span>}
-      {record.observation_time && (
-        <span>这条记录所指的时期　{String(record.observation_time.raw ?? "").trim() || "未注明"}</span>
-      )}
-      {source && (
-        <span>
-          {source.source}
-          {location && `　${location.table} 第 ${location.ordinal} 行`}
-        </span>
-      )}
-      {uploadedFile?.file && <span>原件：{uploadedFile.file}</span>}
-      {uploadedFile?.sheet && <span>工作表：{uploadedFile.sheet}</span>}
-      {uploadedFile?.worksheet_row != null && (
-        <span>工作表第 {uploadedFile.worksheet_row} 行</span>
-      )}
-      {observationId && (
-        <span>
-          观察编号 <code>{observationId}</code>
-        </span>
-      )}
-      {record.value != null && record.value !== record.raw_code && (
-        <span>测量值：{record.value}</span>
-      )}
-      {record.raw_code != null && (
-        <span>
-          原始编码：
-          {typeof record.raw_code === "string"
-            ? record.raw_code
-            : JSON.stringify(record.raw_code)}
-        </span>
-      )}
-      {record.raw_value != null && record.raw_value !== record.raw_code &&
-        record.raw_value !== record.value && (
-          <span>来源原值：{JSON.stringify(record.raw_value)}</span>
-        )}
-      {(source?.version || !!location?.path.length || executionRef) && (
-        <details>
-          <summary>版本与定位</summary>
-          {source?.version && <code>数据版本　{source.version}</code>}
-          {!!location?.path.length && (
-            <span>
-              字段路径 <code>{JSON.stringify(location.path)}</code>
-            </span>
-          )}
-          {executionRef && <code>运行记录　{executionRef}</code>}
-        </details>
-      )}
-      {!location &&
-        !uploadedFile &&
-        !observationId &&
-        !executionRef &&
-        "未保存来源行标识"}
-      {!!record.origins?.length && (
-        <details>
-          <summary>计算依据与可追溯范围</summary>
-          {record.origins.map((origin) => (
-            <div
-              key={JSON.stringify([origin.file, origin.variable_id])}
-              className="formation-record"
-            >
-              <code>
-                {origin.file}　{origin.variable_id}
-              </code>
-              {origin.scope === "records"
-                ? `程序声明使用 ${origin.record_indices?.length} 条已定位观察`
-                : origin.scope === "table"
-                  ? "程序声明使用整表，无法分解到单行"
-                  : origin.scope === "unused"
-                    ? "本项未使用这列"
-                    : origin.scope === "anchor"
-                      ? "确定输出对象，未声明参与计算的原行"
-                      : "使用范围未说明，无法确定原行"}
-            </div>
-          ))}
-        </details>
-      )}
-      {!!record.inputs?.length && (
-        <details>
-          <summary>查看直接输入</summary>
-          {record.inputs.map((input, index) => (
-            <div key={index} className="formation-record">
-              {!!input.roles?.length && (
-                <strong>
-                  {input.roles
-                    .map((role) =>
-                      role === "anchor" ? "输出对象" : "计算输入",
-                    )
-                    .join("、")}
-                </strong>
-              )}
-              <code>{input.measurement_id}</code>
-              <code>{input.object_key}</code>
-              <RecordIdentity record={input} />
-            </div>
-          ))}
-        </details>
-      )}
-    </>
-  );
-}
-
 export function SourceRecords({
   row,
   columnName,
+  research,
+  sampleRef,
+  columnId,
+  audit,
 }: {
   row: FormationRow;
   columnName: (column: string) => string;
+  research: string;
+  sampleRef: string;
+  columnId?: string | null;
+  audit?: components["schemas"]["AuditPosition"];
 }) {
+  const reading = (record: FormationRecord, column?: string | null) => (
+    <>
+      <RecordIdentity record={record} />
+      {column && (
+        <ObservationActions research={research} sampleRef={sampleRef} column={column}
+          record={record} audit={audit} label={row.label} />
+      )}
+    </>
+  );
   const materials = Object.entries(row.materials ?? {});
   if (materials.length === 0 && !row.records?.length) {
     return row.location ||
@@ -250,7 +120,7 @@ export function SourceRecords({
       row.execution_ref ||
       row.source ? (
       <div className="formation-record">
-        <RecordIdentity record={row} />
+        {reading(row, columnId)}
       </div>
     ) : (
       "—"
@@ -268,14 +138,14 @@ export function SourceRecords({
           ))}
           {material.records.map((record, index) => (
             <div key={record.id ?? index} className="formation-record">
-              <RecordIdentity record={record} />
+              {reading(record, column)}
             </div>
           ))}
         </div>
       ))}
       {row.records?.map((record, index) => (
         <div key={record.id ?? index} className="formation-record">
-          <RecordIdentity record={record} />
+          {reading(record, columnId)}
         </div>
       ))}
     </details>
@@ -338,7 +208,12 @@ export function CommonSampleFormation({
     readFormation(body!, signal),
   );
   const rows = rowsRead.value?.formation_rows;
-  const columnName = (column: string) => sample.columns[column]?.name ?? column;
+  const columnName = (column: string) => {
+    const material = sample.columns[column];
+    const name = material?.name ?? column;
+    const code = sourceNumber(material?.measurement_id ?? column);
+    return code && !name.includes(code) ? `${code}　${name}` : name;
+  };
   const chooseStage = (index: number) => {
     setSelection(selection === index ? null : index);
     setOffset(0);
@@ -406,18 +281,30 @@ export function CommonSampleFormation({
         <>
           <p className="formation-stage-summary">
             {stageName(stage)}　{stage.count.toLocaleString()} {unitNames[stage.unit] ?? stage.unit}
-            {stage.language_count > 0 && `，涉及 ${languageEntries(stage.language_count, stage.language_object_levels)}`}
-            {stage.society_count > 0 && `，涉及 ${stage.society_count.toLocaleString()} 个社会`}
+            {stage.language_count > 0 && (!stage.object_counts || stage.language_object_levels) &&
+              `，涉及 ${languageEntries(stage.language_count, stage.language_object_levels)}`}
+            {stage.society_count > 0 && !stage.object_counts && `，涉及 ${stage.society_count.toLocaleString()} 个社会`}
             {stage.unit === "fixed_link_or_unlinked_original" && "。候选记录数不能用作配对总数。"}
           </p>
+          {stage.object_counts && (
+            <div className="formation-counts" role="group" aria-label="按该材料的原始对象计数">
+              <span>有记录 <b>{stage.object_counts.with_record.toLocaleString()}</b></span>
+              <span>有取值 <b>{stage.object_counts.with_value.toLocaleString()}</b></span>
+              <span>单列可用 <b>{stage.object_counts.eligible.toLocaleString()}</b></span>
+              {!single && <span>进入共同样本 <b>{stage.object_counts.contributing.toLocaleString()}</b></span>}
+              <small>同一对象只计一次</small>
+            </div>
+          )}
           {stage.exclusion_counts &&
             Object.keys(stage.exclusion_counts).length > 0 && (
               <div className="formation-reasons">
-                <span>同一成员可能有多种排除原因</span>
+                {Object.keys(stage.exclusion_counts).length > 1 && (
+                  <span>同一成员可能有多种排除原因</span>
+                )}
                 {Object.entries(stage.exclusion_counts).map(
                   ([reason, count]) => (
                     <strong title={reason} key={reason}>
-                      {sampleReason(reason)} {count}
+                      {sampleReason(reason)} {count.toLocaleString()}
                     </strong>
                   ),
                 )}
@@ -444,7 +331,7 @@ export function CommonSampleFormation({
                   <thead>
                     <tr>
                       <th scope="col">成员</th>
-                      <th scope="col">排除原因</th>
+                      <th scope="col">{stage.object_counts ? "纳入情况" : "排除原因"}</th>
                       <th scope="col">来源行标识</th>
                     </tr>
                   </thead>
@@ -464,6 +351,12 @@ export function CommonSampleFormation({
                             .map((key) => (
                               <code key={key}>{key}</code>
                             ))}
+                          {row.source_groups?.["dplace.societies.main_focal_year"] && (
+                            <small>社会参照年 {row.source_groups["dplace.societies.main_focal_year"]}</small>
+                          )}
+                          {row.source_groups?.["dplace.societies.xd_id"] && (
+                            <small>跨调查对照 {row.source_groups["dplace.societies.xd_id"]}</small>
+                          )}
                         </th>
                         <td>
                           {row.exclusions?.length ? (
@@ -474,18 +367,23 @@ export function CommonSampleFormation({
                                     key={JSON.stringify([column, reason])}
                                     title={reason}
                                   >
-                                    {column && <>{columnName(column)}：</>}
+                                    {column && column !== stage.column_id && <>{columnName(column)}：</>}
                                     {sampleReason(reason)}
                                   </li>
                                 ),
                               )}
                             </ul>
+                          ) : row.member_indices ? (
+                            row.member_indices.length
+                              ? single ? "已纳入" : `进入共同样本 ${row.member_indices.length} 行`
+                              : "单列可用，未进入共同样本"
                           ) : (
                             "—"
                           )}
                         </td>
                         <td>
-                          <SourceRecords row={row} columnName={columnName} />
+                          <SourceRecords row={row} columnName={columnName} research={research}
+                            sampleRef={rootRef} columnId={stage.column_id} />
                         </td>
                       </tr>
                     ))}

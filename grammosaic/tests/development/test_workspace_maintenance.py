@@ -1,6 +1,7 @@
 """Exercise maintenance against disposable stores without starting the service."""
 
 import asyncio
+import shutil
 import sqlite3
 import threading
 from contextlib import closing
@@ -20,9 +21,10 @@ from grammosaic.research.workspace import ResearchService
 from scripts.ops import inspect_state
 from scripts.ops.initialize_workspace import initialize
 from scripts.ops.reset_researches import reset
-from scripts.ops.restore_workspace import restore_runtime
+from scripts.ops.restore_workspace import restore_runtime, snapshot_runtime
+from tests.fixtures.research_archives import packed, send
 from tests.fixtures.workspace import clients as clients
-from tests.fixtures.workspace import create
+from tests.fixtures.workspace import create, op
 
 
 @pytest.mark.parametrize("uri", [False, True])
@@ -34,11 +36,14 @@ def test_existing_file_is_backed_up_and_shared_by_readers(tmp_path, monkeypatch,
     with closing(sqlite3.connect(path)) as old:
         old.execute("CREATE TABLE original(value)")
     address = path.as_uri() + "?mode=rw&uri=true&timeout=2" if uri else f"{path}?timeout=2"
-    config = ResourceConfig(runtime_root=root, database_url_override="sqlite+pysqlite:///" + address)
+    config = ResourceConfig(
+        runtime_root=root, database_url_override="sqlite+pysqlite:///" + address
+    )
     initialize(config)
     [backup] = (root / "backups").glob("*.sqlite3")
     with closing(sqlite3.connect(backup)) as before:
-        assert before.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("original",)]
+        tables = before.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        assert tables == [("original",)]
     monkeypatch.setattr(inspect_state, "ResourceConfig", lambda: config)
     assert inspect_state.inspect()["counts"] == {"users": 0, "sessions": 0}
     db = Database(config.database_url)
@@ -100,6 +105,67 @@ def test_restored_workspace_requires_registered_upload_bytes(clients, recovery_r
     original.write_bytes(data)
     restore_runtime(cfg.runtime_root, target, current=cfg.runtime_root)
     assert (target / relative).read_bytes() == data
+
+
+def test_recover_all_project_versions_once_without_collecting_unreferenced_files(
+    clients, recovery_root, monkeypatch,
+):
+    client, _, cfg = clients
+    rid = create(client)["id"]
+    body = packed(
+        ("项目/main.R", b"x <- 1"), ("项目/data.csv", b"x\n1"), ("项目/done", b""), ("out/", b"")
+    )
+    imported = send(client, rid, body)
+    imported.raise_for_status()
+    first = imported.json()["project"]
+    url = f"/api/researches/{rid}/projects/{first['id']}"
+
+    def change(base, **fields):
+        response = client.post(url, json=op(base_revision=base["revision"], **fields))
+        response.raise_for_status()
+        return response.json()
+
+    edit = change(first, action="edit", path="项目/main.R", text="x <- 2")
+    rename = change(edit, action="rename", path="项目", new_path="更名")
+    change(rename, action="restore", restore_revision=first["revision"])
+    root, saved, target = cfg.runtime_root, recovery_root / "saved", recovery_root / "restored"
+    folder = root / "uploads" / rid
+    originals = {d.name: (d / "original").read_bytes() for d in folder.iterdir()}
+    assert len(originals) == 5
+    assert originals[first["id"]] == body
+    history = next(key for key, data in originals.items() if data == b"x <- 2")
+    unused = folder / uuid4().hex
+    unused.mkdir()
+    (unused / "original").symlink_to(folder / history / "original")
+    copies = []
+    original_copy = shutil.copyfile
+
+    def track(src, dest, *args, **kwargs):
+        if src.name == "original":
+            copies.append(src.parent.name)
+        return original_copy(src, dest, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", track)
+        info = snapshot_runtime(root, saved)
+    assert sorted(copies) == sorted(originals)
+    assert info["uploads"] == {
+        "registered_files": 1, "public_archives": 0, "project_archives": 1, "project_files": 3,
+    }
+    prior = saved / "uploads" / rid / history / "original"
+    prior.unlink()
+    with pytest.raises(ValueError, match="Missing"):
+        restore_runtime(saved, target, current=root)
+    assert not target.exists()
+    prior.write_bytes(b"x <- 3")
+    with pytest.raises(ValueError, match="differs"):
+        restore_runtime(saved, target, current=root)
+    assert not target.exists()
+    prior.write_bytes(originals[history])
+    restore_runtime(saved, target, current=root)
+    files = target / "uploads" / rid
+    assert {d.name: (d / "original").read_bytes() for d in files.iterdir()} == originals
+    assert not any((d / "original").stat().st_mode & 0o222 for d in files.iterdir())
 
 
 def test_reset_retains_accounts_and_backs_up_parent_and_child_revisions(clients, recovery_root):

@@ -8,7 +8,7 @@ import logging
 import math
 import mimetypes
 import os
-import shutil
+import shlex
 import signal
 import subprocess
 import sys
@@ -23,7 +23,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import research_methods
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, ValidationError, model_validator
 from research_methods.blind_prediction import PredictionStudy
 from sqlalchemy import JSON, func, select, text
 
@@ -42,7 +42,9 @@ from grammosaic.research import (
     code_completion,
     code_dependencies,
     code_images,
+    code_jobs,
     code_progress,
+    project_execution,
 )
 from grammosaic.research.artifact_csv import csv_records
 from grammosaic.research.code_cases import CalculationCase, CaseKey, CaseOutcome
@@ -57,13 +59,19 @@ from grammosaic.research.code_inputs import (
 from grammosaic.research.code_results import ScienceSummary
 from grammosaic.research.code_scheduling import cancel_after_commit
 from grammosaic.research.code_views import CodeViewSummary
-from grammosaic.research.code_workspace import WorkspaceSnapshot, mounted_script, resolve_snapshot
-from grammosaic.research.execution_timing import ExecutionTiming, measured_command, observe
+from grammosaic.research.code_workspace import (
+    WorkspaceSnapshot,
+    resolve_snapshot,
+    script_path,
+    write_script,
+)
+from grammosaic.research.execution_timing import ExecutionTiming
 from grammosaic.research.knowledge import borrowing
 from grammosaic.research.naming import UNTITLED, display_title
 from grammosaic.research.objects import ChoiceOrigin, Operation
 from grammosaic.research.operation_basis import OperationBasis, record_operation, resolve_basis
 from grammosaic.research.private_files import private_directory, remove_tree, writing
+from grammosaic.research.project_execution import ProjectCommand
 from grammosaic.storage.workspace import (
     CodeExitRow,
     CodeRunRow,
@@ -114,6 +122,7 @@ class CodeSettings(Model):
     title: str = Field(min_length=1, max_length=200)
     language: Literal["python", "r"]
     workspace_snapshot: WorkspaceSnapshot | None = None
+    project: ProjectCommand | None = None
     inherit_inputs_from_run_id: str | None = Field(default=None, min_length=1)
     fresh_inputs: bool = False
     repeat_run_id: str | None = Field(default=None, min_length=1)
@@ -147,6 +156,8 @@ class CodeSettings(Model):
             raise ValueError("Case keys must be unique")
         if self.cases and self.assessment:
             raise ValueError("Masked validation requires independent training and test processes")
+        if self.project and (self.cases or self.assessment):
+            raise ValueError("Project commands cannot use case or masked assessment workers.")
         if self.case_keys and (
             not self.repeat_run_id or len(self.case_keys) != len(set(self.case_keys))
         ):
@@ -164,6 +175,7 @@ class CodeCommand(CodeSettings):
                 (
                     self.code,
                     self.workspace_snapshot,
+                    self.project,
                     self.fresh_inputs,
                     self.inputs,
                     self.files,
@@ -180,8 +192,8 @@ class CodeCommand(CodeSettings):
             return self
         if self.fresh_inputs and self.inherit_inputs_from_run_id:
             raise ValueError("Choose fresh inputs or an input run, not both.")
-        if (self.code is None) == (self.workspace_snapshot is None):
-            raise ValueError("Supply either an inline script or one workspace snapshot")
+        if sum(v is not None for v in (self.code, self.workspace_snapshot, self.project)) != 1:
+            raise ValueError("Supply one inline script, workspace snapshot or project command")
         if self.workspace_snapshot:
             python_entry = self.workspace_snapshot.entry.lower().endswith(".py")
             if python_entry != (self.language == "python"):
@@ -189,12 +201,16 @@ class CodeCommand(CodeSettings):
         return self
 
 
+RecoveryState = Literal["reconnected", "completed_offline", "checkpoint", "rerun_required"]
+
+
 class RecoveryFile(Model):
-    """An exact file from a failed program, with no artifact URL or scientific identity."""
+    """A verified recovery input, with no artifact URL or scientific identity."""
 
     name: str
     size: int
     sha256: str
+    checkpoint: bool = False
 
 
 class CodeArtifact(Model):
@@ -233,6 +249,7 @@ class ReplaceArtifact(Operation):
 
 
 class CodeRun(CodeSettings):
+    project_members: dict[str, str | None] = Field(default_factory=dict, exclude_if=lambda v: not v)
     timing: ExecutionTiming = Field(default_factory=ExecutionTiming)
     progress: code_progress.RunProgress | None = Field(default=None, exclude_if=lambda v: v is None)
     dependency_ids: list[str] = Field(default_factory=list)
@@ -252,6 +269,7 @@ class CodeRun(CodeSettings):
     started_at: str | None = None
     finished_at: str | None = None
     interrupted_at: Literal["preparation", "queued", "running"] | None = None
+    recovery_state: RecoveryState | None = Field(default=None, exclude_if=lambda v: v is None)
     stdout: str = ""
     stderr: str = ""
     exit_code: int | None = None
@@ -286,6 +304,11 @@ class CodeRunSummary(Model):
     title: str
     language: Literal["python", "r"]
     status: code_basis.RunStatus
+    background: bool | None = None
+    auto_background: bool | None = None
+    interrupted_at: Literal["preparation", "queued", "running"] | None = None
+    recovery_state: RecoveryState | None = Field(default=None, exclude_if=lambda v: v is None)
+    recovery_file_count: int | None = None
     created_at: str
     queued_at: str | None = None
     started_at: str | None = None
@@ -352,7 +375,7 @@ def _validate_artifact_location(row, artifact_name, row_indices, selection_ids):
 
 _INTERNAL_FIELDS = {
     "chart_operations", "task_context", "delivery_context", "continuation_task_id",
-    "background_notice", "artifact_replacements",
+    "background_notice", "artifact_replacements", "waiting_sha256",
 }
 
 
@@ -377,11 +400,14 @@ def list_runs(service, owner, research_id):
         # decode every original input dataset on each workspace refresh.
         fields = [
             name for name in CodeRunSummary.model_fields
-            if name not in {"analysis_id", "progress", "output_links"}
+            if name not in {"analysis_id", "progress", "output_links", "recovery_file_count"}
         ]
         rows = session.execute(
             select(
                 *(CodeRunRow.payload[name].label(name) for name in fields),
+                func.json_array_length(CodeRunRow.payload["recovery_files"]).label(
+                    "recovery_file_count"
+                ),
                 code_basis.array_fields(CodeRunRow, "resolved_files", {"name": "name"}),
                 code_basis.array_fields(
                     CodeRunRow,
@@ -440,11 +466,17 @@ def pairing_directory(service, owner, research_id):
         ]
 
 
-def read_run_fields(service, owner, research_id, run_id, *fields, include_stdout_flag=False):
+def read_run_fields(
+    service, owner, research_id, run_id, *fields, include_stdout_flag=False, array_fields=None
+):
     """Read selected frozen fields without decoding other inputs, logs or artifacts."""
     with service.database.session() as session:
         service.require_owner(session, owner, research_id)
         columns = [CodeRunRow.payload[key].label(key) for key in fields]
+        columns.extend(
+            code_basis.array_fields(CodeRunRow, key, selection)
+            for key, selection in (array_fields or {}).items()
+        )
         if include_stdout_flag:
             columns.append((CodeRunRow.payload["stdout"].as_string() != "").label("has_stdout"))
         result = session.execute(
@@ -484,17 +516,18 @@ def revision_source(service, owner, research_id, head, analysis_id=None):
         if snapshot := saved["workspace_snapshot"]:
             helpers = dict(snapshot["files"])
             helpers.pop(snapshot["entry"])
-            if mounted_script(entry) in {mounted_script(name) for name in helpers}:
+            if entry in helpers:
                 raise InvalidInputError(
                     "The entry name collides with an inherited helper. "
                     "Choose a different working filename."
                 )
-    return (
-        WorkspaceSnapshot(entry=entry, files={entry: head["revision"], **helpers}),
-        origin,
-        analysis_id,
-        bool(bindings and not origin),
-    )
+    try:
+        selected = WorkspaceSnapshot(entry=entry, files={entry: head["revision"], **helpers})
+    except ValidationError as error:
+        raise InvalidInputError(
+            "The inherited script paths conflict. Select an explicit workspace snapshot."
+        ) from error
+    return selected, origin, analysis_id, bool(bindings and not origin)
 
 
 def read_run(service, owner, research_id, run_id):
@@ -647,18 +680,40 @@ def replace_artifact(service, owner, research_id, command, *, task_context=None)
         return result
 
 
-def stop(service, owner, research_id, run_id):
+def stop(service, owner, research_id, run_id, *, task_context=None):
     release_group = False
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         service.require_owner(session, owner, research_id)
         row = _row(session, research_id, run_id)
+        if task_context is not None:
+            from grammosaic.errors import InvalidAuthorizationError
+            from grammosaic.research.background_work import _change_query, responsible_turn
+            from grammosaic.research.mandates import check_operation
+
+            task = service.check_task(session, research_id, task_context)
+            check_operation(session, task, {"edit"})
+            if row.payload.get("background"):
+                authorized = session.scalar(
+                    _change_query(session, task).where(CodeRunRow.id == run_id).exists().select()
+                )
+            else:
+                context = responsible_turn(row.payload) or {}
+                authorized = (
+                    context.get("task_id") == task.id
+                    and context.get("generation") == task.generation
+                )
+            if not authorized:
+                raise InvalidAuthorizationError(
+                    "Only stop runs belonging to this work. For an explicit withdrawal in a "
+                    "follow-up use finish.delivery_change.stop_run_ids."
+                )
         payload = dict(row.payload)
         if payload["status"] in {"queued", "running"}:
             cancel_after_commit(session, service, row)
             release_group = payload.get("background") and payload.get("task_context")
             payload["status"] = "stopped"
-            payload["error"] = "Stopped by researcher"
+            payload["error"] = "助手已停止这项计算。" if task_context else "研究者已停止这项计算。"
             payload["finished_at"] = utc_now_iso()
             row.payload = payload
             _record_code_work(session, row)
@@ -668,16 +723,10 @@ def stop(service, owner, research_id, run_id):
     return read_run(service, owner, research_id, run_id)
 
 
-def _sandbox(root, language, timeout_seconds=None, entry=None, *, grouped=False):
-    from .code_environment import FILE_LIMIT_BYTES, SANDBOX_TIMEZONE, TMPFS_LIMIT_BYTES
+def _runtime_mounts(executables):
+    """Shared interpreter binaries. Neither an input directory nor a writable host path."""
+    from .code_environment import TMPFS_LIMIT_BYTES
 
-    executable = sys.executable if language == "python" else shutil.which("Rscript")
-    if not executable:
-        raise InvalidInputError("The maintained R runtime is unavailable")
-    # Python discovers pyvenv.cfg through the entry path, even when it links
-    # to a separate interpreter. Inventory and execution use that same entry.
-    path = Path(executable)
-    executable = str(path.parent.resolve() / path.name if language == "python" else path.resolve())
     args = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
     args += [
         "--proc", "/proc", "--dev", "/dev", "--size", str(TMPFS_LIMIT_BYTES), "--tmpfs", "/tmp",
@@ -685,7 +734,7 @@ def _sandbox(root, language, timeout_seconds=None, entry=None, *, grouped=False)
     for directory in ("/usr", "/bin", "/lib", "/lib64"):
         if Path(directory).exists():
             args += ["--ro-bind", directory, directory]
-    if language == "r":
+    if "r" in executables:
         # R's Sys.which uses /usr/bin/which, whose Debian alternatives link
         # leaves /usr. Expose only its executable target, not host /etc.
         which = Path("/usr/bin/which")
@@ -694,42 +743,52 @@ def _sandbox(root, language, timeout_seconds=None, entry=None, *, grouped=False)
             if not target.is_absolute():
                 target = which.parent / target
             args += ["--ro-bind", str(which.resolve()), str(target)]
-    prefix = Path(sys.prefix).resolve() if language == "python" else Path(executable).parent.parent
-    prefixes = [prefix]
-    if language == "python":
-        base = Path(sys.base_prefix).resolve()
-        if base != prefix:
-            prefixes.insert(0, base)  # Interpreter, shared libraries and standard library.
-    for directory in prefixes:
+    prefixes = []
+    if "python" in executables:
+        prefixes.extend([Path(sys.base_prefix).resolve(), Path(sys.prefix).resolve()])
+    if "r" in executables:
+        prefixes.append(Path(executables["r"]).parent.parent)
+    for directory in dict.fromkeys(prefixes):
         if not directory.is_relative_to("/usr"):
             args += ["--ro-bind", str(directory), str(directory)]
+    return args
+
+
+def _sandbox(root, language, timeout_seconds=None, entry=None, *, grouped=False, project=None):
+    from .code_environment import (
+        CITATION_MODULE,
+        FILE_LIMIT_BYTES,
+        R_COMPONENTS,
+        SANDBOX_TIMEZONE,
+        interpreters,
+    )
+
+    executables = interpreters()
+    if language not in executables:
+        raise InvalidInputError("The maintained R runtime is unavailable")
+    executable = executables[language]
+    if not project:
+        executables = {language: executable}
+    args = _runtime_mounts(executables)
+    bins = dict.fromkeys(str(Path(e).parent) for e in executables.values())
     package = Path(__file__).resolve().parents[1]
     args += ["--ro-bind", str(package), str(package)]
     methods_package = Path(research_methods.__file__).resolve().parent
     args += ["--ro-bind", str(methods_package), str(methods_package)]
-    if language == "r":
+    import_dirs = [str(package.parent), str(methods_package.parent)]
+    if "python" in executables:
+        args += ["--ro-bind", str(CITATION_MODULE), "/opt/sources/research_data/citations.py"]
+        import_dirs.append("/opt/sources")
+    if "r" in executables:
+        prefix = Path(executables["r"]).parent.parent
         for variable, directory in (("PROJ_DATA", "proj"), ("GDAL_DATA", "gdal")):
             resource = prefix / "share" / directory
             if resource.is_dir():
                 args += ["--setenv", variable, str(resource)]
-        args += ["--setenv", "RESEARCH_METHODS_R", str(methods_package / "dependence/components.R")]
-        args += [
-            "--setenv", "RESEARCH_REGRESSION_R",
-            str(methods_package / "models/bayesian_regression/regression_input.R"),
-        ]
-        args += [
-            "--setenv", "WORKBENCH_PREDICTION_R", str(package / "research/prediction_worker.R")
-        ]
-        args += ["--setenv", "WORKBENCH_PROGRESS_R", str(package / "research/progress.R")]
-        args += ["--setenv", "WORKBENCH_REGRESSION_R", str(package / "research/regression_view.R")]
-        args += ["--setenv", "RESEARCH_RESULTS_R", str(methods_package / "results.R")]
-        args += ["--setenv", "RESEARCH_REFERENCES", str(methods_package / "method_references.json")]
-        args += [
-            "--setenv",
-            "RESEARCH_PRIOR_R",
-            str(methods_package / "models/bayesian_regression/prior.R"),
-        ]
-        args += ["--setenv", "RESEARCH_VALIDATION_R", str(methods_package / "validation.R")]
+        roots = {"grammosaic": package, "research_methods": methods_package}
+        for variable, location in R_COMPONENTS.items():
+            library, relative = location.split("/", 1)
+            args += ["--setenv", variable, str(roots[library] / relative)]
     args += [
         "--bind",
         str(root / "work"),
@@ -747,13 +806,13 @@ def _sandbox(root, language, timeout_seconds=None, entry=None, *, grouped=False)
         str(root / "files.json"),
         "/work/files.json",
         "--chdir",
-        "/work",
+        str(Path("/work/project") / project.cwd) if project else "/work",
         "--setenv",
         "HOME",
         "/tmp",
         "--setenv",
         "PATH",
-        str(Path(executable).parent) + ":/usr/bin:/bin",
+        ":".join([*bins, "/usr/bin", "/bin"]),
         "--setenv",
         "LANG",
         "C.UTF-8",
@@ -778,11 +837,16 @@ def _sandbox(root, language, timeout_seconds=None, entry=None, *, grouped=False)
         "1",
     ]
     scripts = root / "scripts"
-    script_path = f"/work/scripts/{mounted_script(entry)}" if entry is not None else "/work/script"
+    entry_path = f"/work/scripts/{script_path(entry)}" if entry is not None else "/work/script"
     if entry is not None:
         args += ["--ro-bind", str(scripts), "/work/scripts"]
     if grouped:
         args += ["--ro-bind", str(root / "cases.json"), "/work/cases.json"]
+    if project:
+        args += [
+            "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
+            "--setenv", "PYTHONPATH", ":".join(import_dirs),
+        ]
     args += [
         "--",
         "/usr/bin/prlimit",
@@ -790,18 +854,21 @@ def _sandbox(root, language, timeout_seconds=None, entry=None, *, grouped=False)
         "--nofile=1024",
         *([f"--cpu={timeout_seconds}"] if timeout_seconds is not None else []),
         "--",
-        executable,
     ]
+    if project:
+        # The project's argv is data until *after* both option terminators.
+        # Only the fixed runtime executable may reach the host inventory.
+        return [*args, *project.argv], executable
+    args.append(executable)
     if language == "python":
         # Use this release's packages, including editable development installs;
         # only the package directories above are exposed to the calculation.
-        import_dirs = [str(package.parent), str(methods_package.parent)]
         if entry is not None:
             import_dirs.append("/work/scripts")
         bootstrap = (
             "import sys, runpy; "
             f"sys.path[:0] = {import_dirs!r}; "
-            f"scope = runpy.run_path({script_path!r}, run_name='__main__')"
+            f"scope = runpy.run_path({entry_path!r}, run_name='__main__')"
         )
         if grouped:
             bootstrap += (
@@ -812,7 +879,7 @@ def _sandbox(root, language, timeout_seconds=None, entry=None, *, grouped=False)
         args += ["--vanilla"]
         if grouped:
             args.append(str(package / "research/case_worker.R"))
-        args.append(script_path)
+        args.append(entry_path)
     return args, executable
 
 
@@ -848,8 +915,12 @@ def _record_code_work(session, run_row):
             payload={
                 "kind": "code_work",
                 "at": utc_now_iso(),
-                "data": {"run_id": run_row.id, "status": run["status"],
-                         "background": bool(run.get("background")), "title": run["title"]},
+                "data": {
+                    "run_id": run_row.id, "status": run["status"],
+                    "background": bool(run.get("background")), "title": run["title"],
+                    **({"recovery_state": run["recovery_state"]}
+                       if run.get("recovery_state") else {}),
+                },
             },
         )
     )
@@ -861,8 +932,10 @@ def _execution_source(service, owner, research_id, command):
     scripts = {}
     origin = command.inherit_inputs_from_run_id
     snapshot = command.workspace_snapshot
+    if command.project:
+        fields["code"] = shlex.join(command.project.argv)
     if command.repeat_run_id:
-        from grammosaic.research.code_environment import repeat_basis
+        from grammosaic.research.code_environment import repeat_basis, verify_script_paths
 
         origin = command.repeat_run_id
         original = read_run_fields(
@@ -872,12 +945,15 @@ def _execution_source(service, owner, research_id, command):
             origin,
             "language",
             "workspace_snapshot",
+            "project",
             "code",
             "science_choices",
             "cases",
             "status",
             "interrupted_at",
             "environment",
+            "timeout_seconds",
+            "started_at",
         )
         if original["language"] != command.language:
             raise InvalidInputError("Repeat a saved run in its original language.")
@@ -885,13 +961,15 @@ def _execution_source(service, owner, research_id, command):
             raise ConflictError("This calculation is still active.")
         env = original["environment"] or {}
         if not env.get("invocation_sha256") or (
-            not env.get("runtime_sha256") and original["interrupted_at"] != "queued"
+            original["interrupted_at"] != "queued"
+            and (not env.get("runtime_sha256") or not original["started_at"])
         ):
             raise InvalidInputError(
                 "Preparation did not finish. There is no verified execution to repeat. "
                 "Run the saved script as a new calculation with its original inputs."
             )
         saved = repeat_basis(service, owner, research_id, origin)
+        verify_script_paths(saved["invocation"])
         cases = original["cases"] or []
         if command.case_keys:
             cases = [item for item in cases if item["key"] in command.case_keys]
@@ -899,7 +977,9 @@ def _execution_source(service, owner, research_id, command):
                 raise InvalidInputError("Select case keys that belong to the saved calculation.")
         fields.update(
             cases=cases,
+            timeout_seconds=command.timeout_seconds or original["timeout_seconds"],
             workspace_snapshot=original["workspace_snapshot"],
+            project=original["project"],
             code=original["code"],
             science_choices=original["science_choices"],
         )
@@ -914,9 +994,10 @@ def _execution_source(service, owner, research_id, command):
             origin = entry_origin
     if command.repeat_run_id:
         originals = saved["invocation"]["scripts"]
+        label = "<argv>" if fields["project"] else "<inline>"
         if originals != {
             key: hashlib.sha256(value.encode()).hexdigest()
-            for key, value in (scripts or {"<inline>": fields["code"]}).items()
+            for key, value in (scripts or {label: fields["code"]}).items()
         }:
             raise ConflictError("Saved source no longer matches the recorded program.")
     if origin:
@@ -950,7 +1031,7 @@ def _execution_source(service, owner, research_id, command):
             inherit_inputs_from_run_id=origin,
         )
     if fields["assessment"] and (
-        fields["cases"] or
+        fields["cases"] or fields["project"] or
         len(fields["files"]) != 1 or fields["inputs"] or fields["source_refs"]
     ):
         raise InvalidInputError(
@@ -964,6 +1045,16 @@ def execute(service, owner, research_id, command, task_context=None):
     command = CodeCommand.model_validate(command)
     with writing(service, research_id, "code-runs", owner=owner):
         return _execute(service, owner, research_id, command, task_context)
+
+
+def _launch_spec(root, run):
+    args, executable = _sandbox(
+        root, run.language, run.timeout_seconds,
+        run.workspace_snapshot.entry if run.workspace_snapshot else None,
+        grouped=bool(run.cases), project=run.project,
+    )
+    # The host frame must never be mounted into either of the fold sandboxes.
+    return (None if run.assessment else args), executable
 
 
 def _execute(service, owner, research_id, command, task_context):
@@ -995,6 +1086,10 @@ def _execute(service, owner, research_id, command, task_context):
                 raise ConflictError("Operation ID already used for different code")
             return _output(record, previous.payload)
         source = service.check_task(session, research_id, task_context)
+        if source is not None:
+            from grammosaic.research.mandates import check_operation
+
+            check_operation(session, source, {"compute"})
         if task_context and source and source.payload.get("delegation_id"):
             task_context = {**task_context, "delegation_id": source.payload["delegation_id"]}
         basis = resolve_basis(session, record, command.operation_basis)
@@ -1044,6 +1139,10 @@ def _execute(service, owner, research_id, command, task_context):
     root = _root(service, run.research_id, run.id)
     try:
         (root / "work" / "outputs").mkdir(parents=True)
+        if run.cases:
+            code_cases.freeze(root, run.cases)
+        if run.project:
+            run.project_members = project_execution.manifest(service, owner, run)
         if run.dependency_ids:
             immediate = [f for f in run.files if not code_dependencies.deferred(run, f)]
             run.resolved_files = resolve_files(
@@ -1062,20 +1161,16 @@ def _execute(service, owner, research_id, command, task_context):
             (root / "scripts").mkdir()
             (root / "work" / "scripts").mkdir()
             for name, source_code in scripts.items():
-                (root / "scripts" / mounted_script(name)).write_text(source_code, encoding="utf-8")
+                write_script(root / "scripts", name, source_code.encode())
         # Mount targets exist before the writable directory is bound.
         (root / "work" / "input.json").touch()
         (root / "work" / "script").touch()
-        entry = run.workspace_snapshot.entry if run.workspace_snapshot else None
-        if run.cases:
-            code_cases.freeze(root, run.cases)
-        args, executable = _sandbox(
-            root, command.language, command.timeout_seconds, entry, grouped=bool(run.cases)
-        )
-        if run.assessment:
-            # The host frame must never be mounted into either of the fold sandboxes.
-            args = None
+        args, executable = _launch_spec(root, run)
         (root / "command.json").write_text(command.model_dump_json(), encoding="utf-8")
+        if run.dependency_ids:
+            waiting = code_dependencies.waiting_fingerprint(
+                root, run, args, executable, owner, task_context
+            )
     except Exception as error:
         run.status, run.error = "failed", f"{type(error).__name__}: {error}"
         return _finish(service, owner, research_id, run, task_context)
@@ -1093,6 +1188,8 @@ def _execute(service, owner, research_id, command, task_context):
             borrowing.register(session, owner, run, task_context)
             run.queued_at = utc_now_iso()
             _save_execution(row, run)
+            if run.dependency_ids:
+                row.payload = {**row.payload, "waiting_sha256": waiting}
             _record_code_work(session, row)
             if binding_id is not None and not run.dependency_ids:
                 session.get(CodeWorkingRunRow, binding_id).ready = True
@@ -1153,6 +1250,9 @@ def _save_execution(row, run):
     # Never replace a committed transfer with the worker's earlier snapshot.
     row.payload = {
         **run.model_dump(mode="json"),
+        # The current view can include an inferred or reassigned analysis.
+        # Idempotent retries must still compare to the admitted command.
+        "analysis_id": row.payload.get("analysis_id"),
         **{k: v for k, v in row.payload.items() if k in _INTERNAL_FIELDS},
     }
 
@@ -1181,7 +1281,13 @@ def _check_execution_task(service, session, research_id, context, background, as
 
         record = session.get(ResearchRecord, research_id)
         value = find(record, identity)
-        if value["status"] in {"completed", "stopped", "failed", "interrupted"}:
+        resumed = (
+            assigned and value["status"] == "interrupted" and task is not None
+            and task.payload.get("delegation_id") == identity
+            and task.id == value.get("task_id")
+            and not task.payload.get("withdrawn")
+        )
+        if value["status"] in {"completed", "stopped", "failed", "interrupted"} and not resumed:
             raise StaleVersionError("原研究委托已停止或结束，后台代码已停止。")
         transferred = (
             context.get("delegation_id") == identity
@@ -1234,43 +1340,9 @@ def _accepts_result(row, run, task_context):
     )
 
 
-class _CodeTimeout(TimeoutError):
-    def __init__(self, exit_code: int | None = None):
-        super().__init__("Code execution exceeded its time limit")
-        self.exit_code = exit_code
-
-
-def _invoke(args, stdout, stderr, active, deadline, timing, stop=None, *, overlays=None):
-    """One deadline and cancellation boundary for all processes of an execution."""
-    active()
-    if time.monotonic() >= deadline:
-        raise _CodeTimeout()
-    with (
-        borrowing.overlays(args, overlays) as (bound, handles),
-        measured_command(bound, timing) as argv,
-    ):
-        process = subprocess.Popen(
-            argv, stdout=stdout, stderr=stderr, env={}, start_new_session=True,
-            **({"pass_fds": handles} if handles else {}),
-        )
-        try:
-            with observe(process, timing, stop) as wait:
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    try:
-                        # Local stops interrupt wait immediately. Recheck externally
-                        # revoked permissions without a DB query on every short poll.
-                        return wait(min(remaining, 3.0 if stop is not None else 0.25))
-                    except subprocess.TimeoutExpired:
-                        active()
-                        if stop is not None and stop.is_set():
-                            raise ConflictError("Calculation withdrawn") from None
-        finally:
-            _kill(process)
-    # Only the deadline branch reaches here. wait() has reaped this process.
-    raise _CodeTimeout(process.returncode)
+def _invoke(args, stdout, stderr, job, deadline, stop=None, *, overlays=None):
+    """The initial submission is the only path that can start a new interpreter."""
+    return job.launch(args, stdout, stderr, deadline, stop, overlays)
 
 
 def _work(service, owner, research_id, run, args, task_context, executable):
@@ -1308,13 +1380,10 @@ def _record_launch_failure(service, owner, research_id, run_id, operation_id, ta
     _publish(service, owner, research_id, run, task_context, notify=True)
 
 
-def _run_calculation(service, owner, research_id, run, args, task_context, executable):
-    root = _root(service, run.research_id, run.id)
+def _execution_check(service, owner, research_id, run, task_context):
     borrowed = borrowing.identities(run)
-    stop_signal = getattr(service.numerical_executor, "stop_signal", None)
-    cancelled = stop_signal(run.id) if stop_signal else None
 
-    def active():
+    def active(*, external=False):
         with service.database.session() as session:
             service.require_owner(session, owner, research_id)
             current = session.execute(
@@ -1332,13 +1401,47 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
                 raise ConflictError(error or "Code execution stopped")
             borrowing.check(session, owner, borrowed)
             code_images.check_run(service, owner, run, session=session)
-            _check_execution_task(service, session, research_id, task_context, background, assigned)
+            task = _check_execution_task(
+                service, session, research_id, task_context, background, assigned
+            )
+            if external and task is not None:
+                from grammosaic.research.mandates import check_operation
 
+                check_operation(session, task, {"compute", "external"})
+                if assigned and task_context and task.id != task_context["task_id"]:
+                    original = session.get(TaskRow, task_context["task_id"])
+                    check_operation(session, original, {"compute", "external"})
+
+    return active
+
+
+def _run_calculation(service, owner, research_id, run, args, task_context, executable):
+    root = _root(service, run.research_id, run.id)
+    borrowed = borrowing.identities(run)
+    stop_signal = getattr(service.numerical_executor, "stop_signal", None)
+    cancelled = stop_signal(run.id) if stop_signal else None
+
+    active = _execution_check(service, owner, research_id, run, task_context)
+    order_seed = None
+    detached = False
     try:
         active()
         from grammosaic.research import code_environment
 
         if run.dependency_ids:
+            expected = code_dependencies.claim_wait(service, run)
+            if not expected:
+                return read_run(service, owner, research_id, run.id)
+            # Check the bytes at use, not merely on startup. The upstream
+            # computation may take hours after this observation was restored.
+            try:
+                current = code_dependencies.waiting_fingerprint(
+                    root, run, args, executable, owner, task_context
+                )
+            except (OSError, ValueError):
+                current = None
+            if current != expected:
+                return _lost_execution(service, owner, run, task_context, verified_wait=False)
             try:
                 with run.timing.measure("bind_ms"):
                     code_dependencies.bind(service, owner, root, run)
@@ -1349,14 +1452,34 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
 
         try:
             with run.timing.measure("environment_ms"):
-                run.environment = code_environment.record(root, run, executable)
+                if run.project:
+                    from grammosaic.research import project_software, software_build
+
+                    prepared = project_software.prepare(service, owner, run, root, active)
+                    run.environment = code_environment.record(
+                        root, run, executable, prepared=prepared
+                    )
+                    report = prepared[1]
+                    if report.failure:
+                        raise InvalidInputError(
+                            f"项目环境未恢复，未启动命令。{report.failure.message}"
+                        )
+                    if (root / "library").exists():
+                        args = software_build.mount(args, root)
+                else:
+                    run.environment = code_environment.record(root, run, executable)
         except subprocess.TimeoutExpired as error:
             raise RuntimeError(
                 "Environment inventory timed out before the program started. "
                 "Use a new execution with the same script and inputs, not repeat_run_id."
             ) from error
-        if run.repeat_run_id:
-            code_environment.check_repeat(service, owner, research_id, root, run)
+        try:
+            invocation = code_environment.verify_mounts(root, run)
+            if run.repeat_run_id:
+                code_environment.check_repeat(service, owner, research_id, invocation, run)
+        except (ConflictError, NotFoundError) as error:
+            # A preparation failure keeps its runtime evidence and background notification.
+            raise InvalidInputError(str(error)) from error
         (root / "environment.json").write_text(json.dumps(run.environment), encoding="utf-8")
         with service.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -1395,48 +1518,56 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
         with (root / "stdout.txt").open("wb") as stdout, (root / "stderr.txt").open("wb") as stderr:
             deadline = time.monotonic() + run.timeout_seconds if run.timeout_seconds else math.inf
             overlays = borrowing.payloads(service, owner, run) if borrowed else {}
-            if run.assessment:
-                from .assessment import evaluate
-
-                evaluate(
-                    root, run,
-                    lambda argv: _invoke(
-                        argv, stdout, stderr, active, deadline, run.timing, cancelled
-                    ),
-                    order_seed=order_seed,
-                    frame=next(iter(overlays.values())) if overlays else None,
-                )
-                run.exit_code = 0
-            else:
-                if run.language == "python":
-                    args = code_environment.with_public_fonts(service, args)
-                run.exit_code = _invoke(
-                    args, stdout, stderr, active, deadline, run.timing, cancelled,
-                    **({"overlays": overlays} if overlays else {}),
-                )
-            active()
-            run.status = "succeeded" if run.exit_code == 0 else "failed"
-    except TimeoutError as error:
-        if isinstance(error, _CodeTimeout):
-            run.exit_code = error.exit_code
-        run.status, run.error = "timed_out", str(error)
+            if run.language == "python" and not run.assessment:
+                args = code_environment.with_public_fonts(service, args)
+            if run.project:
+                project_execution.checkout(service, owner, root, run)
+            job = code_jobs.Observation(service, owner, run, task_context, active, order_seed)
+            run.exit_code = _invoke(
+                args, stdout, stderr, job, deadline, cancelled,
+                **({"overlays": overlays} if overlays else {}),
+            )
+            # After exit consult the committed study status. A shutdown or
+            # deletion can follow the cancellation signal before publication.
+            job.verify(None)
+            if run.status == "running":
+                run.status = "succeeded" if run.exit_code == 0 else "failed"
+    except code_jobs.Detached:
+        detached = True
+        return read_run(service, owner, research_id, run.id)
+    except code_jobs.Lost:
+        return _lost_execution(service, owner, run, task_context)
     except NotFoundError:
         return None
     except ConflictError as error:
         run.status, run.error = "stopped", str(error)
+    except InvalidInputError as error:
+        run.status, run.error = "failed", str(error)
     except Exception as error:
         run.status, run.error = "failed", f"{type(error).__name__}: {error}"
+    finally:
+        if run.project and not detached and not code_jobs.alive(root):
+            _discard_installation(root)
     try:
         return _finish(service, owner, research_id, run, task_context)
     except NotFoundError:
         return None
 
 
-def _finish(service, owner, research_id, run, task_context):
-    run.finished_at = utc_now_iso()
+def _discard_installation(root):
+    for directory in (root / "library", root / "work" / "project"):
+        with suppress(OSError):
+            remove_tree(directory)
+
+
+def _finish(service, owner, research_id, run, task_context, *, notify=True):
+    run.finished_at = run.finished_at or utc_now_iso()
     try:
         with run.timing.measure("collect_ms"):
-            outputs = code_completion.collect(_root(service, run.research_id, run.id), run)
+            outputs = (
+                code_completion.collect(_root(service, run.research_id, run.id), run)
+                if run.started_at else {}
+            )
     except (OSError, ValueError) as error:
         run.status, run.error = "failed", f"无法核对计算原件，未采用这些结果。{diagnostic(error)}"
         code_completion.discard_unverified(run)
@@ -1444,7 +1575,7 @@ def _finish(service, owner, research_id, run, task_context):
     try:
         with run.timing.measure("seal_ms"):
             code_completion.seal(service, owner, run, task_context, outputs)
-        return _publish(service, owner, research_id, run, task_context, notify=True)
+        return _publish(service, owner, research_id, run, task_context, notify=notify)
     except NotFoundError:
         raise
     except Exception as error:
@@ -1497,7 +1628,7 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
         row = session.get(CodeRunRow, run.id)
         if row is None:
             run.status = "stopped"
-            run.error = "Originating user turn was withdrawn"
+            run.error = "原问题已撤回，计算已停止。"
             return run
         if row.research_id != research_id:
             raise NotFoundError("本研究中没有该代码运行")
@@ -1517,6 +1648,9 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
                 return result
             return _output(record, row.payload)
         _delivery_mode(run, row)
+        if not notify and not run.background:
+            # Startup registration has no surviving foreground caller.
+            run.background = run.auto_background = True
         previous = row.payload["status"]
         assigned = row.payload.get("delivery_context")
         try:
@@ -1557,7 +1691,10 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
                     {
                         "kind": "code_run",
                         "run_id": run.id,
-                        "fields": ["inputs", "source_refs", "resolved_files"],
+                        "fields": [
+                            "inputs", "source_refs", "resolved_files",
+                            *(["project", "project_members"] if run.project else []),
+                        ],
                         "files": [
                             {"name": item.name, "sha256": item.sha256}
                             for item in run.resolved_files
@@ -1611,56 +1748,232 @@ def _retry_callback(service, owner, research_id, run_id, context):
         service.code_completed(owner, research_id, run_id, context)
 
 
-def recover(service, *, shutting_down=False):
-    """Restore saved launch state without automatically executing an arbitrary script twice."""
+def _interrupted(service, session, row, *, cannot_verify=False, attempt=None):
+    from grammosaic.research import code_milestones
     from grammosaic.research.background_work import mark, responsible_turn
 
-    unresolved = set() if shutting_down else code_completion.restore(service)
+    # Input freezing ends at admission. The worker inventories the
+    # interpreter later, so an empty manifest cannot identify this stage.
+    stage = row.payload["status"] if row.payload.get("queued_at") else "preparation"
+    if row.payload.get("dependency_ids") and not row.payload.get("environment"):
+        stage = "preparation"
+    saved = []
+    root = _root(service, row.research_id, row.id)
+    if (
+        stage == "running" and not cannot_verify and not row.payload.get("assessment")
+        and not root.is_symlink() and not root.parent.is_symlink() and not code_jobs.alive(root)
+        and attempt and code_jobs.started(root, attempt)
+    ):
+        saved = code_milestones.recover(root, attempt)
+    notice = {
+        "preparation": "服务中断时仍在准备输入，脚本尚未开始。请核对输入后重新提交。",
+        "queued": "服务中断时计算仍在排队，尚未启动。可以用这次保存的脚本和输入重新提交。",
+        "running": (
+            "原进程已中断。已保留程序保存的检查点，可核对后从这里继续。"
+            if saved else "原进程已不在运行，未找到可核验的退出记录和检查点。需要重新计算。"
+        ),
+    }
+    row.payload = {
+        **row.payload,
+        "status": "stopped",
+        "interrupted_at": stage,
+        "recovery_state": "checkpoint" if saved else "rerun_required",
+        **({"recovery_files": saved} if saved else {}),
+        "finished_at": utc_now_iso(),
+        "error": (
+            "已确认程序退出，但无法核对本次运行的原件。请检查运行记录，系统未重新执行。"
+            if cannot_verify else notice[stage]
+        ),
+    }
+    if row.payload.get("background") and (context := responsible_turn(row.payload)):
+        recipient = session.get(TaskRow, context["task_id"])
+        delegation = context.get("delegation_id")
+        if recipient and recipient.generation == context["generation"]:
+            delegation = delegation or recipient.payload.get("delegation_id")
+        mark(row, delegation)
+        row.payload = {
+            **row.payload,
+            "background_notice": {
+                **(row.payload.get("background_notice") or {}),
+                "service_interrupted": True,
+            },
+        }
+    _record_code_work(session, row)
+
+def _lost_execution(service, owner, run, task_context, *, notify=True, verified_wait=True):
+    """Never infer scientific success from files left by a vanished process."""
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
-        for row in session.scalars(
-            select(CodeRunRow).where(
-                CodeRunRow.payload["status"].as_string().in_(["queued", "running"]),
-                # A confirmed exit can still be indexing in the live executor.
-                CodeRunRow.id.not_in(select(CodeExitRow.run_id)) if shutting_down else True,
+        record = service.owned(session, owner, run.research_id)
+        row = _row(session, run.research_id, run.id)
+        if not _accepts_result(row, run, task_context) or session.get(CodeExitRow, run.id):
+            return _output(record, row.payload)
+        assigned = row.payload.get("delivery_context")
+        try:
+            borrowing.check(session, owner, borrowing.identities(run))
+            code_images.check_run(service, owner, run, session=session)
+            _check_execution_task(
+                service, session, run.research_id, task_context, row.payload["background"], assigned
             )
-        ):
-            # Input freezing ends at admission. The worker inventories the
-            # interpreter later, so an empty manifest cannot identify this stage.
-            stage = row.payload["status"] if row.payload.get("queued_at") else "preparation"
-            if row.payload.get("dependency_ids") and not row.payload.get("environment"):
-                stage = "preparation"
-            cancel_after_commit(session, service, row)
-            notice = {
-                "preparation": "服务中断时仍在准备输入，脚本尚未开始。请核对输入后重新提交。",
-                "queued": "服务中断时计算仍在排队，尚未启动。可以用这次保存的脚本和输入重新提交。",
-                "running": "服务中断，运行中的计算未能确认完成。请核对已有结果后决定是否重新执行。",
-            }
+        except ConflictError as error:
             row.payload = {
-                **row.payload,
-                "status": "stopped",
-                "interrupted_at": stage,
-                "finished_at": utc_now_iso(),
-                "error": (
-                    "已确认程序退出，但无法核对本次运行的原件。请检查运行记录，系统未重新执行。"
-                    if row.id in unresolved else notice[stage]
-                ),
+                **row.payload, "status": "stopped", "finished_at": utc_now_iso(),
+                "error": str(error),
             }
-            if row.payload.get("background") and (context := responsible_turn(row.payload)):
-                recipient = session.get(TaskRow, context["task_id"])
-                delegation = context.get("delegation_id")
-                if recipient and recipient.generation == context["generation"]:
-                    delegation = delegation or recipient.payload.get("delegation_id")
-                mark(row, delegation)
+        else:
+            root = _root(service, run.research_id, run.id)
+            _interrupted(
+                service, session, row, cannot_verify=os.path.lexists(root / "exit.json"),
+                attempt=code_jobs.identity(owner, run, task_context),
+            )
+            if not verified_wait:
                 row.payload = {
                     **row.payload,
-                    "background_notice": {
-                        **(row.payload.get("background_notice") or {}),
-                        "service_interrupted": True,
-                    },
+                    "error": (
+                        "等待上游结果期间，无法核对原输入或运行环境。"
+                        "脚本未启动，请核对后重新提交。"
+                    ),
                 }
-            _record_code_work(session, row)
+        result = _output(record, row.payload)
         session.commit()
+    if registered := getattr(service.numerical_executor, "registered", None):
+        registered(run.id, unavailable=True)
+    callback = getattr(service, "code_completed", None)
+    if result.interrupted_at and result.background and notify and callback:
+        callback(owner, run.research_id, run.id, assigned or task_context)
+    return result
+
+
+def _reattach(service, owner, run, context, *, live=True):
+    """Only observe an existing execution. No submission or interpreter launch."""
+    research_id = run.research_id
+    root = _root(service, research_id, run.id)
+    active = _execution_check(service, owner, research_id, run, context)
+    job = code_jobs.Observation(service, owner, run, context, active)
+    try:
+        with writing(service, research_id, "code-runs", owner=owner):
+            try:
+                stop = service.numerical_executor.stop_signal(run.id) if live else None
+                job.verify(stop)
+                job.wait(stop)
+                job.verify(stop)
+            except code_jobs.Detached:
+                return
+            except code_jobs.Lost:
+                return _lost_execution(service, owner, run, context, notify=live)
+            except ConflictError as error:
+                code_jobs.cancel(root)
+                while code_jobs.alive(root):
+                    time.sleep(0.05)
+                run.status, run.error = "stopped", str(error)
+            finally:
+                if run.project and not code_jobs.alive(root):
+                    _discard_installation(root)
+            return _finish(service, owner, research_id, run, context, notify=live)
+    except NotFoundError:
+        code_jobs.cancel(root)
+
+
+def recover(service, *, shutting_down=False):
+    """Registrations first, then attach observers. A restart never launches user code."""
+    from grammosaic.storage.workspace import ResearchRecord
+
+    scheduler = service.numerical_executor
+    if shutting_down and hasattr(scheduler, "detaching"):
+        scheduler.detaching.set()
+    unresolved = set() if shutting_down else code_completion.restore(service)
+    monitor = []
+    payload = CodeRunRow.payload
+    pending = payload["status"].as_string().in_(["queued", "running"])
+    if not shutting_down:
+        # A stop can commit just before a crash prevents its callback.
+        pending |= (
+            (payload["status"].as_string() == "stopped")
+            & payload["started_at"].as_string().is_not(None)
+            & payload["interrupted_at"].as_string().is_(None)
+        )
+    with service.database.session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        rows = session.execute(
+            select(CodeRunRow, ResearchRecord.owner_id)
+            .join(ResearchRecord, ResearchRecord.id == CodeRunRow.research_id)
+            .where(
+                pending,
+                CodeRunRow.id.not_in(select(CodeExitRow.run_id)) if shutting_down else True,
+            )
+        )
+        for row, owner in rows:
+            if row.payload["status"] == "stopped":
+                if not row.id or Path(row.id).name != row.id or row.id == "..":
+                    continue
+                root = _root(service, row.research_id, row.id)
+                if not root.is_symlink() and code_jobs.alive(root):
+                    code_jobs.cancel(root)
+                    run = _output(session.get(ResearchRecord, row.research_id), row.payload)
+                    monitor.append((owner, run, row.payload.get("task_context")))
+                continue
+            if (
+                row.payload["status"] == "queued" and row.payload.get("waiting_sha256")
+                and row.id not in unresolved
+            ):
+                # Verification boots may inspect existing work but must not dispatch it.
+                continue
+            if row.payload["status"] == "running" and row.id not in unresolved:
+                context = row.payload.get("task_context")
+                run = _output(session.get(ResearchRecord, row.research_id), row.payload)
+                root = _root(service, row.research_id, row.id)
+                state = code_jobs.inspect(root, code_jobs.identity(owner, run, context))
+                # The original API request is gone, even for a short run.
+                if not run.background:
+                    run.background = run.auto_background = True
+                if not shutting_down:
+                    run.recovery_state = state
+                    monitor.append((owner, run, context))
+                _save_execution(row, run)
+                continue
+            cancel_after_commit(session, service, row)
+            _interrupted(service, session, row, cannot_verify=row.id in unresolved)
+        session.commit()
+    for owner, run, context in monitor:
+        if run.recovery_state == "reconnected" or run.status == "stopped":
+            scheduler.observe_existing(run, _reattach, service, owner, run, context)
+        else:
+            _reattach(service, owner, run, context, live=False)
+
+
+def resume_waiting(service):
+    """Reinstall only intact waits which have never acquired a launch claim."""
+    from grammosaic.storage.workspace import ResearchRecord
+
+    with service.database.session() as session:
+        waits = [
+            (record.owner_id, _output(record, payload), payload.get("task_context"))
+            for record, payload in session.execute(
+                select(ResearchRecord, CodeRunRow.payload)
+                .join(CodeRunRow, ResearchRecord.id == CodeRunRow.research_id)
+                .where(
+                    CodeRunRow.payload["status"].as_string() == "queued",
+                    CodeRunRow.payload["waiting_sha256"].as_string().is_not(None),
+                )
+            )
+        ]
+    scheduler = service.numerical_executor
+    for owner, run, context in waits:
+        root = _root(service, run.research_id, run.id)
+        if scheduler.scheduled(run.id):
+            continue
+        try:
+            _execution_check(service, owner, run.research_id, run, context)()
+            args, executable = _launch_spec(root, run)
+            if not run.dependency_ids or run.started_at:
+                raise ValueError("Unverified dependency wait")
+        except (ValueError, OSError, ConflictError, NotFoundError, InvalidInputError):
+            _lost_execution(service, owner, run, context, verified_wait=False)
+            continue
+        scheduler.submit_run(
+            run, _work, service, owner, run.research_id, run, args, context, executable
+        )
+        code_dependencies.catch_up(service, run)
 
 
 def _safe_file(root, name):
@@ -1791,9 +2104,20 @@ def verified_artifact(service, owner, research_id, run_id, name):
 
 def recovery_input(service, owner, research_id, run_id, name):
     """No asynchronous binding or normal result reader may opt in on the caller's behalf."""
-    catalog = read_run_fields(service, owner, research_id, run_id, "status", "recovery_files")
+    catalog = read_run_fields(
+        service, owner, research_id, run_id,
+        "status", "recovery_files", "interrupted_at", "recovery_state",
+    )
     saved = next((i for i in catalog["recovery_files"] or [] if i["name"] == name), None)
-    if catalog["status"] != "failed" or saved is None:
+    if saved and saved.get("checkpoint") and (
+        catalog["status"] == "stopped" and catalog["interrupted_at"] == "running"
+        and catalog["recovery_state"] == "checkpoint"
+    ):
+        from grammosaic.research import code_milestones
+
+        entry = RecoveryFile.model_validate(saved)
+        return code_milestones.read_checkpoint(_root(service, research_id, run_id), entry), entry
+    if catalog["status"] != "failed" or saved is None or saved.get("checkpoint"):
         raise InvalidInputError("No verified recovery file with this name in that failed run")
     entry = RecoveryFile.model_validate(saved)
     directory = _root(service, research_id, run_id) / "work" / "outputs"
@@ -1999,10 +2323,12 @@ def read_bound_input(service, run, name, *, pointer=None):
         return public_record(item,data,pointer)
     preview = item.preview if item.preview is not None else file_preview(data, item.format)
     original = item.provenance.get("upload")
+    project_file = item.provenance.get("project_file")
     return {
         "id": run.id,
         "input_file": name,
         **({"original": upload_location(original)} if original else {}),
+        **({"project_file": project_file} if project_file else {}),
         **({"source_table": source_table_summary(item.provenance)}
            if item.kind == "source_table" else {}),
         "format": item.format,

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 from contextlib import ExitStack, closing, contextmanager
@@ -13,8 +14,9 @@ from tempfile import TemporaryDirectory
 
 from sqlalchemy import select, text
 
+from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.platform.database import Database
-from grammosaic.research.archives import public_original
+from grammosaic.research.archives import public_original, validate_project_paths
 from grammosaic.research.privacy import (
     apply_decisions,
     journal_path,
@@ -178,7 +180,7 @@ def _public_archives(uploads, execute, owner, research_id):
         if operations.setdefault(operation, key) != key:
             raise ValueError("Inconsistent archive references")
         if item.get("public_source") is None:
-            continue  # Local ZIP imports store only the accepted members.
+            continue  # Local originals are registered by their project, never inferred here.
         if not isinstance(key, str) or not key or key in members:
             raise ValueError("Invalid public archive reference")
         record = {"operation": operation, **public_original(item)}
@@ -204,23 +206,137 @@ def _public_archives(uploads, execute, owner, research_id):
     return archives
 
 
-def _copy_assets(source, root):
-    """Only registered owners select directories. Never traverse redirected subtrees."""
+def _project_blobs(execute, rid, summaries, uploads, reserved):
+    """Follow this study's immutable manifests only, including files absent from the head."""
+    from grammosaic.research.projects import ProjectSummary
 
-    def copy(*parts):
+    materials = {item["id"]: item for item in uploads}
+    projects = {}
+    for value in summaries:
+        project = ProjectSummary.model_validate(value, strict=True)
+        if (not re.fullmatch("[a-f0-9]{32}", project.id)
+                or project.id in projects or project.id in reserved):
+            raise ValueError("Conflicting project identity")
+        projects[project.id] = project
+        if project.sha256 is not None:
+            if not project.archive_id:
+                raise ValueError("Missing project archive identity")
+            yield "project_archives", project.id, value
+        elif project.archive_id is not None or project.size is not None:
+            raise ValueError("Incomplete project archive")
+
+    heads, owners = {}, {}
+    for key, revision, generation, action, raw in execute(
+        "SELECT project_id, id, generation, action, payload -> '$.members' "
+        "FROM workspace_project_revisions WHERE research_id = ? ORDER BY project_id, generation",
+        (rid,),
+    ):
+        project = projects.get(key)
+        if not project or generation != heads.get(key, (0,))[0] + 1:
+            raise ValueError("Missing or unregistered project revision")
+        if generation == 1 and action != ("import" if project.sha256 else "copy"):
+            raise ValueError("Inconsistent project origin")
+        members = json.loads(raw or "null")
+        if not isinstance(members, dict) or not members:
+            raise ValueError("Missing project directory")
+        if any(not isinstance(m, dict) or m.get("kind") not in ("directory", "file")
+               for m in members.values()):
+            raise ValueError("Invalid project member")
+        paths = {path: item["kind"] == "directory" for path, item in members.items()}
+        if not project.sha256 and (len(paths) != 1 or any(paths.values())):
+            raise ValueError("A project copy must contain only its selected file")
+        try:
+            validate_project_paths(paths)
+        except InvalidInputError as exc:
+            raise ValueError("Invalid project recovery path") from exc
+        heads[key] = (generation, revision, sum(not directory for directory in paths.values()))
+        for item in members.values():
+            blob, file_id = item.get("blob_id"), item.get("file_id")
+            if item["kind"] == "directory":
+                if (blob, file_id, item.get("sha256"), item.get("size")) != (None, None, None, 0):
+                    raise ValueError("Unexpected project directory content")
+                continue
+            if not isinstance(blob, str) or not re.fullmatch("[a-f0-9]{32}", blob):
+                raise ValueError("Invalid project file reference")
+            if owners.setdefault(blob, key) != key:
+                raise ValueError("Invalid cross-project file reference")
+            if file_id is not None:
+                material = materials.get(blob) or {}
+                archive = material.get("archive") or {}
+                if (file_id != blob or not project.archive_id or material.get("public_source")
+                        or archive.get("id") != project.archive_id
+                        or archive.get("sha256") != project.sha256):
+                    raise ValueError("Project material belongs to a different archive")
+            elif blob in reserved or blob in projects:
+                raise ValueError("Project blob aliases a registered upload")
+            yield "project_files", blob, item
+    if heads != {key: (p.generation, p.revision, p.file_count) for key, p in projects.items()}:
+        raise ValueError("Project directory differs from its registered head")
+
+
+def _copy_checkpoint(path, target, record):
+    from grammosaic.research.code import RecoveryFile
+    from grammosaic.research.code_milestones import read_checkpoint
+
+    entry = RecoveryFile.model_validate(record, strict=True)
+    name = entry.name
+    if (not 0 < len(name.encode()) <= 255 or name in {".", ".."} or "/" in name or "\\" in name
+            or not name.isprintable()):
+        raise ValueError("Invalid checkpoint name")
+    try:
+        data = read_checkpoint(path.parent, entry)
+    except ConflictError as exc:
+        raise ValueError("Missing or changed recovery checkpoint") from exc
+    target.write_bytes(data)
+
+
+def _distributions(path, expected):
+    """Check the full package record. The display summary includes at most five packages."""
+    from grammosaic.research.project_software import ProjectSoftwareRecord
+
+    report = ProjectSoftwareRecord.model_validate(json.loads(path.read_bytes()).get("record"))
+    sources = [item for item in report.packages if item.source != "installed"]
+    if [item.model_dump(exclude_none=True) for item in sources] != expected:
+        raise ValueError("Software distributions differ from the recorded runtime")
+    for package in sources:
+        url = package.url or ""
+        name = Path(url).name
+        if package.language == "python":
+            valid = package.source == "PyPI" and re.fullmatch(
+                r"https://files\.pythonhosted\.org/packages/[\da-f/]+/[A-Za-z0-9_.+-]+\.whl", url
+            )
+        else:
+            archive = f"{package.name}_{package.version}.tar.gz"
+            base = "https://cran.r-project.org/src/contrib"
+            valid = package.source == "CRAN" and url in {
+                f"{base}/{archive}", f"{base}/Archive/{package.name}/{archive}",
+            }
+        if not valid or not package.sha256:
+            raise ValueError("Invalid source distribution record")
+        yield {"name": name, "sha256": package.sha256}
+
+
+def _copy_assets(source, root):
+    """Only registered owners select files. Never traverse redirected or scratch subtrees."""
+
+    def copy(*parts, checkpoint=None):
         if any(not name or name in {".", ".."} or Path(name).name != name for name in parts):
             raise ValueError("Invalid recovery path")
         path = source.joinpath(*parts)
-        if path.resolve() != path or path.is_symlink():
+        try:
+            redirected = path.is_symlink() or path.resolve() != path
+        except (RuntimeError, OSError) as exc:
+            raise ValueError("Missing or external recovery file") from exc
+        if redirected:
             raise ValueError("Missing or external recovery file")
-        if not path.exists():
+        if checkpoint is None and not path.exists():
             return  # Verification below distinguishes empty/failed jobs from missing originals.
+        if parts[0] == "uploads" and (not path.is_file() or path.stat().st_nlink != 1):
+            raise ValueError("Missing or external recovery file")
         target = root.joinpath(*parts)
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if path.is_dir():
-            shutil.copytree(path, target, symlinks=True)
-            if any(p.is_symlink() for p in target.rglob("*")):
-                raise ValueError("Missing or external recovery file")
+        if checkpoint is not None:
+            _copy_checkpoint(path, target, checkpoint)
         elif path.is_file():
             shutil.copyfile(path, target)
         else:
@@ -238,41 +354,62 @@ def _copy_assets(source, root):
         copy(*parts)
         verify(root.joinpath(*parts), item)
 
-    counts = {"registered_files": 0, "public_archives": 0}
+    counts = {
+        "registered_files": 0, "public_archives": 0, "project_archives": 0, "project_files": 0,
+    }
+
+    def upload(rid, key, item, category, checked):
+        size = item.get("size")
+        if type(size) is not int or size < 0 or not item.get("sha256"):
+            raise ValueError("Incomplete recovery file reference")
+        path = root / "uploads" / rid / key / "original"
+        identity = (item["sha256"], size)
+        if key in checked:
+            if checked[key] != identity:
+                raise ValueError("Recovery file differs between its references")
+            return path
+        copy("uploads", rid, key, "original")
+        verify(path, item)
+        if path.stat().st_size != size:
+            label = {"registered_files": "registered", "public_archives": "public archive"}
+            kind = label.get(category, "project")
+            raise ValueError(f"Recovery file differs from its {kind} size")
+        path.chmod(0o444)
+        checked[key] = identity
+        counts[category] += 1
+        return path
+
     with read_database(root / "state/accounts.sqlite3") as db:
-        for rid, owner, uploads in db.execute(
-            "SELECT id, owner_id, payload -> '$.files' FROM workspace_researches"
+        for rid, owner, uploads, projects in db.execute(
+            "SELECT id, owner_id, payload -> '$.files', payload -> '$.projects' "
+            "FROM workspace_researches"
         ):
             items = json.loads(uploads or "null") or ()
+            checked = {}
             for key, archive in _public_archives(items, db.execute, owner, rid).items():
-                copy("uploads", rid, key, "original")
-                path = root / "uploads" / rid / key / "original"
-                verify(path, archive)
-                if path.stat().st_size != archive["size"]:
-                    raise ValueError("Recovery file differs from its public archive size")
-                counts["public_archives"] += 1
+                upload(rid, key, archive, "public_archives", checked)
             for item in items:
-                copy("uploads", rid, item["id"], "original")
-                original = root / "uploads" / rid / item["id"] / "original"
-                verify(original, item)
-                if original.stat().st_size != item["size"]:
-                    raise ValueError("Recovery file differs from its registered size")
+                original = upload(rid, item["id"], item, "registered_files", checked)
                 if is_literature_pdf(item):
                     for name in ("prepare", "text.json", "metadata.json", "passages.sqlite3"):
                         copy("uploads", rid, item["id"], name)
                     restore_text(original.parent, db.execute)
-                counts["registered_files"] += 1
-        environments = set()
-        for rid, run, inputs, outputs, recovery, environment, pending in db.execute(
+            for category, key, item in _project_blobs(
+                db.execute, rid, json.loads(projects or "null") or (), items, frozenset(checked)
+            ):
+                upload(rid, key, item, category, checked)
+        environments = {}
+        for rid, run, inputs, outputs, recovery, environment, pending, checkpoint in db.execute(
             "SELECT r.research_id, r.id, r.payload -> '$.resolved_files', "
             "r.payload -> '$.artifacts', r.payload -> '$.recovery_files', "
-            "r.payload -> '$.environment', e.payload -> '$.outputs' FROM workspace_code_runs r "
+            "r.payload -> '$.environment', e.payload -> '$.outputs', "
+            "r.payload ->> '$.status' = 'stopped' AND r.payload ->> '$.interrupted_at' = 'running' "
+            "AND r.payload ->> '$.recovery_state' = 'checkpoint' FROM workspace_code_runs r "
             "LEFT JOIN workspace_code_exits e ON e.run_id = r.id"
         ):
             base = ("code-runs", rid, run)
             for entry in (
                 "script",
-                "scripts",
                 "input.json",
                 "cases.json",
                 "files.json",
@@ -290,8 +427,16 @@ def _copy_assets(source, root):
             for item in json.loads(outputs or "[]"):
                 folder = "views" if item.get("origin") == "authored_view" else "work/outputs"
                 registered(base, folder, item)
-            for item in json.loads(recovery or "[]"):
-                registered(base, "work/outputs", item)
+            saved = json.loads(recovery or "[]")
+            if checkpoint:
+                if len(saved) != 1 or saved[0].get("checkpoint") is not True:
+                    raise ValueError("Incomplete recovery checkpoint")
+                copy(*base, "checkpoint", checkpoint=saved[0])
+            else:
+                for item in saved:
+                    if item.get("checkpoint"):
+                        raise ValueError("Unexpected recovery checkpoint")
+                    registered(base, "work/outputs", item)
             # A confirmed exit may precede publication in this snapshot. Its exact
             # products are recoverable, arbitrary scratch files and symlinks are not.
             proof = json.loads(pending or "null") or {}
@@ -304,19 +449,28 @@ def _copy_assets(source, root):
             for stream, digest in proof.get("streams", {}).items():
                 verify(directory / (stream + ".txt"), {"sha256": digest})
             manifest = json.loads(environment or "null") or {}
-            if key := manifest.get("runtime_sha256"):
-                environments.add(key)
             if key := manifest.get("invocation_sha256"):
                 verify(directory / "invocation.json", {"sha256": key})
-                _verify_invocation(directory, verify)
-        for key in environments:
-            copy("code-runs", "environments", key + ".json")
-            verify(root / "code-runs/environments" / (key + ".json"), {"sha256": key})
+                _verify_invocation(directory, verify, base, registered)
+            runtime = manifest.get("runtime_sha256")
+            if runtime and runtime not in environments:
+                copy("code-runs", "environments", runtime + ".json")
+                path = root / "code-runs/environments" / (runtime + ".json")
+                verify(path, {"sha256": runtime})
+                environments[runtime] = json.loads(path.read_bytes()).get("distributions")
+            distributions = environments.get(runtime)
+            if key := manifest.get("software_sha256"):
+                copy(*base, "software.json")
+                verify(directory / "software.json", {"sha256": key})
+                for item in _distributions(directory / "software.json", distributions):
+                    registered(base, "distributions", item)
+            elif distributions is not None or manifest.get("software"):
+                raise ValueError("Missing project software record")
     return counts
 
 
-def _verify_invocation(directory, verify):
-    from grammosaic.research.code_workspace import mounted_script
+def _verify_invocation(directory, verify, base, registered):
+    from grammosaic.research.code_workspace import script_path
 
     invocation = json.loads((directory / "invocation.json").read_bytes())
     for name, field in (("script", "entry_sha256"), ("files.json", "file_manifest_sha256"),
@@ -324,7 +478,7 @@ def _verify_invocation(directory, verify):
         verify(directory / name, {"sha256": invocation[field]})
     if invocation.get("entry"):
         for name, digest in invocation["scripts"].items():
-            verify(directory / "scripts" / mounted_script(name), {"sha256": digest})
+            registered(base, "scripts", {"name": script_path(name), "sha256": digest})
 
 
 def _hash(path):

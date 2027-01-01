@@ -430,7 +430,7 @@ def withdraw(session, store, research, source, generation):
                 or isinstance(item, dict)
                 and (
                     item.get("id") not in dependent
-                    and (key != "delegations" or item.get("task_id") not in withdrawn)
+                    and (key != "delegations" or item.get("task_id") not in fully_withdrawn)
                     and (key != "products" or item["measurement"]["id"] not in dependent)
                 )
             ]
@@ -535,7 +535,11 @@ def replace_message(store, owner, research_id, command):
 
     from grammosaic.app.research.discussions import freeze_reference
     from grammosaic.assistant.tasks.session import initialize_turn, new_turn
-    from grammosaic.assistant.tasks.store import task_output
+    from grammosaic.assistant.tasks.store import (
+        take_over_delegation,
+        task_output,
+        transferable_delegation,
+    )
     from grammosaic.errors import ConflictError
     from grammosaic.research.user_messages import (
         latest_research_user_event,
@@ -692,6 +696,10 @@ def replace_message(store, owner, research_id, command):
             references=references,
             extra={
                 **({"interrupted_work": interrupted} if interrupted else {}),
+                **({"mandate_changes": [
+                    item for item in old_payload["mandate_changes"]
+                    if item["message_event_id"] < message.event_id
+                ]} if message.generation > 1 and old_payload.get("mandate_changes") else {}),
                 **({"parent_turn": turn} if turn else {}),
                 **(
                     {"inquiry_id": old_payload["inquiry_id"]}
@@ -700,6 +708,16 @@ def replace_message(store, owner, research_id, command):
                 ),
             },
         )
+        # Undoing a reply returns its mandate to the earlier holder, which can
+        # already be stopped by the original handoff. Only rebind that same work.
+        if (
+            predecessor and old_payload.get("delegation_id")
+            and old_payload["delegation_id"] == predecessor.payload.get("delegation_id")
+            and (delegation := transferable_delegation(research, predecessor))
+        ):
+            take_over_delegation(
+                research, predecessor, row, delegation, before_event=message.event_id,
+            )
         initialize_turn(
             session,
             research,

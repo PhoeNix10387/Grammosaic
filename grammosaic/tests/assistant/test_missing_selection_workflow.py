@@ -11,6 +11,7 @@ from grammosaic.assistant.tools.native_bindings import direct_readers
 from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 from grammosaic.assistant.workflows.hosted_prompt import HostedPrompt
 from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.research.discussion_contracts import VisualizationReference
 from grammosaic.research.objects import ExplorationReference, ResearchExplorationQuery
 from grammosaic.research.visualizations import CreateVisualization, create
 from tests.fixtures.foundation import foundation_app as foundation_app
@@ -53,6 +54,32 @@ def test_reference_changes_denominator_and_macroarea_limits_actual_originals(fou
         members = tools.call(ctx, "exploration.missing_records", args)
         assert members.status == "ok", members.error
         assert members.data["value"]["total"] == 46
+        assert "site_indices" not in diagnosis
+        # Both area and family totals must reconstruct the *displayed* base, not all
+        # candidates in that region. WALS macroareas and AUTOTYP areas are distinct.
+        reader = diagnosis["all_groups_read"]
+        for dimension in ("area", "family"):
+            rows, offset = [], 0
+            while offset is not None:
+                groups = tools.call(ctx, reader["tool"], {
+                    **reader["arguments"], "unit": "language", "dimension": dimension,
+                    "limit": 100, "offset": offset,
+                })
+                assert groups.status == "ok", groups.error
+                rows.extend(groups.data["value"]["rows"])
+                offset = groups.data["value"]["next_offset"]
+            assert all("displayed_comparison" in row for row in rows)
+            if dimension == "area":
+                assert sum(row["eligible"] for row in rows) == 2662
+                assert {
+                    row["key"]: row["displayed_comparison"] for row in rows
+                    if row["displayed_comparison"]["denominator"]
+                } == {
+                    "N Australia": {"selected_in_base": 25, "denominator": 63, "joint_in_base": 38},
+                    "S Australia": {"selected_in_base": 21, "denominator": 32, "joint_in_base": 11},
+                }
+            for key in ("selected_in_base", "denominator", "joint_in_base"):
+                assert sum(r["displayed_comparison"][key] for r in rows) == comparison[key]
     finally:
         tools.close()
 
@@ -86,6 +113,8 @@ def test_saved_view_reader_retains_the_displayed_area_denominator_and_exact_site
         assert len(members["object_keys"]) == reading["selected_objects"]
         comparison = members["missing_diagnosis"]["displayed_comparison"]
         assert (comparison["selected_in_base"], comparison["denominator"]) == (46, 95)
+        summary = compact(result.model_dump(mode="json"))["data"]
+        assert summary["common_sample_ref"] == view.data.descriptive.sample_ref
 
         sites = view.data.descriptive.sample_sites
         index, site = next((i, s) for i, s in enumerate(sites) if s.common_usable)
@@ -105,6 +134,99 @@ def test_saved_view_reader_retains_the_displayed_area_denominator_and_exact_site
             stats["full"]["matrix"]["total_weight"] - 1
             == stats["remainder"]["matrix"]["total_weight"]
         )
+    finally:
+        tools.close()
+
+
+def test_saved_pair_selection_keeps_origin_and_distinguishes_loss_of_one_link(foundation_app):
+    client, service = foundation_app
+    rid, _, owner, materials = setup_study(client, service, ["grambank:GB051", "dplace:EA011"])
+    a, b = [m["id"] for m in materials.values()]
+    view = create(
+        service, owner, rid,
+        CreateVisualization(operation_id="pair-origin", title="语言与社会", material_ids=[a, b]),
+    )
+    sample = view.data.descriptive
+    tools = ResearchTools(service, service.config)
+    try:
+        ctx = tools.begin(owner, rid)
+
+        def selection(pattern):
+            request = VisualizationReference(
+                visualization_id=view.id, reading="missing", missing_pattern=pattern
+            )
+            ctx.references = [freeze_reference(service, owner, rid, request)]
+            (receipt,) = read_discussion(tools, ctx)
+            reading = compact(receipt)["data"]
+            assert reading["common_sample_ref"] == sample.sample_ref
+            assert "site_indices" not in str(reading)
+            assert "exploration.diagnose" in direct_readers(tools.tools, reading)
+            return reading["missing_diagnosis"]
+
+        def read(reader, **kwargs):
+            result = tools.call(ctx, reader["tool"], {**reader["arguments"], **kwargs})
+            assert result.status == "ok", result.error
+            return result
+
+        overlap = selection({a: "unknown", b: "source_missing"})
+        assert overlap["pair_coverage"]["pairs"] == 802
+        assert overlap["pair_coverage"]["paired_languages"] == 679
+        assert overlap["cause_overlap"] == [
+            {"candidates": 1, "column_causes": 2, "distinct_causes": 2}
+        ]
+        all_pairs = read(overlap["all_corresponding_pairs_read"]).data["value"]
+        assert all_pairs["base"]["units"] == 802 and all_pairs["base"]["joint"] == 731
+        assert all_pairs["missing_by_column"] == {a: 54, b: 18}
+        assert all_pairs["multiple_unavailable"] == 1
+
+        page = read(overlap["original_records_read"])
+        projection = compact(page.model_dump(mode="json"))
+        assert "exploration.diagnose" in direct_readers(tools.tools, projection)
+        [member] = projection["data"]["value"]["members"]
+        assert member["site"]["name"] == "Lamenu → Epi"
+        assert member["site"]["complete_societies"] == 0
+        assert member["site_index"] > 0
+        assert sample.sample_sites[member["site_index"]].name == member["site"]["name"]
+        reopened = read(member["sample_record_read"]).data["value"]
+        assert reopened["sample_ref"] == sample.sample_ref
+        [record] = reopened["rows"]
+        assert record["label"] == member["site"]["name"]
+        assert set(record["unavailable"]) == {a, b}
+
+        single = selection({b: "source_missing"})
+        listing = read(single["member_names_read"]).data["value"]
+        assert listing["total"] == 17
+        assert {
+            row["language_key"]: row["complete_societies"] for row in listing["rows"]
+            if row["complete_societies"]
+        } == {"grambank:akan1250": 2, "grambank:taha1241": 1, "grambank:utes1238": 14}
+        for row in listing["rows"]:
+            assert row["weight"] is None
+            assert sample.sample_sites[row["site_index"]].name == row["name"]
+        # A paginated or object-filtered reread must preserve the original frame position.
+        index, aweti = next(
+            (i, row) for i, row in enumerate(listing["rows"])
+            if row["language_key"] == "grambank:awet1244"
+        )
+        for kwargs in ({"offset": index}, {"object_key": aweti["society_key"]}):
+            page = read(single["original_records_read"], **kwargs)
+            [member] = compact(page.model_dump(mode="json"))["data"]["value"]["members"]
+            assert member["site_index"] == aweti["site_index"]
+            [negative, absent] = member["columns"]
+            assert absent["reason"] == "source_missing"
+            assert negative["reason"] == "usable"
+            [example] = negative["examples"]
+            assert example["raw_code"] == "GB051-0"
+            assert "raw_record" not in example
+        record = read(example["original_read"]).data["value"]["observation"]["raw_record"]
+        assert record["value_raw"] == "0" and record["source_comment"] == "Reiter 2011:78"
+
+        retained = selection({})
+        siblings = read(
+            retained["member_names_read"], object_key="grambank:akan1250"
+        ).data["value"]["rows"]
+        assert len(siblings) == 2
+        assert [row["weight"] for row in siblings] == [0.5, 0.5]
     finally:
         tools.close()
 

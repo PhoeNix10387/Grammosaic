@@ -164,7 +164,11 @@ it("preserves diagnostic scope, file order and actual membership across the roun
         position: 1,
         values: { point: "1.09" },
         interval_status: "unsupported",
-        relations: [{ ...source, role: "members", row_indices: [2, 0] }],
+        calculation_count: 2,
+        relations: [
+          { ...source, role: "members", row_indices: [2, 0] },
+          { role: "calculation", run_id: "run", artifact_name: "terms.json", sha256: "b" },
+        ],
       },
     ],
   };
@@ -184,6 +188,7 @@ it("preserves diagnostic scope, file order and actual membership across the roun
     within(screen.getByRole("article")).getByText("没有有限估计"),
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /同地区和同组/ }));
+  expect(screen.getByRole("button", { name: "程序记录的计算明细（2 条贡献记录）" })).toBeTruthy();
   expect(screen.queryByText("完全分离")).toBeNull();
   expect(screen.getByText(/尚未归属/)).toBeTruthy();
   expect(

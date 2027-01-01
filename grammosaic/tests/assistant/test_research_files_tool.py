@@ -38,7 +38,9 @@ def test_upload_reader_passes_exact_scope_and_pagination(monkeypatch):
         calls.append(("read", args, kwargs))
         return {"text": "selected page", "page": 3}
 
-    monkeypatch.setattr(files, "list_files", lambda *args: calls.append(("list", args)) or [])
+    monkeypatch.setattr(
+        files, "list_sources", lambda *args: calls.append(("list", args)) or ([], [])
+    )
     monkeypatch.setattr(files, "read_content", read_content)
     host = SimpleNamespace(service=object())
     ctx = SimpleNamespace(owner="alice", research_id="research-a")
@@ -394,8 +396,8 @@ def test_zip_directory_is_one_reader_and_exact_member_is_a_script_input(clients)
     assert study_counts(state)["files"] == len(study["files"]) == 3
     first = state["files"][0]
     assert first["count"] == 2 and first["kind"] == "zip_import"
-    assert first["read"] == {"tool": "research.files", "archive_id": origin["id"]}
-    query = {"archive_id": origin["id"], "limit": 1}
+    assert first["read"] == {"tool": "research.files", "arguments": {"archive_id": origin["id"]}}
+    query = {**first["read"]["arguments"], "limit": 1}
     page = host.call(ctx, "research.files", query).data["value"]
     assert page["files"] == [{**files[0], "complete_file": upload_mount(files[0])}]
     assert page["total"] == 2

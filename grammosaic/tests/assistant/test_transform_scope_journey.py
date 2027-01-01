@@ -30,6 +30,10 @@ def test_propose_then_adopt_and_compare_transformed_values(journey):
             lambda: answer("There are two candidate measurements; none are adopted yet."),
         ],
         automatic=False,
+        scope=dict(
+            mode="research", target="Save candidate measurements as a pending proposal",
+            products=[], forbid=["compute", "adopt", "external"],
+        ),
     )
 
     def study():
@@ -83,6 +87,10 @@ def test_propose_then_adopt_and_compare_transformed_values(journey):
             lambda: answer("The same languages remain available under both readings."),
         ],
         automatic=False,
+        scope=dict(
+            mode="research", target="Adopt both and compare coverage before and after log X",
+            products=[], forbid=["external"],
+        ),
     )
     paired = value("exploration.form")
     assert paired["joint"]["members"] == 3

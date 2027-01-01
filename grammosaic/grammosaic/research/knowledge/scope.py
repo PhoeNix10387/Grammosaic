@@ -215,6 +215,42 @@ def sample_address(value, pointer, *, service):
     return _observation_address(service, row, row.get("location") or {}, match[4])
 
 
+_COMPONENTS = {
+    "observation": ("observations", "observation_id"),
+    "variable": ("variables", "variable_id"),
+    "language": ("languages", "language_id"),
+    "society": ("societies", "society_id"),
+    "chapter": ("chapters", "chapter_id"),
+    "code": ("codes", "code_id"),
+    "dataset": ("datasets", "contribution_id"),
+    "examples": ("examples", "example_id"),
+    "coders": ("contributors", "contributor_id"),
+}
+
+
+def component_address(value, pointer):
+    """The compiler's example and a value citing a book have separate native coordinates."""
+    if not pointer.startswith("/data/value/"):
+        return None
+    part, *tail = pointer.removeprefix("/data/value/").split("/")
+    if part not in _COMPONENTS:
+        return None
+    table, identity = _COMPONENTS[part]
+    row = value.get(part)
+    if isinstance(row, list):
+        if not tail or not tail[0].isdigit():
+            return None
+        index = int(tail.pop(0))
+        row = row[index] if index < len(row) else None
+    if not row or not row.get(identity) or len(tail) > 1 or (tail and tail[0] not in row):
+        return None
+    return _address(
+        value["source_location"]["source"], table, row["_source_row"],
+        tail[0] if tail else None, row[identity],
+        value.get("source_works") if part == "observation" else None,
+    )
+
+
 def public_address(payload, record, *, field=None, works=None):
     """A native row keeps its original ordinal under filtering, projection and reordering."""
     source = {"source": payload["source"], "version": snapshot_version(payload["source_identity"])}
@@ -259,7 +295,10 @@ def native_identity(address):
     if address["type"] == "publication":
         return {
             k: address[k]
-            for k in ("type", "release", "document_id", "file_sha256", "identity", "text_range")
+            for k in (
+                "type", "release", "document_id", "file_sha256", "reading_id",
+                "representation_sha256", "identity", "text_range",
+            )
             if k in address
         }
     return address
@@ -315,6 +354,26 @@ def _works(source):
             yield "identified:" + _label(item)
 
 
+def _coordinates(source):
+    """Facts about a carrier are weaker than facts about a field observation."""
+    address = source["address"]
+    kind = address["type"]
+    if kind == "public" and address.get("table") == "observations":
+        yield "native_row", (address["source"], address["version"], address["ordinal"])
+    if kind not in {"publication", "upload", "page_image", "web"}:
+        return
+    digest = address.get("file_sha256") or address.get("sha256")
+    page = address.get("page")
+    if kind == "upload" and address.get("page_start") == address.get("page_end"):
+        page = address.get("page_start")
+    # A data file may have multiple rows; opening the same CSV is not a page match.
+    if not digest or address.get("rows") is not None:
+        return
+    yield "file", digest
+    if page and not address.get("chapter"):
+        yield "physical_page", (digest, page)
+
+
 def compare_sources(left, right):
     """Same book, same passage and same field observation are distinct relations."""
     sources = []
@@ -324,6 +383,8 @@ def compare_sources(left, right):
         contexts = []
         for i, s in enumerate(row.payload["sources"]):
             linked["location", s["key"]].append(i)
+            for kind, position in _coordinates(s):
+                linked[kind, position].append(i)
             for work in set(_works(s)):
                 linked["work", work].append(i)
             if ctx := s.get("context"):

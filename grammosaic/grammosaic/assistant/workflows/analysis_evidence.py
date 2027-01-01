@@ -57,7 +57,7 @@ _CODING_TABLE = {
 _EDITION = {"table": _CODING_TABLE, "sources": {"excerpt": True, "quote": True}}
 _INPUT_CONTENT = {
     "match": True, "entries": _EDITION, "json_fields": True,
-    "lookup_values": True,
+    "lookup_values": True, "files": {"path": True}, "project": True,
     "left": {"where": True}, "right": {"where": True},
 }
 _ORIGINAL_CONTENT = {
@@ -90,11 +90,25 @@ def _literal_content(receipt):
     value = _VALUE_CONTENT
     if issuer in (None, "research.files"):
         value = {**value, **_TABLE_CONTENT, "lookup": True}
+        if issuer == "research.files":
+            value = {
+                **value, "text": True, "members": True, "member": True,
+                "next_read": True, "complete_file": True,
+            }
+    elif issuer in {"project.inspect", "project.edit"}:
+        value = {
+            **value, "path": True, "new_path": True, "query": True, "results": True,
+            "next_read": True,
+        }
     elif issuer == "code.artifact":
         value = {**value, "columns": True, "selection": _PREVIEW_TABLE,
                  "svg_labels": True, "content_preview": True}
     elif issuer in ("code.execute", "code.read"):
-        value = {**value, "saved_tables": _PREVIEW_TABLE}
+        value = {
+            **value, "saved_tables": _PREVIEW_TABLE, "project_file": True, "project": True,
+            "project_members": True,
+            "resolved_files": {"project_read": True, "provenance": {"project_file": True}},
+        }
     elif issuer == "knowledge.rows":
         value = {**value, "columns": True}
     content = {
@@ -208,7 +222,7 @@ class EvidenceHandles:
                     literal = _literal_content(item)
                 for key, entry in item.items():
                     field = _object_ref_field(key, item)
-                    if key == "source_record" and item.get("kind") == "observation":
+                    if key in {"source_record", "selected_source"}:
                         output[key] = deepcopy(entry)
                     elif (
                         field in _OBJECT_REFS
@@ -252,9 +266,7 @@ class EvidenceHandles:
         if isinstance(value, dict):
             output = {}
             for key, item in value.items():
-                if key in _COLUMN_NAMES or (
-                    key == "source_record" and value.get("kind") == "observation"
-                ):
+                if key in _COLUMN_NAMES or key in {"source_record", "selected_source"}:
                     output[key] = deepcopy(item)
                 elif (
                     _object_ref_field(key, value) in self.object_addresses and isinstance(item, str)

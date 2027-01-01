@@ -163,7 +163,10 @@ def test_previous_analysis_and_change_of_question_on_the_same_table(action_lab, 
             "direction": {"action": "focus", "question_id": questions[1]},
         }
     ]
-    other = log.ask("切到组内比较。", parent_id=parent)
+    other = log.ask(
+        "切到组内比较。", parent_id=parent,
+        scope=dict(mode="research", target="组内比较", products=[], forbid=[]),
+    )
     log.lose = True
     log.ask("现在的依据是？", parent_id=other)
     frame = context(log.requests[-1])

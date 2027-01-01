@@ -51,6 +51,7 @@ const roles: Record<string, string> = {
   denominator: "完整分母",
   numerator: "计入分子的记录",
   contributions: "各项贡献",
+  calculation: "程序记录的计算明细",
   predictions: "逐项预测",
   diagnostic: "核查依据",
   score: "预测评分",
@@ -189,6 +190,8 @@ function Detail({
             title={src.artifact_name}
           >
             {src.label ?? roles[src.role] ?? src.role}
+            {src.role === "calculation" && item.calculation_count != null &&
+              "（" + item.calculation_count + " 条贡献记录）"}
             {src.row_indices &&
               src.row_indices.length > 1 &&
               "（" + src.row_indices.length + " 条）"}

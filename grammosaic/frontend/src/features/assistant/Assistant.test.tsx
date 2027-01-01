@@ -726,6 +726,27 @@ it("reconciles the original request only, even after changing a viewing range wi
   unmount();
 });
 
+it("reconciles only the original independent question even when another draft has no parent", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  mock.mockImplementation(async (_path, options) => {
+    if (!options) return [];
+    bodies.push(JSON.parse(String(options.body)));
+    if (bodies.length === 1) throw Error("unknown");
+    return { id: "received" };
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  const references = [{kind: "report" as const, report_id: "r40"}];
+  await act(async () => {
+    await expect(result.current.send("解释这份报告", {references, new_discussion:true})).rejects.toThrow("unknown");
+    await expect(result.current.send("解释这份报告", {references})).rejects.toThrow("当前草稿已保留");
+  });
+  expect(bodies).toHaveLength(1);
+  await act(async () => { await result.current.unconfirmed!.reconcile(); });
+  expect(bodies[0]).toMatchObject({new_discussion:true, parent_id:null, references});
+  expect(bodies).toEqual([bodies[0], bodies[0]]);
+  unmount();
+});
+
 it("retries the same selected recommendation even when two choices share the text and references", async () => {
   const bodies: Record<string, unknown>[] = [];
   mock.mockImplementation(async (_path, options) => {
@@ -1262,9 +1283,9 @@ it("keeps a follow-up to a waiting task unsent when saving fails", async () => {
   unmount();
 });
 
-it.each([false, true])(
-  "sends a parent only when continuing the discussion (new=%s)",
-  async (newDiscussion) => {
+it.each(["follow", "independent", "default"])(
+  "distinguishes an explicitly independent question from an implicit first question (%s)",
+  async mode => {
     const parent = {
       id: "original-research",
       created_at: "1",
@@ -1282,10 +1303,12 @@ it.each([false, true])(
     await act(async () => {});
     await act(async () => {
       await result.current.send("Correct this term", {
-        parentTaskId: newDiscussion ? null : parent.id,
+        parentTaskId: mode === "follow" ? parent.id : null,
+        ...(mode === "independent" && { new_discussion: true }),
       });
     });
-    expect(body?.parent_id).toBe(newDiscussion ? null : parent.id);
+    expect(body?.parent_id).toBe(mode === "follow" ? parent.id : null);
+    expect(body?.new_discussion).toBe(mode === "independent" ? true : undefined);
     unmount();
   },
 );

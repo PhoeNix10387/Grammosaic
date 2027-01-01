@@ -162,3 +162,32 @@ def test_failure_in_submit_gap_does_not_wait_for_unrelated_slow_source(scope, mo
     assert wait_for_code(state, slow).status == "succeeded"
     assert code.read_run(*state, join.id).status == "failed"
     assert "join" not in started
+
+
+def test_pending_run_preserves_both_script_paths_and_original_bytes(scope):
+    from grammosaic.research import code_environment, code_workspace
+
+    state, gates, _ = scope
+    a = producer(state, "A")
+    cmd = command(a)
+    entry, helper = "a/main.py", "b/main.py"
+    scripts = {
+        entry: cmd.pop("code") + "\nfrom b.main import n\nprint(n)",
+        helper: "n = 7\r\n",
+    }
+    files = {
+        k: code_workspace.save_file(*state, k, text=v)["revision"] for k, v in scripts.items()
+    }
+    child = code.execute(*state, dict(cmd, workspace_snapshot=dict(entry=entry, files=files)))
+    assert child.status == "queued"
+    code_workspace.save_file(
+        *state, helper, base_revision=files[helper], old_text="7", new_text="8"
+    )
+    gates["A"].set()
+    result = wait_for_code(state, child)
+    assert result.status == "succeeded", result.error
+    assert result.stdout.splitlines() == ["frozen A", "7"]
+    invocation = code_environment.describe(*state, child.id)["invocation"]
+    assert set(invocation["scripts"]) == {entry, helper}
+    repeat = code.execute(*state, op(title="Repeat", language="python", repeat_run_id=result.id))
+    assert repeat.stdout == result.stdout

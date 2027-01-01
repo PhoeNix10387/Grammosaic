@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from grammosaic.assistant.project_readings import project_location, project_reading
 from grammosaic.data.sources.table_schemas import locate_tables
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
@@ -13,8 +14,12 @@ from grammosaic.research.code_inputs import upload_location, upload_mount
 class ResearchFilesRead(Model):
     file_id: str | None = Field(default=None, min_length=1)
     archive_id: str | None = Field(default=None, min_length=1)
+    project_id: str | None = Field(default=None, min_length=1)
+    revision: str | None = Field(default=None, min_length=1)
+    directory: str | None = Field(default=None, min_length=1)
+    path: str | None = Field(default=None, min_length=1)
     offset: int = Field(default=0, ge=0)
-    limit: int = Field(default=30, ge=1, le=200)
+    limit: int | None = Field(default=None, ge=1, le=20_000)
     page: int = Field(default=1, ge=1)
     sheet: str | None = Field(default=None, min_length=1)
     lookup_column: str | None = Field(default=None, min_length=1)
@@ -25,6 +30,17 @@ class ResearchFilesRead(Model):
 
     @model_validator(mode="after")
     def validate_view(self):
+        if self.limit is None:
+            self.limit = 4000 if self.path else 30
+        if not self.path and self.limit > 200:
+            raise ValueError("Limit lists and previews to 200 entries per read.")
+        if self.directory and not self.path:
+            raise ValueError("Use directory with one exact filename in path.")
+        if self.project_id or self.revision or self.path:
+            if not (self.project_id and self.revision):
+                raise ValueError("Use a listed project_id and revision together.")
+            if self.file_id or self.archive_id or self.sheet or self.page != 1:
+                raise ValueError("Read a project separately from a material, sheet or PDF page.")
         if self.archive_id and self.file_id:
             raise ValueError("Select an archive_id to list members or a file_id to read one.")
         if self.lookup_column is not None or self.lookup_values is not None:
@@ -66,16 +82,30 @@ def upload_reading(value, *, documents=()):
 
 
 def research_files(host, ctx, args):
-    from grammosaic.research.files import download_link, list_files, read_content
+    from grammosaic.research.files import download_link, list_files, list_sources, read_content
 
+    if args.project_id:
+        return {"value": project_reading(host.service, ctx.owner, ctx.research_id, args)}
     if args.file_id is None:
-        items = list_files(host.service, ctx.owner, ctx.research_id)
+        items, projects = list_sources(host.service, ctx.owner, ctx.research_id)
         if args.archive_id:
             items = [f for f in items if (f.get("archive") or {}).get("id") == args.archive_id]
+            original = next((
+                p for p in projects if p.get("archive_id") == args.archive_id and p.get("sha256")
+            ), None)
+            projects = []  # An original archive must not redirect to a newer project revision.
         end = args.offset + args.limit
         value = {"files": items[args.offset : end]}
-        if args.archive_id and items and (source := items[0].get("public_source")):
-            value["download_url"] = download_link(ctx.research_id, source["archive_file_id"])
+        if projects:
+            value["projects"] = [project_location(project) for project in projects[args.offset:end]]
+            value["project_count"] = len(projects)
+        if args.archive_id:
+            if original:
+                value["download_url"] = download_link(ctx.research_id, original["id"])
+            elif items and (source := items[0].get("public_source")):
+                value["download_url"] = download_link(ctx.research_id, source["archive_file_id"])
+            elif items:
+                value["original_archive_available"] = False
         for item in value["files"]:
             if not item.get("declared_tables"):
                 continue
@@ -90,9 +120,10 @@ def research_files(host, ctx, args):
                 )
                 continue
             value.setdefault("table_schemas", []).append(locate_tables(item, declarations, items))
-        if args.offset or end < len(items):
+        longest = max(len(items), len(projects))
+        if args.offset or end < longest:
             value.update(
-                total=len(items), offset=args.offset, next_offset=end if end < len(items) else None
+                total=len(items), offset=args.offset, next_offset=end if end < longest else None
             )
         documents = set()
         if any(f.get("media_type") in {"application/pdf", "image/png", "image/jpeg"}

@@ -9,7 +9,7 @@ import re
 from collections import Counter
 
 from pydantic import Field, PrivateAttr, ValidationError
-from research_methods.results import Diagnostic, MethodReference, Part, Result
+from research_methods.results import Calculation, Diagnostic, MethodReference, Part, Result
 
 from grammosaic.errors import ConflictError, GrammosaicError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
@@ -58,6 +58,8 @@ class ReadingIssue(Model):
 
 
 class ScientificItem(Model):
+    _calculation: dict | None = PrivateAttr(default=None)
+    calculation_count: int | None = Field(default=None, exclude_if=lambda v: v is None)
     position: int
     key: str
     label: str
@@ -302,7 +304,7 @@ class _Sources:
         if interval not in (None, "reported"):
             for key in ("lower", "upper", "se", "p"):
                 values.pop(key, None)
-        return ScientificItem(
+        result = ScientificItem(
             position=position,
             **item.model_dump(
                 exclude={
@@ -320,6 +322,53 @@ class _Sources:
             point_status=point,
             interval_status=interval,
         )
+        evidence = [r for r in related if r.role == "calculation"]
+        if evidence:
+            try:
+                if len(evidence) != 1 or not evidence[0].artifact_name.lower().endswith(".json"):
+                    raise ValueError
+                part = evidence[0]
+                raw = self.document(part.run_id, part.artifact_name)
+                result._calculation = _calculation(at_pointer(raw, part.pointer or ""), part)
+                result.calculation_count = result._calculation["member_count"]
+            except _ERRORS:
+                result.diagnostics.append(
+                    ReadingIssue(
+                        affects="calculation",
+                        severity="warning",
+                        message="无法唯一识别脚本提供的计算依据，请查阅原件。",
+                    )
+                )
+        return result
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def _calculation(raw, part):
+    """Hash keyed records independently of their output order. Only bytes are verified."""
+    data = Calculation.model_validate(raw)
+    members = sorted(data.members, key=lambda m: _canonical(m.unit_key))
+
+    def digest(records):
+        signature = hashlib.sha256()
+        for record in records:
+            signature.update(_canonical(record).encode() + b"\n")
+        return signature.hexdigest()
+
+    return dict(
+        origin="script",
+        source=part.read(),
+        sha256=part.sha256,
+        statistic=data.statistic,
+        interval=data.interval,
+        randomness=data.randomness,
+        member_count=len(members),
+        members_sha256=digest(m.unit_key for m in members),
+        weights_sha256=digest((m.unit_key, m.weight) for m in members),
+        contributions_sha256=digest(m.model_dump() for m in members),
+    )
 
 
 def _finite(value):
@@ -482,7 +531,10 @@ def assistant_reading(reading, *, detailed):
         }
         if detailed:
             row.update(
-                item.model_dump(exclude={"source", "relations", "position"}, exclude_none=True)
+                item.model_dump(
+                    exclude={"source", "relations", "position", "calculation_count"},
+                    exclude_none=True,
+                )
             )
             prefix = f"/items/{item.position}"
             row["diagnostics"] = [
@@ -499,6 +551,7 @@ def assistant_reading(reading, *, detailed):
                 for i, d in enumerate(item.diagnostics)
             ]
             row.update(
+                calculation=item._calculation,
                 original=_link(item.source, "original", reading, prefix + "/source")
                 | {"sha256": item.source.sha256},
                 relations=[
@@ -545,6 +598,22 @@ def _diagnostics(item):
     return [(d.affects, d.severity, d.message, _support(d.source)) for d in item.diagnostics]
 
 
+def _calculation_changed(before, after):
+    if before is None or after is None:
+        return None
+    changed = {
+        field: before[field + "_sha256"] != after[field + "_sha256"]
+        for field in ("members", "weights", "contributions")
+    }
+    for field in ("statistic", "interval", "randomness"):
+        changed[field] = (
+            _canonical(before[field]) != _canonical(after[field])
+            if before[field] is not None and after[field] is not None
+            else None
+        )
+    return changed
+
+
 def difference(previous, current):
     """Report changed declarations and values. A shared key does not prove comparability."""
     a, b = [{item.key: item for item in doc.items} for doc in (previous, current)]
@@ -588,6 +657,9 @@ def difference(previous, current):
                 "after_target": _target(current, after),
                 "values_changed": values,
                 "definitions_changed": settings,
+                "calculation_changed": _calculation_changed(
+                    before._calculation, after._calculation
+                ),
                 "related_evidence_changed": list(map(_support, before.relations))
                 != list(map(_support, after.relations)),
                 "diagnostics_changed": _diagnostics(before) != _diagnostics(after),
@@ -603,6 +675,7 @@ def difference(previous, current):
         "unreadable": previous.unreadable + current.unreadable,
         "scope": (
             "Aligned by declared key. Check target, reference, contribution and support "
-            "before interpreting a difference."
+            "before interpreting a difference. Calculation comparisons concern script evidence "
+            "only. Weights include member keys. Null means insufficient evidence."
         ),
     }

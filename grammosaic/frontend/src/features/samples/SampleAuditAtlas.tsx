@@ -201,9 +201,11 @@ function BranchList({
 
 function Lineages({
   atlas,
+  countLabel,
   onChoose,
 }: {
   atlas: Atlas;
+  countLabel: string;
   onChoose: (lineage: string) => void;
 }) {
   const forest = new Map<string, Branch>();
@@ -228,7 +230,7 @@ function Lineages({
     <div className="audit-lineages">
       <header>
         <strong>Glottolog 谱系</strong>
-        <small>选中 / 分支内记录</small>
+        <small>{countLabel}</small>
       </header>
       {unknown > 0 && (
         <small>{unknown} 条记录没有完整分类路径，仍计入选区。</small>
@@ -245,17 +247,19 @@ function Lineages({
 
 export function SampleAuditAtlas({
   atlas,
+  countLabel,
   selectMembers,
   selectLineage,
 }: {
   atlas: Atlas;
+  countLabel: string;
   selectMembers: (ids: string[]) => void;
   selectLineage: (id: string) => void;
 }) {
   return (
     <section className="audit-atlas" aria-label="地理和谱系">
       <Locations atlas={atlas} onChoose={selectMembers} />
-      <Lineages atlas={atlas} onChoose={selectLineage} />
+      <Lineages atlas={atlas} countLabel={countLabel} onChoose={selectLineage} />
     </section>
   );
 }

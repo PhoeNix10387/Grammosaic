@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 
 from grammosaic.data.exploration.formation import language_level_counts
+from grammosaic.data.exploration.pairing import ambiguous_language_sources
 from grammosaic.data.exploration.sampling import UNRESOLVED_REASONS
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
@@ -71,8 +72,18 @@ class PairingScenarioRead(Model):
 
 
 class _Endpoints:
-    def __init__(self, service, study, sample):
+    def __init__(self, service, study, sample, candidates):
         self.columns = sample["columns"]
+        # A fixed list may retain just one same-code anchor. It cannot make
+        # an unresolved crosswalk in its parent population unique.
+        self.language_exclusions = defaultdict(set)
+        for row in candidates:
+            if not (language := row["language_key"]):
+                continue
+            for cause in row["exclusions"]:
+                column = cause["column_id"]
+                if column and self.columns[column]["unit"] == _LANGUAGE:
+                    self.language_exclusions[language, column].add(cause["reason"])
         self.applicable = {}
         self.source = {}
         self.sources = {}
@@ -80,19 +91,22 @@ class _Endpoints:
         self.originals = {}
         self.locations = {}
         for column, definition in self.columns.items():
-            applicable = self.applicable[column] = {
+            enumerated = {
                 row["object_key"]: row
                 for row in formation_rows(service, study, sample, "enumerated_population", column)
+            }
+            applicable = self.applicable[column] = {
+                key: row for key, row in enumerated.items()
                 if row.get("applicability") != "not_applicable"
             }
             source = self.source[column] = defaultdict(list)
             for row in formation_rows(service, study, sample, "source_records", column):
                 source[row["object_key"]].append(row)
             self.sources[column] = {
-                key.partition(":")[0] for key in applicable.keys() | source.keys()
+                key.partition(":")[0] for key in enumerated.keys() | source.keys()
             }
             self.linkable[column] = defaultdict(set)
-            for key, row in applicable.items():
+            for key, row in enumerated.items():
                 if row["glottocode"]:
                     self.linkable[column][row["glottocode"]].add(key)
             for key, rows in source.items():
@@ -132,24 +146,29 @@ class _Endpoints:
             for column in language_columns:
                 for key in self.linkable[column][language_glottocode] | matched[column]:
                     keys_by_source[key.partition(":")[0]].add(key)
+        ambiguous = ambiguous_language_sources(keys_by_source, language_source)
         for column, keys in matched.items():
-            if len(keys) > 1 or (
+            inherited = self.language_exclusions.get((language_key, column), set())
+            if "ambiguous_language_identity" in inherited or len(keys) > 1 or (
                 cross_source
                 and self.columns[column]["unit"] == _LANGUAGE
-                and any(len(keys_by_source[key.partition(":")[0]]) > 1 for key in keys)
+                and any(key.partition(":")[0] in ambiguous for key in keys)
             ):
                 availability[column] = dict(
                     status="ambiguous_language_identity",
+                    exclusions=sorted(inherited | {"ambiguous_language_identity"}),
                     object_keys=sorted(keys),
                     applicable=None,
-                    records=[],
+                    records=[
+                        row for key in sorted(keys) for row in self.source[column].get(key, ())
+                    ],
                 )
                 continue
             key = next(iter(keys), None)
             applicable = self.applicable[column].get(key)
             original = self.source[column].get(key, [])
             if applicable is None:
-                causes = {e["reason"] for row in original for e in row["exclusions"]}
+                causes = inherited | {e["reason"] for row in original for e in row["exclusions"]}
                 status = (
                     "outside_material_scope"
                     if "outside_material_scope" in causes
@@ -157,6 +176,8 @@ class _Endpoints:
                     if "outside_saved_measurement_scope" in causes
                     else "not_applicable"
                     if original and all(row["status"] == "not_applicable" for row in original)
+                    else "no_corresponding_object"
+                    if "no_corresponding_object" in causes
                     else "missing_glottocode"
                     if column in language_columns
                     and language_key
@@ -534,9 +555,9 @@ def evaluate_scenario(service, owner, study, query):
         if not edits:
             raise InvalidInputError("已全部还原为固定配对，可直接使用原样本。")
         query = query.model_copy(update={"changes": [edits[key] for key in sorted(edits)]})
-    endpoints = _Endpoints(service, study, sample)
     language_source = sample["matching"]["language_source"]
     rows = list(formation_rows(service, study, sample, "candidate_pairs"))
+    endpoints = _Endpoints(service, study, sample, rows)
     by_society = {row["society_key"]: row for row in rows if row["society_key"]}
     edits = {change.society_key: change for change in query.changes}
     for society, change in edits.items():

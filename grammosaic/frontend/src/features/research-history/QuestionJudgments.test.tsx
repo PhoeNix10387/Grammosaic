@@ -40,7 +40,7 @@ const current = {
   qualification: "其中 3 种失去了对照。",
   evidence: [{ ...first.evidence[0], row_indices: [4] }],
 };
-const view = { answers: [first], question: "总体", has_comparison: true };
+const view = { answers: [first], question: "总体", has_judgment_changes: true };
 const origin = { actor: "user" };
 const events = [
   {
@@ -125,6 +125,24 @@ it("shows why the observation is used for the current question", async () => {
   });
   render(<QuestionJudgments question="q1" research="study" onSaved={vi.fn()} />);
   expect(await screen.findByText(/用于本题的理由.*仅用于对照/)).toBeTruthy();
+});
+
+it("can inspect an objection to an earlier version without changing this question's standing", async () => {
+  vi.spyOn(api, "request").mockResolvedValueOnce({
+    ...view,
+    answers: [{ ...current, record_objections: [{
+      record_id: "concern", summary: "两种编码可能转引同一例句。",
+      challenges_record_ids: ["old"], origin,
+    }] }],
+  });
+  render(<QuestionJudgments question="q1" research="study" />);
+  const summary = await screen.findByText(/原判断中的未决异议/);
+  expect(summary.closest("details")?.open).toBe(false);
+  fireEvent.click(summary);
+  expect(screen.getByText(/针对早期版本/)).toBeTruthy();
+  expect(screen.getByText("查看异议原文")).toBeTruthy();
+  expect(screen.getByText("两种编码可能转引同一例句。")).toBeTruthy();
+  expect(screen.queryByText("需复核")).toBeNull();
 });
 
 it("keeps an earlier restriction visible alongside a later assessment", async () => {
@@ -241,7 +259,7 @@ it("ignores a late response from a previously selected question", async () => {
     .mockResolvedValueOnce({
       ...view,
       answers: [current],
-      has_comparison: false,
+      has_judgment_changes: false,
     });
   const wrap = render(<QuestionJudgments research="r" question="q1" />);
   wrap.rerender(<QuestionJudgments research="r" question="q2" />);
@@ -250,4 +268,72 @@ it("ignores a late response from a previously selected question", async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByText(first.statement)).toBeNull();
   expect(screen.queryByText("前后变化")).toBeNull();
+});
+
+const dispute = {
+  role: "challenge",
+  source: { ...first.evidence[0], column: "grammar_id", version: "v1" },
+  reason: "两个库转录了同一条例句。",
+  scope: "仅这两个库。",
+  impact: "独立观察的次数可能高估。",
+  distinguish_by: "核对所引语法书的页码和例句号。",
+};
+
+it("links the exact disputed selection once while preserving a different reading of the same table", async () => {
+  const request = vi.spyOn(api, "request").mockResolvedValueOnce({
+    ...view,
+    answers: [{
+      ...first,
+      evidence: [dispute.source, current.evidence[0]],
+      evidence_roles: [{ ...dispute, origin: { actor: "assistant" }, decision_id: "challenge" }],
+    }],
+  }).mockImplementationOnce(() => new Promise(() => {}));
+  render(<QuestionJudgments research="study" question="q1" />);
+  const summary = await screen.findByText(/本题的依据.*质疑/);
+  expect(summary.closest("details")?.open).toBe(false);
+  expect(screen.getByText("原表第 5 行")).toBeTruthy();
+  fireEvent.click(summary);
+  const details = summary.closest("details")!;
+  for (const text of ["助手", dispute.reason, dispute.scope, dispute.impact, dispute.distinguish_by])
+    expect(details.textContent).toContain(text);
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  fireEvent.click(screen.getByText("原表选区（2 行）"));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  expect(request.mock.calls[1][0]).toBe("/researches/study/evidence/trace");
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual(dispute.source);
+});
+
+it("shows the previous objection only at its own decision and credits a researcher's instruction", async () => {
+  const instruction = "保留编码一致这个结论。";
+  const support = { role: "support", source: dispute.source, reason: "两份编码相同。" };
+  const changes = [
+    { ...events[0], id: "challenge", origin: { actor: "assistant" },
+      decision: { kind: "challenge", record_id: "old", evidence_roles: [dispute] } },
+    { ...events[2], instruction, origin: { actor: "assistant" },
+      decision: { kind: "retain", record_id: "old", addressed: ["challenge"], evidence_roles: [support] } },
+  ];
+  const answers = [{
+    ...current, record_id: "old", evidence_roles: [{
+      ...support, instruction, decision_id: "use-2", origin: { actor: "assistant" },
+    }],
+  }];
+  const target = { kind: "record", id: "old" };
+  vi.spyOn(api, "request").mockResolvedValue({
+    ...view, answers, changes,
+    transitions: changes.map(c => ({ change_id: c.id, before: target, after: target })),
+  });
+  render(<QuestionJudgments research="study" question="q1" record="old" />);
+  expect((await screen.findByText(/本题的依据.*支持/)).closest("details")?.open).toBe(true);
+  expect(screen.getByText(/助手按研究者指示记录/)).toBeTruthy();
+  expect(screen.getByText(/研究者原话.*保留编码一致/)).toBeTruthy();
+  expect(screen.queryByText(/质疑/)).toBeNull();
+  for (const mode of ["前后变化", "历史记录"]) {
+    fireEvent.click(screen.getByText(mode));
+    const objection = await screen.findByText(/当时的依据.*质疑/);
+    expect(objection.closest("article,li")?.textContent).toContain("提出异议");
+    const retained = screen.getByText(/当时的依据.*支持/).closest("article,li")!;
+    expect(retained.textContent).toContain("保留判断");
+    expect(retained.textContent).not.toContain(dispute.reason);
+  }
 });

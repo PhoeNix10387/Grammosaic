@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research import code_basis, code_record_links, inquiry
+from grammosaic.research.answer_readings import reading_headers, source_name, variable_label
 from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.judgment_state import ReviewCause
 from grammosaic.research.knowledge.projections import projections
@@ -34,7 +35,13 @@ from grammosaic.storage import workspace as db
 
 
 class EvidenceLink(Model):
-    role: Literal["available", "declared", "bound", "cited", "discusses", "unknown"]
+    role: Literal[
+        "available", "declared", "bound", "cited", "discusses", "unknown",
+        "support", "limit", "challenge",
+    ]
+    question_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    decision_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    source: RecordTarget | None = Field(default=None, exclude_if=lambda v: v is None)
     label: str
     target: RecordTarget | None = None
     detail: str | None = None
@@ -261,6 +268,7 @@ def _chart_inputs(ctx, trace):
 def _cited(session, rid, replaced, *, reading_task=None):
     """Rely on selections sealed when writing. No model requests or entire reports."""
     note = db.StudyKnowledgeRow
+    note_titles = {}
     for row in session.execute(
         select(
             note.id, note.title, note.payload["sources"], note.payload["criterion_id"].as_string(),
@@ -269,6 +277,8 @@ def _cited(session, rid, replaced, *, reading_task=None):
     ):
         edition = RecordTarget(kind="knowledge", id=row[0])
         label = f"{row[1]}（第 {row[5]} 版）"
+        if reading_task:
+            note_titles[edition.id] = label
         for anchor in row[2] or ():
             if anchor.get("target"):
                 if anchor["target"] == row[4] and row[4]["kind"] in {"upload", "code", "knowledge"}:
@@ -284,13 +294,19 @@ def _cited(session, rid, replaced, *, reading_task=None):
             memory.payload["cited_locations"],
             memory.payload["related_record_ids"],
             memory.payload["targets"],
+            memory.payload["challenges_record_ids"],
         ).where(memory.research_id == rid)
     ):
         record = RecordTarget(kind="record", id=row[0])
         if row[0] in replaced:
             continue  # Past editions remain readable from their own immutable address.
         for source in row[2] or []:
+            if source["kind"] == "record" and source["id"] in (row[5] or ()):
+                continue
             yield record, RecordTarget.model_validate(source), "cited", row[1] or "研究判断"
+        for other in row[5] or ():
+            if other not in replaced:
+                yield RecordTarget(kind="record", id=other), record, "challenge", row[1] or "异议"
         for other in row[3] or []:
             role = "discusses" if row[0].startswith("operation:") else "cited"
             yield record, RecordTarget(kind="record", id=other), role, row[1] or "相关判断"
@@ -355,19 +371,21 @@ def _cited(session, rid, replaced, *, reading_task=None):
                 )
         for reference, targets in (locations or {}).items():
             for source in targets:
+                original = RecordTarget.model_validate(source)
                 if reference.startswith(f"task:{identity}:claim:"):
                     yield (
                         RecordTarget(kind="record", id=reference),
-                        RecordTarget.model_validate(source),
+                        original,
                         "cited",
                         "判断所依据的研究笔记",
                     )
-                yield (
-                    RecordTarget(kind="task", id=identity),
-                    RecordTarget.model_validate(source),
-                    "cited",
-                    answer,
-                )
+                title = answer
+                if (
+                    identity == reading_task and original.kind == "knowledge"
+                    and not original.row_indices and not original.column
+                ):
+                    title = note_titles.get(original.id, answer)
+                yield RecordTarget(kind="task", id=identity), original, "cited", title
     for identity, title, _, _, sources in cited_passages(session, rid):
         product = RecordTarget(kind="report", id=identity)
         for source in sources:
@@ -406,10 +424,9 @@ def _inquiry_links(item):
         if comparison.record_id:
             record = RecordTarget(kind="record", id=comparison.record_id)
             yield subject, record, "discusses", "待核对的判断"
-        for case in comparison.cases:
-            for source in case.sources:
-                target = RecordTarget.model_validate(source.model_dump())
-                yield subject, target, "discusses", case.label
+        for source, label in comparison.sources():
+            target = RecordTarget.model_validate(source.model_dump())
+            yield subject, target, "discusses", label
     else:
         for reading in item.content.readings:
             yield (
@@ -448,6 +465,23 @@ def _question_inputs(ctx, links):
 def _append(links, link):
     if link not in links:
         links.append(link)
+
+
+def _identify_citations(session, rid, links, titles):
+    """Use the saved description only where a reply supplies no prose caption."""
+    unnamed = [link for link in links if not link.detail]
+    headers = reading_headers(session, rid, {
+        t.id for link in unnamed if (t := link.target)
+        and t.kind in {"observation", "measurement"} and t.pointer and not t.version
+    })
+    for link in unnamed:
+        t = link.target
+        if t.kind == "code" and t.pointer == "/stdout" and (title := titles.get((t.id, None))):
+            link.detail = f"脚本输出　{title}"
+        elif t.id in headers and t.pointer and not t.version:
+            # A stale pointer may not be named from a neighboring item.
+            with suppress(KeyError, TypeError, ValueError, IndexError):
+                link.detail = _reading_caption(headers[t.id], t)
 
 
 def _identify_replies(session, rid, links):
@@ -528,6 +562,41 @@ def replaced_entries(session, rid):
     ))
 
 
+def _argument_links(entry, requested=None):
+    """Read only live positions. A reverse link names the exact claim and question."""
+    for use in entry.question_uses:
+        if use.status == "history":
+            continue
+        for item in use.evidence_roles:
+            if requested is not None and not item.source.evidence_for(requested):
+                continue
+            label = use.question
+            target = item.source
+            if requested is not None:
+                target = RecordTarget(kind="record", id=entry.id)
+                label = "　".join(filter(None, [label, entry.title or entry.summary]))
+            yield EvidenceLink(
+                target=target, role=item.role, question_id=use.question_id,
+                decision_id=item.decision_id, source=item.source,
+                label=label or "本题判断", detail=item.reason,
+            )
+
+
+def _argument_uses(session, rid, target):
+    """Skip the full projection when the original was never assigned a local role."""
+    from grammosaic.research.records import read_records
+
+    row = db.JudgmentChangeRow
+    roles = func.json_each(row.payload, "$.decision.evidence_roles").table_valued("value")
+    match = select(roles.c.value).where(
+        func.json_extract(roles.c.value, "$.source.kind") == target.kind,
+        func.json_extract(roles.c.value, "$.source.id") == target.id,
+    ).correlate(row).exists()
+    if session.scalar(select(row.id).where(row.research_id == rid, match).limit(1)):
+        for entry in read_records(session, session.get(db.ResearchRecord, rid)):
+            yield from _argument_links(entry, target)
+
+
 def _trace_links(ctx, trace, *, member_offset=0):
     from grammosaic.research.judgment_evolution import correction_cause, correction_scopes
 
@@ -545,6 +614,7 @@ def _trace_links(ctx, trace, *, member_offset=0):
                     trace.corrections.append(cause)
         replaced = replaced_entries(session, rid)
         reading_task = t.id if t.kind == "task" else None
+        answer_inputs = {}
         report_label = published_link_labels(session, rid, t.id) if t.kind == "report" else None
         relations = _cited(session, rid, replaced, reading_task=reading_task)
         for product, source, role, label in relations:
@@ -554,9 +624,16 @@ def _trace_links(ctx, trace, *, member_offset=0):
                 and not (t.kind == "record" and t.pointer)
             ):
                 if reading_task and role == "cited":
+                    # Prose and findings often cite the very same location. The prose still
+                    # contains all links; list each distinct version, row or selection once.
+                    key = source.location_key()
+                    if existing := answer_inputs.get(key):
+                        existing.detail = existing.detail or label or None
+                        continue
                     link = EvidenceLink(
                         target=source, role=role, label="助手答复", detail=label or None
                     )
+                    answer_inputs[key] = link
                 elif report_label and role == "cited":
                     link = EvidenceLink(
                         target=source, role=role, label=label,
@@ -568,6 +645,8 @@ def _trace_links(ctx, trace, *, member_offset=0):
             if source.evidence_for(t):
                 _append(trace.uses, EvidenceLink(target=product, role=role, label=label))
         _identify_replies(session, rid, trace.uses)
+        for link in _argument_uses(session, rid, t):
+            _append(trace.uses, link)
         if t.kind in {"upload", "code", "knowledge"}:
             for link in projections(session, rid, source=t):
                 for projected, copied in link.locations(t):
@@ -603,6 +682,8 @@ def _trace_links(ctx, trace, *, member_offset=0):
         members = code_record_links.MountedMembers(session, rid)
         for row in session.execute(query).mappings():
             run = {**row, "science_choices": {"calculation_inputs": row.get("calculation_inputs")}}
+            if reading_task:
+                titles[run["id"], None] = run["title"]
             if t.kind == "code":
                 for item in run["artifacts"] or ():
                     if item.get("title"):
@@ -661,6 +742,8 @@ def _trace_links(ctx, trace, *, member_offset=0):
                             ),
                         ),
                     )
+        if answer_inputs:
+            _identify_citations(session, rid, answer_inputs.values(), titles)
         for chart, certain in code_record_links.referencing_marks(session, rid, t):
             _append(
                 trace.uses, EvidenceLink(
@@ -697,6 +780,7 @@ def _trace_code(ctx, trace):
         t.id,
         "title",
         "artifacts",
+        "project",
         "science_choices",
         "status",
         *(["stdout"] if t.pointer == "/stdout" and not t.artifact_name else []),
@@ -710,6 +794,12 @@ def _trace_code(ctx, trace):
             if key != "calculation_inputs"
         }
     }
+    if run["status"] != "succeeded":
+        trace.original["run_status"] = run["status"]
+    if command := run["project"]:
+        trace.original["project"] = {
+            key: command[key] for key in ("project_id", "revision")
+        }
     if t.pointer == "/stdout" and not t.artifact_name:
         trace.original["text"] = run["stdout"]
     elif run["status"] == "succeeded" and run.get("has_stdout"):
@@ -936,6 +1026,85 @@ def _uploaded_pdf_page(value, pointer):
     }
 
 
+def _reading_caption(saved, target):
+    from grammosaic.research.evidence_readings import resolve
+
+    pointer = target.pointer
+    selected = resolve({target.id: saved}, target.id + "#" + pointer)
+    if saved["tool"] in {"variables.source", "variables.read"}:
+        if target.kind == "measurement" and isinstance(selected, dict) and selected.get("id"):
+            name = selected.get("name") or selected.get("variable")
+            return "　".join(filter(None, (variable_label(selected["id"]), name)))
+        return None
+    if target.kind != "observation":
+        return None
+    value = saved["data"]["value"]
+    if scope := _empty_lookup_scope(saved, pointer, value, caption=True):
+        return scope
+    if value["kind"] == "observation" and pointer in {
+        "/data", "/data/value", "/data/value/observation",
+    }:
+        row = value["observation"]
+        if row["id"] and row["name"] and row["variable"] and row["source"]:
+            return row["name"] + "　" + variable_label(row["source"] + ":" + row["variable"])
+    if obj := selected_source_object(saved, pointer, selected):
+        if measurement := obj.get("measurement_id"):
+            name = obj["name"] + "　" + variable_label(measurement)
+            item = value["items"][int(pointer.split("/")[4])]
+            if len(item["observations"]) > 1:
+                if selected.get("ordinal") is not None:
+                    return f"{name}　原表第 {selected['ordinal']} 行"
+                if selected.get("observation_id"):
+                    return name + "　" + selected["observation_id"]
+            return name
+        if isinstance(selected, dict) and selected.get("measurement_id"):
+            return obj["name"] + "　" + variable_label(selected["measurement_id"])
+    return None
+
+
+def _empty_lookup_scope(saved, pointer, value, *, caption=False):
+    """Describe a completed, bounded lookup, never a page gap or a negative observation."""
+    if (
+        saved.get("status") != "ok" or pointer not in {"/data", "/data/value", "/data/value/items"}
+        or not isinstance(value, dict) or value.get("offset") != 0
+        or value.get("next_offset") is not None
+    ):
+        return None
+    items = value.get("items")
+    if not isinstance(items, list) or value.get("total") != len(items):
+        return None
+    summary = value.get("summary") or {}
+    if value.get("kind") == "objects" and not items and summary.get("filters"):
+        fields = {
+            "source": "数据库", "society_collection_id": "社会资料集", "object_ids": "对象",
+            "name": "名称", "source_id": "来源编号", "glottocode": "Glottocode",
+            "iso639_3": "ISO 639-3", "glottolog_iso639_3": "Glottolog ISO 639-3",
+        }
+        fields_read = dict(summary["filters"])
+        database = fields_read.pop("source", None) if caption else None
+        filters = "，".join(
+            f"{fields.get(k, k)} {', '.join(v) if isinstance(v, list) else v}"
+            for k, v in fields_read.items()
+        )
+        if caption:
+            return "　".join(filter(None, (source_name(database), filters, "未找到对应条目")))
+        return f"按这些条件未找到对应条目（{filters}）。这次查询无法判断该现象是否存在。"
+    if value.get("kind") != "object_features" or not items:
+        return None
+    obj = (summary.get("object") or {}).get("object_id")
+    requested = (saved.get("input") or {}).get("measurement_ids")
+    if not obj or not requested or not all(
+        item.get("object_id") == obj and item.get("observations") == [] for item in items
+    ):
+        return None
+    if set(requested) == {item.get("measurement_id") for item in items}:
+        if caption:
+            name = summary["object"].get("name") or obj
+            return f"{name}　{variable_label(*requested)} 无观察记录"
+        return f"{obj} 在 {', '.join(requested)} 下均无观察记录。不能据此判断该现象不存在。"
+    return None
+
+
 def _trace_source(ctx, trace, *, include_page):
     from grammosaic.research.evidence_readings import (
         read_saved_evidence,
@@ -984,6 +1153,22 @@ def _trace_source(ctx, trace, *, include_page):
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise NotFoundError("这处原文或读数不存在。") from exc
     trace.original = unit or {"text" if isinstance(selected, str) else "value": selected}
+    if saved.get("tool") == "data.connections":
+        value = saved["data"].get("value")
+        if scope := _empty_lookup_scope(saved, t.pointer, value):
+            trace.title = "查询范围"
+            # Keep the exact receipt and pointer. There is no observation to
+            # render below the query conditions, including an empty JSON array.
+            trace.original = {"text": scope, "query_scope": True}
+            return
+        if (
+            isinstance(value, dict) and value.get("kind") == "observation"
+            and t.pointer in {"/data", "/data/value", "/data/value/observation"}
+        ):
+            row = value["observation"]
+            trace.title = f'原始观察　{row["observation_id"]}'
+            trace.original = {"observation_detail": value, "value": row}
+            return
     if saved.get("tool") in {"exploration.lists", "exploration.lists.save"}:
         trace.title = _member_list_title(saved, t.pointer)
         trace.original["reading_tool"] = saved["tool"]
@@ -1032,6 +1217,19 @@ def _trace_source(ctx, trace, *, include_page):
                     )
                 )
             return
+    if t.kind == "observation" and saved.get("tool") in {"code.execute", "code.read"}:
+        from grammosaic.research.cited_objects import judgment_objects
+
+        locations = judgment_objects(saved, t.pointer)
+        if len(locations) == 2 and locations[0] == t:
+            value = saved["data"]["value"]
+            status = value.get("run_status") or value.get("status")
+            if status != "succeeded":
+                trace.title = "计算未完成"
+                trace.original["run_status"] = status
+                trace.inputs.append(
+                    EvidenceLink(target=locations[1], role="bound", label="对应运行")
+                )
     if (
         saved.get("tool") == "code.read" and t.pointer == "/data/value/text"
         and isinstance(selected, str)
@@ -1041,6 +1239,8 @@ def _trace_source(ctx, trace, *, include_page):
         label = {"stdout": "脚本输出", "stderr": "运行诊断", "code": "脚本"}[field]
         if value.get("run_status") == "running":
             label += "（读取时仍在运行）"
+        if trace.original.get("run_status"):
+            label += "（计算未完成）"
         start = value.get("start_line")
         if start and selected:
             last = start + len(selected.splitlines()) - 1
@@ -1105,6 +1305,19 @@ def _trace_source(ctx, trace, *, include_page):
                     "title": trace.title, "version": source["sha256"], "page": number,
                     "total_pages": source["page_count"],
                 }
+
+
+def original_reply(session, research_id, task_id):
+    """Read only the answer still available for citation within this transaction."""
+    task = db.TaskRow
+    reply = session.scalar(
+        select(task.payload["result"]["text"].as_string()).where(
+            task.research_id == research_id,
+            task.id == task_id,
+            task.payload["withdrawn"].as_boolean().is_not(True),
+        )
+    )
+    return reply if reply and reply.strip() else None
 
 
 def _read_other(ctx, trace):
@@ -1231,10 +1444,13 @@ def _read_other(ctx, trace):
         trace.inputs.extend(_comparisons(ctx, [c.model_dump(mode="json") for c in comparisons]))
         if not t.pointer:
             for source in record.evidence_objects:
+                if source.kind == "record" and source.id in record.challenges_record_ids:
+                    continue
                 _append(
                     trace.inputs,
                     EvidenceLink(role="cited", label=record.title or "研究判断", target=source),
                 )
+            trace.inputs.extend(_argument_links(record))
         return
     if t.kind == "input":
         from grammosaic.research.code import read_bound_input, read_run
@@ -1282,16 +1498,10 @@ def _read_other(ctx, trace):
                     raise NotFoundError("这版测量定义中没有所选内容。") from exc
             trace.original = {"value": value}
             return
-        if t.kind == "task":
-            row = session.execute(
-                select(
-                    db.TaskRow.payload["result"]["text"].as_string(),
-                ).where(db.TaskRow.id == t.id, db.TaskRow.research_id == rid)
-            ).first()
-            if row:
-                trace.title = "助手答复"
-                trace.original = {"text": row[0]}
-                return
+        if t.kind == "task" and (reply := original_reply(session, rid, t.id)):
+            trace.title = "助手答复"
+            trace.original = {"text": reply}
+            return
         if t.kind == "report":
             title = session.scalar(
                 select(db.ReportRow.payload["title"].as_string()).where(
@@ -1337,6 +1547,12 @@ def _trace_upload(ctx, trace):
 def read_original(service, owner, research_id, target, *, include_page=False):
     """Resolve the version of one original, without walking its downstream uses."""
     ctx = service, owner, research_id
+    if target.artifact_name is not None and target.kind not in {"code", "input"}:
+        raise InvalidInputError("只有计算输出和运行时输入可以指定文件名。")
+    if target.pointer is not None and target.kind not in {
+        "code", "input", "record", "measurement", "passage", "observation",
+    }:
+        raise InvalidInputError("这类原件无法按指定路径定位，请使用原件提供的地址。")
     if target.version and target.kind not in {"measurement", "inquiry", "upload"}:
         raise NotFoundError("此类原件由保存时的标识定位，无法确认指定的版本。")
     if target.column and not target.column.strip():

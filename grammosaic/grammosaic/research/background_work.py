@@ -24,6 +24,10 @@ def responsibility_columns():
     return RUN_RESPONSIBILITY
 
 
+def notice_live():
+    return CodeRunRow.payload["background_notice"]["retired"].as_boolean().is_not(True)
+
+
 def _assigned(research_id, origins):
     identity, generation = RUN_RESPONSIBILITY
     if len(origins) == 1:
@@ -33,23 +37,29 @@ def _assigned(research_id, origins):
         responsible = tuple_(identity, generation).in_(origins)
     return (
         CodeRunRow.research_id == research_id,
-        BACKGROUND_RUN,
+        BACKGROUND_RUN, notice_live(),
         responsible,
     )
 
 
-def _handoff_query(session, task):
-    """Select only this ordinary turn's unfinished or still promised calculations.
+def _handoff_query(session, task, *, same_task=False):
+    """Select only this turn's unfinished or still promised calculations.
 
     Called under the writer lock before consuming a question. A reply can't
     authorize a new script or revive an already settled or cancelled run.
     """
+    delegated = task.payload.get("delegation_id")
     if (
-        task.payload.get("delegation_id")
+        (delegated and not (same_task and task.status == "waiting_for_input"))
         or task.payload.get("withdrawn") or work_ended(task) or task.status == "stopped"
     ):
         return select(CodeRunRow).where(False)
-    origins = origin_turns(session, task.research_id, task.id, task.generation)
+    # The store already verified that this task still owns the mandate. Move
+    # only its own pending runs when an answer advances the task generation.
+    origins = (
+        {(task.id, task.generation)} if delegated
+        else origin_turns(session, task.research_id, task.id, task.generation)
+    )
     run = CodeRunRow.payload
     claim = run["continuation_task_id"].as_string()
     # A queued recipient has no receipt yet. Its predecessor may already
@@ -72,8 +82,30 @@ def _handoff_query(session, task):
     )
 
 
-def pending_handoff(session, task):
-    return list(session.scalars(_handoff_query(session, task)))
+def pending_handoff(session, task, *, same_task=False):
+    return list(session.scalars(_handoff_query(session, task, same_task=same_task)))
+
+
+def interrupted_handoff(session, task):
+    """Carry only admitted work of this attempt, never a whole prior discussion.
+
+    Startup has already reconciled the actual workers and exits. Preserve a
+    surviving calculation when retiring its assistant generation. A second
+    interruption can occur after that same calculation registered its output.
+    """
+    if (
+        task.status not in {"queued", "running", "interrupted"}
+        or task.payload.get("withdrawn") or work_ended(task)
+    ):
+        return []
+    run = CodeRunRow.payload
+    return list(session.scalars(select(CodeRunRow).where(
+        *_assigned(task.research_id, {(task.id, task.generation)}),
+        run["continuation_task_id"].as_string().is_(None),
+        run["status"].as_string() != "stopped",
+        run["status"].as_string().in_(ACTIVE)
+        | (run["delivery_context"]["task_id"].as_string() == task.id),
+    )))
 
 
 def has_pending_handoff(session, task):
@@ -83,16 +115,16 @@ def has_pending_handoff(session, task):
 
 def handoff(runs, recipient):
     """Move the obligation, not the execution. The worker may already be running."""
+    context = {"task_id": recipient.id, "generation": recipient.generation}
+    if identity := recipient.payload.get("delegation_id"):
+        context["delegation_id"] = identity
     for run in runs:
-        payload = {
-            **run.payload,
-            "delivery_context": {"task_id": recipient.id, "generation": recipient.generation},
-        }
+        payload = {**run.payload, "delivery_context": context}
         payload.pop("continuation_task_id", None)
         run.payload = payload
 
 
-def _rows(session, record, delegation_id, *, status_only=False):
+def _delegated(research_id, delegation_id):
     """Select the current mandate before loading any scripts or outputs."""
     run = CodeRunRow.payload
     # A delivery transfer replaces the entire original responsibility, including
@@ -103,14 +135,19 @@ def _rows(session, record, delegation_id, *, status_only=False):
         else_=run["task_context"]["delegation_id"].as_string(),
     ), "")
     delegated = select(TaskRow.id, TaskRow.generation).where(
-        TaskRow.research_id == record.id,
+        TaskRow.research_id == research_id,
         TaskRow.payload["delegation_id"].as_string() == delegation_id,
     )
-    filters = (
-        CodeRunRow.research_id == record.id, BACKGROUND_RUN,
+    return (
+        CodeRunRow.research_id == research_id, BACKGROUND_RUN,
         (mandate == delegation_id)
         | (mandate.is_(None) & tuple_(*RUN_RESPONSIBILITY).in_(delegated)),
     )
+
+
+def _rows(session, record, delegation_id, *, status_only=False):
+    run = CodeRunRow.payload
+    filters = (*_delegated(record.id, delegation_id), notice_live())
     if status_only:
         # Match the read shape used by _pending_notice and describe. Actual writes
         # always select the authoritative rows under the writer lock.
@@ -119,7 +156,9 @@ def _rows(session, record, delegation_id, *, status_only=False):
             "task_context", func.json_object(
                 "generation", run["task_context"]["generation"].as_integer()
             ),
+            "delivery_context", func.json_extract(run, "$.delivery_context"),
             "background_notice", func.json_extract(run, "$.background_notice"),
+            "continuation_task_id", run["continuation_task_id"].as_string(),
             type_=JSON,
         )
         rows = session.execute(select(CodeRunRow.id, status.label("payload")).where(*filters))
@@ -132,13 +171,11 @@ def _generation(row):
     return (row.payload.get("task_context") or {}).get("generation")
 
 
-def _record_delivery(row, task_id):
-    notice = {**row.payload["background_notice"], "pending": False, "delivered_task_id": task_id}
-    row.payload = {
-        **row.payload,
-        "continuation_task_id": task_id,
-        "background_notice": notice,
-    }
+def record_delivery(row, task_id):
+    payload = {**row.payload, "continuation_task_id": task_id}
+    if notice := payload.get("background_notice"):
+        payload["background_notice"] = {**notice, "pending": False, "delivered_task_id": task_id}
+    row.payload = payload
 
 
 def _pending_notice(session, identity, row):
@@ -146,7 +183,7 @@ def _pending_notice(session, identity, row):
         return False
     notice = row.payload.get("background_notice")
     if (
-        not notice
+        not notice or notice.get("retired")
         or notice.get("delegation_id") != identity
         or notice.get("generation") != _generation(row)
     ):
@@ -190,6 +227,22 @@ def inherited_background_link(task):
     if parent and _inherits_background(task, parent):
         return task.payload["session_context"]["continuation_from"]
     return None
+
+
+def waiting_source(session, task):
+    """Validate the earlier promise before assigning a sibling to a running turn."""
+    link = inherited_background_link(task)
+    if not link or task.payload.get("withdrawn") or work_ended(task):
+        return None
+    source = session.get(TaskRow, link["task_id"])
+    if (
+        source is None or source.research_id != task.research_id
+        or source.generation != link["generation"] or source.status != "succeeded"
+        or source.payload.get("withdrawn") or work_ended(source)
+        or source.payload.get("delegation_id") != task.payload.get("delegation_id")
+    ):
+        return None
+    return source
 
 
 def _inherits_background(task, parent):
@@ -274,38 +327,52 @@ def describe(row):
     return _code_status(row.id, _generation(row), row.payload["status"])
 
 
-def snapshot_for_task(service, owner, research_id, task_id, generation):
-    """Read the model's current work and the pending mandate notices it contains."""
+def snapshot_for_task(service, owner, research_id, task_id, generation, *, read_code=frozenset()):
+    """A status or live preview never confirms receipt of a saved product."""
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
         task = service.check_task(
             session, research_id, {"task_id": task_id, "generation": generation}
         )
         identity = task.payload.get("delegation_id") if task else None
+        source = waiting_source(session, task)
+        promised = pending_delivery_ids(source) if source else set()
         if identity:
             work, notices = [], set()
             for row in _rows(session, record, identity, status_only=True):
                 state = describe(row)
+                assigned = (row.payload.get("delivery_context") or {}).get("task_id")
+                sibling = row.id in promised and not row.payload.get("continuation_task_id")
+                if state["status"] != "stopped" and (assigned == task.id or sibling):
+                    state["awaiting_delivery"] = True
                 work.append(state)
-                if _pending_notice(session, identity, row):
+                if row.id in read_code and _pending_notice(session, identity, row):
                     notices.add(("code", row.id, state["generation"], state["status"]))
             return work, notices
-        return bounded_work(session, task), set()
+        work = bounded_work(session, task, promised=promised)
+        return work, {
+            ("code", item["id"], item["generation"], item["status"])
+            for item in work
+            if item["id"] in promised and item["id"] in read_code
+            and item.get("awaiting_delivery") and item["status"] not in ACTIVE
+        }
 
 
-def bounded_work(session, task):
+def bounded_work(session, task, *, promised=frozenset()):
     """Inspect the same bounded work at finish and during atomic handover recovery."""
     research_id = task.research_id
     origins = origin_turns(session, research_id, task.id, task.generation)
     work = []
     # Do not deserialize scripts, output tables and logs to display a status.
     run = CodeRunRow.payload
-    for identity, generation, status, assigned in session.execute(select(
+    for identity, generation, status, assigned, recipient in session.execute(select(
         CodeRunRow.id, run["task_context"]["generation"].as_integer(),
         run["status"].as_string(), run["delivery_context"]["task_id"].as_string(),
+        run["continuation_task_id"].as_string(),
     ).where(*_assigned(research_id, origins))):
         item = _code_status(identity, generation, status)
-        if assigned == task.id and status != "stopped":
+        sibling = identity in promised and not recipient
+        if status != "stopped" and (assigned == task.id or sibling):
             item["awaiting_delivery"] = True
         work.append(item)
     return work
@@ -327,13 +394,28 @@ def acknowledge(service, owner, research_id, task_id, generation, delegation_id,
         )
         if task.payload.get("delegation_id") != delegation_id:
             return
-        if active_for_task(record, task) is None:
-            return
-        for row in _rows(session, record, delegation_id):
+        ids = {
+            identity for kind, identity, _, state in observed
+            if kind == "code" and state in {"succeeded", "failed", "timed_out"}
+        }
+        if delegation_id:
+            if active_for_task(record, task) is None:
+                return
+            filters = (*_delegated(research_id, delegation_id), notice_live())
+        else:
+            source = waiting_source(session, task)
+            if not source:
+                return
+            ids &= pending_delivery_ids(source)
+            filters = (
+                *_assigned(research_id, origin_turns(session, research_id, task_id, generation)),
+                CodeRunRow.payload["continuation_task_id"].as_string().is_(None),
+            )
+        for row in session.scalars(select(CodeRunRow).where(*filters, CodeRunRow.id.in_(ids))):
             if ("code", row.id, _generation(row), row.payload["status"]) in observed and (
-                _pending_notice(session, delegation_id, row)
+                not delegation_id or _pending_notice(session, delegation_id, row)
             ):
-                _record_delivery(row, task.id)
+                record_delivery(row, task.id)
         session.commit()
 
 
@@ -379,7 +461,7 @@ def deferred_notices(session, source):
         CodeRunRow.id,
         CodeRunRow.payload["status"].as_string(),
         CodeRunRow.payload["dependency_ids"],
-    ).where(CodeRunRow.research_id == source.research_id, CodeRunRow.id.in_(ids)))
+    ).where(CodeRunRow.research_id == source.research_id, CodeRunRow.id.in_(ids), notice_live()))
     active, complete, parents = set(), set(), {}
     for identity, status, dependencies in rows:
         if status in ACTIVE:
@@ -461,20 +543,71 @@ def mark(row: CodeRunRow, delegation_id):
         },
     }
     return True
-def stop(session, service, record, delegation_id):
-    """Stop the actual work in the caller's existing transaction; never restart it."""
+
+
+def _change_query(session, owner):
+    """Use the same responsibility and attempt boundaries as delivery."""
+    if delegation_id := owner.payload.get("delegation_id"):
+        filters = _delegated(owner.research_id, delegation_id)
+    else:
+        origins = origin_turns(session, owner.research_id, owner.id, owner.generation)
+        filters = (
+            CodeRunRow.research_id == owner.research_id, BACKGROUND_RUN,
+            tuple_(*RUN_RESPONSIBILITY).in_(origins),
+        )
+    return select(CodeRunRow).where(
+        *filters, CodeRunRow.payload["continuation_task_id"].as_string().is_(None),
+    )
+
+
+def interruptible_runs(session, original):
+    """Show only still actionable IDs and titles, never full programs or outputs."""
+    run = CodeRunRow.payload
+    query = _change_query(session, original).where(
+        notice_live(), run["status"].as_string() != "stopped",
+    ).with_only_columns(
+        CodeRunRow.id, run["title"].as_string(), run["status"].as_string(),
+    )
+    return [
+        {"id": identity, "title": title or identity, "status": status}
+        for identity, title, status in session.execute(query.order_by(CodeRunRow.id))
+    ]
+
+
+def change_runs(session, owner, ids, event_id):
+    run = CodeRunRow.payload
+    return list(session.scalars(_change_query(session, owner).where(
+        CodeRunRow.id.in_(ids),
+        (notice_live() & (run["status"].as_string() != "stopped"))
+        | (run["background_notice"]["message_event_id"].as_integer() == event_id),
+    )))
+
+
+def retire(session, service, rows, *, event_id=None):
+    """Stop active work and suppress late callbacks without deleting saved results."""
     from grammosaic.platform.time import utc_now_iso
 
-    for row in list(_rows(session, record, delegation_id)):
-        if row.payload["status"] not in ACTIVE:
+    for row in rows:
+        notice = row.payload.get("background_notice") or {}
+        if notice.get("retired") or row.payload.get("continuation_task_id"):
             continue
-        cancel_after_commit(session, service, row)
-        row.payload = {
-            **row.payload,
-            "status": "stopped",
-            "error": "Research mandate stopped",
-            "finished_at": utc_now_iso(),
+        payload = dict(row.payload)
+        if payload["status"] in ACTIVE:
+            cancel_after_commit(session, service, row)
+            payload.update(
+                status="stopped", finished_at=utc_now_iso(),
+                error="研究者已撤回这项计算。",
+            )
+        payload["background_notice"] = {
+            **notice, "generation": _generation(row), "pending": False, "retired": True,
+            **({"message_event_id": event_id} if event_id else {}),
         }
+        row.payload = payload
+
+
+def stop(session, service, record, delegation_id):
+    """Retire the mandate's work in the caller's existing transaction."""
+    retire(session, service, list(_rows(session, record, delegation_id)))
 
 
 def stop_for_task(session, service, record, task_id, generation, *, keep=()):
@@ -493,7 +626,7 @@ def stop_for_task(session, service, record, task_id, generation, *, keep=()):
         row.payload = {
             **row.payload,
             "status": "stopped",
-            "error": "Originating user turn stopped",
+            "error": "原任务已停止，计算也已停止。",
             "finished_at": utc_now_iso(),
         }
 
@@ -561,7 +694,7 @@ def deliver(service, owner, research_id, *, task_id=None, recovery_id=None):
                 if _pending_notice(session, identity, row) and (
                     row.payload.get("background_notice") or {}
                 ).get("pending"):
-                    task_context = row.payload.get("task_context") or {}
+                    task_context = responsible_turn(row.payload) or {}
                     parent = session.get(TaskRow, task_context["task_id"])
                     if (
                         parent is not None
@@ -569,7 +702,7 @@ def deliver(service, owner, research_id, *, task_id=None, recovery_id=None):
                         and parent.status == "succeeded"
                         and row.id not in outstanding_code_ids(session, parent, source)
                     ):
-                        _record_delivery(row, parent.id)
+                        record_delivery(row, parent.id)
                         continue
                     notices.append(row)
             if notices:
@@ -582,8 +715,8 @@ def deliver(service, owner, research_id, *, task_id=None, recovery_id=None):
             message = (
                 "The listed original background operations have reached these saved states. "
                 "This does not say that other work, model postprocessing or predictive checks "
-                "have completed. Continue the original request; read the exact products using "
-                "their listed readers before interpreting them.\n"
+                "have completed. Follow the current mandate including later restrictions. Read "
+                "the listed products with their readers before interpreting them.\n"
                 + "\n".join(
                     json.dumps(describe(row), ensure_ascii=False) for row in notices
                 )
@@ -599,7 +732,7 @@ def deliver(service, owner, research_id, *, task_id=None, recovery_id=None):
                 continuation_reason="background_work",
             )
             for row in notices:
-                _record_delivery(row, child_id)
+                record_delivery(row, child_id)
             session.commit()
             tasks.append(child_id)
     if recovery_id:

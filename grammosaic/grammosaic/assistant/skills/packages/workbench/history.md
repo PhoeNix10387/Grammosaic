@@ -16,6 +16,12 @@ Check `workspace.read(part="judgments", question_id=...)` for current uses and r
 - Preserve an expert decision unless the researcher explicitly changes it. In `instruction`, quote only their exact words from the current request deciding or delegating that use. You can challenge the decision or offer a coexisting reading.
 - Use `workspace.judgment.save` with `correct_fact` for an erroneous original across questions. Identify the exact source. A disputed interpretation alone establishes no factual error.
 
+### Locate a disagreement
+
+When an observation matters to competing explanations, use `workspace.judgment.save` with `evidence_roles` on the relevant application or assessment. Use the same original location for every claim it bears on. State why it supports, limits or challenges that particular inference. Preserve the scope and what remains true in `scope` and `impact`. If a further observation would separate the explanations, name it in `distinguish_by`. Choose `challenge` for a live objection. A limitation can qualify a defensible result without rejecting it. A local dispute leaves the shared observation intact.
+
+When checking what the current graph omits, use `workspace.read(part="audit")`. Choose `audit_kind` of `records` for earlier or unassigned findings, `revisions` for the original question and comparison versions or `runs` for results and failed attempts. Follow the issued readers and page only as needed. A prior explanation documents an earlier position. A failed run documents an attempt. Neither supplies a current result.
+
 ## Organize the work behind the questions
 
 Group related discussion, evidence, calculations and background results by their scientific purpose. Use short titles, child activities for genuine subquestions and original sources for the reasoning. A report and its editions can belong to one synthesis. Update at a meaningful change or delivery. Regroup when the current organization obscures how an answer changed.

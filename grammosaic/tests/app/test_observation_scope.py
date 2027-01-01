@@ -1,5 +1,8 @@
 """Original source notes and dates remain attached to their own observation."""
 
+import pytest
+
+from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.research.common_samples import CommonSampleRead, read_sample
 from grammosaic.research.data_connections import read_connections
 from grammosaic.research.pairing_review import PairingReview, read_pairing
@@ -34,6 +37,17 @@ def test_source_entry_and_frozen_observation_use_one_edition(foundation_app, mon
     assert row["raw_record"]["source"] == original["source_citations"][0]
     assert row["source_works"] == original["source_works"] == [book["key"]]
     assert row["raw_record"]["_source_row"] == row["source_location"]["ordinal"]
+    assert row["provenance_read"] == original["provenance_read"]
+    action = row["provenance_read"]
+    assert action["tool"] == "data.connections"
+    pinned = action["arguments"]
+    detail = read_connections(service, pinned)
+    assert detail["observation"] == row["raw_record"]
+    assert detail["works"] == [book]
+    with pytest.raises(ConflictError):
+        read_connections(service, dict(pinned, version="another-edition"))
+    with pytest.raises(NotFoundError):
+        read_connections(service, dict(pinned, ordinal=pinned["ordinal"] + 1))
     assert exact["works"] == [book]
     assert exact["next_offset"] == 1
     (hit,) = read_sample(
@@ -48,6 +62,36 @@ def test_source_entry_and_frozen_observation_use_one_edition(foundation_app, mon
     (original,) = evidence["observations"]
     assert hit["raw_code"] == original["raw_code"] == "GB103-0"
     assert original["source_citations"] == ["g_Obata_Bilua[25]"]
+
+
+def test_compiler_example_and_subcase_belong_to_the_selected_observation(foundation_app):
+    _, service = foundation_app
+
+    def detail(source, identity):
+        return read_connections(
+            service, dict(kind="observation", source=source, observation_id=identity)
+        )
+
+    tafi = detail("grambank", "GB020-tafi1243")
+    assert tafi["code"]["code_id"] == "GB020-1"
+    assert tafi["coders"][0]["name"] == "Suzanne van der Meer"
+    assert tafi["source_citations"] == ["g_Bobuafor_Tafi[124]"]
+    (grammar,) = tafi["works"]
+    assert grammar["status"] == "bibliographic_record"
+    assert grammar["catalogue_read"]["arguments"] == {
+        "query": "A Grammar of Tafi", "include_study": True,
+    }
+    hix = detail("wals", "81A-hix")
+    assert hix["examples"][0]["example_id"] == "igt-1033"
+    assert set(hix["source_citations"]) == {"Derbyshire-1979[40]", "Derbyshire-1985[32, 74]"}
+    assert {work["key"] for work in hix["works"]} == {"Derbyshire-1979", "Derbyshire-1985"}
+    assert "source" not in hix["examples"][0]
+    paiute = detail("dplace", "binford-3165")
+    assert paiute["observation"]["year"] == "1860"
+    assert paiute["observation"]["value_raw"] == "9.6"
+    assert "Kaibab Southern Paiute" in paiute["observation"]["sub_case"]
+    assert "10.1" in paiute["observation"]["comment"]
+    assert not paiute.get("code")
 
 
 def test_only_the_selected_observations_supply_citations(foundation_app):

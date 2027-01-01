@@ -24,6 +24,8 @@ def test_stable_step_schema_preserves_changed_intent_during_work(monkeypatch, co
     client = ContinuousCodexClient() if continuous else CodexClient()
     client.executable = "codex"
     schemas = []
+    scope = {"mode": "read", "target": "两组比例", "products": [], "forbid": ["compute"]}
+    expanded = {"mode": "delegate", "target": "新分析", "products": ["report"], "forbid": []}
     thread = str(uuid4())
     if continuous:
         class Binding:
@@ -41,6 +43,7 @@ def test_stable_step_schema_preserves_changed_intent_during_work(monkeypatch, co
     async def reply(prompt, schema, timeout):
         schemas.append(json.dumps(schema))
         return {"text": "", "calls": [{"name": "read", "arguments": "{}"}],
+                "request_scope": scope if len(schemas) == 1 else expanded,
                 "work_intent": "检查分母。" if len(schemas) == 2 else "给出两组的比例。"}, {
                     "codex_thread_id": thread
                 }
@@ -54,6 +57,13 @@ def test_stable_step_schema_preserves_changed_intent_during_work(monkeypatch, co
     schema = json.loads(schemas[0])
     assert "work_intent" in schema["required"]
     assert "null" in schema["properties"]["work_intent"]["type"]
+    assert "request_scope" in schema["required"]
+    scope_schema, unused = schema["properties"]["request_scope"]["anyOf"]
+    assert set(scope_schema["required"]) == set(scope)
+    assert unused == {"type": "null"}
+    assert opening["request_scope"] == scope
+    assert "request_scope" not in later
+    assert followup["request_scope"] == expanded
     assert opening["work_intent"] == "给出两组的比例。"
     assert later["work_intent"] == "检查分母。"
     assert followup["work_intent"] == opening["work_intent"]
@@ -70,12 +80,14 @@ def test_only_the_requested_opening_drafts_a_title_with_its_action(monkeypatch, 
         claim=lambda: "r", save=lambda *a, **kw: None, prompt_state={}, tool_catalog={},
     ))
     action = {"name": "finish" if native else "read", "arguments": '{"id": 1}'}
+    scope = {"mode": "read", "target": "原表", "products": [], "forbid": ["edit"]}
     tools = [{"type": "function", "name": action["name"]}]
     sent = []
 
     async def reply(prompt, schema, timeout, **options):
         sent.append((prompt, schema))
         body = {"text": "", "calls": [action], "research_title": "  亲属称谓的地域分布  "}
+        body["request_scope"] = scope
         if not native:
             body["work_intent"] = "我会核对原表。"
         return body, {"codex_thread_id": "r"}
@@ -90,6 +102,8 @@ def test_only_the_requested_opening_drafts_a_title_with_its_action(monkeypatch, 
     assert schema["properties"]["research_title"]["type"] == ["string", "null"]
     assert json.loads(prompt.split("Grammosaic request:\n")[1])["tools"] == tools
     assert response["research_title"] == "亲属称谓的地域分布"
+    assert response["request_scope"] == scope
+    assert "request_scope" in schema["required"]
     (call,) = response["output"]
     assert call["name"] == action["name"] and call["arguments"] == action["arguments"]
     if native:
@@ -103,6 +117,10 @@ def test_only_the_requested_opening_drafts_a_title_with_its_action(monkeypatch, 
         assert "research_title" not in prompt
         assert schema == sent[0][1]
         assert "research_title" not in later
+        if kwargs["name"] == "research_opening":
+            assert later["request_scope"] == scope
+        else:
+            assert "request_scope" not in later
     assert len(sent) == 3
 
 

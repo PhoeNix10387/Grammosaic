@@ -3,7 +3,7 @@
 import json
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from grammosaic.app.report_narrative import report_evidence, report_source_issues
 from grammosaic.assistant.tasks.context import (
@@ -50,6 +50,7 @@ from grammosaic.research.report_content import (
     SourceUse,
 )
 from grammosaic.research.shelf_delivery import ShelfDeliveryUpdate
+from grammosaic.research.study_audit import AuditKind, AuditRevision
 from grammosaic.research.visualizations import CreateVisualization, VisualizationView
 
 
@@ -99,7 +100,16 @@ class ProposalResolve(ResolveProposal):
 
 
 class WorkspaceRead(Model):
-    part: Literal["overview", "inquiry", "evidence", "judgments"] = "overview"
+    part: Literal["overview", "inquiry", "evidence", "judgments", "audit"] = "overview"
+    audit_kind: AuditKind = Field(
+        default="records",
+        description="Audit records, inquiry revisions or code runs, including failures.",
+    )
+    audit_revision: AuditRevision | None = Field(
+        default=None, description="For revisions only, copy from read to reopen one original."
+    )
+    offset: int = Field(default=0, ge=0, le=2**63 - 1, description="Audit page next_offset.")
+    limit: int = Field(default=10, ge=1, le=50)
     question_id: str | None = None
     mode: Literal["current", "history", "changes"] = "current"
     target: RecordTarget | QuestionReading | None = Field(
@@ -134,7 +144,8 @@ class DelegationStart(StartResearchDelegation):
 class ReportTextEdit(Model):
     claim_path: str | None = Field(
         default=None, description="Omit for a unique excerpt. Otherwise copy a passages key "
-        "from reading=revision exactly, including for captions. Use title for the heading."
+        "from reading=revision exactly, including for captions and section headings. "
+        "Use title only for the document title."
     )
     before: str = Field(min_length=1, description="A unique literal excerpt of saved report prose.")
     after: str = Field(
@@ -146,7 +157,7 @@ def edit_report_text(document, edits):
     """Apply user-facing text edits to an owned authored draft, retaining all other fields."""
     from grammosaic.app.report_edits import wording
 
-    draft = ReportDraft.model_validate(document)
+    draft = ReportDraft.from_saved(document)
     caption_change = None
     fields = list(wording(draft))
     for edit in edits:
@@ -169,7 +180,11 @@ def edit_report_text(document, edits):
             )
         obj, key, value = matches[0]
         replacement = value.replace(edit.before, edit.after, 1)
-        if not replacement.strip() and key in {"title", "text"}:
+        if not replacement.strip() and (
+            key in {"title", "text", "locator"} or (
+                key == "translation" and getattr(obj, "kind", None) == "example"
+            )
+        ):
             raise ToolFailure("invalid_input", "A report title or claim text must remain nonempty.")
         setattr(obj, key, replacement)
         if len(edits) == 1 and key == "caption":
@@ -247,16 +262,48 @@ class ReportGenerate(Model):
 
 
 class ReportRead(Model):
-    report_id: str = Field(min_length=1)
-    reading: Literal["body", "figures", "draft", "revision", "details", "html"] = Field(
+    report_id: str | None = Field(default=None, min_length=1, description=(
+        "Owned edition or draft. Only audit before drafting may omit it."
+    ))
+    reading: Literal[
+        "body", "figures", "draft", "revision", "details", "html", "audit", "trace"
+    ] = Field(
         default="body",
         description="Read rendered body and captions by default, with folded summaries visible. "
         "Use figures for saved figure labels, captions and numerical support "
         "without rendering code. Use revision for addressed prose, captions and supporting "
         "references, including affected passages and possible repeated claims. "
         "Use draft for the saved ReportDraft to edit, details for all expanded text and saved "
-        "records, or html for original markup.",
+        "records, or html for markup with a link to exact embedded bytes. "
+        "Audit locates possible omissions across the "
+        "study. Trace follows one passage back to its exact support and related uses.",
     )
+    claim_path: str | None = Field(
+        default=None, min_length=1, description="For trace, copy a path from revision or audit."
+    )
+    section: Literal[
+        "questions", "records", "notes", "comparisons", "discussions", "runs", "files",
+        "outline", "related",
+    ] | None = Field(default=None, description=(
+        "Optional audit directory, including outline for all positions in an edition. "
+        "Trace pages authored table rows by default, or related for other cited passages."
+    ))
+    offset: int = Field(default=0, ge=0, le=2**63 - 1)
+    limit: int = Field(default=12, ge=1, le=50)
+
+    @model_validator(mode="after")
+    def validate_reading(self):
+        if self.reading != "audit" and not self.report_id:
+            raise ValueError("Select a report_id or use audit before drafting.")
+        if self.reading not in {"audit", "trace"} and (
+            self.section or self.offset or self.limit != 12
+        ):
+            raise ValueError("Only audit and trace accept pages.")
+        if self.section and (self.section == "related") != (self.reading == "trace"):
+            raise ValueError("Use related for trace and other directories for audit.")
+        if (self.reading == "trace") != bool(self.claim_path):
+            raise ValueError("Give a claim_path only and always for trace.")
+        return self
 
 
 class ScopeOptionsRead(Model):
@@ -384,7 +431,10 @@ class WorkspaceTools:
         }
 
     def exploration_missing_records(self, ctx, args: MissingRecordsRead):
-        from grammosaic.data.exploration.missing_records import read_missing_records
+        from grammosaic.data.exploration.missing_records import (
+            frozen_site_indices,
+            read_missing_records,
+        )
         from grammosaic.research.discussion_contracts import ExplorationSelection
 
         members = self._resolve_reference(ctx, args.selection_ref)
@@ -392,10 +442,11 @@ class WorkspaceTools:
             raise ToolFailure(
                 "invalid_reference", "Use the missing selection's issued members address."
             )
+        diagnosis = members["missing_diagnosis"]
+        identity = {"sample_ref": diagnosis["sample_ref"]} if diagnosis.get("sample_ref") else {}
         if args.view == "groups":
             if args.object_key is not None:
                 raise ToolFailure("invalid_input", "object_key selects a records read.")
-            diagnosis = members["missing_diagnosis"]
             rows = [
                 row
                 for row in diagnosis["distributions"]
@@ -416,6 +467,7 @@ class WorkspaceTools:
             return {
                 "value": {
                     "view": "groups",
+                    **identity,
                     "total": len(rows),
                     "offset": args.offset,
                     "rows": rows[args.offset : stop],
@@ -426,24 +478,32 @@ class WorkspaceTools:
             raise ToolFailure("invalid_input", "dimension, unit and order select a groups read.")
         if args.view == "members":
             sites = members["sample_sites"]
-            if args.object_key:
-                sites = [
-                    s
-                    for s in sites
-                    if args.object_key in s["object_keys"]
-                    or args.object_key in (s["language_key"], s["society_key"])
-                ]
+            positions = frozen_site_indices(diagnosis, len(sites))
+            rows = [
+                (index, site)
+                for index, site in zip(positions, sites, strict=True)
+                if not args.object_key or args.object_key in site["object_keys"]
+                or args.object_key in (site["language_key"], site["society_key"])
+            ]
             stop = args.offset + args.limit
             return {
                 "value": {
                     "view": "members",
-                    "total": len(sites),
+                    **identity,
+                    "total": len(rows),
                     "offset": args.offset,
                     "rows": [
-                        {k: site[k] for k in ("name", "language_key", "society_key")}
-                        for site in sites[args.offset : stop]
+                        {
+                            **{k: site[k] for k in ("name", "language_key", "society_key")},
+                            **({"site_index": index} if index is not None else {}),
+                            **(
+                                {k: site[k] for k in ("complete_societies", "weight")}
+                                if site["language_key"] and site["society_key"] else {}
+                            ),
+                        }
+                        for index, site in rows[args.offset : stop]
                     ],
-                    "next_offset": stop if stop < len(sites) else None,
+                    "next_offset": stop if stop < len(rows) else None,
                 }
             }
         page = read_missing_records(
@@ -451,9 +511,9 @@ class WorkspaceTools:
             offset=args.offset,
             limit=args.limit,
             object_key=args.object_key,
-            column_ids=members["missing_diagnosis"]["sample_column_ids"],
+            column_ids=diagnosis["sample_column_ids"],
         )
-        return {"value": page.model_dump(mode="json")}
+        return {"value": {**identity, **page.model_dump(mode="json")}}
 
     def workspace_visualization_read(self, ctx, args: VisualizationRead):
         from grammosaic.app.research.discussions import freeze_reference
@@ -542,6 +602,28 @@ class WorkspaceTools:
     def workspace_report_read(self, ctx, args: ReportRead):
         from grammosaic.app.reports import read_report_preview
 
+        if args.reading in {"audit", "trace"}:
+            from grammosaic.research.report_audit import audit
+            from grammosaic.research.report_trace import trace
+            from grammosaic.storage.workspace import TaskRow
+
+            saved = read_report_preview(
+                self.service, ctx.owner, ctx.research_id, args.report_id, discussion=True,
+                include_drafts=True, include_html=False, narrative="editable",
+            ) if args.report_id else None
+            with self.service.database.session() as session:
+                study = self.service.owned(session, ctx.owner, ctx.research_id)
+                if args.reading == "trace":
+                    return {"value": trace(
+                        session, study, saved, args.claim_path, offset=args.offset,
+                        limit=args.limit, section=args.section,
+                    )}
+                task = session.get(TaskRow, ctx.task_id) if ctx.task_id else None
+                return {"value": audit(
+                    session, study, task, saved, section=args.section,
+                    offset=args.offset, limit=args.limit,
+                )}
+        editable = args.reading in {"revision", "draft"}
         report = read_report_preview(
             self.service,
             ctx.owner,
@@ -549,17 +631,31 @@ class WorkspaceTools:
             args.report_id,
             discussion=True,
             include_drafts=True,
-            include_html=args.reading != "revision",
+            include_html=not editable,
+            narrative=(
+                "editable" if editable
+                else "omit" if args.reading in {"html", "figures"} else "draft_only"
+            ),
         )
         value = report.model_dump(mode="json")
-        if args.reading == "revision":
-            from grammosaic.assistant.workflows.report_reading import revision_reading
+        if editable:
+            from grammosaic.research.report_audit import earlier_reply_files
+            from grammosaic.storage.workspace import TaskRow
 
-            value = revision_reading(value)
+            if args.reading == "revision":
+                from grammosaic.assistant.workflows.report_reading import revision_reading
+
+                value = revision_reading(value)
+            else:
+                for key in ("records", "results", "closure_record_id"):
+                    value.pop(key, None)
+            with self.service.database.session() as session:
+                task = session.get(TaskRow, ctx.task_id) if ctx.task_id else None
+                value.update(earlier_reply_files(session, ctx.research_id, task, report))
         elif args.reading in {"body", "details"}:
             from grammosaic.assistant.workflows.report_reading import (
                 report_body,
-                report_source_links,
+                report_links,
             )
 
             html = value.pop("html", None)
@@ -571,11 +667,17 @@ class WorkspaceTools:
                 value.pop("closure_record_id", None)
             if html is not None:
                 value["body"] = report_body(html, include_details=args.reading == "details")
-                value["source_links"] = report_source_links(html)
+                value.update(report_links(html))
+            if report.publication == "draft":
+                from grammosaic.research.report_audit import draft_checks
+
+                with self.service.database.session() as session:
+                    study = self.service.owned(session, ctx.owner, ctx.research_id)
+                    value.update(draft_checks(session, study, report))
         elif args.reading == "figures":
             from grammosaic.assistant.workflows.report_reading import (
                 report_figures,
-                report_source_links,
+                report_links,
             )
 
             value = {
@@ -590,17 +692,12 @@ class WorkspaceTools:
             html = value.pop("html", None)
             if html is not None:
                 value["figures"] = report_figures(html)
-                value["source_links"] = report_source_links(html)
+                value.update(report_links(html))
             value["reading_limits"] = (
                 "Saved figure text and figure-local numerical support; unrelated appendices "
                 "are excluded. Text cannot verify geometry, overlap or visual legibility. "
                 "Use reading=html to inspect the original rendered document."
             )
-        elif args.reading == "draft":
-            value.pop("html", None)
-            value.pop("records", None)
-            value.pop("results", None)
-            value.pop("closure_record_id", None)
         elif args.reading == "html":
             value = {
                 key: part
@@ -756,13 +853,32 @@ class WorkspaceTools:
         from grammosaic.app.reports import list_reports
         from grammosaic.research.visualizations import list_visualizations
 
+        if args and args.part == "audit":
+            from grammosaic.research import study_audit
+
+            if args.question_id or args.target or args.mode != "current" or args.member_offset:
+                raise ToolFailure(
+                    "invalid_input", "Audit reads the study across questions and versions."
+                )
+            with self.service.database.session() as session:
+                study = self.service.owned(session, ctx.owner, ctx.research_id)
+                page = study_audit.read(
+                    session, study, args.audit_kind, args.offset, args.limit, args.audit_revision
+                )
+                if isinstance(page, study_audit.AuditOriginal):
+                    from grammosaic.assistant.tasks.choice_evidence import add_prior_delivery
+
+                    add_prior_delivery(session, ctx.research_id, [page.original])
+                return {"audit": page.model_dump(mode="json")}
+
         if args and args.part == "judgments":
             from grammosaic.assistant.tasks.discussion_scope import (
                 basis_readers,
                 include_sources,
                 question_targets,
             )
-            from grammosaic.research.discussion import question_basis
+            from grammosaic.research.discussion import question_basis, question_comparisons
+            from grammosaic.research.inquiry import current_items
             from grammosaic.research.judgment_dependencies import FrozenReads
             from grammosaic.research.judgment_evolution import reading_context
 
@@ -773,16 +889,22 @@ class WorkspaceTools:
             with self.service.database.session() as session:
                 research = self.service.owned(session, ctx.owner, ctx.research_id)
                 reads = FrozenReads(session, research)
+                items = current_items(session, research.id)
                 view, question, local = reading_context(
-                    session, research, args.question_id, args.mode, reads=reads
+                    session, research, args.question_id, args.mode, reads=reads, items=items
                 )
                 # The first pairing decision carries a required, explicitly null previous_id.
                 result = view.model_dump(mode="json")
+                if comparisons := question_comparisons(session, research.id, items, question.id):
+                    result["comparisons"] = comparisons
                 basis = question_basis(question, local)
                 materials = research.payload["materials"]
                 targets = [
                     target for answer in result["answers"] if answer["status"] != "history"
-                    for target in answer["evidence"]
+                    for target in [
+                        *answer["evidence"],
+                        *(item["source"] for item in answer.get("evidence_roles", ())),
+                    ]
                 ]
                 include_sources(basis, [*question_targets(basis), *targets], reads)
             readers = basis_readers(
@@ -974,6 +1096,13 @@ class WorkspaceTools:
         frozen = {}
         if revision_of and (args.report is None or args.report_id):
             raise ToolFailure("invalid_input", "Use revision_of with a full replacement report.")
+        if revision_of:
+            from grammosaic.app.reports import read_report
+
+            original = read_report(
+                self.service, ctx.owner, ctx.research_id, revision_of, as_base=True
+            )
+            frozen = {item.reference: item for item in original.materials.evidence}
         bind_closure = bool(args.report_id and args.closure_record_id and delegation)
         if args.text_edits or args.citation_edits or bind_closure:
             from grammosaic.app.reports import read_report
@@ -1035,62 +1164,61 @@ class WorkspaceTools:
                 "invalid_input", "Saving a report requires report prose and no report_id."
             )
         claims = args.report.claims()
-        if claims:
-            from grammosaic.assistant.tasks.web_sources import observed_reference
-            from grammosaic.research.records import read_selected_records
+        from grammosaic.assistant.tasks.web_sources import observed_reference
+        from grammosaic.research.records import read_selected_records
 
-            for claim in claims:
-                if claim.source_refs:
-                    claim.source_refs = list(dict.fromkeys(
-                        ref if ref in frozen else observed_reference(ctx.results, ref)
-                        for ref in claim.source_refs
-                    ))
-            all_refs = list(
-                dict.fromkeys(
-                    ref for claim in claims for ref in (*claim.evidence_refs, *claim.source_refs)
-                )
+        for claim in claims:
+            if claim.source_refs:
+                claim.source_refs = list(dict.fromkeys(
+                    ref if ref in frozen else observed_reference(ctx.results, ref)
+                    for ref in claim.source_refs
+                ))
+        all_refs = list(
+            dict.fromkeys(
+                ref for claim in claims for ref in (*claim.evidence_refs, *claim.source_refs)
             )
-            all_refs = list(
-                dict.fromkeys(
-                    [
-                        *all_refs,
-                        *(
-                            ref
-                            for _, part in args.report.located_parts()
-                            for ref in part.result_refs
-                        ),
-                    ]
-                )
+        )
+        all_refs = list(
+            dict.fromkeys(
+                [
+                    *all_refs,
+                    *(
+                        ref
+                        for _, part in args.report.located_parts()
+                        for ref in part.result_refs
+                    ),
+                ]
             )
-            new_refs = [ref for ref in all_refs if ref not in frozen]
-            if new_refs:
-                self.references(ctx, new_refs)
-            record_sources = {}
-            for reference in all_refs:
-                if reference in frozen:
-                    evidence[reference] = frozen[reference]
-                    continue
-                evidence[reference] = self._report_evidence(
-                    ctx, reference, record_sources=record_sources
-                )
-            cited_record_ids = {identity for identity, _ in record_sources.values()}
-            cited_record_ids.update(args.report.judgment_record_ids())
-            cited_record_ids.update(
-                item.judgment_id for item in evidence.values() if item.judgment_id
+        )
+        new_refs = [ref for ref in all_refs if ref not in frozen]
+        if new_refs:
+            self.references(ctx, new_refs)
+        record_sources = {}
+        for reference in all_refs:
+            if reference in frozen:
+                evidence[reference] = frozen[reference]
+                continue
+            evidence[reference] = self._report_evidence(
+                ctx, reference, record_sources=record_sources
             )
-            if cited_record_ids:
-                from grammosaic.research.report_judgments import same_original
+        cited_record_ids = {identity for identity, _ in record_sources.values()}
+        cited_record_ids.update(args.report.judgment_record_ids())
+        cited_record_ids.update(
+            item.judgment_id for item in evidence.values() if item.judgment_id
+        )
+        if cited_record_ids:
+            from grammosaic.research.report_judgments import same_original
 
-                with self.service.database.session() as session:
-                    research = self.service.owned(session, ctx.owner, ctx.research_id)
-                    shared_records = read_selected_records(session, research, cited_record_ids)
-                for identity, observed in record_sources.values():
-                    if not same_original(shared_records.get(identity), observed):
-                        raise ToolFailure(
-                            "invalid_reference", "Original research record identity changed."
-                        )
-            for claim in claims:
-                self.validate_claim(ctx, claim, frozen=frozen)
+            with self.service.database.session() as session:
+                research = self.service.owned(session, ctx.owner, ctx.research_id)
+                shared_records = read_selected_records(session, research, cited_record_ids)
+            for identity, observed in record_sources.values():
+                if not same_original(shared_records.get(identity), observed):
+                    raise ToolFailure(
+                        "invalid_reference", "Original research record identity changed."
+                    )
+        for claim in claims:
+            self.validate_claim(ctx, claim, frozen=frozen)
         try:
             report = generate_report(
                 self.service,
@@ -1122,6 +1250,11 @@ class WorkspaceTools:
             )
             summary.update(
                 closure_record_id=review.id, closure_outcome=review.closure_review.outcome,
+            )
+        if report.edition and report.edition.removed_paths:
+            summary["revision_review"] = (
+                "Some original passages were removed. Compare their citations and any manual "
+                "edits with the new text. Nothing was reassigned by position or resemblance."
             )
         caption_changes = report._checked_caption_changes if caption_revision is not None else None
         return {

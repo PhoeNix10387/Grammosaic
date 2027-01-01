@@ -108,7 +108,8 @@ def test_assistant_progress_report_replay_and_task_guard(report_study, monkeypat
     from grammosaic.errors import ConflictError
 
     study = report_study
-    check = Mock()
+    task = SimpleNamespace(payload={"request": {"requested_output": "report"}})
+    check = Mock(return_value=task)
     monkeypatch.setattr(study.research, "check_task", check)
     context = {"task_id": "synthetic-task", "generation": 1}
     kwargs = {"task_context": context, "operation_id": "saved-progress-operation"}
@@ -120,6 +121,27 @@ def test_assistant_progress_report_replay_and_task_guard(report_study, monkeypat
     check.side_effect = ConflictError("Task stopped")
     with pytest.raises(ConflictError, match="Task stopped"):
         generate_report(study.research, study.o.owner, study.o.research["id"], **kwargs)
+
+
+def test_progress_report_cannot_commit_after_scope_changes_to_read_only(report_study, monkeypatch):
+    from unittest.mock import Mock
+
+    from grammosaic.app.reports import list_reports
+    from grammosaic.errors import InvalidAuthorizationError
+
+    study = report_study
+    initial = SimpleNamespace(payload={"request": {"requested_output": "report"}})
+    revised = SimpleNamespace(payload={
+        "operation_scope": {"mode": "read", "target": "the table", "products": [], "forbid": []}
+    })
+    monkeypatch.setattr(study.research, "check_task", Mock(side_effect=[initial, revised]))
+    with pytest.raises(InvalidAuthorizationError, match="report"):
+        generate_report(
+            study.research, study.o.owner, study.o.research["id"],
+            task_context={"task_id": "synthetic", "generation": 1},
+            operation_id="revised-progress-operation",
+        )
+    assert list_reports(study.research, study.o.owner, study.o.research["id"]) == []
 
 
 def test_assistant_progress_report_stop_during_render_prevents_save(report_study, monkeypatch):

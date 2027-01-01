@@ -7,6 +7,7 @@ OBJECT_READERS = {
     "knowledge": {"knowledge.read", "knowledge.find","knowledge.rows"},
     "report": {"workspace.report.read", "evidence.sources"},
     "upload": {"research.files"},
+    "project": {"research.files", "project.inspect"},
     "reduction": {"workspace.reduction.read"},
     "transform": {"workspace.transform.read"},
     "literature": {"literature.contents", "literature.read", "evidence.sources"},
@@ -46,6 +47,9 @@ def capability(name, terms, tools, objects="", *, projection=None):
 
 # Contextual offers use the same registered operations as explicit discovery.
 # Selecting a group or naming the function can always open the full address types.
+WORKSPACE_OVERVIEW = capability(
+    "workspace overview", "", "workspace.read", projection=("workspace.read", "overview")
+)
 TABLE_BASIS = capability(
     "table basis", "", "workspace.read", projection=("workspace.read", "table")
 )
@@ -61,7 +65,7 @@ REPORT_DRAFT = capability(
     projection=("workspace.report.generate", "draft"),
 )
 REPORT_EDITION = capability(
-    "revise or publish report", "check edit citation text draft publish edition",
+    "revise or publish report", "check edit citation text draft publish edition suggest suggestion",
     "workspace.report.read workspace.report.generate", "report",
     projection=("workspace.report.generate", "edition"),
 )
@@ -96,9 +100,10 @@ DOMAINS = (
             ),
             capability(
                 "uploads",
-                "uploaded file attachment private pdf csv spreadsheet",
+                "uploaded file attachment private pdf csv spreadsheet "
+                "project archive script directory",
                 "research.files",
-                "upload",
+                "upload project",
             ),
             capability(
                 "saved evidence",
@@ -319,7 +324,7 @@ DOMAINS = (
             ),
             capability(
                 "trace evidence",
-                "provenance trace inputs uses members evidence",
+                "provenance trace inputs uses members evidence source dependencies",
                 "workspace.read",
             ),
             capability(
@@ -353,6 +358,14 @@ DOMAINS = (
                 "python r script sandbox calculation compute statistics method fit model regression gaussian ordinal bernoulli prior posterior spatial phylogeny dependence predictive checks",
                 "code.execute",
                 projection=("code.execute", "general"),
+            ),
+            capability(
+                "research project",
+                "project directory zip search diff revision patch cwd command run entry "
+                "dependencies software package environment scientific components",
+                "project.inspect project.edit code.execute",
+                "project",
+                projection=("code.execute", "project"),
             ),
             capability(
                 "reusable source files",
@@ -414,7 +427,20 @@ DOMAINS = (
         (
             capability(
                 "research questions",
-                "inquiry concept measurement scope shared analysis purpose comparison design sensitivity target",
+                "inquiry graph concept measurement scope shared analysis purpose comparison "
+                "design sensitivity target",
+                "workspace.read",
+                projection=("workspace.read", "overview"),
+            ),
+            capability(
+                "judgments",
+                "read current question history changes corrections evidence roles",
+                "workspace.read",
+                projection=("workspace.read", "overview"),
+            ),
+            capability(
+                "study audit",
+                "revisions unassigned findings failed runs failures withdrawals",
                 "workspace.read",
                 projection=("workspace.read", "overview"),
             ),
@@ -425,12 +451,12 @@ DOMAINS = (
             ),
             capability(
                 "apply or reassess finding",
-                "judgment decision adopt correct use challenge basis scope",
+                "judgment decision adopt correct challenge basis scope assign evidence roles",
                 "workspace.judgment.save",
             ),
             capability(
                 "research records",
-                "memory finding guidance objection decision reasoning",
+                "read memory finding guidance objection decision reasoning",
                 "research.memory research.record.read",
             ),
             capability(
@@ -444,6 +470,11 @@ DOMAINS = (
                 "save reason or review",
                 "scientific concern closure judgment review reconsideration",
                 "research.record.save",
+            ),
+            capability(
+                "independent review",
+                "second opinion challenge argument counterexample",
+                "research.review",
             ),
             capability(
                 "research history",
@@ -555,7 +586,7 @@ def route_requests(names, permitted, objects=(), unavailable=(), *, selected=Non
             if query.casefold() in {"all", "functions"}:
                 continue
         if query.casefold() == "sources" and not is_discovery and not any(
-            kind in objects for kind in ("literature", "upload")
+            kind in objects for kind in ("literature", "upload", "project")
         ):
             # Open entry points together, not every reader and shelf action.
             exact.extend(

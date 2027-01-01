@@ -37,6 +37,23 @@ def coverage(rows):
     )
 
 
+def endpoint_category(rows, identity, dimension):
+    """Use the actual endpoint, or the agreed annotation for a cross-source identity."""
+    anchor = [row for row in rows if row.object_key == identity] or rows
+    if dimension == "family":
+        roots = {row.family_root for row in anchor if row.family_root}
+        if len(roots) == 1:
+            root = next(iter(roots))
+            labels = (r.family_name for r in anchor if r.family_root == root and r.family_name)
+            return root, min(labels, default=None)
+    else:
+        areas = {row.society_area for row in anchor if row.society_area}
+        if len(areas) == 1:
+            area = next(iter(areas))
+            return area, area
+    return None, None
+
+
 def grouped_coverage(
     observations, sample_sites, sample_variables, *, language_variables, measurement_ids=None
 ):
@@ -50,7 +67,10 @@ def grouped_coverage(
     The same function serves live descriptions and complete saved exploration reads.
     """
     variables = set(sample_variables)
-    originals = {o.object_key: o for o in observations if o.column_id in variables}
+    originals = defaultdict(list)
+    for observation in observations:
+        if observation.column_id in variables:
+            originals[observation.object_key].append(observation)
     has_languages = bool(set(language_variables) & variables)
     sites = [s.model_dump() if hasattr(s, "model_dump") else s for s in sample_sites]
     dimensions = []
@@ -63,31 +83,19 @@ def grouped_coverage(
                 if dimension == "family" and has_languages
                 else "original_society_record"
             )
-            context = next(
-                (
-                    originals[k]
-                    for k in site["object_keys"]
-                    if k in originals
-                    and originals[k].column_id in variables
-                    and originals[k].unit == domain
-                ),
-                None,
-            )
-            if context is None:
-                continue
+            context = [
+                row for k in site["object_keys"] for row in originals[k] if row.unit == domain
+            ]
             identity = (
                 site["language_key"]
                 if domain == "original_language_record"
                 else site["society_key"]
             )
-            if identity is None:
+            if identity is None or not context:
                 continue
-            key = context.family_root if dimension == "family" else context.society_area
-            labels[key] = (
-                (context.family_name or key or "未知语系")
-                if dimension == "family"
-                else (key or "未知 Area")
-            )
+            key, label = endpoint_category(context, identity, dimension)
+            if label and (key not in labels or label < labels[key]):
+                labels[key] = label
             groups[key][identity].append(index)
         if dimension == "area" and not groups:
             continue
@@ -150,7 +158,9 @@ def grouped_coverage(
             rows.append(
                 dict(
                     key=key,
-                    label=labels[key],
+                    label=labels.get(key) or key or (
+                        "未知语系" if dimension == "family" else "未知地区"
+                    ),
                     candidate_count=len(members),
                     common_count=cells[-1]["usable_count"],
                     candidate_site_indices=sorted(

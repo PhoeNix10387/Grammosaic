@@ -21,6 +21,7 @@ FIELDS = frozenset(
         "published_date",
         "venue",
         "publisher",
+        "edition",
         "volume",
         "issue",
         "pages",

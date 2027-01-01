@@ -26,15 +26,15 @@ const second: ProgressReport = {
   ...first, id: "second", html: "<p>在这批语系中，差距缩小。</p>",
   edition: {
     work_id: "work", number: 2, editor: "assistant", previous_id: first.id,
-    delivered_at: "2026-12-20T12:41:00Z", changed_paths: ["answer"],
+    delivered_at: "2026-12-20T12:41:00Z", changed_paths: ["p_2233445566778899"],
   },
 };
-const part: EditableText = { path: "answer", field: "text", before: "差距缩小。" };
+const part: EditableText = { path: "p_2233445566778899", field: "text", before: "差距缩小。" };
 const draft = "这组观察不足以说明差距稳定缩小。";
 const comparison = {
-  base_id: first.id, report_id: second.id, reason: "只有部分语系可比。",
+  base_id: first.id, report_id: second.id, partial: false, reason: "只有部分语系可比。",
   changes: [{ path: part.path, before: part.before, after: "在这批语系中，差距缩小。",
-    citations_changed: false, links: [] }],
+    manual_fields: [] as string[], citations_changed: false, moved:false, disposition:"retained" as const, links: [] }],
 };
 const button = (name: string) => screen.getByRole("button", { name });
 const click = (name: string) => fireEvent.click(button(name));
@@ -56,7 +56,7 @@ afterEach(() => {
 });
 
 it("opens citation-only changes before adoption and keeps the selected judgment address", async () => {
-  const pending = { ...first, suggestion: { report_id: second.id, paths: ["answer"], reason: comparison.reason } };
+  const pending = { ...first, suggestion: { report_id: second.id, paths: ["p_2233445566778899"], reason: comparison.reason } };
   const target = { kind: "knowledge", id: "note-one", version: "edition-two" } as const;
   vi.mocked(reportApi.list).mockResolvedValue([pending]);
   vi.mocked(reportApi.changes).mockResolvedValue({
@@ -84,7 +84,7 @@ it("opens citation-only changes before adoption and keeps the selected judgment 
 });
 
 it("can defer a suggestion and publishes exactly once only after explicit acceptance", async () => {
-  const pending = { ...first, suggestion: { report_id: second.id, paths: ["answer"], reason: comparison.reason } };
+  const pending = { ...first, suggestion: { report_id: second.id, paths: ["p_2233445566778899"], reason: comparison.reason } };
   vi.mocked(reportApi.list).mockResolvedValue([pending]);
   vi.mocked(reportApi.changes).mockResolvedValue({ ...comparison, decision_required: true });
   let complete!: (id: string) => void;
@@ -150,6 +150,25 @@ it("keeps an old message's edition and its delivery date when comparing a publis
   await waitFor(() => expect(frame.getAttribute("srcdoc")).toBe(second.html));
   view.rerender(<ReportPanel study={study} reportId={first.id} />);
   await waitFor(() => expect(frame.getAttribute("srcdoc")).toBe(first.html));
+});
+
+it("distinguishes repeated captions and edits the chosen occurrence only", async () => {
+  const caption: EditableText = { ...part, field: "caption", before: "地区分布" };
+  const other = { ...caption, path: "p_9900112233445566" };
+  vi.mocked(reportApi.text).mockResolvedValue([caption, other]);
+  vi.mocked(reportApi.replace).mockResolvedValue("manual");
+  render(<ReportEditing item={first} reports={[first]} onSaved={vi.fn()} />);
+  click("编辑与维护");
+  const location = await screen.findByRole("combobox", { name: "修改位置" });
+  expect(screen.getAllByRole("option").map(i => i.textContent)).toEqual([
+    "图注（第 1 处）　地区分布", "图注（第 2 处）　地区分布",
+  ]);
+  fireEvent.change(location, { target: { value: "1" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "改为" }), { target: { value: draft } });
+  click("保存为新版");
+  await waitFor(() => expect(reportApi.replace).toHaveBeenCalledExactlyOnceWith("r", first.id, {
+    ...other, after: draft, operation_id: expect.any(String),
+  }));
 });
 
 it("saves only the selected field and reuses the edit identity on a retry", async () => {
@@ -276,4 +295,231 @@ it("switches the primary work without inheriting permission to draft revisions",
   });
   expect(reportApi.replace).not.toHaveBeenCalled();
   expect(reportApi.decide).not.toHaveBeenCalled();
+});
+
+const otherPath = "p_9900112233445566";
+const target = { kind: "knowledge", id: "note-one", version: "edition-two" } as const;
+const split = {
+  ...comparison, report_id: "proposed", partial: true, decision_required: true,
+  changes: [
+    { ...comparison.changes[0], manual_fields: ["text"] },
+    { ...comparison.changes[0], path: otherPath, after: part.before, citations_changed: true,
+      links: [{ label: "查看所引笔记", change: "added" as const, target }] },
+  ],
+};
+const proposed = {
+  ...first, edition: { ...first.edition!, manual_fields: { [part.path]: ["text"], [otherPath]: ["text"] } },
+  suggestion: { report_id: split.report_id, paths: [part.path, otherPath], reason: comparison.reason },
+};
+const remaining = { report_id: "remaining", paths: [otherPath], reason: comparison.reason };
+const boxes = () => screen.getAllByRole("checkbox") as HTMLInputElement[];
+async function openSplit() {
+  vi.mocked(reportApi.list).mockResolvedValue([proposed]);
+  vi.mocked(reportApi.changes).mockResolvedValue(split);
+  vi.mocked(reportApi.read).mockResolvedValueOnce(proposed);
+  const onEdit = vi.fn(), onOriginal = vi.fn();
+  const panel = render(<ReportPanel study={study} onOriginal={onOriginal} onEdit={onEdit} />);
+  await screen.findByTitle("研究报告预览");
+  click("查看修订建议");
+  await screen.findByText(comparison.reason);
+  return { panel, onEdit, onOriginal };
+}
+
+it("accepts only the chosen path, keeping history and the remaining proposal independently addressable", async () => {
+  const { onEdit } = await openSplit();
+  expect(boxes().map(box => box.checked)).toEqual([false, false]);
+  expect(button("采用所选并保存为新版")).toHaveProperty("disabled", true);
+  expect(button("不采用所选")).toHaveProperty("disabled", true);
+  expect(screen.getAllByText(/采用会替换你改写的正文/)).toHaveLength(1);
+  expect(screen.getByText("此处含研究者改写的文字。")).toBeTruthy();
+  click("选择全部");
+  expect(boxes().map(box => box.checked)).toEqual([true, true]);
+  click("清除选择");
+  fireEvent.click(boxes()[0]);
+  expect(screen.getByText(/未选 1 处仍待决定/)).toBeTruthy();
+  vi.mocked(reportApi.decide).mockResolvedValueOnce(second.id);
+  vi.mocked(reportApi.list).mockResolvedValue([{ ...second, suggestion: remaining }, first]);
+  click("采用所选并保存为新版");
+  await screen.findByRole("button", { name: "对照上一版" });
+  expect(reportApi.decide).toHaveBeenCalledExactlyOnceWith("r", first.id, {
+    report_id: "proposed", decision: "accept", paths: [part.path],
+  });
+  expect(reportApi.read).toHaveBeenLastCalledWith("r", second.id, expect.any(AbortSignal));
+  expect(onEdit).toHaveBeenCalledOnce();
+  vi.mocked(reportApi.changes).mockResolvedValueOnce({
+    ...split, partial: false, base_id: second.id, report_id: remaining.report_id, changes: [split.changes[1]],
+  });
+  click("查看修订建议");
+  await screen.findByText(comparison.reason);
+  expect(reportApi.changes).toHaveBeenLastCalledWith("r", second.id, "remaining", expect.any(AbortSignal));
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  click("稍后看");
+  vi.mocked(reportApi.changes).mockResolvedValueOnce({ ...comparison, decision_required: false });
+  click("对照上一版");
+  await screen.findByText(comparison.reason);
+  expect(reportApi.changes).toHaveBeenLastCalledWith("r", first.id, second.id, expect.any(AbortSignal));
+  click("阅读上一版");
+  await waitFor(() => expect(screen.getByTitle("研究报告预览").getAttribute("srcdoc")).toBe(first.html));
+  expect(onEdit).toHaveBeenCalledOnce();
+});
+
+it("replays an uncertain refusal with its exact scope and refreshes the proposal on the same edition", async () => {
+  await openSplit();
+  vi.mocked(reportApi.decide)
+    .mockRejectedValueOnce(new ApiError(0, "回执未收到"))
+    .mockResolvedValueOnce(first.id);
+  fireEvent.click(boxes()[0]);
+  click("不采用所选");
+  await screen.findByText("回执未收到");
+  expect(boxes()[1].disabled).toBe(true);
+  vi.mocked(reportApi.list).mockResolvedValue([{ ...first, suggestion: remaining }]);
+  click("重试原决定");
+  await waitFor(() => expect(reportApi.list).toHaveBeenCalledTimes(2));
+  expect(reportApi.read).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(reportApi.decide).mock.calls).toEqual(Array(2).fill([
+    "r", first.id, { report_id: "proposed", decision: "decline", paths: [part.path] },
+  ]));
+  vi.mocked(reportApi.changes).mockResolvedValueOnce({
+    ...split, report_id: remaining.report_id, changes: [split.changes[1]], partial: false,
+  });
+  click("查看修订建议");
+  await screen.findByText(comparison.reason);
+  expect(reportApi.changes).toHaveBeenLastCalledWith("r", first.id, remaining.report_id, expect.any(AbortSignal));
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it("stops stale decisions after a conflict and requires a fresh selection", async () => {
+  await openSplit();
+  fireEvent.click(boxes()[1]);
+  vi.mocked(reportApi.decide).mockRejectedValueOnce(new ApiError(409, "建议已经变动"));
+  click("采用所选并保存为新版");
+  await screen.findByText("建议已经变动");
+  expect(screen.queryByRole("button", { name: "不采用所选" })).toBeNull();
+  expect(boxes()[0].disabled).toBe(true);
+  click("刷新报告列表");
+  await waitFor(() => expect(reportApi.list).toHaveBeenCalledTimes(2));
+  click("查看修订建议");
+  await screen.findByText(comparison.reason);
+  expect(boxes().map(box => box.checked)).toEqual([false, false]);
+  expect(reportApi.decide).toHaveBeenCalledExactlyOnceWith("r", first.id, {
+    report_id: "proposed", decision: "accept", paths: [otherPath],
+  });
+});
+
+it("restores the source and provisional choice on return, without deciding or rearranging the passages", async () => {
+  const { panel, onOriginal } = await openSplit();
+  fireEvent.click(boxes()[0]);
+  click("查看所引笔记");
+  expect(onOriginal).toHaveBeenCalledWith({kind: "evidence", target}, proposed);
+  panel.rerender(<ReportPanel study={study} onOriginal={onOriginal} checking />);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  panel.rerender(<ReportPanel study={study} onOriginal={onOriginal} checking={false} />);
+  await waitFor(() => expect(document.activeElement).toBe(button("查看所引笔记")));
+  expect(button("查看所引笔记").closest("details")?.open).toBe(true);
+  expect(boxes().map(box => box.checked)).toEqual([true, false]);
+  expect(reportApi.changes).toHaveBeenCalledTimes(2);
+  expect(reportApi.decide).not.toHaveBeenCalled();
+  click("稍后看");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("does not offer individual choices for inseparable edits", async () => {
+  vi.mocked(reportApi.list).mockResolvedValue([proposed]);
+  vi.mocked(reportApi.changes).mockResolvedValue({ ...split, partial: false });
+  vi.mocked(reportApi.decide).mockResolvedValueOnce(first.id);
+  render(<ReportPanel study={study} />);
+  await screen.findByTitle("研究报告预览");
+  click("查看修订建议");
+  await screen.findByText(/这组改动需要一起处理/);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(button("全部采用并保存为新版")).toBeTruthy();
+  click("全部不采用");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(reportApi.decide).toHaveBeenCalledExactlyOnceWith("r", first.id, {
+    report_id: "proposed", decision: "decline",
+  });
+});
+
+it("disables a replaced suggestion while it is being reviewed", async () => {
+  const { panel } = await openSplit();
+  fireEvent.click(boxes()[1]);
+  vi.mocked(reportApi.list).mockResolvedValue([{ ...first, suggestion: remaining }]);
+  panel.rerender(<ReportPanel study={study} savedEvent="changed in another window" />);
+  await screen.findByText(/建议已在其他窗口变动/);
+  expect(boxes()[1].disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "采用所选并保存为新版" })).toBeNull();
+  expect(reportApi.decide).not.toHaveBeenCalled();
+});
+
+it("does not jump to a delayed acceptance after moving to a different edition", async () => {
+  const { panel, onEdit } = await openSplit();
+  let complete!: (id: string) => void;
+  vi.mocked(reportApi.decide).mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+  fireEvent.click(boxes()[1]);
+  click("采用所选并保存为新版");
+  panel.rerender(<ReportPanel study={study} reportId={second.id} onEdit={onEdit} />);
+  await waitFor(() => expect(screen.getByTitle("研究报告预览").getAttribute("srcdoc")).toBe(second.html));
+  await act(async () => complete("accepted"));
+  expect(reportApi.read).toHaveBeenLastCalledWith("r", second.id, expect.any(AbortSignal));
+  expect(onEdit).not.toHaveBeenCalled();
+});
+
+it("uses the saved reading preference on immediate reopen without turning a late list into a local edit", async () => {
+  const preference = { work_id: "work", maintain: true };
+  const updated = { ...first, primary: preference };
+  let publish!: (reports: ProgressReport[]) => void;
+  vi.mocked(reportApi.list).mockResolvedValueOnce([first])
+    .mockReturnValueOnce(new Promise(resolve => { publish = resolve; }))
+    .mockResolvedValue([updated]);
+  vi.mocked(reportApi.primary).mockResolvedValueOnce(preference).mockResolvedValueOnce({ ...preference, maintain: false });
+  render(<ReportPanel study={study} />);
+  await screen.findByTitle("研究报告预览");
+  click("编辑与维护");
+  click("阅读与维护");
+  fireEvent.click(screen.getByRole("checkbox", { name: "设为主要报告" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /允许助手/ }));
+  click("保存设置");
+  await waitFor(() => expect(reportApi.list).toHaveBeenCalledTimes(2));
+  click("编辑与维护");
+  await screen.findByRole("textbox", { name: "改为" });
+  click("阅读与维护");
+  expect(screen.getByRole("checkbox", { name: /允许助手/ })).toHaveProperty("checked", true);
+  click("修改文字");
+  await act(async () => publish([updated]));
+  expect(button("修改文字")).toHaveProperty("disabled", false);
+  expect(button("修改文字").getAttribute("title")).toBeNull();
+  click("阅读与维护");
+  expect(button("保存设置")).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByRole("checkbox", { name: /允许助手/ }));
+  click("保存设置");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(reportApi.primary).toHaveBeenLastCalledWith("r", {
+    expected: preference, report_id: first.id, maintain: false,
+  });
+});
+
+it("tracks incoming preferences until the first local change, then keeps the original expected value on conflict", async () => {
+  const onSaved = vi.fn();
+  const previous = { ...first, id: "other", title: "另一份作品",
+    edition: { ...first.edition!, work_id: "other-work" },
+    primary: { work_id: "other-work", maintain: false } };
+  const view = render(<ReportEditing item={first} reports={[]} onSaved={onSaved} />);
+  click("编辑与维护");
+  await screen.findByRole("textbox", { name: "改为" });
+  click("阅读与维护");
+  view.rerender(<ReportEditing item={first} reports={[previous, first]} onSaved={onSaved} />);
+  expect(screen.getByText(/更换后，原报告停止自动拟稿/).textContent).toContain(previous.title);
+  fireEvent.click(screen.getByRole("checkbox", { name: "设为主要报告" }));
+  const elsewhere = { ...first, primary: { work_id: "work", maintain: true } };
+  view.rerender(<ReportEditing item={elsewhere} reports={[elsewhere]} onSaved={onSaved} />);
+  expect(screen.getByRole("checkbox", { name: /允许助手/ })).toHaveProperty("checked", false);
+  expect(button("修改文字")).toHaveProperty("disabled", true);
+  vi.mocked(reportApi.primary).mockRejectedValueOnce(new ApiError(409, "设置冲突"));
+  click("保存设置");
+  await screen.findByText(/主要报告已在其他窗口改变/);
+  expect(reportApi.primary).toHaveBeenCalledExactlyOnceWith("r", {
+    expected: previous.primary, report_id: first.id, maintain: false,
+  });
+  expect(button("保存设置")).toHaveProperty("disabled", true);
+  expect(screen.getByRole("checkbox", { name: /允许助手/ })).toHaveProperty("checked", false);
 });

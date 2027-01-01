@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calculationProgress, calculationState } from "./runStatus";
+import { calculationProgress, calculationRecovery, calculationState } from "./runStatus";
 
 describe("calculation feedback", () => {
   it("keeps failed groups visible while the next calculation continues", () => {
@@ -10,6 +10,10 @@ describe("calculation feedback", () => {
     })).toBe("第 4/11 组，已有 3 组失败，正在计算，已用 1 分 2 秒");
   });
   it("distinguishes waiting for a result and waiting for execution capacity", () => {
+    expect(calculationState({ status: "queued", progress: { phase: "waiting_files" } }))
+      .toBe("等待前序计算结果");
+    expect(calculationState({ status: "queued", progress: { phase: "environment" } }))
+      .toBe("正在准备计算环境");
     expect(calculationProgress({ status: "queued", progress: { phase: "waiting_files" } }))
       .toBe("等待前序计算结果");
     expect(calculationProgress({
@@ -35,5 +39,26 @@ describe("calculation feedback", () => {
     expect(calculationState({
       status: "failed", case_results: [{ key: "sample", status: "succeeded" }, { key: "alt", status: "failed" }],
     })).toBe("已完成 1 组，共 2 组");
+  });
+  it("separates a handoff, a surviving process and registration of an earlier exit", () => {
+    const ongoing = {
+      status: "running", background: true, auto_background: true,
+      progress: { phase: "running", program: { stage: "fit" } },
+    } as const;
+    expect(calculationProgress(ongoing)).toBe("已转入后台，拟合模型");
+    expect(calculationProgress({ ...ongoing, recovery_state: "reconnected" }))
+      .toBe("已接回原计算，拟合模型");
+    expect(calculationProgress({ ...ongoing, dependency_ids: ["earlier"] })).toBe("拟合模型");
+    expect(calculationProgress({ ...ongoing, progress: { phase: "registering" } }))
+      .toBe("正在核对并登记结果");
+    expect(calculationRecovery({ status: "succeeded", recovery_state: "completed_offline" }))
+      .toContain("没有重新计算");
+  });
+  it("distinguishes an interrupted calculation from a deliberate stop", () => {
+    expect(calculationState({ status: "stopped" })).toBe("已停止");
+    expect(calculationState({ status: "stopped", interrupted_at: "running",
+      recovery_state: "rerun_required" })).toBe("中断，无法直接接续");
+    expect(calculationRecovery({ status: "stopped", interrupted_at: "queued",
+      recovery_state: "rerun_required" })).toContain("程序尚未启动");
   });
 });

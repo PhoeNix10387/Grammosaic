@@ -23,6 +23,7 @@ from grammosaic.data.measurements.models import ContentReference
 from grammosaic.platform.contracts import Model
 from grammosaic.research.evidence_parts import ChartMemberFocus, EvidencePart
 from grammosaic.research.operation_basis import OperationBasis
+from grammosaic.research.sample_filters import MissingScope
 
 VisualizationView = Literal["linked", "map", "phylogeny", "missing", "sample"]
 
@@ -109,6 +110,11 @@ class RecordTarget(EvidencePart):
     row_indices: RowIndices | None = Field(
         default=None, min_length=1, exclude_if=lambda value: value is None,
     )
+
+    @classmethod
+    def sample_source(cls, sample_ref, source_record):
+        # Filtered pairs use the original formation pages, never a second copy of the source.
+        return cls(kind="observation", id=sample_ref.partition("/")[0], source_record=source_record)
 
     def overlaps(self, other: "RecordTarget") -> bool:
         """Whether two references share an addressed research object or part of it."""
@@ -379,21 +385,6 @@ class ExplorationReading(Model):
     column_id: str | None = Field(default=None, min_length=1)
     view: Literal["distribution", "missing", "map", "table", "phylogeny"]
     variable_id: str | None = Field(default=None, min_length=1)
-
-
-class MissingGroup(Model):
-    dimension: str = Field(
-        description="Saved family, area or a qualified published grouping field."
-    )
-    key: str | None = Field(description="Null is the unclassified group.")
-
-
-class MissingScope(Model):
-    """A reading of a combination, distinct from the inclusion rules of the sample."""
-
-    base: Literal["all", "any", "column"]
-    column_id: str | None = None
-    group: MissingGroup | None = None
 
 
 class SelectionReading(Model):

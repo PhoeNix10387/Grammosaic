@@ -22,13 +22,26 @@ def test_method_citation_cannot_substitute_for_reading_an_empirical_source():
     from grammosaic.app.report_narrative import cited_method_evidence, report_source_issues
 
     url = method_references("blocked-validation")[0]["url"]
-    draft = ReportDraft(title="Source scope", answer={
-        "text": "The article reports a result.", "basis": "source", "qualification": "",
-        "method_references": [url], "evidence_refs": ["calculation"],
-    })
+    draft = ReportDraft(
+        title="Source scope",
+        blocks=[
+            {
+                "kind": "paragraph",
+                "claims": [
+                    {
+                        "text": "The article reports a result.",
+                        "basis": "source",
+                        "qualification": "",
+                        "method_references": [url],
+                        "evidence_refs": ["calculation"],
+                    }
+                ],
+            }
+        ],
+    )
     evidence = list(cited_method_evidence(draft))
     assert not report_source_reading(evidence[0])
-    assert report_source_issues(draft, evidence)[0]["claim_path"] == "answer"
+    assert report_source_issues(draft, evidence)[0]["claim_path"] == draft.blocks[0].claims[0].id
 
 
 @pytest.mark.parametrize(
@@ -94,7 +107,9 @@ def test_web_report_lists_only_cited_sources_with_native_return_links():
         text="A sourced observation.", basis="source", evidence_refs=[reference], qualification=""
     )
     materials = SimpleNamespace(
-        narrative=ReportDraft(title="Web report", answer=answer),
+        narrative=ReportDraft(
+            title="Web report", blocks=[{"kind": "paragraph", "claims": [answer]}]
+        ),
         evidence=evidence,
         research=SimpleNamespace(question="Question"),
         code_artifacts=[],
@@ -127,8 +142,11 @@ def _web_report(*uses, pointer="/data/value"):
         for use in uses
     ]
     materials = SimpleNamespace(
-        narrative=ReportDraft(title="Study", answer=claims[-1], introduction=claims[:-1]),
-        evidence=[item], code_artifacts=[],
+        narrative=ReportDraft(
+            title="Study", blocks=[{"kind": "paragraph", "claims": [item]} for item in claims]
+        ),
+        evidence=[item],
+        code_artifacts=[],
     )
     doc = BeautifulSoup(render_narrative(materials, "today"), "html.parser")
     assert len(doc.select(f'#research-sources a[href="{address}"]')) == 1
@@ -186,9 +204,22 @@ def test_search_service_wording_remains_attributed_after_freezing_and_rendering(
     evidence = report_evidence(ref, artifact, "Search service wording")
     assert evidence.reading_scope == "search_snippet"
     assert evidence.value["text_origins"] == {"summary": "search_service_summary"}
-    draft = ReportDraft(title="Report", answer=Claim(
-        text="This search identifies a possible source.", basis="source", evidence_refs=[ref], qualification="",
-    ))
+    draft = ReportDraft(
+        title="Report",
+        blocks=[
+            {
+                "kind": "paragraph",
+                "claims": [
+                    Claim(
+                        text="This search identifies a possible source.",
+                        basis="source",
+                        evidence_refs=[ref],
+                        qualification="",
+                    )
+                ],
+            }
+        ],
+    )
     materials = SimpleNamespace(narrative=draft, evidence=[evidence], code_artifacts=[],
                                 research=SimpleNamespace(question="Question"))
     html = render_narrative(materials, "today")
@@ -308,8 +339,12 @@ def test_one_confirmed_work_has_separate_links_for_each_original_passage(pages):
         entries.append(item)
     answer = Claim(text="Two locations.", basis="source", qualification="",
                    evidence_refs=[e.reference for e in entries])
-    materials = SimpleNamespace(narrative=ReportDraft(title="A", answer=answer),
-                                evidence=entries, research=SimpleNamespace(question="Q"), code_artifacts=[])
+    materials = SimpleNamespace(
+        narrative=ReportDraft(title="A", blocks=[{"kind": "paragraph", "claims": [answer]}]),
+        evidence=entries,
+        research=SimpleNamespace(question="Q"),
+        code_artifacts=[],
+    )
     html = render_narrative(materials, "today")
     assert html.count('id="report-source-1"') == 1
     assert html.count('href="https://example.org/grammar"') == 1
@@ -342,8 +377,10 @@ def test_confirmed_printed_page_keeps_file_position_and_publication_range_separa
     }
     answer = Claim(text="An example.", basis="source", qualification="", evidence_refs=[ref])
     materials = SimpleNamespace(
-        narrative=ReportDraft(title="A", answer=answer), evidence=[item],
-        research=SimpleNamespace(question="Q"), code_artifacts=[],
+        narrative=ReportDraft(title="A", blocks=[{"kind": "paragraph", "claims": [answer]}]),
+        evidence=[item],
+        research=SimpleNamespace(question="Q"),
+        code_artifacts=[],
     )
     doc = BeautifulSoup(render_narrative(materials, "today"), "html.parser")
     record = doc.select_one("#report-source-1")

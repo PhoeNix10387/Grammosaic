@@ -69,40 +69,43 @@ def decision_table(assets, source, collection, societies, requested, reuse: Reso
     return binding, rows, assigned
 
 
+def ambiguous_language_sources(keys_by_source, anchor_source=None):
+    """An adopted endpoint is exact. Crosswalks to it still require one-to-one codes."""
+    ambiguous = {source for source, keys in keys_by_source.items() if len(keys) > 1}
+    if anchor_source in ambiguous:
+        # One foreign observation cannot be assigned to each same-code anchor.
+        return keys_by_source.keys() - {anchor_source}
+    return ambiguous
+
+
 def link_endpoints(language_groups, society_groups, anchor_columns, decisions, assigned):
-    """Join only the adopted endpoints. Missing observations cannot change that choice."""
-    anchor_keys = {
-        identity: {key for v in anchor_columns for key, _ in group.get(v, [])}
-        for identity, group in language_groups.items()
-    }
-    by_anchor = {
-        key: (identity, language_groups[identity])
-        for identity, keys in anchor_keys.items()
-        for key in keys
-    }
+    """Keep the full code group for identity checks, but link each original separately."""
+    by_anchor = {}
+    for group in language_groups.values():
+        keys = {key for v in anchor_columns for key, _ in group.get(v, [])}
+        if not keys:
+            # No anchor can authorize a link. Keep each other original visible once.
+            originals = {}
+            for column, entries in group.items():
+                for key, records in entries:
+                    originals.setdefault(key, {})[column] = [(key, records)]
+            for key, original in originals.items():
+                yield key, None, original, "matching_language_record_unavailable"
+        for key in keys:
+            by_anchor[key] = group
     linked = set()
     for society_key, group in society_groups.items():
         decision = decisions[society_key]
         language = decision["language_key"]
-        identity, language_group = by_anchor.get(language, (None, {}))
+        language_group = by_anchor.get(language, {})
         reason = None
         if language is None:
             reason = decision["state"]
         elif not language_group:
             reason = "fixed_language_outside_scope"
         yield language, society_key, {**language_group, **group}, reason
-        if identity is not None:
-            linked.add(identity)
-    for identity, group in language_groups.items():
-        if identity in linked:
-            continue
-        keys = anchor_keys[identity]
-        reason = (
-            "matching_language_record_unavailable"
-            if not keys
-            else "fixed_society_outside_scope"
-            if assigned.intersection(keys)
-            else "no_fixed_pair"
-        )
-        language = next(iter(keys)) if len(keys) == 1 else identity
-        yield language, None, group, reason
+        if language_group:
+            linked.add(language)
+    for language in by_anchor.keys() - linked:
+        reason = "fixed_society_outside_scope" if language in assigned else "no_fixed_pair"
+        yield language, None, by_anchor[language], reason

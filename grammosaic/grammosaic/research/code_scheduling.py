@@ -69,6 +69,7 @@ class CalculationScheduler:
     def __init__(self, slots):
         self.slots = slots
         self.closed = False
+        self.detaching = threading.Event()
         self._pool = ThreadPoolExecutor(max_workers=slots, thread_name_prefix="calculation")
         self._lock = threading.Lock()
         self._waiting = {}
@@ -100,6 +101,16 @@ class CalculationScheduler:
             self._dispatch()
         return job.result
 
+    def observe_existing(self, run, fn, *args):
+        """Account for an already occupied slot, without applying admission a second time."""
+        with self._lock:
+            if self.closed or run.id in self._active:
+                return
+            job = _Job(run.id, run.research_id, False, False, fn, args, set(), run.timing)
+            job.result.set_running_or_notify_cancel()
+            self._active[run.id] = job
+            self._pool.submit(self._run, job)
+
     def registered(self, identity, *, unavailable=False):
         """Only a terminal DB commit releases dependents. No worker waits on a peer."""
         with self._lock:
@@ -115,6 +126,10 @@ class CalculationScheduler:
             if changed:
                 self._dispatch()
 
+    def scheduled(self, identity):
+        with self._lock:
+            return identity in self._waiting or identity in self._active
+
     def waiting_for(self, identity):
         with self._lock:
             job = self._waiting.get(identity)
@@ -127,7 +142,7 @@ class CalculationScheduler:
                 job.interactive = False
 
     def _dispatch(self):
-        if self.closed or not self._waiting:
+        if self.closed or self.detaching.is_set() or not self._waiting:
             return
         capacity = _headroom(self.slots)
         while self._waiting and len(self._active) < capacity:
@@ -220,11 +235,16 @@ def cancel_after_commit(session, service, row):
     # the unpublished files. The committed stop itself prevents publication.
     if row.payload["status"] in {"queued", "running"}:
         identity = row.id
+        study = row.research_id if row.payload["status"] == "running" else None
         transaction = session.get_transaction()
 
         def committed(current):
             # A session can be reused for a different commit after rollback.
             if current.get_transaction() is transaction:
                 service.numerical_executor.cancel_pending(identity)
+                if study is not None:
+                    from grammosaic.research import code, code_jobs
+
+                    code_jobs.cancel(code._root(service, study, identity))
 
         event.listen(session, "after_commit", committed, once=True)

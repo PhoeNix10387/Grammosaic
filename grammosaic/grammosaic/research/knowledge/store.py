@@ -33,6 +33,8 @@ def index_text(title, data):
     # Index definitions and conditions, not the individual observations or
     # contents of any input. A private table may have a project-specific title.
     fields = [title, data.get("statement"), data.get("scope"), *data.get("tags", [])]
+    for link in data.get("relations", []):
+        fields.extend([link["relation"], link["basis"]])
     if table := data.get("table"):
         fields.extend(table["fields"])
         fields.extend(table["fields"].values())

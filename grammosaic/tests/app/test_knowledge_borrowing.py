@@ -13,33 +13,9 @@ from grammosaic.research import code
 from grammosaic.research.knowledge.borrowing import binding
 from grammosaic.storage.workspace import CodeExitRow, CodeRunRow
 from tests.fixtures.analysis_runs import wait_for_code
-from tests.fixtures.knowledge import coding, new_study, ok, read, run, save
+from tests.fixtures.knowledge import SECRET, lend, new_study, ok, read, run
 from tests.fixtures.knowledge import study as study
 from tests.fixtures.workspace import ManualExecutor, op
-
-SECRET = "unpublished-observation-tq78p"
-
-
-def lend(f):
-    local, criterion = save(
-        f,
-        coding(
-            dict(
-                kind="manual",
-                records=[
-                    dict(language="1", category="?", why="unclear"),
-                    dict(language="2", category="Y", why=SECRET),
-                ],
-            )
-        ),
-        dict(kind="criterion", statement="判定 " + SECRET, title="同类"),
-    )
-    return ok(
-        f.a.post(
-            f.base + "/retain",
-            json=op(entries=[dict(id=item["id"], include="note") for item in (local, criterion)]),
-        )
-    )
 
 
 def inspect_storage(f, completed):

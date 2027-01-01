@@ -4,15 +4,10 @@ from collections import Counter, defaultdict
 
 from research_methods.descriptive import weighted_contingency, weighted_distribution
 
-from grammosaic.data.exploration.coverage import grouped_coverage
+from grammosaic.data.exploration.coverage import endpoint_category, grouped_coverage
 from grammosaic.data.exploration.formation import pair_coverage
 from grammosaic.data.exploration.measurement_reading import display_codes, numeric_definition
-from grammosaic.data.exploration.sampling import (
-    object_source,
-    reason,
-    sample_variables,
-    select_sample,
-)
+from grammosaic.data.exploration.sampling import reason, sample_variables, select_sample
 from grammosaic.data.exploration.types import (
     CommonLanguageCategories,
     DescriptiveDistribution,
@@ -181,32 +176,26 @@ def describe(variables, observations, query, assets, *, sample=None):
             ]
         else:
             pair["kind"] = "continuous_continuous"
-    originals_by_key = {o.object_key: o for o in observations}
     family_weights = defaultdict(float)
     family_units = defaultdict(set)
-    family_variable = (
-        next(
-            v
-            for v in languages
-            if object_source(by_id[v], observations) == sample["matching"]["language_source"]
-        )
-        if sample["matching"]
-        else (languages or societies)[0]
-    )
+    family_names = {}
+    area_weights = defaultdict(float)
+    area_units = defaultdict(set)
     for point in points:
         # Family counts use unique language identities for language descriptions;
         # society-only descriptions count original societies' published annotations.
-        original = originals_by_key[point["object_keys"][family_variable]]
-        family = (original.family_root, original.family_name)
+        identity = point["language_key"] if languages else point["society_key"]
+        records = [rows[v][point["object_keys"][v]][0] for v in languages or societies]
+        family, label = endpoint_category(records, identity, "family")
+        if label and (family not in family_names or label < family_names[family]):
+            family_names[family] = label
         family_weights[family] += point["weight"]
-        family_units[family].add(point["language_key"] if languages else point["society_key"])
-    area_weights = defaultdict(float)
-    area_units = defaultdict(set)
-    if societies:
-        for point in points:
-            original = originals_by_key[point["object_keys"][societies[0]]]
-            area_weights[original.society_area] += point["weight"]
-            area_units[original.society_area].add(original.object_key)
+        family_units[family].add(identity)
+        if societies:
+            records = [rows[v][point["object_keys"][v]][0] for v in societies]
+            area, _ = endpoint_category(records, point["society_key"], "area")
+            area_weights[area] += point["weight"]
+            area_units[area].add(point["society_key"])
     summary = DescriptiveSummary(
         area_composition=[
             dict(area=a, units=len(area_units[a]), weight=w)
@@ -236,8 +225,8 @@ def describe(variables, observations, query, assets, *, sample=None):
         common_member_keys=sample["common_member_keys"],
         **sample["counts"],
         family_composition=[
-            dict(root=k[0], name=k[1], units=len(family_units[k]), weight=w)
-            for k, w in sorted(family_weights.items(), key=lambda item: item[0][0] or "")
+            dict(root=k, name=family_names.get(k), units=len(family_units[k]), weight=w)
+            for k, w in sorted(family_weights.items(), key=lambda item: item[0] or "")
         ],
         missing_patterns=sample["missing_patterns"],
         pair=pair,

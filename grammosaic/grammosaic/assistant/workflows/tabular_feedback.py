@@ -272,6 +272,15 @@ def tabular_overview(receipt):
     if receipt["tool"] == "research.files" and isinstance(value.get("rows"), list):
         rows = value["rows"]
         page_refs = {"page_rows_ref": base + "/rows"}
+        if any(
+            isinstance(col, str) and col.casefold().rsplit("_", 1)[-1] in {"source", "sources"}
+            for col in value.get("columns") or ()
+        ):
+            page_refs["source_note"] = (
+                "Check what source fields identify. For CLDF Source cells within one "
+                "bibliography, research_data.citations.cited_works(cell) groups page "
+                "locators by work. Keep original citations. Blank leaves overlap unknown."
+            )
         file = value.get("file") or {}
         if file.get("sha256"):
             page_refs["attach_ref"] = base + "/file"

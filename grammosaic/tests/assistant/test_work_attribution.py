@@ -190,13 +190,20 @@ def test_native_url_joins_library_and_uploaded_copies_but_does_not_create_page_t
         "workspace.report.generate",
         report={
             "title": "A reading",
-            "answer": {
-                "text": "Two contributions.",
-                "basis": "source",
-                "qualification": "Selected passages.",
-                "evidence_refs": [],
-                "source_refs": [url, library, upload, other],
-            },
+            "blocks": [
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        {
+                            "text": "Two contributions.",
+                            "basis": "source",
+                            "qualification": "Selected passages.",
+                            "evidence_refs": [],
+                            "source_refs": [url, library, upload, other],
+                        }
+                    ],
+                }
+            ],
         },
     )
     document = reports.read_report(

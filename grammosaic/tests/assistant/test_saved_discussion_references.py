@@ -16,6 +16,7 @@ from grammosaic.research.discussion_contracts import (
     ReportReference,
 )
 from grammosaic.storage.workspace import ReductionRow, ReportRow
+from tests.fixtures.assistant.report_author import frozen_narrative
 from tests.fixtures.transforms import saved_reduction
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
@@ -162,7 +163,7 @@ def test_report_writing_projection_keeps_body_and_detail_entry_points():
     original = {
         "id": "report",
         "html": "<p>original</p>",
-        "narrative": {"summary": "Actual saved answer"},
+        "narrative": frozen_narrative("Actual saved answer"),
         "records": [
             {
                 "id": "current",

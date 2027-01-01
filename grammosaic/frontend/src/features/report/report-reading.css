@@ -27,7 +27,7 @@ body > header {
   margin-block-end: .55rem;
   border-block-end: 1px solid #c4d5cd;
 }
-header h1, section h2, .finding h3 {
+header h1, section h2, .report-article :is(h3, h4) {
   font-family: "Noto Serif SC", "Noto Serif CJK SC", "Songti SC", SimSun, Georgia, "Times New Roman", serif;
   font-weight: 600;
   color: #203532;
@@ -122,9 +122,23 @@ body [id], body section[id] { scroll-margin-block-start: 0; }
 section[id] { padding-block: 1.35rem .5rem; border: 0; }
 section h2 { margin: 0 0 .7rem; font-size: clamp(19px, 1.75vw, 22px); line-height: 1.55; }
 section p { margin-block: .7em; }
-.finding { margin: 1.25rem 0 2.25rem; }
-.finding h3 { font-size: 1.2rem; margin-block: 0 .55rem; }
-.finding + .finding { padding-block-start: 1.65rem; border-block-start: 1px solid #e6e2d9; }
+.report-article > :is(h2, h3, h4) { margin-block: 1.8em .55em; text-wrap: balance; }
+.report-article h3 { font-size: 1.16rem; }
+.report-article h4 { font-size: 1.05rem; }
+.report-article .verbatim { white-space: pre-wrap; text-transform: none; overflow-wrap: anywhere; }
+.report-example, .report-quotation {
+  margin: 1.2em 0; padding: 1em 1.25em; background: #f8f7f1; border: 0; border-radius: .4rem;
+  break-inside: avoid; font-variant-numeric: normal;
+}
+.report-article .glosses { display: flex; flex-wrap: wrap; gap: .3em 1.25em; margin-block: .55em; }
+.report-article .gloss-pair { display: inline-grid; gap: .1em; min-width: 0; }
+.report-article .gloss, .report-article .locator, .report-article .transcription-note {
+  font-size: .91em; color: #50645e;
+}
+.report-article .form { font-style: italic; }
+.report-article .translation { margin-block: .45em; }
+.report-article .report-table { max-width: 100%; }
+
 body > section[id]:target { outline: none; background: transparent; }
 body > section:target > h2 { color: #14695f; }
 .report-figure { margin-block: 1.25rem .5rem; }

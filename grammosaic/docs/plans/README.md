@@ -2,6 +2,18 @@
 
 [现行系统设计](../system-design/README.md)说明工作台如何运行。这里用于追溯选择理由、实验条件和已验证的范围。不同轮次独立编号，引用一项决定时请同时写出专题名称。
 
+## 共同研究者
+
+[共同研究者架构与实施计划](co-researcher-implementation.md)将五个专题的 19 项决定落实为六个阶段、24 个批次。已完成分阶段核验和隔离演练。[最后的验证范围与后续安排](co-researcher-implementation.md#第六阶段收尾与后续安排)分别说明已有证据、仍待验证的科学与使用问题，以及正式切换的前提。可从[各项决定的主责批次](co-researcher-implementation.md#决定与实施批次对照)查设计依据，从[实验记录](../../scripts/experiments/co_researcher/README.md)查实际对照和失败案例。
+
+[专题 01　研究设计与科学审查](co-researcher.md#专题-01研究设计与科学审查)和[专题 02　样本形成与数据生成过程](co-researcher.md#专题-02样本形成与数据生成过程)的设计均已确认，附[原表核对及方法依据](discussion-references.md#共同研究者如何追查样本形成过程)。
+
+[专题 03　研究自主性与计算环境](co-researcher.md#专题-03研究自主性与计算环境)已确认按目标委托、独立项目、开放计算环境与可复算的设计，附[自主执行与可复算的依据](discussion-references.md#共同研究者的自主执行与可复算性)。
+
+[专题 04　科学探索与稳健性](co-researcher.md#专题-04科学探索与稳健性)已确认主动追查内部差异、围绕主张检验、区分发现与验证以及何时收束，附[逐项语序对照及方法依据](discussion-references.md#共同研究者如何区分探索发现与稳健性证据)。
+
+[专题 05　研究综合与成果交付](co-researcher.md#专题-05研究综合与成果交付)已确认持续综合、双向核查、自由组织论证与分层交付、写作中的自主查证与人的学术决定权，附[相同计数与不同名单的核对、写作与引证依据](discussion-references.md#共同研究者怎样从多项结果形成一个回答)。
+
 ## 清理与减负审阅
 
 [统一实施计划](cleanup-implementation.md)按五个阶段安排 18 批工作。审阅批次与实施批次分开编号。[实施验收记录](cleanup-verification.md)列出科学反例、真实助手与浏览器对照以及运行核查。参见[已有成果和后续工作对照](cleanup-implementation.md#如何接收审阅成果)与[实施顺序和验收办法](cleanup-implementation.md#实施顺序与验收办法)。

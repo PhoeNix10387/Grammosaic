@@ -470,13 +470,21 @@ def test_native_view_resolves_original_table_and_static_report(visual):
     draft = ReportDraft.model_validate(
         dict(
             title="Report",
-            answer=dict(text="A", basis="inference", evidence_refs=[], qualification=""),
-            findings=[
-                dict(
-                    title="F",
-                    claim=dict(text="F", basis="inference", evidence_refs=[], qualification=""),
-                    artifacts=[dict(run_id=run["id"], name="records.view.json")],
-                )
+            blocks=[
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        dict(text="A", basis="inference", evidence_refs=[], qualification="")
+                    ],
+                },
+                {"kind": "heading", "title": "F"},
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        dict(text="F", basis="inference", evidence_refs=[], qualification="")
+                    ],
+                },
+                dict(kind="artifact", run_id=run["id"], name="records.view.json"),
             ],
         )
     )
@@ -658,12 +666,24 @@ def test_graph_correction_continues_original_research_and_can_deliver_report(vis
         dict(
             report=dict(
                 title="Original record report",
-                answer=dict(
-                    text="The saved records remain available after the terminology correction.",
-                    basis="program_fact",
-                    evidence_refs=[observed.result_ref],
-                    qualification="Synthetic interaction check; no scientific conclusion.",
-                ),
+                blocks=[
+                    {
+                        "kind": "paragraph",
+                        "claims": [
+                            dict(
+                                text=(
+                                    "The saved records remain available after the "
+                                    "terminology correction."
+                                ),
+                                basis="program_fact",
+                                evidence_refs=[observed.result_ref],
+                                qualification=(
+                                    "Synthetic interaction check; no scientific conclusion."
+                                ),
+                            )
+                        ],
+                    }
+                ],
             ),
             complete=False,
             closure_record_id=closure.data["value"]["id"],
@@ -773,11 +793,13 @@ def test_category_scatter_preserves_codes_jitter_and_exact_rows_in_report(visual
         "qualification": "", "evidence_refs": [],
     }
     draft = ReportDraft(
-        title="报告", answer=claim,
-        findings=[{
-            "title": "已保存图", "claim": claim,
-            "artifacts": [{"run_id": run["id"], "name": artifact.name}],
-        }],
+        title="报告",
+        blocks=[
+            {"kind": "paragraph", "claims": [claim]},
+            {"kind": "heading", "title": "已保存图"},
+            {"kind": "paragraph", "claims": [claim]},
+            {"kind": "artifact", "run_id": run["id"], "name": artifact.name},
+        ],
     )
     frozen, = collect_artifacts(service, owner, research_id, draft)
     assert b64decode(frozen["content_base64"]).decode() == svg

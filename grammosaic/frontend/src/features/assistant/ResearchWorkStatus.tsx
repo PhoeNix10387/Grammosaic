@@ -5,6 +5,8 @@ import type { PathTarget } from "../../shared/api/workspace";
 import { Delegations } from "./Delegations";
 import { calculationProgress, calculationState, isCalculationActive, isCalculationFailure } from "../code/runStatus";
 import { StopCalculation } from "../code/StopCalculation";
+import { CalculationPreview } from "../code/CalculationPreview";
+import { published } from "../code/runOutputs";
 import type { CodeRunSummary } from "../../shared/api/code";
 import {
   researchActionsApi,
@@ -12,6 +14,7 @@ import {
 } from "../../shared/api/researchActions";
 import type { Study } from "../../shared/study";
 import { interruptedOriginal } from "./pairedReadings";
+import { isReviewCall } from "./researchProgress";
 import {
   useAssistantPhase,
   WorkBrief,
@@ -101,6 +104,24 @@ function latestMessage(task: Task | undefined, events: Event[], stage?: ReturnTy
     if (typeof message === "string") return { text: message, links: undefined };
   }
   return stage?.revision ? undefined : stage;
+}
+
+function hasResult(run: CodeRunSummary) {
+  return published(run) && !!run.artifacts?.length;
+}
+
+function waitingProblem(settled: CodeRunSummary[]) {
+  const incomplete = settled.filter((run) => run.status !== "succeeded");
+  if (!incomplete.length) return;
+  if (incomplete.some((run) => run.interrupted_at))
+    return { state: "failed", label: "后台计算已中断" };
+  const failed = incomplete.some((run) => isCalculationFailure(run.status));
+  return {
+    state: failed ? "failed" : "stopped",
+    label: settled.some(hasResult)
+      ? "部分计算未完成，已有结果可查看"
+      : failed ? "后台计算未成功" : "后台计算已停止",
+  };
 }
 
 function taskSummary(
@@ -314,14 +335,8 @@ export function ResearchWorkStatus({
     task?.status === "succeeded" &&
     task.result?.disposition === "wait_background" &&
     !foreground;
-  const unsuccessful = settled.filter((run) => run.status !== "succeeded");
-  const failedCalculation = unsuccessful.some((run) => isCalculationFailure(run.status));
-  const outcome =
-    waitingOnRuns && unsuccessful.length
-      ? failedCalculation
-        ? "后台计算未成功"
-        : "后台计算已停止"
-      : undefined;
+  const problem = waitingOnRuns ? waitingProblem(settled) : undefined;
+  const outcome = problem?.label;
   const failureReasons = [
     ...new Set(
       [
@@ -332,17 +347,19 @@ export function ResearchWorkStatus({
       ].filter((value): value is string => !!value),
     ),
   ];
-  const backgroundCount = runningCode.length;
+  const allBackground = runningCode.every((run) => run.background);
+  const workLabel = allBackground ? "后台工作" : "计算进度";
+  const workCount = `${allBackground ? "后台" : "计算"} ${runningCode.length} 项`;
   const awaited = waitingOnRuns && promised.length > 0 && promised.length === expected.size
     ? settled.length === expected.size
       ? "本轮等待的计算已完成，等待助手继续"
       : `本轮等待 ${expected.size} 项计算，已完成 ${settled.length} 项`
     : undefined;
   const summary = outcome ?? awaited ?? taskSummary(task, currentDelegation);
-  const activeBackground =
+  const activeCalculation =
     runningCode.find((item) => item.status === "running") ??
     runningCode.at(0);
-  const backgroundProgress = activeBackground && calculationProgress(activeBackground);
+  const currentProgress = activeCalculation && calculationProgress(activeCalculation);
   const taskWarning =
     outcome ??
     (task?.status === "interrupted" ||
@@ -363,12 +380,11 @@ export function ResearchWorkStatus({
   const activePhase =
     phase?.event &&
     foreground?.status === "running" &&
-    ["model_progress", "tool_started", "tool_completed", "code_work"].includes(
-      phase.event.kind,
-    );
+    (isReviewCall(phase.event) ||
+      ["model_progress", "tool_started", "tool_completed", "code_work"].includes(phase.event.kind));
   const receivedEnd = phase?.event && ["result", "error", "stopped"].includes(phase.event.kind);
   const primary = workUnknown
-    ? "暂时无法确认工作状态"
+    ? activeCalculation ? "暂时无法确认助手进度" : "暂时无法确认工作状态"
     : pendingSubmission
       ? "正在确认发送"
       : foreground
@@ -376,10 +392,10 @@ export function ResearchWorkStatus({
             !discussionVisible &&
             readableWorkLabel(foreground)) ||
           foregroundSummary
-        : (!discussionVisible && !outcome && !activeBackground &&
+        : (!discussionVisible && !outcome && !activeCalculation &&
             task?.status === "interrupted" && readableWorkLabel(task)) ||
           taskWarning ||
-          backgroundProgress ||
+          currentProgress ||
           summary;
   const state = workUnknown
     ? "unknown"
@@ -387,12 +403,8 @@ export function ResearchWorkStatus({
       ? "queued"
       : foreground?.status === "running" && phase && (!phase.active || phase.quietSince)
         ? "waiting"
-        : (foreground?.status ??
-          (outcome && !failedCalculation
-            ? "stopped"
-            : taskWarning
-              ? "failed"
-              : activeBackground?.status) ??
+        : (foreground?.status ?? problem?.state ??
+          (taskWarning ? "failed" : activeCalculation?.status) ??
           (task?.result?.disposition === "blocked" || currentDelegation?.status === "blocked"
             ? "failed"
             : stopped
@@ -508,14 +520,14 @@ export function ResearchWorkStatus({
     }
   };
   const secondaryWarning =
-    !workUnknown && !submitting && !foreground && activeBackground
+    !workUnknown && !submitting && !foreground && activeCalculation
       ? stopped
         ? summary
         : undefined
       : undefined;
   const secondaryWork =
     !workUnknown && !submitting && !foreground && taskWarning
-      ? backgroundProgress
+      ? currentProgress
       : undefined;
   const mainSummary = (
     <>
@@ -543,13 +555,13 @@ export function ResearchWorkStatus({
   const extraStatus = [
     submitting && foreground ? "正在确认发送" : "",
     showQueue ? queuedLabel : "",
-    backgroundCount && !workUnknown ? secondaryWork ?? `后台 ${backgroundCount} 项` : "",
+    runningCode.length && !workUnknown ? secondaryWork ?? workCount : "",
     pending.length ? `有 ${pending.length} 项待回答` : "",
     questionError ? "待答状态待确认" : "",
     secondaryWarning,
     stop?.error ? "停止未确认" : "",
   ].filter(Boolean);
-  const waitingHere = waitingForExpert && !activeBackground && pending.find(question =>
+  const waitingHere = waitingForExpert && !activeCalculation && pending.find(question =>
     question.origin.task_id === task?.id && question.origin.generation === task?.generation && question.blocking,
   );
   const showSummary = workUnknown || pendingSubmission || receivedEnd || !!showQueue ||
@@ -597,7 +609,7 @@ export function ResearchWorkStatus({
     research, task?.id, task?.generation, task?.status, outcome,
     pending.map(q => q.id), workUnknown, !!questionError,
   ]);
-  const inProgress = !!(foreground || activeBackground || pendingSubmission || waitingOnRuns);
+  const inProgress = !!(foreground || activeCalculation || pendingSubmission || waitingOnRuns);
   const previous = useRef({milestone, research, inProgress});
   const [notice, setNotice] = useState<string>();
   useEffect(() => {
@@ -658,7 +670,7 @@ export function ResearchWorkStatus({
               ? "正在确认停止"
               : awaitingHandoff ? "停止原任务"
               : queuedQuestion ? "停止当前任务"
-              : activeBackground && !foreground
+              : activeCalculation && !foreground
                 ? "停止讨论"
                 : "停止"}
           </button>
@@ -746,25 +758,32 @@ export function ResearchWorkStatus({
       {task && <AssistantWebSources events={activity.events} completed />}
       {settled.length > 0 && (
         <ul aria-label="本次等待的计算结果" className="research-work-runs">
-          {settled.map((run) => (
-            <li key={run.id}>
-              <span>{run.title}</span>
-              <div>
-                <span>{calculationState(run)}{run.error ? "。" + run.error : ""}</span>
-                {openProduct && run.status === "succeeded" && (
-                  <button type="button" className="text-button" aria-label={`查看计算结果《${run.title}》`}
-                    onClick={() => openProduct({kind: "code", id: run.id})}>
-                    查看结果
-                  </button>
-                )}
-              </div>
-            </li>
-          ))}
+          {settled.map((run) => {
+            const readable = hasResult(run);
+            const canInspect = readable || run.status === "succeeded" || !!run.recovery_file_count;
+            return (
+              <li key={run.id}>
+                <span>{run.title}</span>
+                <div>
+                  <span>{run.status === "stopped" && !run.interrupted_at && run.error
+                    ? run.error
+                    : calculationState(run) + (run.error ? "。" + run.error : "")}</span>
+                  {openProduct && canInspect && (
+                    <button type="button" className="text-button"
+                      aria-label={`${readable ? "查看计算结果" : "查看运行记录"}《${run.title}》`}
+                      onClick={() => openProduct({kind: "code", id: run.id})}>
+                      {readable ? "查看结果" : "查看运行记录"}
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
-      {backgroundCount > 0 && (
-        <div aria-label="后台工作">
-          <p>后台工作：{backgroundCount} 项计算。</p>
+      {runningCode.length > 0 && (
+        <div aria-label={workLabel}>
+          <p>{workLabel}（{runningCode.length} 项）</p>
           <ul className="research-work-runs">
             {runningCode.map((item) => (
               <li key={item.id}>
@@ -776,6 +795,7 @@ export function ResearchWorkStatus({
                       title={item.title} refresh={onRefreshRuns} />
                   )}
                 </div>
+                <CalculationPreview run={item} />
               </li>
             ))}
           </ul>
@@ -789,7 +809,7 @@ export function ResearchWorkStatus({
           </button>
         </p>
       )}
-      {message && (
+      {message && !problem && (
         <div className="research-work-message" aria-label="最新助手说明">
           <ResearchMarkdown text={message.text} task={{ research_id: research, reply_links: message.links }}
             onOpenDelivery={openProduct} />
@@ -860,7 +880,7 @@ export function ResearchWorkStatus({
           {pending.length > 0 && <span>有 {pending.length} 项待回答</span>}
           {questionError && <span>待答状态待确认</span>}
           {secondaryWarning && <span>{secondaryWarning}</span>}
-          {backgroundCount > 0 && !workUnknown && <span>{secondaryWork ?? `后台 ${backgroundCount} 项`}</span>}
+          {runningCode.length > 0 && !workUnknown && <span>{secondaryWork ?? workCount}</span>}
         </div>
       )}
       {detailsOpen && (

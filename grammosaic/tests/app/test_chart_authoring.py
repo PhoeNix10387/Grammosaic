@@ -328,7 +328,10 @@ def test_weighted_finding_preserves_csv_cells_in_chart_and_report(saved_csv, com
         service,
         owner,
         research,
-        narrative=ReportDraft(title="Weighted evidence", answer={**claim, "comparison_refs": refs}),
+        narrative=ReportDraft(
+            title="Weighted evidence",
+            blocks=[{"kind": "paragraph", "claims": [{**claim, "comparison_refs": refs}]}],
+        ),
     )
     assert result.caption in report.html
     url = f"/api/researches/{research}/evidence/trace"
@@ -366,13 +369,14 @@ def test_weighted_finding_preserves_csv_cells_in_chart_and_report(saved_csv, com
         research,
         narrative=ReportDraft(
             title="Weighted figure",
-            answer=claim,
-            findings=[
-                dict(
-                    title="Compare groups",
-                    claim=claim,
-                    artifacts=[dict(run_id=run.id, name=name) for name in (chart.name, "data.csv")],
-                )
+            blocks=[
+                {"kind": "paragraph", "claims": [claim]},
+                {"kind": "heading", "title": "Compare groups"},
+                {"kind": "paragraph", "claims": [claim]},
+                *(
+                    dict(kind="artifact", run_id=run.id, name=name)
+                    for name in (chart.name, "data.csv")
+                ),
             ],
         ),
     )
@@ -649,17 +653,13 @@ def test_report_shares_only_identical_plotted_rows_and_columns(saved_csv, monkey
     draft = ReportDraft.model_validate(
         dict(
             title="Independent reader",
-            answer=claim,
-            findings=[
-                dict(
-                    title="Saved data",
-                    claim=claim,
-                    artifacts=[
-                        dict(run_id=run.id, name=first.name),
-                        dict(run_id=run.id, name=second.name),
-                        dict(run_id=run.id, name=repeat.name),
-                    ],
-                )
+            blocks=[
+                {"kind": "paragraph", "claims": [claim]},
+                {"kind": "heading", "title": "Saved data"},
+                {"kind": "paragraph", "claims": [claim]},
+                dict(kind="artifact", run_id=run.id, name=first.name),
+                dict(kind="artifact", run_id=run.id, name=second.name),
+                dict(kind="artifact", run_id=run.id, name=repeat.name),
             ],
         )
     )
@@ -1328,8 +1328,8 @@ def test_attached_mark_and_its_original_rows_survive_correction_and_report(saved
     assert report_evidence("result:record#/data/value/id", observed, current.id).workbench_objects == []
     with service.database.session() as session:
         entries = read_records(session, service.owned(session, owner, study))
-        old = ReportCitation(claim_path="answer", record_id=prior.id)
-        new = ReportCitation(claim_path="answer", record_id=current.id)
+        old = ReportCitation(claim_path="p_0000000000000001", record_id=prior.id)
+        new = ReportCitation(claim_path="p_0000000000000001", record_id=current.id)
         note = judgment_updates([old], entries)[old.key]
         assert (note.current_id, note.retired, note.summary) == (current.id, False, current.summary)
         assert judgment_updates([new], entries) == {}
@@ -1415,7 +1415,9 @@ def test_one_mark_in_reply_history_and_published_report_stays_local_on_revision(
         service,
         owner,
         study,
-        narrative=ReportDraft(title="Observed groups", answer=claim),
+        narrative=ReportDraft(
+            title="Observed groups", blocks=[{"kind": "paragraph", "claims": [claim]}]
+        ),
         evidence=[report_evidence(ref, artifacts[ref], artifacts[ref]["data"])],
     )
     links = [

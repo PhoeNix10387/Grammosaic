@@ -16,6 +16,7 @@ from grammosaic.research.comparison_links import (
     bind_comparison,
     comparison_runs,
 )
+from grammosaic.research.exploration_choices import PriorDelivery, SelectionSnapshot, snapshot
 from grammosaic.research.inquiry_graph import GraphFinding, graph_findings
 from grammosaic.research.naming import display_title
 from grammosaic.research.objects import ChoiceOrigin, CodeSelection, MarkIds, Operation, RowIndices
@@ -168,6 +169,10 @@ class SaveInquiry(Operation):
 
 class InquiryItem(Model):
     compared_question_version: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    selection_snapshot: SelectionSnapshot | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    prior_delivery: PriorDelivery | None = Field(default=None, exclude_if=lambda v: v is None)
     clarification: str | None = Field(default=None, exclude_if=lambda value: value is None)
     id: str
     version: int
@@ -623,9 +628,11 @@ def append_revision(session, record, command: SaveInquiry, origin: ChoiceOrigin,
         key = f"{content.kind}:{uuid4().hex}"
     if command.expected_version != (prior.version if prior else 0):
         raise ConflictError("这项内容已有新版本，请查看最新内容后再修改。")
-    compared_version = None
+    compared_version = selection = None
     if isinstance(content, ResearchComparison):
         compared_version = bind_comparison(session, record, content, prior, service=service)
+        if content.selection:
+            selection = snapshot(session, service, record, content.selection)
     else:
         if prior and isinstance(content, ResearchQuestion):
             content = content.model_copy(update={
@@ -638,6 +645,7 @@ def append_revision(session, record, command: SaveInquiry, origin: ChoiceOrigin,
         )
     item = InquiryItem(
         compared_question_version=compared_version,
+        selection_snapshot=selection,
         id=key,
         version=latest + 1,
         content=content,

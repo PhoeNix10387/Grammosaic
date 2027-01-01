@@ -1103,6 +1103,8 @@ def test_tools_are_discovered_without_skill_loading_and_scope_errors_return_feed
     [
         ("code__artifact", ["code.artifact"]),
         ("code.artifact", ["code.artifact"]),
+        ("research__review", ["research.review"]),
+        ("research.review", ["research.review"]),
         ("code.artifact", []),
         ("workspace.goal.save", ["workspace.goal.save"]),
         ("workspace__goal.save", ["workspace.goal.save"]),
@@ -1141,6 +1143,7 @@ def test_unknown_native_tool_exposes_only_a_permitted_reader(
                 feedback = json.loads(outputs[-1]["output"])
                 assert feedback["status"] == ("invalid_parameters" if can_open else "unknown_tool")
                 assert ("code__artifact" in names) is can_open
+                assert "research__review" not in names
                 assert "workspace__goal__save" not in names
                 reply = "Reader discovered." if can_open else "Unavailable reader."
                 return {"output": [message({"text": reply})]}, {}

@@ -4,8 +4,66 @@ import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
-from research_data.observation_context import snapshot_bibliography
+from research_data.observation_context import SOURCES, snapshot_bibliography, snapshot_observation
 from research_literature.reading.citations import cited_works
+
+from grammosaic.data.sources.foundation import source_version
+from grammosaic.errors import ConflictError, NotFoundError
+
+
+def provenance_read(row):
+    """Issue a pinned read only for the actual native row, never for a derived value."""
+    location = row.get("source_location") or row.get("location") or {}
+    source = location.get("source") or {}
+    if (
+        location.get("table") == "observations"
+        and source.get("source") in SOURCES
+        and source.get("version")
+        and location.get("ordinal")
+        and row.get("observation_id")
+    ):
+        return {
+            "tool": "data.connections",
+            "arguments": {
+                "kind": "observation",
+                "source": source["source"],
+                "version": source["version"],
+                "ordinal": location["ordinal"],
+                "observation_id": row["observation_id"],
+            },
+        }
+
+
+def observation_detail(service, foundation, query):
+    """Keep the observation, code, compiler, example and cited work at their own positions."""
+    from .publication import publication_link
+
+    with foundation.open(query.source) as reader:
+        version = source_version(reader)
+    if query.version and query.version != version:
+        raise ConflictError("这条观察来自另一版数据库，不能用当前版本替代。")
+    detail = snapshot_observation(
+        foundation.root, query.source, version, query.observation_id, ordinal=query.ordinal
+    )
+    if detail is None:
+        raise NotFoundError("未找到编号、版本和原表位置均相符的观察。")
+    row = detail["observation"]
+    source = {"source": query.source, "version": version}
+    detail["source_location"] = {
+        "source": source, "table": "observations", "ordinal": row["_source_row"]
+    }
+    detail["works"] = cited_bibliography(foundation.root, [(source, detail.get("source_works"))])
+    if detail.get("chapter"):
+        publication = publication_link(service, query.source, version, row["variable_id"])
+        if publication:
+            detail["chapter_read"] = {
+                "tool": "literature.read",
+                "arguments": {
+                    "document_id": publication.document_id,
+                    "identity": publication.unit_id,
+                },
+            }
+    return {"kind": "observation", **detail}
 
 
 def cited_bibliography(root, citations):

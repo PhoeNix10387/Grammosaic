@@ -4,30 +4,11 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.research import code, code_environment, code_workspace
-from tests.fixtures.workspace import ManualExecutor, clients, create  # noqa: F401
-
-
-@pytest.fixture
-def exercise(clients):  # noqa: F811
-    client = clients[0]
-    app = client.app.state
-    service = app.research
-    scope = (service, client.get("/api/auth/me").json()["id"], create(client)["id"])
-    tools = ResearchTools(service, app.assistant.config)
-    ctx = tools.begin(*scope[1:])
-
-    def call(name="code.execute", /, **body):
-        receipt = tools.call(ctx, name, body)
-        assert receipt.status == "ok", receipt
-        return receipt.data["value"]
-
-    try:
-        yield scope, call, client
-    finally:
-        tools.close()
+from tests.fixtures.calculation_runs import exercise as exercise
+from tests.fixtures.workspace import ManualExecutor
+from tests.fixtures.workspace import clients as clients
 
 
 def test_edit_continues_named_run_and_exact_repetition_preserves_live_inputs(exercise):
@@ -81,7 +62,7 @@ def test_later_completion_and_identical_basename_cannot_switch_working_bindings(
     scope, call, client = exercise
     executor = ManualExecutor()
     scope[0].numerical_executor = executor
-    text = "import json\nfrom shared import k\nprint(json.load(open('input.json'))['n'] * k)"
+    text = "import json\nfrom common.shared import k\nprint(json.load(open('input.json'))['n'] * k)"
     x = code_workspace.save_file(*scope, "x/main.py", text=text)
     y = code_workspace.save_file(*scope, "y/main.py", text=text)
     helper = code_workspace.save_file(*scope, "common/shared.py", text="k = 3")
@@ -196,3 +177,33 @@ def test_environment_timeout_leaves_an_explicit_preparation_failure(exercise, mo
                 repeat_run_id=result["id"],
             ),
         )
+
+
+def test_fork_and_edit_keep_the_helper_with_the_same_filename(exercise):
+    scope, call, client = exercise
+    entry, helper = "a/main.py", "b/src/main.py"
+    script = "from b.src.main import n\nprint(n + 1)"
+    first = call("code.workspace", action="create", name=entry, text=script)
+    second = call("code.workspace", action="create", name=helper, text="n = 3")
+    snapshot = {
+        "entry": entry,
+        "files": [dict(name=f["name"], revision=f["revision"]) for f in (first, second)],
+    }
+    original = call(title="试算", workspace_snapshot=snapshot)
+    assert original["stdout"].strip() == "4", original["stderr"]
+    fork = "另一个/分析/main.py"
+    copied = call("code.workspace", action="fork", name=fork, from_run_id=original["id"])
+    assert copied["parent_name"] == entry
+    call("code.edit", name=helper, base_revision=second["revision"],
+         edits=[dict(old_text="3", new_text="9")])
+    edited = call("code.edit", name=fork, base_revision=copied["revision"],
+                  edits=[dict(old_text="+ 1", new_text="+ 2")])
+    head = call(**edited["execute"]["arguments"])
+    assert head["stdout"].strip() == "5", head["stderr"]
+    assert head["workspace_snapshot"]["files"] == {
+        fork: edited["revision"], helper: second["revision"],
+    }
+    url = f"/api/researches/{scope[-1]}/code-runs/{head['id']}/scripts/"
+    assert client.get(url + helper).json() == "n = 3"
+    assert client.get(url + fork).json() == script.replace("+ 1", "+ 2")
+    assert client.get(url + "main.py").status_code == 404

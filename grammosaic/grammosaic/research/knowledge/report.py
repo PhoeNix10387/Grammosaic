@@ -1,5 +1,6 @@
 """A report carries the edition it used and a dated snapshot of its checks."""
 
+from collections import Counter
 from html import escape
 
 from grammosaic.research.knowledge import adoption, store
@@ -58,19 +59,26 @@ def freeze(service, owner, study, uses):
     return editions
 
 
-def notes(science, link):
+def notes(science, link, positions=None):
     if not science or not science.editions:
         return ""
     parts = [
         '<section class="knowledge-sources"><details><summary>核对笔记、'
         "编码版本和人工核读范围</summary>"
     ]
+    occurrences = Counter(item.id for item in science.editions)
     for item in science.editions:
         target = RecordTarget(kind="knowledge", id=item.id)
         review = item.review
         author = "研究者记录" if item.recorded_by == "user" else "助手整理"
         version = f"{item.title}（第 {item.revision} 版）"
         parts.append(f"<h3>{escape(version)}{link(target, '查看本版依据')}</h3>")
+        if occurrences[item.id] > 1 and positions:
+            places = "、".join(
+                f'<a href="#{escape(path)}">第 {positions[path]} 处</a>'
+                for path in item.passages if path in positions
+            )
+            parts.append(f"<p>下列记录以正文{places}引用时为准。</p>")
         checks = [author, "研究者已认可规则" if review.rule_accepted else "未登记规则认可"]
         if item.source_labels:
             checks.append(

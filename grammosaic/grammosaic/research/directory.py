@@ -45,6 +45,7 @@ def _read(row):
         archive = file.get("archive") or {}
         labels = (file["filename"], archive.get("filename"), archive.get("path"))
         names.extend(name for name in labels if name)
+    names.extend(project["filename"] for project in value.get("projects", []))
     return _Entry(value["title"], True, None, value["question"], tuple(names))
 
 

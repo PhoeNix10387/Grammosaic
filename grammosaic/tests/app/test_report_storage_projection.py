@@ -87,25 +87,43 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
             "delegations": [],
             "narrative": {
                 "title": "Original narrative",
-                "answer": {
-                    "text": "Full original qualified explanation. " * 1000,
-                    "basis": "inference",
-                    "evidence_refs": ["result:source"],
-                    "qualification": "Applies only to the original sample",
-                },
-                "findings": [
+                "blocks": [
                     {
-                        "title": "Original authored finding",
-                        "claim": {"text": "Original interpretation", "basis": "inference"},
-                        "artifacts": [
+                        "kind": "paragraph",
+                        "id": "p_0000000000000001",
+                        "claims": [
                             {
-                                "run_id": "fit",
-                                "name": "data.view.json",
-                                "title": "Original authored title",
-                                "caption": "Original authored caption",
+                                "id": "p_0000000000000002",
+                                "text": "Full original qualified explanation. " * 1000,
+                                "basis": "inference",
+                                "evidence_refs": ["result:source"],
+                                "qualification": "Applies only to the original sample",
                             }
                         ],
-                    }
+                    },
+                    {
+                        "kind": "heading",
+                        "id": "p_0000000000000003",
+                        "title": "Original authored finding",
+                    },
+                    {
+                        "kind": "paragraph",
+                        "id": "p_0000000000000004",
+                        "claims": [
+                            {
+                                "id": "p_0000000000000005",
+                                "text": "Original interpretation",
+                                "basis": "inference",
+                            }
+                        ],
+                    },
+                    {
+                        "kind": "artifact",
+                        "run_id": "fit",
+                        "name": "data.view.json",
+                        "id": "p_0000000000000006",
+                        "caption": "Original authored caption",
+                    },
                 ],
             },
             "evidence": [
@@ -166,10 +184,10 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
         )
         assert discussion.model_dump() == reading.model_dump(exclude={"html"})
         assert (
-            discussion.narrative["answer"]["text"]
-            == payload["materials"]["narrative"]["answer"]["text"]
+            discussion.narrative["blocks"][0]["claims"][0]["text"]
+            == payload["materials"]["narrative"]["blocks"][0]["claims"][0]["text"]
         )
-        assert discussion.narrative["findings"][0]["artifacts"][0]["run_id"] == "fit"
+        assert discussion.narrative["blocks"][3]["run_id"] == "fit"
         assert "html" not in discussion.model_dump() and "materials" not in discussion.model_dump()
         assert len(statements) == 1
         assert statements[0].lower().split("from")[0].count("json_extract(") == 1
@@ -219,6 +237,52 @@ def test_nested_literature_passage_retains_only_its_source_and_selected_page():
         ([reference], ["First paper", "Actual author", "2020", "文件页：17"])
     ]
     assert artifact == before
+
+
+def test_library_editions_remain_identifiable_after_shelf_attribution():
+    from grammosaic.app.report_narrative import literature_sources
+
+    shelf = dict(title="Grammar", authors=["K. Wei"], year=2020)
+    works = []
+    for i in (1, 2):
+        source = dict(
+            shelf, work_id=f"book-{i}", edition=str(i), isbn=f"978-example-{i}",
+            publisher="Example Press", source_path="/private/copy.pdf",
+        )
+        artifact = dict(
+            tool="literature.read", status="ok",
+            data=dict(value=dict(source=source, content=dict(page=7, text="Actual passage"))),
+        )
+        item = report_evidence(f"read{i}#/data/value/content/text", artifact, "Actual passage")
+        assert item.value["source"] == {k: v for k, v in source.items() if k != "source_path"}
+        # A later shelf attribution names the work. Its general metadata
+        # must not erase which edition was actually read.
+        if i == 2:
+            item.value["work"] = dict(shelf, work_id=source["work_id"])
+        works.append(item)
+    bibliography = literature_sources(works)
+    assert len(bibliography) == 2
+    for i, (references, fields) in enumerate(bibliography, 1):
+        assert references == [works[i-1].reference]
+        assert f"版次：{i}" in fields and f"ISBN：978-example-{i}" in fields
+        assert "Example Press" in fields
+        assert "文件页：7" in fields
+
+
+def test_catalogue_volume_and_issue_are_distinct_from_publication_and_file_pages():
+    from grammosaic.app.report_narrative import literature_sources
+
+    artifact = dict(
+        tool="literature.read", status="ok",
+        data=dict(value=dict(
+            source=dict(work_id="paper", title="Variation", volume=6, issue="6", pages="23–27"),
+            content=dict(page=3, text="Passage"),
+        )),
+    )
+    item = report_evidence("read#/data/value/content/text", artifact, "Passage")
+    assert item.value["source"]["volume"] == 6 and item.value["source"]["issue"] == "6"
+    _, fields = literature_sources([item])[0]
+    assert {"卷：6", "期：6", "出版页码：23–27", "文件页：3"} <= set(fields)
 
 
 def test_literature_groups_same_work_passages_and_keeps_search_works_separate():

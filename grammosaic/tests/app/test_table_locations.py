@@ -79,7 +79,7 @@ def test_reordered_neighbor_cell_round_trip(study):  # noqa: F811
     record = read_record(f.service, f.owner, f.id, note.data["value"]["id"])
     assert record.evidence_objects == list(refs.values())
     doc = draft(next(iter(refs)))
-    doc["answer"].update(text=record.content, evidence_refs=list(refs))
+    doc["blocks"][0]["claims"][0].update(text=record.content, evidence_refs=list(refs))
     generate = "workspace.report.generate"
     rid = call(generate, report=doc).data["value"]["report_id"]
     call("workspace.report.read", report_id=rid, reading="body")

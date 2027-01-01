@@ -3,7 +3,7 @@
 from grammosaic.app.reports import read_report
 from grammosaic.research.code_figures import render_view_svg
 from grammosaic.research.code_views import read_view
-from tests.fixtures.assistant.report_author import draft, writing_task
+from tests.fixtures.assistant.report_author import writing_task
 from tests.fixtures.workspace import clients, create  # noqa: F401
 
 PROGRAM = """
@@ -54,7 +54,7 @@ def test_regression_signals_reach_views_and_frozen_report(clients):  # noqa: F81
         "warning": ("warning", "求解或抽样时出现警告"),
         "failed": ("error", "模型求解失败"),
     }
-    findings = []
+    blocks = []
     for key, (severity, message) in examples.items():
         manifest = f"{key}.science.json"
         diagnostic = f"{key}-diagnostics.json"
@@ -93,20 +93,24 @@ def test_regression_signals_reach_views_and_frozen_report(clients):  # noqa: F81
                 assert "Interrupted" in str(original.data["value"])
             assert signal["severity"] == severity and message in signal["message"]
             refs.append(f"{receipt.result_ref}#/data/value/results/items/{i}")
-        findings.append(
-            dict(
-                title=key,
-                claim=dict(
-                    text="计算状态",
-                    basis="program_fact",
-                    qualification="模拟信号",
-                    evidence_refs=refs,
-                ),
-            )
+        blocks.extend(
+            [
+                {"kind": "heading", "title": key},
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        dict(
+                            text="计算状态",
+                            basis="program_fact",
+                            qualification="模拟信号",
+                            evidence_refs=refs,
+                        )
+                    ],
+                },
+            ]
         )
 
-    brief = draft(findings[0]["claim"]["evidence_refs"][0])
-    brief.update(answer=findings[0]["claim"], findings=findings[1:])
+    brief = {"title": "Evidence brief", "blocks": blocks}
     generated = call("workspace.report.generate", report=brief)
     report = read_report(
         tools.service, ctx.owner, ctx.research_id, generated.data["value"]["report_id"]

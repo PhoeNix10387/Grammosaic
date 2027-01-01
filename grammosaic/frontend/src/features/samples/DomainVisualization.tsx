@@ -119,7 +119,7 @@ export function DomainVisualization({
     view: initialView ?? value.view,
     observationMaterialId: initialObservationMaterialId ?? (initialPattern != null ? "__common__" : null),
   }, initialView == null && initialObservationMaterialId == null && initialPattern == null);
-  const [audit, setAudit] = useState<ReturnType<typeof selectedSampleReading>>();
+  const [samplePanel, setSamplePanel] = useState<"formation" | ReturnType<typeof selectedSampleReading>>();
   // Endpoints alone may describe several different language–society links.
   // Preserve the cited slice until the reader actually replaces the selection.
   const [original, setOriginal] = useState(true);
@@ -399,14 +399,27 @@ export function DomainVisualization({
             </button>
           ))}
           {data.descriptive.sample_ref && (view === "missing" || view === "sample") && (
-            <button className="text-button domain-audit" onClick={()=>setAudit(selectedSampleReading(data, currentSelection))}>
-              {selected.length || selectedPattern || selectedCoverage ? "核查所选记录" : "核查缺口与分布"}
-            </button>
+            <>
+              <button className="text-button" onClick={() => setSamplePanel("formation")}>
+                查看样本形成
+              </button>
+              <button className="text-button domain-audit" onClick={() => setSamplePanel(selectedSampleReading(data, currentSelection))}>
+                {selected.length || selectedPattern || selectedCoverage ? "核查所选记录" : "核查缺口与分布"}
+              </button>
+            </>
           )}
         </nav>
       </header>
-      {audit && data.descriptive.sample_ref && <CommonSampleDialog research={value.research_id}
-        sampleRef={data.descriptive.sample_ref} paired={data.descriptive.basis === "language_equal_paired"} focus={audit} close={()=>setAudit(undefined)}/>}
+      {samplePanel && data.descriptive.sample_ref && (
+        <CommonSampleDialog
+          research={value.research_id}
+          sampleRef={data.descriptive.sample_ref}
+          paired={data.descriptive.basis === "language_equal_paired"}
+          startWithFormation={samplePanel === "formation"}
+          focus={samplePanel === "formation" ? undefined : samplePanel}
+          close={() => setSamplePanel(undefined)}
+        />
+      )}
       {view === "phylogeny" && !hasTree && <p role="status">保存的样本中没有可绘制谱系的语言条目。</p>}
       {spatialProjection && (
         <div className={visibleView === "linked" ? "domain-linked" : "domain-single"}>
@@ -480,9 +493,12 @@ export function DomainVisualization({
       {view === "sample" && (
         <section aria-label="样本对象">
           <p>
-            共同可用：{languageEntries(data.descriptive.language_count)} ·{" "}
-            {data.descriptive.society_count} 个社会 ·{" "}
-            {data.descriptive.contribution_count} 条贡献
+            共同可用：
+            {data.descriptive.basis === "language_equal_paired"
+              ? `${languageEntries(data.descriptive.language_count)}，${data.descriptive.society_count} 个社会，${data.descriptive.contribution_count} 条配对`
+              : data.descriptive.basis === "society_equal"
+                ? `${data.descriptive.society_count} 个社会`
+                : languageEntries(data.descriptive.language_count)}
           </p>
           <div className="domain-groups">
             {objects.length > 0 && (

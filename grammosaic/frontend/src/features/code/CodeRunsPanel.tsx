@@ -10,6 +10,7 @@ import { ScientificReadingPanel } from "./ScientificReadingPanel";
 import { ExecutionRecordPanel } from "./ExecutionRecordPanel";
 import { RunScripts } from "./RunScripts";
 import { StopCalculation } from "./StopCalculation";
+import { CalculationPreview } from "./CalculationPreview";
 import {
   applicationDescription,
   estimationDescription,
@@ -35,7 +36,7 @@ import "./code.css";
 import { FigureTitle, FigureTools } from "./FigureTools";
 import { NativeChartPreview, NativeCodeView } from "./LazyNativeCodeView";
 import { Icon } from "../../shared/Icon";
-import { calculationProgress, calculationState } from "./runStatus";
+import { calculationProgress, calculationRecovery, calculationState, isCalculationActive } from "./runStatus";
 import { CalculationInputs, CalculationChoices } from "./CalculationReading";
 
 function elapsed(start?: string | null, end?: string | null) {
@@ -433,6 +434,7 @@ function RunRecord({
     { enabled: inspectExecution, reuseCompleted: true },
   );
   const execution = inspectExecution ? read.value : undefined;
+  const recovery = run.interrupted_at && run.error ? undefined : calculationRecovery(run);
   const executionError = inspectExecution && read.error;
   const role = inspectExecution && outputRoles(run, runs);
   const provenance = (
@@ -502,11 +504,14 @@ function RunRecord({
               </ol>
             </details>
           ) : null}
-          {run.error && <p role="alert">{run.error}</p>}
-          {execution?.status === "failed" && execution.recovery_files?.length ? (
+          {run.error && (inDirectory || !run.interrupted_at) && <p role="alert">{run.error}</p>}
+          {recovery && (inDirectory || artifacts.length > 0) && <p>{recovery}</p>}
+          {execution?.recovery_files?.length ? (
             <details>
-              <summary>有 {execution.recovery_files.length} 个文件可供核验</summary>
-              <p>这些文件来自未完成的计算。助手可以先检查内容是否完整，再决定哪些步骤需要重算。</p>
+              <summary>{run.recovery_state === "checkpoint"
+                ? "查看保存的检查点" : `有 ${execution.recovery_files.length} 个文件可供核验`}</summary>
+              {run.recovery_state !== "checkpoint" &&
+                <p>这些文件来自未完成的计算。助手可以先检查内容是否完整，再决定哪些步骤需要重算。</p>}
               <ul>
                 {execution.recovery_files.map((file) => <li key={file.name}>{file.name}</li>)}
               </ul>
@@ -548,7 +553,8 @@ function RunRecord({
           {execution && (
             <>
               <CalculationChoices run={execution} />
-              <h4>原代码</h4>
+              <ExecutionRecordPanel key={execution.id} run={execution} />
+              <h4>{execution.project ? "项目命令与访问范围" : "原代码"}</h4>
               <RunScripts run={execution} />
               <h4>冻结输入与来源</h4>
               <CalculationInputs run={execution} />
@@ -572,7 +578,6 @@ function RunRecord({
               <pre>{execution.stdout || "无标准输出"}</pre>
               <h4>错误输出</h4>
               <pre>{execution.stderr || "无错误输出"}</pre>
-              <ExecutionRecordPanel key={execution.id} run={execution} />
               <p>
                 退出码：{run.exit_code ?? "尚无"}
                 {execution.timeout_seconds != null && `，时限 ${execution.timeout_seconds} 秒`}
@@ -867,7 +872,11 @@ export function CodeRunReading({
           原引用的文件 {artifactName} 已无法在本次运行中找到。
         </p>
       )}
-      {!artifacts.length && <p>这次执行尚无保存产物。</p>}
+      {!artifacts.length && !isCalculationActive(run.status) && !(run.interrupted_at && run.error) && (
+        <p>{calculationRecovery(run) ?? (run.recovery_file_count
+          ? "未完成的计算留下了文件，可在运行记录中核验。"
+          : "这次执行尚无保存产物。")}</p>
+      )}
       <div className="code-artifact-viewport">
         {tableRole && tableRole !== "数表" && <small className="run-table-role">{tableRole}</small>}
         {requested?.view ? (
@@ -933,7 +942,7 @@ export function CodeRunReading({
         )}
       </div>
       {requested && figureFindings}
-      {!readingExecution && run.error && <p role="alert">{run.error}</p>}
+      {(!readingExecution || run.interrupted_at) && run.error && <p role="alert">{run.error}</p>}
       {(readingExecution || standalone) && (
         <RunRecord
           run={run}
@@ -1181,7 +1190,7 @@ export function CodeRunsPanel({
   return (
     <section className="code-runs-panel" aria-label="图表与数表">
       {runs
-        .filter((item) => item.status === "running" || item.status === "queued")
+        .filter((item) => isCalculationActive(item.status))
         .map((item) => (
           <div className="code-running-status" key={item.id}>
             <span role="status">
@@ -1201,6 +1210,7 @@ export function CodeRunsPanel({
               id={item.id}
               refresh={refresh}
             />
+            <CalculationPreview run={item} />
           </div>
         ))}
       {error && <p role="alert">{error}</p>}

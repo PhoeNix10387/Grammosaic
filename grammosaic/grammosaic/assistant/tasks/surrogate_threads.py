@@ -9,6 +9,14 @@ from grammosaic.research.task_admission import work_ended
 from grammosaic.storage.workspace import ResearchRecord, TaskRow, TaskThreadRow
 
 
+def received_loan(loan, resolution, task_id, generation):
+    """Borrowing a running thread and receiving it for future turns are distinct."""
+    return bool(resolution and (
+        resolution.get("generation") == loan["generation"]
+        and resolution.get("by") == {"task_id": task_id, "generation": generation}
+    ))
+
+
 class ResearchThreadClaimRejected(RuntimeError):
     """The task attempt no longer has permission to dispatch a provider call."""
 
@@ -189,11 +197,7 @@ class ResearchThreadBinding:
             # A later branch from it must not consume the original's newer history.
             original = self._branch(session, loan["task_id"])
             resolution = (original.resolution or {}) if original else {}
-            transferred = (
-                resolution.get("generation") == loan["generation"]
-                and resolution.get("by") == {"task_id": parent.id, "generation": parent.generation}
-            )
-            if not transferred:
+            if not received_loan(loan, resolution, parent.id, parent.generation):
                 return None
         # A transferred cursor cannot be claimed by a sibling branch.
         state = self._resume(binding)

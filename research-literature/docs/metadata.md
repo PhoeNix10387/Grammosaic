@@ -16,6 +16,8 @@
 
 字段使用 `published_date`、`bibliographic_url` 等 source-facing 名称；authors/editors 的角色分开。`source_abstract` 保留提供方文字和来源／权利，`author_keywords` 与 `provider_subjects` 不混用，provider subjects 不自动成为项目分类。
 
+作品题录可按证据登记版次 `edition`。导出的 `records[].bibliography.edition` 随作品保留，与整份参考书目自身的 `edition` 分列。不能用整份书目的版本填充缺少版次的作品。
+
 公共证据保留 URL、fetched_at 和理由；可逐字段或共享。物理 PDF 证据使用 document_id、sha256、一基 physical pages、checked_at 和理由，核对真实文件及印刷事实。事务验证身份，不打开 PDF 证明其内容。分类时发现的标题只是核查线索，书评、补充材料、选集与不同版次不因标题相近而合并。
 
 错误 DOI 或其他错误字段可通过 `remove_fields` 显式撤回，不能移除标题或与 fields 重叠；撤回也需依据。未知保留未知，不能用另一作品的完整元数据填空。

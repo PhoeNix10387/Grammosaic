@@ -3,6 +3,7 @@
 from grammosaic.assistant.tasks.execution import DurableTools
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand
 from grammosaic.assistant.tools.dispatcher import ResearchTools
+from grammosaic.research.report_content import ReportDraft
 from tests.fixtures.workspace import create, op
 
 
@@ -36,13 +37,27 @@ def resume_writing(ctx, store):
 def draft(reference):
     return {
         "title": "Evidence brief",
-        "answer": {
-            "text": "The saved source describes the scope of this study.",
-            "basis": "inference",
-            "qualification": "The relationship remains open.",
-            "evidence_refs": [reference],
-        },
+        "blocks": [
+            {
+                "kind": "paragraph",
+                "claims": [
+                    {
+                        "text": "The saved source describes the scope of this study.",
+                        "basis": "inference",
+                        "qualification": "The relationship remains open.",
+                        "evidence_refs": [reference],
+                    }
+                ],
+            }
+        ],
     }
+
+
+def frozen_narrative(text):
+    """Provide a stored draft with host-assigned IDs for read-only tool tests."""
+    claim = {"text": text, "basis": "inference"}
+    document = ReportDraft(title="Findings", blocks=[{"kind": "paragraph", "claims": [claim]}])
+    return document.model_dump(mode="json")
 
 
 def draft_report(client, config, *, dedicated=True):

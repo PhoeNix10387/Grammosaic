@@ -19,6 +19,16 @@
     "url": "https://journals.ametsoc.org/view/journals/apme/8/6/1520-0450_1969_008_0985_assfpf_2_0_co_2.xml",
     "supports": "Evaluate ordered class probabilities across cumulative thresholds. Report the category order and scaling convention."
   },
+  "prediction-timing": {
+    "citation": "Nosek, Ebersole, DeHaven & Mellor (2018). The preregistration revolution. PNAS 115(11), 2600–2606.",
+    "url": "https://doi.org/10.1073/pnas.1708274114",
+    "supports": "Distinguish a prediction fixed before observing the relevant results from an explanation developed after seeing them. A local comparison history is not formal preregistration."
+  },
+  "dependent-discoveries": {
+    "citation": "Benjamini & Yekutieli (2001). The Control of the False Discovery Rate in Multiple Testing under Dependency. The Annals of Statistics 29(4), 1165–1188.",
+    "url": "https://doi.org/10.1214/aos/1013699998",
+    "supports": "False discovery rate control for dependent tests under stated conditions, including a conservative modification for arbitrary dependence. Define the family and justify the underlying tests. This does not validate an unrecorded adaptive search."
+  },
   "nested-selection": {
     "citation": "Varma & Simon (2006). Bias in error estimation when using cross-validation for model selection. BMC Bioinformatics 7, 91.",
     "url": "https://doi.org/10.1186/1471-2105-7-91",
@@ -58,6 +68,11 @@
     "citation": "Rubin (1976). Inference and missing data.",
     "url": "https://doi.org/10.1093/biomet/63.3.581",
     "supports": "Conditions under which the missingness mechanism can be ignored for inference. Coverage counts alone cannot establish those conditions."
+  },
+  "selection-bias": {
+    "citation": "Hernán, Hernández-Díaz & Robins (2004). A structural approach to selection bias. Epidemiology 15, 615–625.",
+    "url": "https://doi.org/10.1097/01.ede.0000135174.63482.43",
+    "supports": "Selection on a common effect can induce associations. A causal account of recording or participation requires evidence beyond the observed margins."
   },
   "hot-deck": {
     "citation": "Andridge & Little (2010). A Review of Hot Deck Imputation for Survey Non-response.",

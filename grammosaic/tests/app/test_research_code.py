@@ -136,13 +136,14 @@ def test_automatic_handoff_reuses_running_process_and_operation(coding, monkeypa
     calls, deliveries = [], []
     scheduler = service.numerical_executor
     submit = scheduler.submit_run
+    invoke = code._invoke
     jobs = []
 
     def occupied(*args):
         calls.append(1)
         started.set()
         assert release.wait(15)
-        return 0
+        return invoke(*args)
 
     def observe(*args):
         job = submit(*args)
@@ -166,6 +167,8 @@ def test_automatic_handoff_reuses_running_process_and_operation(coding, monkeypa
         release.set()
     final = jobs[0].result(10)
     assert final.status == ("stopped" if stop else "succeeded")
+    assert final.timing.processes == (0 if stop else 1)
+    assert (code._root(service, rid, run.id) / "sandbox.json").exists() is not stop
     assert final.started_at == run.started_at
     assert code.execute(service, owner, rid, cmd).id == run.id
     assert len(jobs) == len(calls) == 1
@@ -192,17 +195,23 @@ def test_code_failure_timeout_and_stop(coding):
     assert timed.status == "timed_out" and timed.exit_code is not None
     with ThreadPoolExecutor() as pool:
         future = pool.submit(
-            code.execute, service, owner, research_id, command("import time; time.sleep(30)")
+            code.execute, service, owner, research_id,
+            command("import time; open('started', 'w').close(); time.sleep(30)"),
         )
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             running = [
                 r for r in code.list_runs(service, owner, research_id) if r.status == "running"
             ]
-            if running:
+            # Admission precedes the first instruction. Only this test of
+            # measured process time requires an actual interpreter.
+            if running and (
+                code._root(service, research_id, running[0].id) / "work/started"
+            ).exists():
                 break
             time.sleep(0.02)
-        assert running
+        else:
+            pytest.fail("The interpreter did not start")
         receipt = code.stop(service, owner, research_id, running[0].id)
         stopped = future.result(timeout=5)
     assert stopped.status == "stopped" and stopped.finished_at == receipt.finished_at

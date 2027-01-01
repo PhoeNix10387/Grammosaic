@@ -38,13 +38,16 @@ def bench(action_lab, monkeypatch):
         turns.append(owner)
         receipt = {"codex_thread_id": thread, "codex_turn_id": str(uuid4())}
 
-        async def batch(calls):
+        async def batch(calls, *, request_scope=None):
+            arguments = {"calls": calls}
+            if request_scope is not None:
+                arguments["request_scope"] = request_scope
             result = await native.invoke(
                 {
                     "callId": str(uuid4()),
                     "threadId": thread,
                     "turnId": receipt["codex_turn_id"],
-                    "arguments": {"calls": calls},
+                    "arguments": arguments,
                 },
                 receipt,
                 [],
@@ -54,8 +57,10 @@ def bench(action_lab, monkeypatch):
             feedbacks.extend(result["results"])
             return result["results"]
 
-        async def call(name, /, **arguments):
-            results = await batch([{"name": name, "arguments": arguments}])
+        async def call(name, /, *, request_scope=None, **arguments):
+            results = await batch(
+                [{"name": name, "arguments": arguments}], request_scope=request_scope
+            )
             return results[0] if results else None
 
         lab.batch = batch
@@ -79,6 +84,14 @@ def bench(action_lab, monkeypatch):
     lab.execute = execute
     lab.runtime.client_factory = client
     return lab
+
+
+async def open_tools(call, names, *, mode, target, forbid=()):
+    """The assistant interprets this request once, on the first native callback."""
+    return await call(
+        "tools", names=names,
+        request_scope=dict(mode=mode, target=target, products=[], forbid=list(forbid)),
+    )
 
 
 def test_callback_sources_are_retrievable_by_their_live_ref_without_exposing_arguments(action_lab):
@@ -124,11 +137,13 @@ def test_new_question_during_script_preparation_precedes_the_first_write(bench):
     async def drive(owner, call):
         if new_question:
             return "No script was changed."
-        await call("tools", names=["code.workspace"])
+        await open_tools(
+            call, ["code.workspace"], mode="research", target="Create calc.py", forbid=["compute"]
+        )
         return await call("code__workspace", action="create", name="calc.py", text="print(11)")
 
     bench.drive, bench.on_event = drive, on_event
-    result = bench.execute("Create a script")
+    result = bench.execute("Create calc.py to print 11. Do not run it.")
     assert len(new_question) == 1, (result.get("error"), bench.feedbacks)
     assert task(bench, new_question[0]["id"])["status"] == "succeeded"
     assert not list_files(*bench.scope)
@@ -142,7 +157,10 @@ def test_source_failure_preserves_independent_measurement_and_frozen_calculation
     bench, feature, error
 ):
     async def drive(owner, call):
-        await call("tools", names=["variables.source", "variables.read", "code.execute"])
+        await open_tools(
+            call, ["variables.source", "variables.read", "code.execute"],
+            mode="trial", target="Read both codebooks and separately count the supplied rows",
+        )
         await bench.batch(
             [
                 {"name": "variables__source", "arguments": {"ids": ["Grambank:" + feature]}},
@@ -161,7 +179,9 @@ def test_source_failure_preserves_independent_measurement_and_frozen_calculation
         return "Three rows."
 
     bench.drive = drive
-    result = bench.execute("Read both codebooks and count my three rows separately.")
+    result = bench.execute(
+        "Read Grambank GB059 and WALS 87A. Separately run a test count of my rows [12, 15, 20]."
+    )
     assert result["status"] == "succeeded", result.get("error")
     assert len(bench.turns) == 1
     outcomes = bench.feedbacks[1:]
@@ -195,7 +215,10 @@ def test_edit_conflict_returns_the_new_source_before_any_further_change(bench):
     original = save_file(*bench.scope, "calc.py", text="x = 1\nprint(x)\n")
 
     async def drive(owner, call):
-        await call("tools", names=["code.workspace", "code.edit"])
+        await open_tools(
+            call, ["code.workspace", "code.edit"], mode="research",
+            target="Change x from 1 to 2 in calc.py", forbid=["compute"],
+        )
         await call("code__workspace", action="read", name="calc.py")
         save_file(
             *bench.scope,
@@ -209,7 +232,7 @@ def test_edit_conflict_returns_the_new_source_before_any_further_change(bench):
         return "A concurrent change was preserved."
 
     bench.drive = drive
-    result = bench.execute("Edit my original calculation")
+    result = bench.execute("In calc.py change x from 1 to 2 without running it.")
     assert result["status"] == "succeeded", (result.get("error"), bench.feedbacks)
     assert len(bench.turns) == 1
     assert "stale_version" in str(bench.feedbacks[2])
@@ -221,10 +244,10 @@ def test_edit_conflict_returns_the_new_source_before_any_further_change(bench):
 def test_disconnect_after_calculation_does_not_resubmit_or_hide_the_run(bench):
     async def drive(owner, call):
         if len(bench.turns) > 1:
-            await call("tools", names=["code.list"])
+            await open_tools(call, ["code.list"], mode="read", target="Read the last result")
             await call("code__list")
             return "Recovered the previous run."
-        await call("tools", names=["code.execute"])
+        await open_tools(call, ["code.execute"], mode="trial", target="Calculate 4 + 7 once")
         await call("code__execute", language="python", title="Original", code="print(4 + 7)")
         # Even an apparent lost thread cannot replay an already accepted call.
         raise ModelResponseError(
@@ -234,7 +257,7 @@ def test_disconnect_after_calculation_does_not_resubmit_or_hide_the_run(bench):
         )
 
     bench.drive = drive
-    result = bench.execute("Calculate this once")
+    result = bench.execute("Run a single test calculation of 4 + 7.")
     assert result["status"] == "failed" and len(bench.turns) == 1, result.get("error")
     with bench.service.database.session() as session:
         (row,) = session.scalars(
@@ -292,7 +315,9 @@ def test_connection_loss_during_background_handoff_keeps_exact_run_and_one_deliv
     finished = []
 
     async def drive(owner, call):
-        await call("tools", names=["code.execute"])
+        await open_tools(
+            call, ["code.execute"], mode="trial", target="Run print(42) in the background"
+        )
         await call(
             "code__execute",
             language="python",
@@ -309,7 +334,7 @@ def test_connection_loss_during_background_handoff_keeps_exact_run_and_one_deliv
         )
 
     bench.drive = drive
-    result = bench.execute("Run this in the background and tell me the result")
+    result = bench.execute("Run print(42) as a background test and tell me the result.")
     assert result["status"] == "succeeded", (result.get("error"), bench.feedbacks)
     assert result["result"]["disposition"] == "wait_background"
     assert result["result"]["delivery"]["status"] == "partial"

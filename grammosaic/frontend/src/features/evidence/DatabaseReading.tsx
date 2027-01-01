@@ -1,3 +1,4 @@
+import { ObservationDetail, ObservationLookup, savedObservation } from "./ObservationDetail";
 import type { components } from "../../shared/api/generated";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import { materialScopeText, sourceNumber } from "../../shared/materials";
@@ -8,6 +9,7 @@ import "./database-reading.css";
 type S = components["schemas"];
 type Definition = Pick<S["MeasurementDefinition"], "id" | "name" | "definition" | "value_domain">;
 type Observation = {
+  provenance_read?: unknown;
   raw_value: unknown;
   raw_code: unknown;
   raw_record?: Record<string, unknown>;
@@ -92,7 +94,7 @@ const notes = [
   ["example_ids", "例句编号"],
 ];
 
-export function SourceObservation({ row }: { row: Observation }) {
+export function SourceObservation({ row, research }: { row: Observation; research?: string }) {
   const raw = row.raw_record;
   const ordinal = row.source_location?.ordinal;
   const fields = notes.filter(([key]) => raw && key in raw &&
@@ -113,17 +115,18 @@ export function SourceObservation({ row }: { row: Observation }) {
         <dt>{label}</dt><dd lang="und">{literal(raw?.[key])}</dd>
       </div>)}
     </dl>}
+    {research && <ObservationLookup research={research} read={row.provenance_read} />}
   </div>;
 }
 
-function ObjectRecords({ items }: { items: Feature[] }) {
+function ObjectRecords({ items, research }: { items: Feature[]; research: string }) {
   return <div className="database-records">
     {items.map(({ measurement_id, name, observations }, index) => (
       <section key={index}>
         <h3><bdi>{sourceNumber(measurement_id)}</bdi> <bdi lang="und">{name}</bdi></h3>
         {!observations.length && <p>这个对象在该变量下没有原始记录。</p>}
         {observations.length > 1 && <small>共 {observations.length} 条原始记录</small>}
-        {observations.map((row, i) => <SourceObservation key={i} row={row} />)}
+        {observations.map((row, i) => <SourceObservation key={i} row={row} research={research} />)}
       </section>
     ))}
   </div>;
@@ -187,6 +190,12 @@ export function databaseReading({ target, original }: S["EvidenceTrace"], resear
     };
   }
   if (target.kind !== "observation") return;
+  const observation = savedObservation(original?.observation_detail);
+  if (observation) return {
+    title: observation.location.observation_id,
+    subtitle: "原始观察",
+    body: <ObservationDetail detail={observation} />,
+  };
   const basis = basisReading(research, original?.reading_tool, pointer, value);
   if (basis) return basis;
   const page = pointer === "/data" && record(value) ? value.value : value;
@@ -204,6 +213,6 @@ export function databaseReading({ target, original }: S["EvidenceTrace"], resear
   return {
     title: name || id,
     subtitle: [name && id, "原始记录", items.length + " 个变量"].filter(Boolean).join("　"),
-    body: <ObjectRecords items={items} />,
+    body: <ObjectRecords items={items} research={research} />,
   };
 }

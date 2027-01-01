@@ -48,7 +48,10 @@ def record_user_message(session, research, task, *, operation_id, text, source="
     )
     session.add(event)
     session.flush()
-    task.payload = {**task.payload, "user_message_event_id": event.id}
+    # Each real reply has its own interpretation. Earlier scopes remain on their events.
+    payload = dict(task.payload)
+    payload.pop("operation_scope", None)
+    task.payload = {**payload, "user_message_event_id": event.id}
     return read_user_message(session, task, event_id=event.id)
 
 
@@ -237,33 +240,6 @@ def latest_editable_input(session, research_id):
         EventRow.id == latest.scalar_subquery(),
         EventRow.payload["replacement_tracking"].as_boolean().is_(True),
     )).one_or_none()
-
-
-def research_user_inputs_since(session, research_id, cursor):
-    """Project actual new words and request selectors, leaving frozen values in SQLite."""
-    rows = session.execute(
-        _input_projection()
-        .where(EventRow.id.in_(research_user_events(research_id)), EventRow.id > cursor)
-        .order_by(EventRow.id)
-    )
-    inputs = []
-    for identity, task_id, generation, text, references in rows:
-        if (
-            not isinstance(text, str)
-            or not text.strip()
-            or any(not isinstance(request, dict) for request in references)
-        ):
-            raise ConflictError("真实用户输入缺少原话或对象指向。")
-        inputs.append(
-            {
-                "event_id": identity,
-                "task_id": task_id,
-                "generation": generation,
-                "text": text,
-                "references": references,
-            }
-        )
-    return inputs
 
 
 def preserve_user_request(session, task):

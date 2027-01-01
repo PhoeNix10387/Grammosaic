@@ -341,3 +341,47 @@ def test_unfinished_question_returns_to_original_request_on_a_new_thread(action_
     assert "Late reply" not in json.dumps(messages)
     assert task(lab, followups[0]["id"])["status"] == outcome
     assert task(lab, original["id"])["result"]["text"] == "Complete answer from the original table."
+
+
+def test_question_in_flight_discards_operation_but_keeps_original_scope(action_lab):
+    """A local question can pre-empt tool dispatch without converting work into a lookup."""
+    lab = action_lab
+    parent = start(lab, "列出不同条目的语言名称和语序，存成表。")
+    prompts = []
+    original = dict(mode="research", target="语序差异", products=["table"], forbid=["external"])
+
+    class Client:
+        client = None
+
+        async def respond(self, **kwargs):
+            prompts.append(json.dumps(kwargs["input"], ensure_ascii=False))
+            if len(prompts) == 1:
+                start(lab, "插一句，OV 是什么意思？表格照常做。")
+                decision = response({"step": {
+                    "kind": "tool", "name": "code.execute", "arguments": {},
+                }})
+                return {**decision, "request_scope": original}, {}
+            if len(prompts) == 2:
+                return response({"step": {
+                    "kind": "finish", "disposition": "answer",
+                    "text": "宾语在动词之前。", "interrupted_work_disposition": "continue",
+                }}), {}
+            assert len(prompts) == 3
+            return response({"step": {
+                "kind": "finish", "disposition": "answer", "text": "我会接着核对原表。",
+            }}), {}
+
+        async def close(self):
+            pass
+
+    lab.runtime.client_factory = Client
+    rid = lab.research["id"]
+    lab.runtime._execute(lab.owner, rid, parent)
+    assert task(lab, parent["id"])["status"] == "succeeded"
+    assert len(prompts) == 3
+    assert "语序差异" in prompts[1]
+    assert "operation_scope" in prompts[2] and "语序差异" in prompts[2]
+    events = lab.runtime.store.events(lab.owner, rid, parent["id"])
+    started = [e["data"]["tool"] for e in events if e["kind"] == "tool_started"]
+    assert "code.execute" not in started
+    assert [e["data"] for e in events if e["kind"] == "request_scope"] == [original]

@@ -1,12 +1,86 @@
 """Read saved report prose without feeding rendering markup back to the model."""
 
+import csv
+import re
 from html.parser import HTMLParser
+from io import StringIO
+
+
+class _Literal(str):
+    """Language data and formatted rows whose whitespace carries information."""
+
+
+class _Text(list):
+    """Collect the same tabular reading in the body and in a figure's own details."""
+
+    def __init__(self):
+        super().__init__()
+        self.cells = []
+        self.cell_start = None
+
+    def start_cell(self):
+        self.cell_start = len(self)
+
+    def end_cell(self):
+        if self.cell_start is not None:
+            self.cells.append("".join(self[self.cell_start:]))
+            del self[self.cell_start:]
+            self.cell_start = None
+
+    def end_row(self):
+        if self.cells:
+            # Quote tabs and line breaks inside a cell. Even a wholly empty row
+            # has a known width and must remain in its original position.
+            stream = StringIO(newline="")
+            csv.writer(stream, delimiter="\t").writerow(self.cells)
+            self.append(_Literal(stream.getvalue().removesuffix("\r\n")))
+            self.cells.clear()
+
+    def data(self, text, *, literal=False):
+        # Layout whitespace between inline elements is not a paragraph break.
+        if self.cell_start is not None:
+            self.append(text)
+        elif literal:
+            self.append(_Literal(text))
+        else:
+            self.append(" " if text.isspace() else text)
+
+    def reading(self):
+        lines = []
+        line = []
+        separator = ""
+        for part in self:
+            if isinstance(part, _Literal):
+                text = part
+            elif part == "\n":
+                if line:
+                    lines.append("".join(line))
+                    line.clear()
+                separator = ""
+                continue
+            elif part == "\t":
+                separator = "\t"
+                continue
+            else:
+                if part[:1].isspace() and not separator:
+                    separator = " "
+                text = " ".join(part.split())
+                if not text:
+                    continue
+            if line:
+                line.append(separator)
+            line.append(text)
+            separator = " " if not isinstance(part, _Literal) and part[-1].isspace() else ""
+        if line:
+            lines.append("".join(line))
+        return "\n".join(lines)
 
 
 class _ReportText(HTMLParser):
     def __init__(self, *, include_details=False):
         super().__init__(convert_charrefs=True)
-        self.parts = []
+        self.parts = _Text()
+        self.literal = None
         self.hidden = []
         self.include_details = include_details
         self.details = []
@@ -39,6 +113,11 @@ class _ReportText(HTMLParser):
             self.hidden.append(tag)
         if self.hidden:
             return
+        classes = values.get("class", "").split()
+        if tag in {"p", "span", "strong", "caption"} and (
+            "verbatim" in classes or "form" in classes or "gloss" in classes
+        ):
+            self.literal = tag
         if tag == "figcaption" and self.last_image is not None:
             self.figure_caption = len(self.parts)
         if tag in {
@@ -59,7 +138,13 @@ class _ReportText(HTMLParser):
             "br",
         }:
             self.parts.append("\n")
-        if tag in {"td", "th", "dd", "small"}:
+        if tag == "span" and "gloss-pair" in classes:
+            self.parts.append("\t")
+        if tag == "span" and "gloss" in classes:
+            self.parts.append(" / ")
+        if tag in {"td", "th"}:
+            self.parts.start_cell()
+        if tag in {"dd", "small"}:
             self.parts.append("\t")
         if tag == "img" and dict(attrs).get("alt"):
             self.last_image = len(self.parts) + 1
@@ -87,6 +172,12 @@ class _ReportText(HTMLParser):
             if tag == self.hidden[-1]:
                 self.hidden.pop()
             return
+        if tag == self.literal:
+            self.literal = None
+        if tag in {"td", "th"}:
+            self.parts.end_cell()
+        if tag == "tr":
+            self.parts.end_row()
         if tag == "figcaption" and self.figure_caption is not None:
             # A chart uses its visible caption as the image fallback too.
             if (
@@ -118,7 +209,7 @@ class _ReportText(HTMLParser):
 
     def handle_data(self, data):
         if not self.hidden and not self._folded():
-            self.parts.append(data)
+            self.parts.data(data, literal=self.literal is not None)
 
 
 def report_body(html, *, include_details=False):
@@ -131,23 +222,24 @@ def report_body(html, *, include_details=False):
     parser = _ReportText(include_details=include_details)
     parser.feed(html)
     parser.close()
-    return "\n".join(
-        line
-        for raw in "".join(parser.parts).splitlines()
-        if (line := "\t".join(" ".join(cell.split()) for cell in raw.split("\t")).strip())
-    )
+    return parser.parts.reading()
 
 
-class _ReportSources(HTMLParser):
+class _ReportLinks(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.in_sources = False
         self.in_return_link = False
         self.entry = None
         self.sources = []
+        self.downloads = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "a" and attrs.get("download") and (attrs.get("href") or "").startswith("data:"):
+            # Keep repeated names in document order. A plot extract and the
+            # original member list can have the same name and different rows.
+            self.downloads.append(attrs["download"])
         if tag == "section" and attrs.get("id") == "research-sources":
             self.in_sources = True
         if not self.in_sources:
@@ -175,12 +267,12 @@ class _ReportSources(HTMLParser):
             self.in_sources = False
 
 
-def report_source_links(html):
-    """Read rendered bibliography entries and the external links they actually contain."""
-    parser = _ReportSources()
+def report_links(html):
+    """Distinguish rendered sources and the actual downloads in this original edition."""
+    parser = _ReportLinks()
     parser.feed(html)
     parser.close()
-    return parser.sources
+    return {"source_links": parser.sources, "embedded_downloads": parser.downloads}
 
 
 class _FigureText(HTMLParser):
@@ -201,15 +293,17 @@ class _FigureText(HTMLParser):
             self.outer_details.append("open" in attrs)
         if tag == "figure" and self.current is None and all(self.outer_details):
             anchor = attrs.get("aria-describedby")
+            position = attrs.get("id")
             if anchor and anchor.startswith("figure-reading-"):
                 self.descriptions[len(self.figures)] = anchor
+                position = anchor.removeprefix("figure-reading-")
             self.current = {
-                "figure_id": attrs.get("id") or f"figure-{len(self.figures) + 1}",
+                "figure_id": position or f"figure-{len(self.figures) + 1}",
                 "position": len(self.figures) + 1,
                 "captions": [],
                 "accessible_descriptions": [],
                 "svg_text": [],
-                "text": [],
+                "text": _Text(),
                 "saved_data_references": [],
             }
         if self.current is None:
@@ -225,7 +319,7 @@ class _FigureText(HTMLParser):
         if tag in {"p", "tr", "summary", "figcaption", "h5", "text", "title", "desc"}:
             self.current["text"].append("\n")
         if tag in {"td", "th"}:
-            self.current["text"].append("\t")
+            self.current["text"].start_cell()
         if tag in {"img", "br", "hr", "input", "meta", "link", "source", "wbr"}:
             self.stack.pop()
 
@@ -240,7 +334,7 @@ class _FigureText(HTMLParser):
         # Only the linguistic content of SVG is reading evidence.
         if "svg" in self.stack and not any(t in self.stack for t in ("text", "title", "desc")):
             return
-        self.current["text"].append(data.replace("\n", " ").replace("\r", " "))
+        self.current["text"].data(data)
         if "figcaption" in self.stack:
             self.current["captions"].append(data)
         if "svg" in self.stack:
@@ -260,6 +354,10 @@ class _FigureText(HTMLParser):
             self.hidden -= 1
         if tag in self.stack:
             del self.stack[len(self.stack) - 1 - self.stack[::-1].index(tag) :]
+        if tag in {"td", "th"}:
+            self.current["text"].end_cell()
+        if tag == "tr":
+            self.current["text"].end_row()
         if tag in {"p", "tr", "summary", "figcaption", "h5", "text", "title", "desc"}:
             self.current["text"].append("\n")
         if tag == "figure":
@@ -267,11 +365,7 @@ class _FigureText(HTMLParser):
                 self.current[key] = list(
                     dict.fromkeys(part.strip() for part in self.current[key] if part.strip())
                 )
-            self.current["text"] = "\n".join(
-                line
-                for raw in "".join(self.current["text"]).splitlines()
-                if (line := "\t".join(" ".join(cell.split()) for cell in raw.split("\t")).strip())
-            )
+            self.current["text"] = self.current["text"].reading()
             self.figures.append(self.current)
             self.current = None
             self.stack = []
@@ -330,7 +424,7 @@ def _attach_figure_readings(html, parser):
 
 def revision_reading(value):
     """Return authored paths once, without figures, repeated records or markup."""
-    from grammosaic.research.report_content import located_parts
+    from grammosaic.research.report_content import located_blocks
 
     doc = value.get("narrative") or {}
     output = {k: v for k, v in value.items() if k not in {
@@ -339,19 +433,22 @@ def revision_reading(value):
     if not doc:
         return output
     authored = {"title": {"text": doc["title"]}}
-    for i, section in enumerate(doc.get("findings", [])):
-        authored[f"findings[{i}].title"] = {"text": section["title"]}
     affected = set(output.get("evidence_updates") or {})
     affected.update(item["claim_path"] for item in (output.get("judgment_updates") or {}).values())
     shared = {}
-    for path, part in located_parts(doc):
-        authored[path] = {
-            k: v for k, v in part.items()
-            if v and k not in {"citation_issues", "citation_status"}
-        }
-        for field in ("result_refs", "source_refs", "evidence_refs"):
-            for ref in part.get(field, ()):
-                shared.setdefault(ref, set()).add(path)
+    for block_id, block in located_blocks(doc):
+        grouped = block["kind"] == "paragraph"
+        for part in block["claims"] if grouped else (block,):
+            path = part["id"]
+            authored[path] = {
+                k: v for k, v in part.items()
+                if v and k not in {"id", "citation_issues", "citation_status"}
+            }
+            if grouped:
+                authored[path]["paragraph"] = block_id
+            for field in ("result_refs", "source_refs", "evidence_refs"):
+                for ref in part.get(field, ()):
+                    shared.setdefault(ref, set()).add(path)
     for citation in output.get("judgment_citations", ()):
         key = citation["record_id"], citation.get("question_id")
         shared.setdefault(key, set()).add(citation["claim_path"])
@@ -366,16 +463,51 @@ def revision_reading(value):
         output["shared_evidence_paths"] = sorted(related)
     output["reading_note"] = (
         "Paths identify editable prose and captions. Shared evidence suggests places to check, "
-        "not a change of judgment. Check headings, opening answer and other restatements too. "
+        "not a change of judgment. Check headings, conclusions and other restatements too. "
         "Omitted citations survive local edits. For rendered checks read body."
     )
     return output
 
 
+# Limit substitution to the quoted download and image attributes emitted by
+# code_reports. A printed data URL or an example in the prose is still evidence.
+_EMBED = re.compile(
+    r"""(\s(?:href|src)=["']data:[^"'<>\s,]*;base64,)([A-Za-z0-9+/]+=*)(?=["'])"""
+)
+
+
+def _markup_feedback(result, value):
+    html = value.get("html")
+    if not html or not result.get("result_ref"):
+        return result
+    markup, count = _EMBED.subn(
+        lambda m: f"{m[1]}[embedded: {len(m[2])} base64 characters]", html
+    )
+    if not count:
+        return result
+    view = {k: v for k, v in value.items() if k != "html"}
+    view.update(
+        markup=markup,
+        reading_note=(
+            "Base64 image and download payloads are shown by length. Inspect their source "
+            "artifacts for content. Use original_html only if exact encoded markup is needed."
+        ),
+        original_html={
+            "tool": "evidence.result",
+            "arguments": {"result_ref": result["result_ref"] + "#/data/value/html"},
+        },
+    )
+    return {
+        **result, "projection": "report_markup", "data": {**result["data"], "value": view}
+    }
+
+
 def report_feedback(result, value, *, value_ref=None):
     """Project the requested report reading and expose its available detail reads."""
     reading = result.get("input", {}).get("reading", "body")
-    if reading in {"figures", "html", "draft", "revision", "details"}:
+    if reading == "html":
+        return _markup_feedback(result, value)
+    if reading in {"figures", "draft", "revision", "details", "audit", "trace"}:
         return result
 
     summary = {
@@ -386,11 +518,13 @@ def report_feedback(result, value, *, value_ref=None):
     }
     if "html" in value:
         summary["body"] = report_body(value["html"])
-        summary["source_links"] = report_source_links(value["html"])
+        summary.update(report_links(value["html"]))
     summary["original_html"] = (
         {
             "tool": "evidence.result",
-            "arguments": {"result_ref": (value_ref or result["result_ref"] + "#/data/value") + "/html"},
+            "arguments": {
+                "result_ref": (value_ref or result["result_ref"] + "#/data/value") + "/html"
+            },
         }
         if "html" in value
         else {
@@ -412,15 +546,17 @@ def report_feedback(result, value, *, value_ref=None):
             "tool": "workspace.report.read",
             "arguments": {"report_id": value["id"], "reading": "body"},
         }
-    summary["reading_note"] = (
-        "Body reads saved rendered prose, tables and captions; folded details retain their "
-        "summaries. Source_links lists actual rendered bibliography entries and URLs. "
-        "Figures_read supplies displayed figure captions, accessible labels and "
-        "figure-local numerical support without rendering code. Details_read expands saved "
-        "text and reads saved "
-        "research records where scope permits. Draft_read reads the original ReportDraft for "
-        "editing. Original_html is for explicit markup inspection; textual reading does not "
-        "verify visual geometry. These are readings of saved content, not generated summaries. "
-        "If body_read is present, the rendered body has not yet been read."
-    )
+    if result.get("tool") == "workspace.reference":
+        summary["reading_note"] = (
+            "Read and cite this selected edition unless the researcher specifies another. "
+            "The previous_id points to an earlier edition. Label editions separately if comparing."
+        )
+    else:
+        summary["reading_note"] = (
+            "Body includes visible prose, tables, captions and folded summaries. "
+            "Details_read expands text and permitted records. Figures_read supplies labels "
+            "and supporting values, not visual geometry. Draft_read is for editing."
+        )
+    if "body_read" in summary:
+        summary["reading_note"] += " Use body_read for the unread rendered text."
     return {**result, "data": {"value": summary}, "projection": "saved_report_overview"}

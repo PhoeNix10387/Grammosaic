@@ -2,7 +2,6 @@
 
 import base64
 from hashlib import sha256
-from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +14,7 @@ from grammosaic.research.code_views import (
     read_visual_selection,
     save_chart,
 )
+from grammosaic.research.report_content import ReportDraft
 from tests.fixtures.saved_chart import add_csv, command
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients
@@ -50,10 +50,12 @@ def test_report_keeps_verified_bytes_and_shares_repeated_references(saved_csv, m
     name = chart.name if target == "declaration" else attachment.name
     change = (b"New chart", b"Different") if target == "declaration" else (b"B,2", b"B,7")
     checks = _restore_after_check(monkeypatch, run.id, name, *change)
-    ref = SimpleNamespace(
-        run_id=run.id, name=attachment.name if target == "attachment" else chart.name
+    ref = dict(
+        kind="artifact",
+        run_id=run.id,
+        name=attachment.name if target == "attachment" else chart.name,
     )
-    draft = SimpleNamespace(findings=[SimpleNamespace(artifacts=[ref, ref], visualizations=[])])
+    draft = ReportDraft(title="Chart evidence", blocks=[ref, ref])
     (item,) = collect_artifacts(service, owner, research, draft)
     if target == "attachment":
         assert base64.b64decode(item["content_base64"]) == raw
@@ -94,8 +96,8 @@ def test_report_uses_external_plot_and_local_comparison_with_the_same_filename(
     request.selections[0].sources[0].run_id = other.id
     chart = save_chart(service, owner, research, run.id, request)
     checks = _restore_after_check(monkeypatch, run.id, "data.csv", b"B,2", b"B,1")
-    ref = SimpleNamespace(run_id=run.id, name=chart.name)
-    draft = SimpleNamespace(findings=[SimpleNamespace(artifacts=[ref], visualizations=[])])
+    ref = dict(kind="artifact", run_id=run.id, name=chart.name)
+    draft = ReportDraft(title="Chart evidence", blocks=[ref])
     (item,) = collect_artifacts(service, owner, research, draft)
     assert item["chart_data"]["run_id"] == other.id
     assert item["chart_source_sha256"] == other.artifacts[0].sha256

@@ -1,5 +1,11 @@
 import notesStyle from "./report-notes.css?raw";
 
+export function headingAt(node: Element) {
+  let block = node.closest("section > *");
+  while (block && !block.matches("h2,h3,h4")) block = block.previousElementSibling;
+  return block?.textContent?.trim();
+}
+
 function arrangeOriginals(note: HTMLElement) {
   const targets = new Set<string>();
   const names = new Map<string, HTMLAnchorElement[]>();
@@ -77,7 +83,7 @@ function arrangeFigure(figure: Element) {
  */
 export function arrangeReportNotes(doc: Document) {
   const claims = doc.querySelectorAll<HTMLElement>("section .report-claim");
-  if (!claims.length || doc.getElementById("report-notes")) return false;
+  if (doc.getElementById("report-notes")) return false;
 
   const appendix = doc.createElement("section");
   appendix.id = "report-notes";
@@ -100,34 +106,25 @@ export function arrangeReportNotes(doc: Document) {
   for (const figure of doc.querySelectorAll(".report-figure")) {
     if (arrangeFigure(figure)) changed = true;
   }
+  // A file belongs where its author put it, even between two unrelated claims.
+  for (const link of doc.querySelectorAll<HTMLAnchorElement>(".report-attachment a[download]")) {
+    if (!link.download || link.textContent === "下载 " + link.download) continue;
+    const caption = link.textContent?.replace(/^下载：/, "").trim();
+    if (caption && caption !== link.download) link.before(caption, " ");
+    link.textContent = "下载 " + link.download;
+    changed = true;
+  }
   for (const claim of claims) {
     const purpose = claim.querySelector(":scope > .claim-purpose");
     if (purpose) {
       purpose.remove();
       changed = true;
     }
-    const finding = claim.closest("article.finding");
     const refs = claim.querySelector(".evidence-links");
     // Neither a qualification nor its importance can be inferred from a
     // printed label. Keep the author's and the judgment's limits at this use.
-    const files: Element[] = [];
-    if (finding?.querySelector(".report-claim") === claim) {
-      for (const file of finding.querySelectorAll(":scope > .report-attachment")) {
-        // The author describes the population and caveats in the caption.
-        // Keep it selectable and give the download its own bounded action.
-        const download = file.querySelector<HTMLAnchorElement>("a[download]");
-        if (download?.download) {
-          const caption = download.textContent?.replace(/^下载：/, "").trim();
-          if (caption && caption !== download.download) download.before(caption, " ");
-          download.textContent = "下载 " + download.download;
-        }
-        files.push(file);
-        const link = file.nextElementSibling;
-        if (link?.matches("a.workbench-evidence-link")) files.push(link);
-      }
-    }
     const cited = !!refs?.querySelector("a") || !!refs?.textContent?.trim();
-    if (!cited && !files.length) {
+    if (!cited) {
       refs?.remove();
       continue;
     }
@@ -138,15 +135,13 @@ export function arrangeReportNotes(doc: Document) {
     call.id = "report-note-call-" + number;
     call.className = "report-note-call";
     call.href = "#" + entry.id;
-    const hasAttachment = files.some(file => file.querySelector("a[download]"));
-    call.setAttribute("aria-label", (hasAttachment ? "查看附件与依据 " : "查看注释与依据 ") + number);
-    call.textContent = hasAttachment ? "[附件 " + number + "]" : "[" + number + "]";
+    call.setAttribute("aria-label", "查看注释与依据 " + number);
+    call.textContent = "[" + number + "]";
     const back = doc.createElement("a");
     back.href = "#" + call.id;
     back.textContent = "返回正文";
     const heading = doc.createElement("strong");
-    heading.textContent = finding?.querySelector("h3")?.textContent ??
-      claim.closest("section")?.querySelector("h2")?.textContent ?? "注释";
+    heading.textContent = headingAt(claim) || "注释";
     entry.append(heading, back);
     if (refs && !refs.matches("p")) refs.replaceWith(call);
     else {
@@ -160,12 +155,11 @@ export function arrangeReportNotes(doc: Document) {
       }
       entry.append(refs);
     }
-    entry.append(...files);
     arrangeOriginals(entry);
     list.append(entry);
   }
   if (!list.children.length) return changed;
-  appendix.append(title, fold("查看各段的注释、原件和数据附件", [list]));
+  appendix.append(title, fold("查看各段的注释与原件", [list]));
   const next = doc.querySelector("body > :is(#calculation-sources, #research-sources)");
   if (next) next.before(appendix);
   else doc.body.append(appendix);

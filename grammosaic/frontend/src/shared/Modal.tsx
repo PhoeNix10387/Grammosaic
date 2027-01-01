@@ -6,7 +6,7 @@ import React, {
   useState,
 } from "react";
 import type { ModalDiscussionReference } from "./ModalAssistant";
-import { ModalAssistantContext, RecallAssistantContext } from "./ModalAssistant";
+import { ModalAssistantContext, ModalReplyContext, RecallAssistantContext } from "./ModalAssistant";
 import type { CSSProperties, RefObject } from "react";
 import "./modal.css";
 import { Icon } from "./Icon";
@@ -87,7 +87,10 @@ export function Modal({
   // Keep the desktop preference and both mounted while switching between them.
   const [compactView, setCompactView] = useState<"reader" | "assistant">();
   const assistantCollapsed = !!recall || (compactView ? compactView === "reader" : dockCollapsed);
-  const assistantAction = recall ? "收回独立助手" : assistantCollapsed ? "展开助手" : "收起助手";
+  const newReply = useContext(ModalReplyContext);
+  const unread = assistantCollapsed && !recall && !!newReply;
+  const assistantAction = recall ? "收回独立助手" : unread ? "查看新回复"
+    : assistantCollapsed ? "展开助手" : "收起助手";
   const revealAssistant = () => {
     if (dockPlace) dockPlace.collapsed = false;
     setDockCollapsed(false);
@@ -243,6 +246,7 @@ export function Modal({
           <button
             type="button"
             className="modal-assistant-toggle"
+            data-unread={unread || undefined}
             aria-label={assistantAction}
             title={assistantAction}
             aria-expanded={!assistantCollapsed}
@@ -255,6 +259,7 @@ export function Modal({
             onDrop={dropResearchAttachment}
             onClick={() => {
               if (recall) return recall();
+              if (unread) newReply();
               restoreReading.current = assistantDock.preserveReading();
               if (compactView) setCompactView(assistantCollapsed ? "assistant" : "reader");
               else {

@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import json
 import re
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from grammosaic.errors import InvalidInputError
@@ -132,18 +132,46 @@ def bundle(service, owner, study, selection: ExportEdition):
     return archive(service, files)
 
 
-def archive(service, files):
-    """Seal a finite, explicitly selected set of files without local paths or credentials."""
-    files["SHA256SUMS"] = "".join(
-        f"{assets.digest(files[name])}  {name}\n" for name in sorted(files)
-    ).encode()
-    private_paths = [
+def _check_tree(files, directories, private_paths):
+    """Include implied parents when checking for clashes on case-insensitive systems."""
+    paths = {}
+    for name in [*directories, *files]:
+        _guard(name, name.encode(), private_paths)
+        path = PurePosixPath(name)
+        if not path.parts or (name in files and name in directories):
+            raise InvalidInputError("导出文件与目录路径冲突。")
+        for part in (path, *path.parents[:-1]):
+            key = str(part).casefold()
+            entry = (part, part != path or name in directories)
+            if (
+                paths.setdefault(key, entry) != entry
+                or PureWindowsPath(part.name).is_reserved()
+                or part.name.endswith((" ", "."))
+                or re.search(r'[<>"|?*]', part.name)
+            ):
+                raise InvalidInputError("导出目录中有重名或不安全的路径。")
+
+
+def private_prefixes(service):
+    return [
         str(p).encode() + b"/"
         for p in (Path.home(), service.config.runtime_root, Path.cwd())
         if len(str(p)) > 1
     ]
+
+
+def archive(service, files, *, directories=()):
+    """Seal a finite, explicitly selected set of files without local paths or credentials."""
+    files["SHA256SUMS"] = "".join(
+        f"{assets.digest(files[name])}  {name}\n" for name in sorted(files)
+    ).encode()
+    private_paths = private_prefixes(service)
     buf = io.BytesIO()
     with ZipFile(buf, mode="w") as output:
+        if directories:
+            _check_tree(files, directories, private_paths)
+            for name in sorted(directories):
+                output.writestr(ZipInfo(name + "/"), b"")
         for name, payload in sorted(files.items()):
             _guard(name, payload, private_paths)
             output.writestr(ZipInfo(name), payload, compress_type=ZIP_DEFLATED)

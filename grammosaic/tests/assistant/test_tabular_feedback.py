@@ -23,6 +23,28 @@ def reread(original, path):
     return compact(receipt, result_lookup=lambda _: original)["data"]["value"]
 
 
+def test_review_includes_dissent_and_direct_access_to_the_separate_execution():
+    assessment = {"counterexamples": [{"text": "opposite", "sources": ["S1"]}]}
+    source = {"id": "S1", "result_ref": "R0", "truncated": True, "scope": {"kind": "text"}}
+    run = {"status": "failed", "returncode": 42, "script": "secret code", "stdout": "x" * 5000}
+    r = saved("research.review", {
+        "sources": [{**source, "selection_sha256": "hash"}], "assessment": assessment,
+        "scope": "opinion", "mode": "challenge", "calculation": run,
+    })
+    r["input"] = {"argument": "original argument"}
+    for view in (compact(r), reread(r, "")):
+        assert "input" not in view and "secret code" not in json.dumps(view)
+        assert view["input_read"]["arguments"]["result_ref"] == "R1#/input"
+        value = view["data"]["value"]
+        assert value["scope"] == "opinion" and value["sources"] == [source]
+        assert value["assessment"] == assessment
+        assert value["calculation"]["status"] == "failed"
+        ref = value["calculation"]["read"]["arguments"]["result_ref"]
+        assert ref == "R1#/data/value/calculation"
+        assert reread(r, ref.partition("#")[2]) == run
+    assert value == reread(r, "/data/value")
+
+
 def test_uploaded_page_keeps_identity_and_every_row_and_cell_addressable():
     table = {
         "file": {"id": "u"},
@@ -51,6 +73,18 @@ def test_uploaded_page_keeps_identity_and_every_row_and_cell_addressable():
     assert reread(r, "/data/value/rows/29") == table["rows"][29]
     pdf = saved("research.files", {"text": "unabridged source", "format": "pdf"})
     assert compact(pdf)["data"] == pdf["data"]
+
+
+def test_source_hint_is_conditional_and_does_not_convert_uploaded_values():
+    rows = [["a", "w[4];w[8]"], ["b", ""]]
+    table = {"file": {"id": "u"}, "columns": ["id", "feature_Source"], "rows": rows}
+    r = saved("research.files", table)
+    value = compact(r)["data"]["value"]
+    assert "For CLDF" in value["source_note"] and "cited_works" in value["source_note"]
+    assert "source_note" not in r["data"]["value"]
+    assert reread(r, "/data/value/rows") == rows
+    ordinary = saved("research.files", {**table, "columns": ["id", "resource"]})
+    assert "source_note" not in compact(ordinary)["data"]["value"]
 
 
 def test_upload_overview_shows_observed_flag_encodings_without_reinterpreting_values():

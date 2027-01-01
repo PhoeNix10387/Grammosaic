@@ -16,12 +16,12 @@ def active_for_task(record, task):
     return value
 
 
-def check_background_finished(record, value):
+def check_background_finished(record, value, *, withdrawing=()):
     """The execution records own completion state."""
     session = object_session(record)
     from grammosaic.research.background_work import pending
 
-    work = pending(session, record, value["id"])
+    work = [item for item in pending(session, record, value["id"]) if item["id"] not in withdrawing]
     if work:
         message = (
             "后台代码尚未结束，请等待原计算结束后再完成交付。"

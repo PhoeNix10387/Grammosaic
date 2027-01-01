@@ -132,10 +132,10 @@ def create_app(
         from grammosaic.research.privacy import before_recovery, retry_during_service
 
         before_recovery(database, config.runtime_root)
-        code.recover(researches)
-        cleanup.callback(code.recover, researches, shutting_down=True)
         researches.completion_retry = CompletionRetry()
         cleanup.callback(researches.completion_retry.close)
+        code.recover(researches)
+        cleanup.callback(code.recover, researches, shutting_down=True)
         if prewarm_calculations:
             assets.prewarm_classification()
         else:
@@ -151,7 +151,9 @@ def create_app(
                 if not admitted:
                     return
                 researches.upload_preparation.recover(researches)
-                for owner, research_id, task_id in recover_deliveries(runtime):
+                deliveries = recover_deliveries(runtime)
+                code.resume_waiting(researches)
+                for owner, research_id, task_id in deliveries:
                     task = runtime.store.get(owner, research_id, task_id)
                     runtime.submit(owner, research_id, task)
                 recovering = False

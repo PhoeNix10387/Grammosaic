@@ -29,3 +29,33 @@ report_progress <- local({
     invisible(NULL)
   }
 })
+
+# Publish one completed snapshot, separate from progress, logs and output files.
+.snapshot <- function(path, kind, limit) {
+  name <- enc2utf8(basename(path))
+  size <- file.size(path)
+  if (!isTRUE(file_test("-f", path)) || file_test("-L", path) ||
+      is.na(size) || size < 1 || size > limit ||
+      nchar(name, type="bytes") > 255 || grepl("[[:cntrl:]]", name) ||
+      grepl("\\", name, fixed=TRUE))
+    stop("Use a non-empty regular file within the ", kind, " limit of ", limit, " bytes.")
+  data <- readBin(path, "raw", n=limit + 1L)
+  if (length(data) != size) stop("File changed while being read.")
+  if (kind == "preview" && (as.raw(0L) %in% data || !validUTF8(rawToChar(data))))
+    stop("Supply a UTF-8 text preview.")
+  tmp <- tempfile(tmpdir="/work")
+  on.exit(unlink(tmp))
+  header <- paste0(name, "\n", tools::sha256sum(bytes=data), "\n")
+  if (kind == "checkpoint") {
+    id <- Sys.getenv("WORKBENCH_CHECKPOINT_ID")
+    if (nchar(id) != 64L) stop("No checkpoint identity.")
+    header <- paste0(id, "\n", header)
+  }
+  writeBin(c(charToRaw(enc2utf8(header)), data), tmp)
+  if (!file.rename(tmp, paste0("/work/.calculation-", kind)))
+    stop("Unable to publish ", kind, ".")
+  invisible(NULL)
+}
+
+preview <- function(path) .snapshot(path, "preview", 4096L)
+checkpoint <- function(path) .snapshot(path, "checkpoint", 16L * 1024L * 1024L)

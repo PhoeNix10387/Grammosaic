@@ -50,7 +50,7 @@ def test_updates_require_a_published_edition_an_owned_question_and_current_succe
                 "decision_id": decision,
                 "use": "current",
             }
-            for path in ("answer", "reading", "caption")
+            for path in ("p_0000000000000001", "p_0000000000000002", "p_0000000000000003")
         ]
         with a.app.state.database.session() as session:
             session.add(
@@ -112,6 +112,7 @@ def test_narrowing_requires_a_new_table_in_the_same_analysis_and_question():
                     status="current",
                     successor=None,
                     scope_limit=None,
+                    evidence_roles=[],
                     decision=decision,
                 )
             ],
@@ -155,6 +156,14 @@ def test_narrowing_requires_a_new_table_in_the_same_analysis_and_question():
     entries[0].evidence_objects[0].row_indices = [6]
     assert not pairs("b", "group")
     entries[0].evidence_objects[0].row_indices = [7]
+    assert len(pairs("b", "group")) == 1
+    source = entries[0].evidence_objects[0]
+    position = entries[0].question_uses[0]
+    for role in ("challenge", "limit"):
+        position.evidence_roles = [SimpleNamespace(source=source, role=role)]
+        assert not pairs("b", "group")
+    entries[0].evidence_objects = []
+    position.evidence_roles = [SimpleNamespace(source=source, role="support")]
     assert len(pairs("b", "group")) == 1
     events[-1].question_version = 1
     assert not pairs("b", "group")

@@ -851,7 +851,9 @@ it("selects the exact members of an archive for a question draft without submitt
   const files = ["甲", "乙"].map((name) => ({
     id: name, filename: "data.csv", sha256: "e".repeat(64), created_at:"2026-12-17",size: 5, purpose: "data", archive: { ...archive, path: name + "/data.csv" },
   } as Schema["ResearchFile"]));
-  vi.spyOn(filesApi, "uploadArchive").mockResolvedValue({ files, skipped: [] });
+  const project = {id:"p", filename:archive.filename, revision:"v1",generation:1,file_count:2,
+    archive_id:archive.id,created_at:"2026-12-17",size:12,sha256:archive.sha256};
+  vi.spyOn(filesApi, "uploadArchive").mockResolvedValue({ files, skipped: [], project });
   render(
     <ResearchActions
       study={{ server: { id: "r" }, flush: vi.fn(), refresh: vi.fn() } as unknown as Study}
@@ -866,7 +868,9 @@ it("selects the exact members of an archive for a question draft without submitt
     target: { files: [new File(["archive"], "资料.zip")] },
   });
   fireEvent.click(screen.getByRole("button", { name: "导入压缩包" }));
-  fireEvent.click(await screen.findByRole("button", {name: "选中刚上传的 2 份"}));
+  fireEvent.click(await screen.findByRole("button", {name: /单独选择项目内的原件/}));
+  fireEvent.click(screen.getByRole("checkbox", {name:/甲\/data.csv/}));
+  fireEvent.click(screen.getByRole("checkbox", {name:/乙\/data.csv/}));
   fireEvent.click(screen.getByRole("button", {name: "附到回答"}));
   expect(reply).not.toHaveBeenCalled();
   expect(onWriteReply).toHaveBeenCalledWith(question.id, {

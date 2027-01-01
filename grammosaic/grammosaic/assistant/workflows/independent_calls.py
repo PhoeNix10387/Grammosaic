@@ -86,6 +86,10 @@ def _merge(ctx, reader, name):
             ctx.results[ref] = item
             if ref in reader.loaded_evidence_refs:
                 ctx.loaded_evidence_refs.add(ref)
+        elif ref in ctx.loaded_evidence_refs and ref not in reader.loaded_evidence_refs:
+            # A deliberate parallel reread can return the very same reference.
+            ctx.results[ref] = item
+            ctx.loaded_evidence_refs.remove(ref)
     if name in reader.unavailable_tools:
         ctx.unavailable_tools[name] = reader.unavailable_tools[name]
     else:

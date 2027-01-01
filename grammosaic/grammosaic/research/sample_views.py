@@ -147,6 +147,58 @@ def _inference_reading(design, summary, source):
     return fields, [dict(affects="interval", message=message, source=source)]
 
 
+def write_review_draw(frame, series, *, target, purpose, prefix="review", directory="outputs"):
+    """Save one draw_units selection before collecting any replies or estimating a quantity.
+
+    Return the JSON record. Join replies on the CSV's unit key (read as text). Rows
+    are zero-based locations in the bound input. A blank inclusion is unknown even
+    when the probability of entering an unconstrained proposal is available.
+    """
+    if not all(isinstance(v, str) and v.strip() for v in (target, purpose)):
+        raise ValueError("Describe the review target and purpose")
+    if series.design["repeats"] != 1 or any(
+        d.state not in {"selected", "rejected", "infeasible"} for d in series.draws
+    ):
+        raise ValueError("Supply one unestimated draw_units plan with repeats=1")
+    series.check_frame(frame)
+    out = _out(directory, prefix)
+    metadata = out / f"{prefix}.json"
+    units = out / f"{prefix}.units.csv"
+    if metadata.exists():
+        raise FileExistsError(metadata)
+    record = dict(
+        target=target,
+        purpose=purpose,
+        units_file=units.name,
+        design=series.design,
+        summary=series.summary,
+        attempts=[
+            dict(attempt=d.attempt, state=d.state, rows=d.rows, reason=d.reason)
+            for d in series.draws
+        ],
+    )
+    # An infeasible draw on an empty frame still has a schema and a recorded reason.
+    with units.open("x", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(
+            ("unit", "stratum", "rows", "selected", "selections", "inclusion", "proposal_inclusion")
+        )
+        for row in series.units:
+            writer.writerow(
+                (
+                    row["unit"],
+                    json.dumps(row["stratum"], ensure_ascii=False),
+                    json.dumps(row["rows"]),
+                    row["accepted"],
+                    row["selections"],
+                    row["inclusion"],
+                    row["proposal_inclusion"],
+                )
+            )
+    _json(metadata, record)
+    return record
+
+
 def write_draws(
     frame,
     series,

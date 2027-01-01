@@ -39,12 +39,24 @@ class ReportCitation(BaseModel):
     record_id: str
     question_id: str | None = None
     decision_id: str | None = None
+    # One decision can be confirmed after a passage is delivered. Only mixed
+    # editions may need two different snapshots of that very same decision.
+    snapshot: int = Field(default=0, ge=0, exclude_if=lambda i: i == 0)
     scope_limit: str | None = Field(default=None, exclude_if=lambda value: value is None)
     use: Literal["current", "historical"] = "current"
 
     @property
     def key(self):
         return f"{self.claim_path}:{self.record_id}"
+
+    def application(self, record):
+        """Read only the decision this citation used, including in a mixed edition."""
+        matches = [
+            use for use in record.question_uses
+            if self.record_id == record.id == use.record_id
+            and use.question_id == self.question_id and use.decision_id == self.decision_id
+        ]
+        return matches[self.snapshot] if self.snapshot < len(matches) else None
 
 
 class DeliveredCitations:
@@ -214,7 +226,7 @@ def bind_citations(draft, materials):
                     record_id=identity,
                     question_id=qid,
                     decision_id=position.decision_id if position else None,
-                    scope_limit=position.scope_limit if position else None,
+                    scope_limit=position.citation_limit if position else None,
                     use=choice.use if choice else "current",
                 )
             )
@@ -264,9 +276,9 @@ def _change(citation, records):
             reason = " ".join(dict.fromkeys(reasons)) or reason
         elif retired:
             reason = use.reason if use else entry.revision_reason or reason
-        elif use and identity == citation.record_id and use.scope_limit != citation.scope_limit:
+        elif use and identity == citation.record_id and use.citation_limit != citation.scope_limit:
             pending = True
-            reason = use.scope_limit or "原先的适用范围已调整，请核对本段的解释。"
+            reason = use.citation_limit or "原先的适用范围已调整，请核对本段的解释。"
         break
     # A new doubt about an interpretation does not change that it was held at the time.
     if citation.use == "historical" and (pending or unresolved) and identity == citation.record_id:

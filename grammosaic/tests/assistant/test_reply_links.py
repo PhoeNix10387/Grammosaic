@@ -282,6 +282,37 @@ def test_grouped_reading_opens_only_the_returned_text_and_its_exact_sources(tool
     assert [read(p["target"]).original["text"] for p in parts] == ["Definition.", "Table note."]
 
 
+def test_inline_sample_and_filtered_view_reopen_their_own_scope():
+    from grammosaic.research.delivery import visualization_delivery
+
+    handles = EvidenceHandles()
+    view = {"id": "v", "research_id": "s", "title": "两列语序"}
+    sample = {"kind": "visualization", "visualization_id": "v", "reading": "sample"}
+    subset = dict(sample, reading="missing", object_keys=["wals:a", "wals:b"])
+    results = {}
+    for name, body in [
+        ("workspace.visualize", dict(view, reference=sample)),
+        ("workspace.visualization.read", dict(request=subset, value=view, deliver=True)),
+        ("workspace.visualization.read", dict(request=sample, value=view)),
+    ]:
+        ref = "result:" + str(len(results))
+        receipt = dict(
+            result_ref=ref, status="ok", research_id="s", tool=name, data={"value": body}
+        )
+        results[ref] = receipt
+        handles.register(receipt)
+    assert visualization_delivery(receipt) is None
+    text = "[样本](E1) [选区](E2) [回读](E3#/data/value) [未签发](E4)"
+    links = evidence_links("s", text, handles, results.get)
+    assert set(links) == {"E1", "E2", "E3#/data/value"}
+    assert links["E1"] == links["E3#/data/value"]
+    assert links["E2"] == visualization_delivery(results["result:1"])["target"]
+    assert links["E2"]["visualization_reading"]["object_keys"] == subset["object_keys"]
+    assert not evidence_links("other", text, handles, results.get)
+    view["id"] = "different"
+    assert not evidence_links("s", "[无法核对](E2)", handles, results.get)
+
+
 def test_chart_save_cites_the_saved_edition_only():
     handles = EvidenceHandles()
     chart = {"kind": "code", "id": "run", "artifact_name": "edited.view.json"}

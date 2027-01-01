@@ -8,6 +8,7 @@ import {
 import { Icon } from "../../shared/Icon";
 import { runStatus } from "../code/runStatus";
 import { codePart } from "../evidence/codeLocator";
+import { ComparisonChoice } from "./ComparisonChoice";
 import type { Visit } from "./inquiryLayout";
 import "./research-comparisons.css";
 
@@ -204,50 +205,59 @@ function ComparisonHistory({
   useEffect(() => {
     const controller = new AbortController();
     workspaceApi
-      .inquiryVersions(research, item.id, controller.signal)
-      .then(setHistory, (err) => {
-        if (!controller.signal.aborted) setError(err.message);
-      });
+      .inquiryVersions(research, item.id, controller.signal, true)
+      .then(
+        (versions) => {
+          if (!controller.signal.aborted) setHistory(versions);
+        },
+        (err) => {
+          if (!controller.signal.aborted) setError(err.message);
+        },
+      );
     return () => controller.abort();
   }, [research, item.id, item.version]);
+  const versions = history
+    ?.filter((h): h is Plan =>
+      h.id === item.id && h.version <= item.version && h.content.kind === "comparison",
+    )
+    .sort((a, b) => b.version - a.version);
+  const current = versions?.find((h) => h.version === item.version);
   return (
     <div className="comparison-versions">
       {error ? (
         <p role="alert">{error}</p>
       ) : !history ? (
         "正在读取历次比较"
-      ) : (
-        history
-          .filter((h) => h.version < item.version)
-          .map(
-            (h) =>
-              h.content.kind === "comparison" && (
-                <button
-                  type="button"
-                  key={h.version}
-                  onClick={() =>
-                    visit(
-                      {
-                        kind: "evidence",
-                        id: h.id,
-                        location: {
-                          kind: "inquiry",
-                          id: h.id,
-                          version: String(h.version),
-                        },
-                      },
-                      h.content.kind === "comparison"
-                        ? h.content.name
-                        : "比较设计",
-                    )
-                  }
-                >
-                  第 {h.version} 版　{h.content.name}　
-                  {h.content.alternatives.length + 1} 种方案
-                </button>
-              ),
-          )
+      ) : !current ? (
+        <p role="alert">未能核对当前版本的记录，请刷新后重试。</p>
+      ) : null}
+      {versions?.some((h) => h.content.selection) && (
+        <p className="comparison-caution">
+          各版只统计保存前确认送达模型的内容。送达不能证明已经理解或采用，缺少记录也不能证明从未见过。修改后的选择和判别条件从新版起算。
+        </p>
       )}
+      <ComparisonChoice item={current ?? item} visit={visit} history={!!current} />
+      {versions?.map((h) => h.version < item.version && (
+        <div key={h.version}>
+          <button
+            type="button"
+            onClick={() =>
+              visit(
+                {
+                  kind: "evidence",
+                  id: h.id,
+                  location: { kind: "inquiry", id: h.id, version: String(h.version) },
+                },
+                h.content.name,
+              )
+            }
+          >
+            第 {h.version} 版　{h.content.name}　
+            {h.content.alternatives.length + 1} 种方案
+          </button>
+          <ComparisonChoice item={h} visit={visit} history />
+        </div>
+      ))}
     </div>
   );
 }
@@ -311,19 +321,26 @@ export function ResearchComparison({
             查看比较依据的第 {item.compared_question_version} 版问题
           </button>
         )}
-        {research && item.version > 1 && (
+        {research && (item.version > 1 || content.selection) && (
           <button
             type="button"
             aria-expanded={past}
             onClick={() => showPast(!past)}
           >
             <Icon name="history" size={15} />
-            历次方案
+            {content.selection ? "核对历次选择与送达记录" : "历次方案"}
           </button>
         )}
       </div>
-      {past && research && (
-        <ComparisonHistory research={research} item={item} visit={visit} />
+      {past && research ? (
+        <ComparisonHistory
+          key={JSON.stringify([research, item.id, item.version])}
+          research={research}
+          item={item}
+          visit={visit}
+        />
+      ) : (
+        <ComparisonChoice item={item} visit={visit} />
       )}
       <div className="comparison-goal">
         <small>要估计的量</small>

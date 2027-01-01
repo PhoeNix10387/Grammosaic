@@ -166,6 +166,13 @@ class StartTask(Operation):
     question: str = Field(min_length=1, max_length=20000)
     kind: Literal["assistant"] = "assistant"
     parent_id: str | None = None
+    new_discussion: bool = Field(
+        default_factory=bool, strict=True, exclude_if=lambda value: not value,
+        description=(
+            "Start an independent discussion in this study. Keep selected evidence and shared "
+            "research facts without continuing a conversation or interrupting active work."
+        ),
+    )
     parent_message_event_id: int | None = Field(
         default=None, gt=0, le=2**63 - 1, strict=True, exclude_if=lambda value: value is None,
         description="Visible message selecting a specific turn of the parent discussion.",
@@ -360,6 +367,32 @@ def task_output(row):
         }.items()
         if k in TaskOut.model_fields
     }
+
+
+def transferable_delegation(research, parent):
+    identity = parent.payload.get("delegation_id")
+    return next((
+        value for value in research.payload.get("delegations", ())
+        if value["id"] == identity and value["task_id"] == parent.id
+        and value["status"] in {"active", "delivering", "waiting", "needs_input", "blocked"}
+    ), None)
+
+
+def take_over_delegation(research, parent, row, delegation, *, before_event=None):
+    """Carry amendments with the work. Each new message gets its own interpretation."""
+    from grammosaic.research.delegations import put
+
+    changes = [
+        change for change in parent.payload.get("mandate_changes", ())
+        if before_event is None or change["message_event_id"] < before_event
+    ]
+    row.payload = {
+        **row.payload,
+        "delegation_id": delegation["id"],
+        "background_delivery": False,
+        **({"mandate_changes": changes} if changes else {}),
+    }
+    put(research, {**delegation, "task_id": row.id, "status": "active"})
 
 
 def _task_directory(session, research, visualizations=None):
@@ -618,6 +651,14 @@ class TaskStore:
                 ],
             }
 
+    def evidence_delivery(self, owner, research_id, task_id):
+        """Offline audit of this task's requests, independent of the current thread."""
+        from grammosaic.assistant.tasks.evidence_delivery import audit
+
+        with self.database.session() as session:
+            self._require_task_owner(session, owner, research_id, task_id)
+            return audit(session, research_id, task_id)
+
     def model_request(self, owner, research_id, task_id, event_id):
         """Read one original request for offline replay, including older inline events."""
         with self.database.session() as s:
@@ -828,6 +869,21 @@ class TaskStore:
             if action == "start":
                 if not matches_input_version(s, research, body["expected_version"]):
                     raise ResearchVersionChanged(ResearchVersionChanged.user_message)
+                independent = body.get("new_discussion")
+                if independent:
+                    if body["origin"] != "user" or any(
+                        body.get(key) is not None
+                        for key in ("parent_id", "parent_message_event_id", "recommendation_index")
+                    ):
+                        raise InvalidInputError("另起讨论不能同时接续原消息或原建议。")
+                    # A task can start while an independent draft is open. Never reinterpret
+                    # an explicit choice as an interruption, even on a retry.
+                    if s.scalar(select(TaskRow.id).where(
+                        TaskRow.research_id == research_id,
+                        TaskRow.status.in_(("queued", "running", "stopping")),
+                        func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False),
+                    ).limit(1)):
+                        raise ConflictError("请等当前任务结束后再另起讨论，或接回当前讨论。")
                 parent = (
                     self.owned(s, owner, research_id, body["parent_id"])
                     if body["parent_id"]
@@ -877,7 +933,8 @@ class TaskStore:
                 }
                 interrupted = (
                     foreground_target(s, research_id, parent)
-                    if not historical and body["origin"] == "user" and recommendation_index is None
+                    if not independent and not historical
+                    and body["origin"] == "user" and recommendation_index is None
                     else None
                 )
                 predecessor = parent or interrupted
@@ -935,28 +992,14 @@ class TaskStore:
                     not historical and parent is not None and interrupted is None
                     and body["origin"] == "user" and recommendation_index is None
                     and body.get("requested_output") != "report"
+                    and parent.status not in {"stopped", "interrupted"}
+                    and (delegation := transferable_delegation(research, parent))
                 ):
-                    from grammosaic.research.delegations import find, put
-
-                    delegation_id = parent.payload.get("delegation_id")
-                    delegation = find(research, delegation_id) if delegation_id else None
-                    if (
-                        delegation is not None
-                        and delegation["status"]
-                        in {"active", "delivering", "waiting", "needs_input", "blocked"}
-                        and delegation["task_id"] == parent.id
-                        and parent.status not in {"stopped", "interrupted"}
-                    ):
-                        cursor = waiting_thread(s, parent, owner)
-                        self.service.actions._finish_source(s, parent)
-                        if cursor:
-                            reserve_reply_thread(s, cursor, row)
-                        row.payload = {
-                            **row.payload,
-                            "delegation_id": delegation["id"],
-                            "background_delivery": False,
-                        }
-                        put(research, {**delegation, "task_id": row.id, "status": "active"})
+                    cursor = waiting_thread(s, parent, owner)
+                    self.service.actions._finish_source(s, parent)
+                    if cursor:
+                        reserve_reply_thread(s, cursor, row)
+                    take_over_delegation(research, parent, row, delegation)
                 initialize_turn(
                     s,
                     research,
@@ -1058,7 +1101,11 @@ class TaskStore:
                         and not body["reply"].strip()
                         else None
                     )
-                    runs = background_work.pending_handoff(s, row)
+                    runs = (
+                        background_work.interrupted_handoff(s, row)
+                        if row.status == "interrupted"
+                        else background_work.pending_handoff(s, row, same_task=True)
+                    )
                     cursor = waiting_thread(s, row, owner) if action == "reply" else None
                     preserve_user_request(s, row)
                     row.status = "queued"
@@ -1200,6 +1247,13 @@ class TaskStore:
         )
         from grammosaic.research.delivery import visualization_delivery, visualization_delivery_key
 
+        # Independent requests share the journal and metering, never the parent's
+        # thread cursor, proposed title, visible dialogue or web observations.
+        review = kind.startswith("model_") and data.get("review_id") is not None
+        if review:
+            thread_checkpoint = None
+            if kind == "model_completed":
+                data = {**data, "tool_narration_public": False}
         web_results = []
         if kind == "progress" and "stage_revision" in data:
             data = dict(data)
@@ -1212,11 +1266,13 @@ class TaskStore:
             )
 
             value = (artifact.get("data") or {}).get("value") or {}
+            if artifact["tool"] == "research.review" and value.get("calculation"):
+                data = {**data, "calculation_status": value["calculation"]["status"]}
             if scenario := pairing_locator(artifact["tool"], value):
                 data = {**data, "pairing_scenario": scenario}
             if sample := common_sample_locator(artifact["tool"], value):
                 data = {**data, "common_sample": sample}
-        if kind in WEB_SOURCE_EVENTS:
+        if kind in WEB_SOURCE_EVENTS and not review:
             web_results = web_artifacts(data.get("response", {}), research_id=None)
         if web_results:
             with self.database.session() as snapshot:
@@ -1236,7 +1292,10 @@ class TaskStore:
         data, response_archive = _split_response_archive(kind, data)
         compressed = None
         if kind in {"model_started", "native_request", "native_feedback"}:
-            fields = {key: data[key] for key in ("input", "tools", "schema") if key in data}
+            fields = {
+                key: data[key]
+                for key in ("input", "tools", "schema", "receipt_refs") if key in data
+            }
             if fields:
                 raw = json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()
                 compressed = zlib.compress(raw, level=1)
@@ -1274,6 +1333,14 @@ class TaskStore:
             ).one()
             if row.generation != generation or row.status not in {"queued", "running"}:
                 return False
+            if review and kind == "model_started":
+                if row.status != "running":
+                    return False
+                yield_to_question = True
+            if kind == "request_scope":
+                from grammosaic.research.mandates import interpret
+
+                interpret(s, row, data)
             if (kind == "error" and status == "failed"
                     and self._confirm_report(s, row, "disconnect")):
                 s.commit()
@@ -1315,6 +1382,12 @@ class TaskStore:
                 data = present(row, data)
                 event_json = json.dumps({"kind": kind, "at": at, "data": data})
             if kind == "result" and status == "succeeded":
+                if reply_direction or source_notes:
+                    from grammosaic.research.mandates import check_operation
+
+                    check_operation(s, row, {"edit"})
+                    if reply_direction and getattr(reply_direction[0], "judgments", None):
+                        check_operation(s, row, {"adopt"})
                 direction_changed = False
                 skipped_revision = False
                 if source_notes:
@@ -1494,7 +1567,7 @@ class TaskStore:
                                 "partial_sources": list(sources.values()),
                             }
             # Carry just the proposed label across tool calls, never reread model transcripts.
-            if kind == "model_completed" and (
+            if kind == "model_completed" and not review and (
                 title := draft_text((data.get("response") or {}).get("research_title"))
             ):
                 row.payload = {
@@ -1515,6 +1588,13 @@ class TaskStore:
             if status:
                 from grammosaic.research.turn_changes import record_turn_changes
 
+                if (
+                    row.status == "queued" and status == "running"
+                    and row.payload.get("background_from")
+                ):
+                    from grammosaic.assistant.tasks.code_continuation import collect_ready_siblings
+
+                    collect_ready_siblings(s, row)
                 record_turn_changes(s, row)
                 if status in {"failed", "interrupted", "stopped"}:
                     retire_unfinished_loan(s, row)
@@ -1616,11 +1696,16 @@ class TaskStore:
             return False
         if report_id is None:
             return False
-        # A service interruption marks running calculations stopped before task
-        # recovery. A saved report cannot certify those unresolved executions.
+        # Worker recovery precedes turn recovery. A saved report cannot certify
+        # either a missing result or a calculation that is still running.
         if any(item.get("requires_confirmation") for item in recovery_reads(session, row)):
             return False
-        if not row.payload.get("delegation_id"):
+        if delegation := row.payload.get("delegation_id"):
+            from grammosaic.research.background_work import pending
+
+            if pending(session, session.get(ResearchRecord, row.research_id), delegation):
+                return False
+        else:
             from grammosaic.research.background_work import bounded_work, pending_status
 
             if pending_status(bounded_work(session, row)) or any(
@@ -1655,6 +1740,7 @@ class TaskStore:
     def recover(self, *, task_ids=None):
         from grammosaic.assistant.tasks.code_continuation import can_resume_delivery, recovery_reads
         from grammosaic.assistant.tasks.session import recover_unsent
+        from grammosaic.research import background_work
         from grammosaic.research.user_messages import preserve_user_request
         from grammosaic.storage.workspace import TaskThreadRow
 
@@ -1674,6 +1760,8 @@ class TaskStore:
                         EventRow.payload["data"]["source"].as_string(),
                         EventRow.payload["data"]["codex_thread_id"].as_string(),
                         EventRow.payload["data"]["outcome"].as_string(),
+                        EventRow.payload["data"]["review_id"].as_string(),
+                        EventRow.payload["data"]["review_step"].as_string(),
                     ).where(
                         EventRow.task_id == row.id, EventRow.generation == row.generation,
                         EventRow.payload["kind"].as_string().in_(
@@ -1683,9 +1771,13 @@ class TaskStore:
                     ).order_by(EventRow.id)
                 )
                 starts, ends, unknown = [], [], False
-                for kind, call_id, name, source, thread, outcome in calls:
+                for kind, call_id, name, source, thread, outcome, review_id, review_step in calls:
                     if kind == "model_started":
-                        starts.append((call_id, name, source, thread))
+                        review = (
+                            {"review_id": review_id, "review_step": review_step}
+                            if review_id is not None else {}
+                        )
+                        starts.append((call_id, name, source, thread, review))
                     else:
                         ends.append(call_id)
                         unknown |= outcome == "unknown"
@@ -1706,7 +1798,7 @@ class TaskStore:
                     ready.append((row.payload["owner"], row.research_id, row.id))
                     continue
                 completed = set(ends)
-                for index, (call_id, name, source, thread) in enumerate(starts):
+                for index, (call_id, name, source, thread, review) in enumerate(starts):
                     if (call_id and call_id not in completed) or (
                         not call_id and index >= len(ends)
                     ):
@@ -1725,17 +1817,20 @@ class TaskStore:
                                 "name": name,
                                 "outcome": "unknown",
                                 "automatic_replay": False,
+                                **review,
                                 **({"metrics": metrics} if metrics else {}),
                             },
                         )
                 if self._confirm_report(s, row, "restart"):
                     continue
                 unresolved = any(r.get("requires_confirmation") for r in recovery_reads(s, row))
+                carried = background_work.interrupted_handoff(s, row)
                 preserve_user_request(s, row)
                 retire_unfinished_loan(s, row)
                 row.status = "interrupted"
                 row.version += 1
                 row.generation += 1
+                background_work.handoff(carried, row)
                 row.payload = {
                     **row.payload, "user_message_event_id": None, "updated_at": utc_now_iso(),
                 }
@@ -1747,7 +1842,14 @@ class TaskStore:
                         "服务中断，请求可能已经送达，但没有收到可确认的答复。"
                         "已有结果已保留。点“继续”会再次请求助手，可能产生重复用量。"
                     )
-                if unresolved or unknown:
+                live = any(r.payload["status"] in background_work.ACTIVE for r in carried)
+                if live:
+                    notice = (
+                        "已接回后台计算。点“继续”可让助手查看进度，不会重启计算。"
+                        + ("另有计算未能确认完成，需要核对已有结果。" if unresolved else "")
+                        + ("上次助手请求可能已送达，继续时可能产生重复用量。" if unknown else "")
+                    )
+                if unresolved or unknown or live:
                     row.payload = {**row.payload, "error": notice}
                 from grammosaic.research.delegations import update_from_task
 

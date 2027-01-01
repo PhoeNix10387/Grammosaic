@@ -14,7 +14,7 @@ from pydantic import Field, model_validator
 from sqlalchemy import JSON, func, select, text, tuple_
 
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
-from grammosaic.research.cited_objects import cited_objects, original_reader
+from grammosaic.research.cited_objects import judgment_objects, original_reader
 from grammosaic.research.claims import ClaimBasis, ScopeBasis, reply_findings
 from grammosaic.research.key_comparisons import KeyComparison, read_key_comparisons
 from grammosaic.research.memory_contracts import (
@@ -364,7 +364,7 @@ def task_citation_index(session, research_id, task_id, output, issued=None):
             value = (original.get("data") or {}).get("value")
             if isinstance(value, dict) and value.get("research_id") not in {None, research_id}:
                 continue
-            targets = cited_objects(original, pointer)
+            targets = judgment_objects(original, pointer)
             amounts = cited_quantities(ref, original, pointer)
             if targets or amounts:
                 # An existing envelope alone does not establish that the cited row exists.
@@ -616,6 +616,11 @@ def read_records(
         key for event in decisions
         for key in (getattr(event.decision, "record_id", None), getattr(event.decision, "resulting_record_id", None))
         if key
+    )
+    addressed_ids.update(
+        role.source.id for event in decisions
+        for role in getattr(event.decision, "evidence_roles", ())
+        if role.source.kind == "record"
     )
     tasks = list(
         session.execute(
@@ -1083,7 +1088,11 @@ def _code_read_runs(observations):
         if original["tool"] == "code.artifact" and (value.get("visual_selection") or value.get("selection")):
             continue  # A read of selected marks or rows supports precisely that selection.
         identity = value.get("run_id") or value.get("id")
-        if identity and value.get("status") not in {"failed", "cancelled", "queued", "running"}:
+        if value.get("text_field") or (original.get("input") or {}).get("run_id") not in {
+            None, identity,
+        }:
+            continue  # Text windows identify the run, never an output file.
+        if identity and value.get("status") in {None, "succeeded"}:
             runs.add(identity)
     return runs
 
@@ -1315,7 +1324,7 @@ def save(
         observations = list(_cited_observations(session, research_id, evidence, effective_refs))
         originals = []
         for _, original, pointer in observations:
-            for target in cited_objects(original, pointer, for_write=True):
+            for target in judgment_objects(original, pointer, for_write=True):
                 if target not in originals:
                     originals.append(target)
         source_readings = [

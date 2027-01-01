@@ -72,9 +72,20 @@ def test_comparison_revisions_link_attempts_and_keep_the_question_they_checked(s
     assert runs["failed"]["status"] == "failed"
     with service.database.session() as session:
         frame = discussion_frame(session, session.get(ResearchRecord, study), None, [])
-        assert frame["comparisons"] == [
-            dict(id=original["id"], version=2, name=plan["name"], question_version=1)
-        ]
+        [comparison] = frame["comparisons"]
+        assert comparison == dict(
+            id=original["id"], version=2, name=plan["name"], question_version=1,
+            record_id="answer",
+            read=dict(tool="workspace.read", arguments=dict(
+                part="audit", audit_kind="revisions",
+                audit_revision=dict(subject_id=original["id"], version=2),
+            )),
+            run_status={run.id: "succeeded", "failed": "failed"},
+            run_reads={
+                key: dict(tool="code.read", arguments=dict(run_id=key))
+                for key in (run.id, "failed")
+            },
+        )
 
     def trace(version):
         return read_trace(

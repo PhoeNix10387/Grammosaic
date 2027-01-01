@@ -8,8 +8,9 @@ import { isCalculationActive, isCalculationFailure, runStatus } from "../code/ru
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import type { MessageCommands } from "../../shared/MessageDiscussion";
 import { AssistantMessageActions } from "./AssistantMessageActions";
+import { ReviewReading, reviewCalculation } from "./ReviewReading";
 import { labels, readableWorkLabel, replyDestination, type Event, type Task } from "./taskState";
-import { researchProgress, type ResearchProgress } from "./researchProgress";
+import { isReviewCall, researchProgress, type ResearchProgress } from "./researchProgress";
 
 const pollingStatuses = new Set<Task["status"]>([
   "queued",
@@ -260,6 +261,14 @@ function publicSourceLabel(source: unknown) {
 function operationTopic(event: Event, names: ActivityNames, task?: Task) {
   const tool = String(event.data.tool ?? "");
   const args = record(event.data.arguments);
+  if (tool === "research.files" && args.project_id) {
+    const target = args.path ? "项目文件" : "项目目录";
+    return { active: `读取${target}`, done: `已读取${target}` };
+  }
+  if (tool === "project.inspect" && args.action === "software")
+    return { active: "核对软件环境", done: "已核对软件环境" };
+  if (tool === "project.inspect" && args.action === "components")
+    return { active: "查找科研组件", done: "已查阅科研组件目录" };
   const collection = searchCollections[tool];
   if (collection) {
     const topic = (args.rerank !== false && readable(args.rerank_query)) || readable(args.query);
@@ -313,6 +322,11 @@ function operationTopic(event: Event, names: ActivityNames, task?: Task) {
 function toolLabel(event: Event, names: ActivityNames, task?: Task) {
   const tool = String(event.data.tool ?? "");
   const args = record(event.data.arguments);
+  if (tool === "research.review") {
+    const label = args.mode === "challenge" ? "请另一位助手检查论证漏洞"
+      : args.mode === "independent" ? "请另一位助手独立复核争点" : "请另一位助手复核争点";
+    return { tool, label, quiet: false };
+  }
   const topic = operationTopic(event, names, task);
   if (topic) return { tool, label: topic.active, quiet: false };
   const base =
@@ -347,6 +361,14 @@ function toolLabel(event: Event, names: ActivityNames, task?: Task) {
 }
 
 function operationDetail(tool: string, args: Record<string, unknown>) {
+  if (tool === "project.inspect")
+    return args.action === "diff" ? "比较项目版本" : "搜索项目";
+  if (tool === "project.edit") {
+    if (args.action === "create") return "新建项目文件";
+    if (args.action === "rename") return "更改项目路径";
+    return "修改项目文件";
+  }
+  if (tool === "code.execute" && args.project) return "运行项目命令";
   if (tool === "data.connections" && args.kind === "coverage") return "核查哪些记录可以共同使用";
   if (tool === "exploration.sample") {
     if (args.view === "formation") return "核查共同样本形成过程";
@@ -362,6 +384,9 @@ function operationDetail(tool: string, args: Record<string, unknown>) {
 }
 
 const completedOperationLabels: Record<string, string> = {
+  "research.review": "已收到复核意见",
+  "project.inspect": "项目检查完成",
+  "project.edit": "项目新版本已保存",
   "data.assets": "已读取资料库可用状态",
   "code.artifact": "已读取分析产物",
   "code.edit": "脚本修订已保存",
@@ -392,7 +417,9 @@ type Operation = {
   quiet: boolean;
   count: number;
   questionKey?: string;
+  project?: boolean;
   invocation?: string;
+  reviewRef?: string;
 };
 function operations(events: Event[], names: ActivityNames, live: boolean) {
   const result: Operation[] = [];
@@ -406,6 +433,9 @@ function operations(events: Event[], names: ActivityNames, live: boolean) {
         id: event.id,
         generation: event.generation,
         ...toolLabel(event, names),
+        project: event.data.tool === "project.inspect" || event.data.tool === "project.edit" ||
+          (event.data.tool === "research.files" && !!args.project_id) ||
+          (event.data.tool === "code.execute" && !!args.project),
         questionKey,
         invocation: typeof event.data.invocation_id === "string" ? event.data.invocation_id : undefined,
         at: event.at,
@@ -433,7 +463,13 @@ function operations(events: Event[], names: ActivityNames, live: boolean) {
       const execution =
         tool === "code.execute" ? record(event.data.execution) : {};
       const title = readable(execution.title);
-      if (title) item.label = `${toolLabels[tool]}（${title}）`;
+      if (title && !operation?.project) item.label = `${toolLabels[tool]}（${title}）`;
+      if (tool === "research.review") {
+        const calculation = reviewCalculation(event.data.calculation_status);
+        if (calculation) item.label += `（${calculation}）`;
+        if (event.data.status === "ok" && !event.data.error && typeof event.data.result_ref === "string")
+          Object.assign(item, { reviewRef: event.data.result_ref });
+      }
       Object.assign(item, {
         end: event.at,
         state:
@@ -459,6 +495,7 @@ function groupedOperations(items: Operation[]) {
     const previous = result.at(-1);
     if (
       previous &&
+      !previous.reviewRef && !item.reviewRef &&
       previous.label === item.label &&
       previous.state === item.state &&
       item.state !== "running"
@@ -495,6 +532,7 @@ function operationState(item: Operation) {
   if (item.state === "running") return "进行中";
   // A successful tool response is not scientific validation of an analysis.
   if (item.tool === "code.execute") return "已返回执行反馈";
+  if (item.tool === "research.review") return "已收到意见";
   return "已完成";
 }
 
@@ -508,19 +546,24 @@ export function AssistantOperationHistory({ task, events, full = false }: {
       (hasRetiredAttempt(task) && event.generation <= task.generation)),
     {},
     full && pollingStatuses.has(task.status),
-  )).filter((item) => full || item.tool === "code.workspace" || completedOperationLabels[item.tool]);
+  )).filter((item) => full || item.project || item.tool === "code.workspace" || completedOperationLabels[item.tool]);
   if (!operationsForRound.length) return null;
   return (
     <details className="assistant-research-operations">
-      <summary>{full ? "操作经过" : "样本与脚本操作"}</summary>
+      <summary>{full ? "操作经过" : operationsForRound.some(item => item.tool === "research.review")
+        ? "研究与复核操作" : operationsForRound.some(item => item.project)
+          ? "项目与分析操作" : "样本与脚本操作"}</summary>
       <ul className="assistant-recent-activity">
         {operationsForRound.map((item) => (
-          <li key={item.id} data-state={item.state}>
+          <li key={item.id} data-state={item.state} className={item.reviewRef ? "assistant-review-entry" : undefined}>
             <span>
               {operationState(item)}：{item.label}
               {item.count > 1 ? `（${item.count} 次）` : ""}
             </span>
             {timestamp(item.end ?? item.at)}
+            {item.reviewRef && <ReviewReading
+              key={JSON.stringify([task.research_id, task.id, item.generation, item.reviewRef])}
+              task={task} reference={item.reviewRef} />}
           </li>
         ))}
       </ul>
@@ -541,7 +584,7 @@ function currentStageEvents(events: Event[]) {
 
 export function interimActivityEvents(task: Task | undefined, events: Event[]) {
   if (task?.status !== "running") return [];
-  const current = events.filter((event) => event.generation === task.generation);
+  const current = events.filter((event) => event.generation === task.generation && !isReviewCall(event));
   return current.some((event) => ["result", "error", "stopped"].includes(event.kind))
     ? []
     : currentStageEvents(current);
@@ -650,7 +693,9 @@ const webScopes: Record<string, string> = {
 
 function savedWebSources(events: Event[]) {
   const sources = new Map<string, { title: string; url: string; scope: string }>();
-  for (const { data } of events) {
+  for (const event of events) {
+    if (isReviewCall(event)) continue;
+    const { data } = event;
     if (!Array.isArray(data.web_sources)) continue;
     for (const entry of data.web_sources) {
       const { url, title, scope } = record(entry);
@@ -796,7 +841,34 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
   if (task.status !== "running" || !event) return current;
   const status = event.data.status;
   const label = (text: string, active = true) => ({ label: text, event, active });
+  // A nested model response may request a calculation. Only the tool receipt
+  // confirms that the main assistant received an assessment.
+  if (isReviewCall(event)) {
+    if (event.kind === "model_failed") return label("复核请求未成功，本轮仍在进行");
+    if (event.kind === "model_completed") return label("复核助手已回应，正在核对反馈");
+    if (event.data.state === "retrying") return label("正在重试复核请求");
+    if (event.data.state === "queued") return label("正在排队等待复核助手");
+    return label(event.data.review_step === "after_calculation"
+      ? "复核助手正在查看单独复算的反馈" : "另一位助手正在复核争点");
+  }
+  if (event.kind === "tool_completed" && event.data.tool === "research.review") {
+    if (status !== "ok" || event.data.error) return label("未取得复核意见，本轮仍在进行");
+    const calculation = reviewCalculation(event.data.calculation_status);
+    const receipt = completedOperationLabels["research.review"];
+    return label(calculation ? `${receipt}，${calculation}` : receipt);
+  }
   const currentExecution = executionStatus(event);
+  if (event.kind === "code_work") {
+    const recovery = event.data.recovery_state;
+    if (status === "stopped" && recovery === "checkpoint")
+      return label("计算中断，已保留检查点", false);
+    if (status === "stopped" && recovery === "rerun_required")
+      return label("计算中断，无法直接接续", false);
+    if (status === "running" && recovery === "reconnected")
+      return label("已接回原计算，程序仍在运行");
+    if (status === "succeeded" && recovery === "completed_offline")
+      return label("已取回原计算结果，等待助手继续");
+  }
   if (currentExecution === "stopped") return label(`这项计算${runStatus.stopped}`, false);
   if (currentExecution === "timed_out") return label(`这项计算${runStatus.timed_out}，助手正在处理`);
   if (event.kind === "tool_completed" && status === "ok" && isCalculationActive(currentExecution))
@@ -811,6 +883,7 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
     if (step.kind !== "code_work" && step.kind !== "tool_completed") continue;
     const codeWork = step.kind === "code_work";
     const tool = codeWork ? "code.execute" : String(step.data.tool ?? "");
+    if (tool === "research.review") continue;
     const outcome = executionStatus(step);
     if (outcome === "stopped") {
       pending.delete(tool);
@@ -978,7 +1051,7 @@ export function AssistantMessages({
       aria-relevant="additions"
     >
       {events
-        .filter((event) => event.kind === "model_completed")
+        .filter((event) => event.kind === "model_completed" && !isReviewCall(event))
         .flatMap((event) => {
           const messages = event.data.messages;
           if (!Array.isArray(messages)) return [];

@@ -2,6 +2,8 @@
 
 from uuid import uuid4
 
+import pytest
+
 from grammosaic.assistant.tasks.discussion_scope import operation_targets
 from grammosaic.assistant.tools.native_bindings import has_upload_source
 from grammosaic.research.objects import RecordTarget
@@ -86,9 +88,11 @@ def test_previous_upload_opens_search_by_literal_values_without_discovery(action
     assert len(value["reply_row_links"]) == 2
 
 
+@pytest.mark.parametrize("trial", [False, True])
 def test_declared_original_of_selected_output_excludes_other_mounts_and_newer_namesake(
     action_lab,
     saved_csv,
+    trial,
 ):
     _, service, _, study, run, _ = saved_csv
     log = Discussion(action_lab, study)
@@ -136,7 +140,10 @@ def test_declared_original_of_selected_output_excludes_other_mounts_and_newer_na
 
     log.read = lookup
     log.ask(
-        "原表是什么？",
+        "原表是什么？先看原表，再用原表试算。" if trial else "原表是什么？",
+        scope=(
+            dict(mode="trial", target="核对原表后试算", products=[], forbid=[]) if trial else None
+        ),
         viewing=dict(
             kind="code",
             run_id=run.id,
@@ -154,6 +161,9 @@ def test_declared_original_of_selected_output_excludes_other_mounts_and_newer_na
     value = reading(log.requests[1])["value"]
     assert value["file"]["sha256"] == original["sha256"]
     assert value["row_numbers"] == [2, 4]
+    if not trial:
+        assert "code__execute" not in {t["name"] for t in log.requests[1]["tools"]}
+        return
     # The computation tool already offered for an output should be able to bind
     # its declared input too. Reading that input must not change the schema.
     first, second = [

@@ -42,6 +42,7 @@ class LiteratureTools:
         if a.include_study:
             response["study_matches"] = list(study_candidates(
                 self.service, ctx, a.query, web_enabled="web.fetch" in self.tools,
+                library_items=response["items"],
             ))
         return response
 

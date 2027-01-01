@@ -9,10 +9,40 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints,
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 FieldName = Annotated[str, StringConstraints(pattern=r"\S")]
 Index = Annotated[StrictInt, Field(ge=0)]
+MemberKey = Annotated[str, StringConstraints(pattern=r"\S")]
+Identity = MemberKey | Annotated[tuple[MemberKey, ...], Field(min_length=1)]
+Scalar = str | int | float | bool | None
 
 
 class _Record(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class Contribution(_Record):
+    """One contributing record, with its analysis weight before normalization."""
+
+    unit_key: Identity
+    weight: float = Field(strict=True, gt=0)
+    value: Scalar
+    group: Scalar = None
+    language_id: MemberKey | None = None
+    assignment_key: MemberKey | None = None
+    observation: Identity | None = None
+
+
+class Calculation(_Record):
+    """Script evidence about a point and its optional interval, saved separately."""
+
+    statistic: dict[Text, Scalar] = Field(min_length=1)
+    members: list[Contribution]
+    interval: dict[Text, Scalar] | None = Field(default=None, min_length=1)
+    randomness: dict[Text, Scalar] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def unique(self) -> Self:
+        if len({member.unit_key for member in self.members}) != len(self.members):
+            raise ValueError("Each contributing record needs a distinct unit_key.")
+        return self
 
 
 class Part(_Record):

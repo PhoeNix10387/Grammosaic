@@ -4,9 +4,8 @@ import { formatNumber } from "../../shared/formatNumber";
 import { TraceButton } from "../evidence/EvidenceReader";
 import { request } from "../../shared/api/client";
 import { ReadFeedback } from "../../shared/ReadFeedback";
-import { dispatchResearchAttachment } from "../../shared/ResearchElement";
+import { CiteSelection } from "../../shared/ResearchElement";
 import { ParallelWindow, type EmbeddedSample } from "../evidence/ParallelWindow";
-import { ModalAssistantContext } from "../../shared/ModalAssistant";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { useReaderControls } from "../../shared/readerPlace";
 import { SampleDiagnosis } from "./SampleDiagnosis";
@@ -53,7 +52,7 @@ export function CommonSampleDialog({
   research: string;
   sampleRef: string;
   axes?: string[];
-  focus?: Reading | null;
+  focus?: (Reading & { outside?: boolean }) | null;
   paired?: boolean;
   startWithPairing?: boolean;
   startWithFormation?: boolean;
@@ -119,7 +118,7 @@ export function CommonSampleDialog({
     offset,
     limit: 20,
   });
-  const read = useObjectRead(research + body, (signal) =>
+  const read = useObjectRead(auditOpen ? null : research + body, (signal) =>
     request<Sample>(`/researches/${research}/samples/read`, {
       method: "POST",
       readOnly: true,
@@ -177,76 +176,54 @@ export function CommonSampleDialog({
     : value?.unit === "original_language"
       ? "条语言记录"
       : "条社会记录";
-  const attach = (
-    <button
-      className="text-button sample-continue"
-      onClick={() => {
-        if (value && reference) {
-          close();
-          dispatchResearchAttachment({
-            researchId: research,
-            references: [reference],
-            selectionLabel: selectedCellTitle(value, part),
-          });
-        }
-      }}
-    >
-      {selected
-        ? "用这个占比继续讨论"
-        : cell
-          ? "用这个格子继续讨论"
-          : "用这批样本继续讨论"}{" "}
-      →
-    </button>
+  const attach = value && reference && (
+    <CiteSelection researchId={research} reference={reference}
+      selectionLabel={selectedCellTitle(value, part)}
+      label={selected ? "用这个占比继续讨论" : cell ? "用这个格子继续讨论" : "用这批样本继续讨论"} />
   );
   const scale = new Map<string, number>();
   for (const c of cells?.cells ?? [])
     scale.set(c.row, (scale.get(c.row) ?? 0) + c.members);
   if (comparison)
     return (
-      <ModalAssistantContext.Provider value={null}>
-        <ParallelWindow
-          key="comparison"
-          research={research}
-          embedded={embedded}
-          title={compareLabel}
-          close={closeComparison}
-        >
-          <ReadFeedback label={title} {...read} />
-          {value && (
-            <SampleEstimatePanel
-              research={research}
-              sample={value}
-              initial={comparison}
-              initialOffset={focus?.estimate ? embedded?.display?.offset : undefined}
-              designRef={designRef}
-              back={() => change({ comparison: null })}
-              close={closeComparison}
-            />
-          )}
-        </ParallelWindow>
-      </ModalAssistantContext.Provider>
+      <ParallelWindow
+        key="comparison"
+        research={research}
+        embedded={embedded}
+        title={compareLabel}
+        close={closeComparison}
+      >
+        <ReadFeedback label={title} {...read} />
+        {value && (
+          <SampleEstimatePanel
+            research={research}
+            sample={value}
+            initial={comparison}
+            initialOffset={focus?.estimate ? embedded?.display?.offset : undefined}
+            designRef={designRef}
+            back={() => change({ comparison: null })}
+          />
+        )}
+      </ParallelWindow>
     );
   if (auditOpen)
     return (
-      <ModalAssistantContext.Provider value={null}>
-        <ParallelWindow
-          key="audit"
+      <ParallelWindow
+        key="audit"
+        research={research}
+        embedded={embedded}
+        title={scenarioRef ? "核查原样本" : "核查样本"}
+        close={close}
+      >
+        <SampleDiagnosis
           research={research}
-          embedded={embedded}
-          title={scenarioRef ? "核查原样本" : "核查样本"}
-          close={close}
-        >
-          <SampleDiagnosis
-            research={research}
-            sampleRef={sampleRef}
-            initial={focus?.audit}
-            initialOffset={focus?.audit ? embedded?.display?.offset : undefined}
-            back={() => openAudit(false)}
-            close={close}
-          />
-        </ParallelWindow>
-      </ModalAssistantContext.Provider>
+          sampleRef={sampleRef}
+          initial={focus?.audit}
+          outside={focus?.outside}
+          initialOffset={focus?.audit ? embedded?.display?.offset : undefined}
+          back={() => openAudit(false)}
+        />
+      </ParallelWindow>
     );
   if (otherScope)
     return (
@@ -259,7 +236,7 @@ export function CommonSampleDialog({
       />
     );
   return (
-    <ModalAssistantContext.Provider value={null}>
+    <>
       <ParallelWindow
         research={research}
         embedded={embedded}
@@ -677,6 +654,6 @@ export function CommonSampleDialog({
       {endpoint && endpoint.sampleRef === value?.sample_ref && (
         <MemberRelationships research={research} selection={endpoint} close={() => inspect(undefined)} />
       )}
-    </ModalAssistantContext.Provider>
+    </>
   );
 }

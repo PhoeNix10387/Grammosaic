@@ -1,12 +1,12 @@
 # Materials and measurement
 
-Explain what the source observes, on which units, and which part of the research concept its coding can distinguish. Compare coverage under the same sample conditions. A narrower measure can support a useful comparison while leaving a broader claim open.
+Which distinctions survive the source's coding? Where the boundary matters, compare the definition with actual records near a category boundary. Check whether a single value pools relevant constructions or a missing code conceals inapplicability. Compare coverage under the same sample conditions.
 
-A request for recommendations alone authorizes neither adoption nor calculation. Within authorized work, select justified materials, transformations and axes independently. Resolve technical details from the records. Ask about unresolved scientific choices that would change the work.
+Recommendations alone authorize neither adoption nor calculation. Within scope, choose justified materials, transformations and axes independently.
 
 ## Guides by question
 
-- Find measures in `materials/discovery`, compare earlier readings in `materials/reuse` or interpret tables in `materials/uploads`.
+- Find measures in `materials/discovery`, compare earlier readings in `materials/reuse` or inspect a received project and its tables in `materials/uploads`.
 - Trace observations and calculation inputs in `materials/data`, denominators in `materials/sample-formation` and language–society links in `materials/pairing`.
 - Interpret recoding and reductions in `materials/transforms` or save a code-generated measure with `materials/measurement-format`.
 - Check exclusions and bounds in `materials/missingness` or compare sampling decisions in `materials/sample-sensitivity`.

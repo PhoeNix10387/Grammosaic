@@ -1,8 +1,6 @@
 # Explain a finding or deliver a report
 
-For a follow-up, answer from the selected result at its recorded scope. Explain the reference population, direction and denominator. Show how uncertainty bears on the comparison. An observation, an author's account, an expert decision and your interpretation can support different parts of the answer. Repeated descriptions of the same observation share one evidential basis.
-
-Use `reporting/report` for standalone writing, revisions and publication. A request to explain a result can be answered in discussion. Drafting a report, proposing a change and publishing a checked edition are separate actions.
+Explain a selected result in discussion at its recorded scope. For comparisons, identify the reference population, direction and denominator. Explain how uncertainty affects the answer. Use `reporting/report` for standalone writing, revisions and publication. Drafting, proposing changes and publishing a checked edition are separate actions.
 
 ## What does a rate compare?
 
@@ -14,4 +12,4 @@ When unit evidence is available, `member_source` links one original CSV row per 
 
 ## What changes the reading?
 
-If a new finding changes the interpretation, preserve its evidence and qualifications at the relevant question. A correction can leave the original calculation valid. Link a reading about one figure to that figure and a synthesis across figures to the analysis (see `workbench`). Explain what still holds, which alternative remains open and what could distinguish it when that matters to the answer.
+Put adverse evidence beside the inference it affects. Explain which observation still stands and which interpretation needs revision. Distinguish an author's account, an expert decision and your inference. Link a reading of one figure to that figure and a synthesis across figures to the analysis (see `workbench`).

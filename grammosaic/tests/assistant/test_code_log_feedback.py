@@ -1,10 +1,14 @@
 """Large log tails stay distinct from complete printed inputs and paged readings."""
 
+import json
+
 import pytest
 
 from grammosaic.assistant.workflows.code_feedback import code_run_feedback
 from grammosaic.assistant.workflows.evidence_directory import evidence_reading
 from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.research.code import read_run_fields
+from grammosaic.research.code_handover import Access, collect
 from tests.fixtures.assistant.tools import begin, call
 from tests.fixtures.assistant.tools import tools as tools
 
@@ -74,6 +78,69 @@ def test_large_log_readers_start_at_zero_and_tail_cannot_replace_original(tools,
         input_refs=[{"name": "page", "reference": first.result_ref + "#/data/value/text"}],
     )
     assert reuse.data["value"]["stdout"].strip() == "3600"
+    current = tools.service, ctx.owner, ctx.research_id, reuse.data["value"]["id"]
+    ref, = read_run_fields(*current, "source_refs")["source_refs"]
+    assert ref["source_runs"] == [run_id]
+    assert json.loads(collect(*current).files["work/input.json"]) == {"page": page["text"]}
+
+
+def test_reopened_query_retains_its_ordinary_origin_in_a_frozen_input(tools):
+    ctx = begin(tools)
+    source = call(tools, ctx, "research.context")
+    direct = source.result_ref + "#/data/value/research/title"
+    reader = call(tools, ctx, "evidence.result", result_ref=direct)
+    indirect = reader.result_ref + "#/data/value"
+    replay = call(
+        tools, ctx, "code.execute", title="Use the study label", language="python",
+        code="import json\nassert 'label' in json.load(open('input.json'))",
+        input_refs=[{"name": "label", "reference": indirect}],
+    )
+    assert replay.data["value"]["status"] == "succeeded"
+    scope = tools.service, ctx.owner, ctx.research_id, replay.data["value"]["id"]
+    ref, = read_run_fields(*scope, "source_refs")["source_refs"]
+    assert ref["reference"] == indirect
+    assert ref["tool"] == "research.context" and not ref.get("source_runs")
+    assert json.loads(collect(*scope).files["work/input.json"]) == {
+        "label": source.data["value"]["research"]["title"]
+    }
+
+
+def test_script_from_failed_run_keeps_its_source_without_claiming_a_finding(tools):
+    ctx = begin(tools)
+    source = "raise ValueError('inspect the original data')"
+    original = call(
+        tools, ctx, "code.execute", title="Try", language="python", code=source,
+    )
+    assert original.data["value"]["status"] == "failed"
+    origin = original.data["value"]["id"]
+    direct = original.result_ref + "#/input/code"
+    indirect = call(tools, ctx, "evidence.result", result_ref=direct)
+    replay = call(
+        tools, ctx, "code.execute", title="Compare the submitted programs", language="python",
+        code="import json\ns = json.load(open('input.json'))\nassert s['a'] == s['b']",
+        input_refs=[
+            {"name": "a", "reference": direct},
+            {"name": "b", "reference": indirect.result_ref + "#/data/value"},
+        ],
+    )
+    assert replay.data["value"]["status"] == "succeeded"
+    scope = tools.service, ctx.owner, ctx.research_id
+    key = replay.data["value"]["id"]
+    refs = read_run_fields(*scope, key, "source_refs")["source_refs"]
+    assert len(refs) == 2
+    for ref in refs:
+        assert ref["tool"] == "code.execute" and ref["source_runs"] == [origin]
+        assert not ref.get("locations")
+    sealed = collect(*scope, key)
+    assert not sealed.manifest["missing"]
+    assert json.loads(sealed.files["work/input.json"]) == {"a": source, "b": source}
+
+    # Losing the original run makes both paths unavailable, including a reread.
+    unavailable = Access(*scope)
+    unavailable.parents[origin] = None
+    sealed = collect(*scope, key, access=unavailable)
+    assert not json.loads(sealed.files["work/input.json"])
+    assert {m["key"] for m in sealed.manifest["missing"]} == {"a", "b"}
 
 
 def test_short_stdout_reference_still_supplies_the_whole_text(tools):

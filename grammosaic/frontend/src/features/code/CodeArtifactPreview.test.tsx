@@ -7,6 +7,43 @@ import { RESEARCH_ATTACHMENT_EVENT } from "../../shared/ResearchElement";
 import { CodeArtifactPreview, csvRows } from "./CodeArtifactPreview";
 afterEach(cleanup);
 
+it("reveals incoming rows again when the findings shrink the table, until local input", () => {
+  const disconnect = vi.fn();
+  let measure = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { measure = callback; }
+    observe() {}
+    disconnect = disconnect;
+  });
+  try {
+    const props = {
+      researchId: "study", runId: "run", name: "choices.csv", mediaType: "text/csv",
+      text: "feature\na\nb\nc", url: "/csv", onSelectReading: vi.fn(),
+    };
+    const page = render(<CodeArtifactPreview {...props} rowIndices={[2]} />);
+    const rows = screen.getAllByRole("checkbox");
+    const target = rows[2].closest("tr")!;
+    const reveal = vi.fn();
+    target.scrollIntoView = reveal;
+    target.getBoundingClientRect = () => new DOMRect(0, 90, 100, 30);
+    measure();
+    expect(reveal).toHaveBeenCalledOnce();
+    fireEvent.pointerDown(rows[0]);
+    expect(disconnect).toHaveBeenCalled();
+    fireEvent.click(rows[0]);
+    expect(props.onSelectReading).toHaveBeenCalledWith(expect.objectContaining({row_indices:[0, 2]}));
+    const manual = vi.fn();
+    rows[0].closest("tr")!.scrollIntoView = manual;
+    page.rerender(<CodeArtifactPreview {...props} rowIndices={[0, 2]} />);
+    expect(manual).not.toHaveBeenCalled();
+    page.rerender(<CodeArtifactPreview {...props} rowIndices={[0]} />);
+    expect(manual).toHaveBeenCalledOnce();
+    page.unmount();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("resumes the filtered, sorted page and both scroll positions only for the same page and exact artifact", () => {
   const places: ReaderPlaces = {};
   const props = {

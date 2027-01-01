@@ -17,10 +17,10 @@ async function saveArchive(path: string, name: string) {
     if (
       response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/zip"
     )
-      throw new Error("无法确认来源包的格式，请重新下载。");
+      throw new Error("无法确认压缩包的格式，请重新下载。");
     return response.blob();
   });
-  saveCsvDownload(blob, name.split("/").at(-1)!.slice(0, -4) + "-含来源.zip");
+  saveCsvDownload(blob, name);
 }
 
 export function saveCsvDownload(blob: Blob, filename: string) {
@@ -35,7 +35,9 @@ export function saveCsvDownload(blob: Blob, filename: string) {
   }
 }
 
-function Download({ path, name, label }: { path: string; name: string; label: string }) {
+export function ArchiveDownload({ path, name, label, title, conflict }: {
+  path: string; name: string; label: string; title: string; conflict?: string;
+}) {
   const active = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -48,11 +50,11 @@ function Download({ path, name, label }: { path: string; name: string; label: st
       await saveArchive(path, name);
     } catch (cause) {
       setError(
-        cause instanceof ApiError && cause.status === 409
-          ? "原表或来源文件与保存时不一致，未生成来源包。"
+        cause instanceof ApiError && cause.status === 409 && conflict
+          ? conflict
           : cause instanceof Error
             ? cause.message
-            : "无法下载来源包，请重试。",
+            : "无法下载压缩包，请重试。",
       );
     } finally {
       active.current = false;
@@ -64,7 +66,7 @@ function Download({ path, name, label }: { path: string; name: string; label: st
       <button
         type="button"
         className="text-button csv-source-download"
-        title="下载完整 CSV、来源清单和版本信息（ZIP）。勾选和筛选不改变下载范围。"
+        title={title}
         aria-busy={busy}
         disabled={busy}
         onClick={() => void download()}
@@ -89,5 +91,12 @@ export function CsvSourceDownload({
   label?: string;
 }) {
   const path = csvExportPath(file);
-  return path ? <Download key={path} path={path} name={file.name} label={label} /> : null;
+  return path ? (
+    <ArchiveDownload
+      key={path} path={path} label={label}
+      name={file.name.split("/").at(-1)!.slice(0, -4) + "-含来源.zip"}
+      title="下载完整 CSV、来源清单和版本信息（ZIP）。勾选和筛选不改变下载范围。"
+      conflict="原表或来源文件与保存时不一致，未生成来源包。"
+    />
+  ) : null;
 }

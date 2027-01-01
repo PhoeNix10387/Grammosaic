@@ -149,6 +149,8 @@ import { useAssistant } from "../features/assistant/useAssistant";
 import { ReplyReading, type UploadReading } from "../features/assistant/ReplyReading";
 import { uploadLocation } from "../features/files/discussionFiles";
 import { FileReader } from "../features/files/FileShelf";
+import { ProjectReader } from "../features/files/ProjectReader";
+import type { ProjectSummary } from "../shared/api/projects";
 import { MaterialUpload, useFileUpload } from "../features/files/FileUpload";
 import {
   currentReportWork,
@@ -319,6 +321,7 @@ export function Workspace({
   );
   const reportOpen = reportTab === "active";
   const closeReportWindow = useRef<() => void>(null);
+  const revisionReturn = useRef<import("../features/report/ReportRevision").RevisionReturn>(undefined);
   const [inspection, setInspection] = useState<{
     reportId: string;
     pin: ReadingPin;
@@ -824,7 +827,9 @@ export function Workspace({
   const { arrival, latestTurn, replyKey, turnKey, working, opened } =
     useTurnDelivery(study.server.id, assistance.tasks);
   const [readReply, setReadReply] = useState<string>();
-  const [upload, setUpload] = useState<UploadReading | undefined>(() => {
+  const [upload, setUpload] = useState<UploadReading | {project: ProjectSummary} | undefined>(() => {
+    const project = study.server.projects?.find(item => item.id === initialUpload);
+    if (project) return { project };
     const reading = study.server.files?.find(file => file.id === initialUpload);
     return reading && { reading };
   });
@@ -1531,7 +1536,6 @@ export function Workspace({
   };
   const [candidateReference, setCandidateReference] =
     useState<ResearchObjectReference | null>(null);
-  const [newDiscussion, setNewDiscussion] = useState(restored?.newDiscussion ?? false);
   const openDiscussion = (id: string, questionId?: string) => {
     setAttachmentRequest(undefined);
     setRequestedTask({ id, questionId });
@@ -1553,7 +1557,6 @@ export function Workspace({
     setPrompt(restored?.prompt ?? "");
     setRecommendationDraft(restored?.recommendation ?? null);
     setVisibleReferences({});
-    setNewDiscussion(restored?.newDiscussion ?? false);
   }, [study.server.id]);
   const openSource = (source: WorkspaceSource) =>
     openWorkspaceDestination({ kind: "source", source }, "keep");
@@ -1640,7 +1643,7 @@ export function Workspace({
                 !inquiry?.items.some(item => item.content.kind === "question") &&
                 !inquiry?.analyses.length && !inquiry?.reports?.length && !inquiry?.findings?.length &&
                 !catalog.value?.activities.length && !study.server.materials.length &&
-                !study.server.files?.length,
+                !study.server.files?.length && !study.server.projects?.length,
             }
           : undefined
       }
@@ -1735,12 +1738,7 @@ export function Workspace({
       removeReference={(index) =>
         setReferences((old) => old.filter((_, at) => at !== index))
       }
-      newDiscussion={newDiscussion}
-      onNewDiscussionChange={setNewDiscussion}
-      clearReferences={() => {
-        setReferences([]);
-        setNewDiscussion(false);
-      }}
+      clearReferences={() => setReferences([])}
       openCandidates={(task) => {
         pauseFollowing();
         openCandidates(task);
@@ -2420,6 +2418,7 @@ export function Workspace({
       <ModalAssistantProvider
         windowSlot={assistantWindow.view?.slot}
         onRecall={recallAssistant}
+        onReply={seeReply}
         homeCollapsed={!assistantOpen && !asking}
         workStatusHome={workStatusHome}
         assistant={assistant}
@@ -2462,8 +2461,11 @@ export function Workspace({
           />
         }
       >
-        {upload && <FileReader key={JSON.stringify([upload.reading.id, upload.row])} research={study.server.id}
-        {...upload} close={() => setUpload(undefined)} />}
+        {upload && ("project" in upload
+          ? <ProjectReader research={study.server.id} project={upload.project} study={study}
+              onOriginal={reading => setUpload({reading})} close={() => setUpload(undefined)} />
+          : <FileReader key={JSON.stringify([upload.reading.id, upload.row])} research={study.server.id}
+              {...upload} close={() => setUpload(undefined)} />)}
         {assistantWindow.view && (
           <AssistantWindowBar
             view={assistantWindow.view}
@@ -2775,6 +2777,7 @@ export function Workspace({
                       study={study}
                       initialPlace={startingReport?.kind === "report" ? startingReport.place : undefined}
                       closeWindowRef={closeReportWindow}
+                      revisionReturn={revisionReturn}
                       active={reportOpen}
                       covered={comparison.primaryHidden}
                       findingVersion={findingVersion}
@@ -2920,7 +2923,6 @@ export function Workspace({
                             <button
                               className="frontispiece-prompt"
                               onClick={() => {
-                                setNewDiscussion(false);
                                 setAssistantOpen(true);
                                 requestAnimationFrame(() =>
                                   document

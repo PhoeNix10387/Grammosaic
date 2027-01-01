@@ -9,6 +9,7 @@ from io import StringIO
 
 from grammosaic.research.code import artifact_replacements, calculation_input, read_run
 from grammosaic.research.report_content import ReportContentError
+from grammosaic.research.report_products import selected_products
 
 FIGURE_MEDIA_TYPES = frozenset(
     {
@@ -49,16 +50,15 @@ def validate_current_artifacts(
 
 
 def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
-    selections = [
-        (item.run_id, item.name) for finding in narrative.findings for item in finding.artifacts
-    ]
+    products = list(selected_products(narrative))
+    selections = [(item.run_id, item.name) for item in products if item.kind == "artifact"]
     validate_current_artifacts(service, owner, research_id, selections, evidence=evidence)
     saved = []
     seen = set()
     chart_tables = {}
     visualizations = {}
-    for finding in narrative.findings:
-        for item in finding.artifacts:
+    for item in products:
+        if item.kind == "artifact":
             key = (item.run_id, item.name)
             if key in seen:
                 continue
@@ -153,7 +153,8 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
                     **source_metadata,
                 }
             )
-        for figure in finding.visualizations:
+        else:
+            figure = item
             from grammosaic.research.visualization_figures import render_visualization_svg
             from grammosaic.research.visualizations import read, summary
 
@@ -181,7 +182,8 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
                     },
                     "visualization_reference": {
                         "kind": "visualization",
-                        **figure.model_dump(mode="json", exclude={"caption", "comparison_refs"}),
+                        "visualization_id": figure.visualization_id,
+                        "object_keys": figure.object_keys,
                         "reading": figure.reading or value.view,
                         "url": f"/api/researches/{research_id}/visualizations/{value.id}",
                     },

@@ -6,6 +6,7 @@ import pytest
 
 from grammosaic.assistant.workflows.tool_feedback import compact, evidence_reading
 from grammosaic.research.evidence_readings import resolve
+from tests.fixtures.assistant.report_author import frozen_narrative
 
 
 def receipt(ref, tool, value, **arguments):
@@ -116,7 +117,11 @@ def test_report_directory_identifies_actual_saved_read(section):
     original = receipt(
         "result:report",
         "workspace.report.read",
-        {"id": "report", "title": "Findings", "narrative": {"text": "Draft prose"}},
+        {
+            "id": "report",
+            "title": "Findings",
+            "narrative": frozen_narrative("Draft prose"),
+        },
         report_id="report",
         **args,
     )

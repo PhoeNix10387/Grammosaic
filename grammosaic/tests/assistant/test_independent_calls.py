@@ -26,6 +26,25 @@ from tests.fixtures.workspace import create, edit_payload, op, study_clients
 URL = "https://example.org/source"
 
 
+def test_only_the_reader_that_reissued_a_parent_reference_can_replace_it():
+    from grammosaic.assistant.tools.types import IssuedObservation
+    from grammosaic.assistant.workflows.independent_calls import _merge
+
+    def snapshot():
+        return SimpleNamespace(
+            results={"previous": {}, "other": {}},
+            loaded_evidence_refs={"previous", "other"}, progress=0, unavailable_tools={},
+        )
+
+    current, reader, sibling = snapshot(), snapshot(), snapshot()
+    reader.loaded_evidence_refs.remove("previous")
+    reader.results["previous"] = IssuedObservation(status="ok")
+    _merge(current, reader, "variables.source")
+    _merge(current, sibling, "variables.source")
+    assert current.loaded_evidence_refs == {"other"}
+    assert current.results["previous"] is reader.results["previous"]
+
+
 def batch(*calls):
     return {
         "output": [
@@ -81,7 +100,11 @@ def test_web_and_calculation_finish_independently_and_return_in_request_order(
         async def respond(self, **kw):
             self.calls += 1
             if self.calls == 1:
-                return batch(("open", "tools", {"names": ["web.fetch", "code.execute"]})), {}
+                first = batch(("open", "tools", {"names": ["web.fetch", "code.execute"]}))
+                first["request_scope"] = dict(
+                    mode="research", target="Calculate the share", products=[], forbid=[],
+                )
+                return first, {}
             if self.calls == 2:
                 return batch(*tasks), {}
             assert self.calls == 3
@@ -306,6 +329,7 @@ def test_independent_pages_keep_request_order_scope_and_each_failure(
 ):
     lab = action_lab
     row = start(lab)
+    assert lab.runtime.store.write(row["id"], 1, "progress", {}, status="running")
     tool, ctx = tools(lab, row)
     started = threading.Barrier(3)
     released = threading.Event()
@@ -368,6 +392,7 @@ def test_independent_pages_keep_request_order_scope_and_each_failure(
 def test_current_web_permission_is_checked_before_transfer(action_lab, monkeypatch):
     lab = action_lab
     row = start(lab)
+    assert lab.runtime.store.write(row["id"], 1, "progress", {}, status="running")
     tool, ctx = tools(lab, row)
     downloads = []
 

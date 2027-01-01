@@ -25,6 +25,14 @@ with LiteratureKnowledgeBase(default_library()) as library:
         print(item["hit"]["text"])
 ```
 
+## 版本与位置核对
+
+馆藏读件的 `source` 和观测转引的 `cited_works` 按各自题录提供可用的 `edition`、`isbn`、`publisher`、`volume`、`issue` 和 `pages`。转引另保留书名 `booktitle` 或期刊名 `journal`。题录中的页段指出版范围，观察所引页、PDF 物理页与版面印刷页需分别核对。馆藏作品题录适于查找候选，原件的版本声明仍须回到所选文件核实。题名相近、年份相同或共享 ISBN 均不足以认定两次记录来自同一段。
+
+比较两份读件时先核对 `file_sha256`。原件相同也可能有不同转录。核对 `reading_id`、`representation_sha256` 后，再查原单元、文字摘要和字符区间。不同表示需回到原件对照物理页、坐标框或章节锚点，不能按块号、文字相同或页码相同直接合并。离线 `unit_source` 遇到双方已提供但互相矛盾的作品、文档、文件或表示身份会拒绝组装。任一字段缺失时不补造一致性。
+
+原单元与短引可附 `numbered_prefix`，逐字保留原单元开头形如 `(7a)` 或 `Example 3` 的编号。短引从中间开始时仍取原单元开头，编号不计入所引文字。此字段只作定位线索。列表项也可能有编号，同一单元还可能包含多例，须对照原文和所选区间辨认。编号缺席时仍可用原单元位置回读。上述身份与位置均不判定观察是否独立。
+
 ## 检索与阅读
 
 本项目负责资料检索与原文读取。研究收藏、阅读记忆、专家指导和报告采用由消费者保存，Grammosaic接合见[应用说明](../../grammosaic/docs/implementation/assistant-runtime.md#变量与文献发现)。
@@ -71,6 +79,8 @@ if link:
 目录和全文检索读取[分类与分级](classification-standard.md)。`catalogue` 以作品为单位返回书目信息，`matched_chapters` 列出与查询匹配的具体章节。`lexical` 和 `hybrid` 共用精确定位、结构匹配、检索范围及聚合逻辑。
 
 需要浏览结果时，调用 `catalogue_page(query, offset=0, limit=20, prefer_p1=True)`，用返回的 `total` 与 `offset` 继续翻页。指定该偏好时，先列章节命中，再优先列出 P1，组内依作品标识排序。相同版本和筛选条件在进程中复用有序作品标识，逐页检查原件和读件是否安装。题名、作者、摘要、关键词、DOI、出版信息和书目网址按字段值匹配，JSON 键名和内部审核说明不参加。只需馆藏分布时用 `holdings()`，完整批量数据仍可用 `catalogue()`。
+
+`catalogue` 和 `catalogue_page` 每项在顶层给出所选文档已登记的 `file_sha256` 和 `source_format`（小写扩展名，不含点）。缺项省略，纯书目记录不带这两项。分页不返回本地路径，也不打开原件计算摘要。原件未安装时仍可对照登记信息，实际安装情况看 `file_available`，核读原文还需校验文件或读件。
 
 有查询词时，`matched_by` 列出实际命中的字段。题名相同的各项作品仍然分列，查到作者姓名可能只是命中了另一篇作品的摘要。完整 DOI、带 `doi:` 前缀的编号和 doi.org 地址只按规范化后的完整标识核对，优先取作品的 DOI。缺少该字段时可用题录中的 DOI 解析网址。更长编号中的相同前缀或摘要内的引用不会命中。多项独立作品使用同一标识时仍须核对作者、年份和版次。[检索实现](../research_literature/search/catalogue.py)
 

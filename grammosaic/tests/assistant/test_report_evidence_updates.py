@@ -52,6 +52,11 @@ def _publish(write, rid):
     return result
 
 
+def _claim_ids(study, rid):
+    doc = _payload(study, rid)["materials"]["narrative"]
+    return [claim["id"] for claim in doc["blocks"][0]["claims"]]
+
+
 def _payload(study, rid):
     with study.service.database.session() as session:
         return session.get(ReportRow, rid).payload
@@ -63,17 +68,25 @@ def test_new_correction_only_blocks_acceptance_where_the_proposal_uses_it(study,
     source = upload(f, "language,category\nA,Y\nB,N\n")
     ref = write("research.files", file_id=source["id"]).result_ref
     doc = draft(ref + "#/data/value/rows/0/1")
-    doc["answer"]["text"] = "A 的记录为 Y。"
-    doc["process"] = [dict(doc["answer"], text="B 的记录为 N。",
-                           evidence_refs=[ref + "#/data/value/rows/1/1"])]
+    doc["blocks"][0]["claims"][0]["text"] = "A 的记录为 Y。"
+    doc["blocks"][0]["claims"] += [
+        dict(
+            doc["blocks"][0]["claims"][0],
+            text="B 的记录为 N。",
+            evidence_refs=[ref + "#/data/value/rows/1/1"],
+        )
+    ]
     original = write(GENERATE, report=doc).data["value"]["report_id"]
+    paths = _claim_ids(f, original)
     _read(write, original)
     _publish(write, original)
     root = f.root + "/reports"
     ok(f.a.put(root + "/primary", json=dict(report_id=original, expected=None, maintain=True)))
     notice = write(
-        GENERATE, report_id=original, suggestion="新材料限定了第一条记录的范围。",
-        text_edits=[dict(claim_path="answer", before="A 的记录为 Y。", after="A 在此表中标作 Y。")],
+        GENERATE,
+        report_id=original,
+        suggestion="新材料限定了第一条记录的范围。",
+        text_edits=[dict(claim_path=paths[0], before="A 的记录为 Y。", after="A 在此表中标作 Y。")],
     ).data["value"]
     choice = dict(report_id=notice["report_id"], decision="accept")
     decide(f.a, f.root, "correct_fact", source=_uploaded(source, edited_row))
@@ -85,7 +98,7 @@ def test_new_correction_only_blocks_acceptance_where_the_proposal_uses_it(study,
         assert ok(f.a.post(f"{root}/{original}/decision", json=choice)) == original
     else:
         assert ok(result) == notice["report_id"]
-        assert set(_read(write, notice["report_id"])["evidence_updates"]) == {"process[0]"}
+        assert set(_read(write, notice["report_id"])["evidence_updates"]) == {paths[1]}
 
 
 def test_title_change_and_reused_reading_keep_review_notes_on_each_edition(study, write):
@@ -94,9 +107,9 @@ def test_title_change_and_reused_reading_keep_review_notes_on_each_edition(study
     ref = write("research.files", file_id=source["id"]).result_ref
     location = ref + "#/data/value/rows/0/1"
     doc = draft(location)
-    doc["answer"]["text"] = "A 的编码为 Y。"
-    doc["process"] = [
-        dict(doc["answer"], text=text, evidence_refs=[link])
+    doc["blocks"][0]["claims"][0]["text"] = "A 的编码为 Y。"
+    doc["blocks"][0]["claims"] += [
+        dict(doc["blocks"][0]["claims"][0], text=text, evidence_refs=[link])
         for text, link in (
             ("B 的编码为 N。", ref + "#/data/value/rows/1/1"),
             ("第一行标识为 A。", ref + "#/data/value/rows/0/0"),
@@ -105,17 +118,22 @@ def test_title_change_and_reused_reading_keep_review_notes_on_each_edition(study
     ]
     first = write(GENERATE, report=doc).data["value"]
     old = first["report_id"]
+    paths = _claim_ids(f, old)
     assert "evidence_updates" not in first
     assert "evidence_updates" not in _read(write, old)
     original = _payload(f, old)
     event = decide(f.a, f.root, "correct_fact", source=_uploaded(source, 0))
     assert _payload(f, old) == original
     updates = _publish(write, old)["evidence_updates"]
-    assert set(updates) == {"answer", "process[2]"}
-    assert [(u["id"], u["kind"]) for u in updates["answer"]] == [(event["id"], "fact")]
-    assert updates["process[2]"][0]["kind"] == "uncertain"
+    assert set(updates) == {paths[0], paths[3]}
+    assert [(u["id"], u["kind"]) for u in updates[paths[0]]] == [(event["id"], "fact")]
+    assert updates[paths[3]][0]["kind"] == "uncertain"
 
-    revised = write(GENERATE, report=dict(doc, title="改过标题的报告")).data["value"]
+    revised = write(
+        GENERATE,
+        revision_of=old,
+        report=dict(original["materials"]["narrative"], title="改过标题的报告"),
+    ).data["value"]
     new = revised["report_id"]
     assert old != new and revised["evidence_updates"] == updates
     for mode in ("body", "details", "draft", "html", "figures"):
@@ -125,7 +143,9 @@ def test_title_change_and_reused_reading_keep_review_notes_on_each_edition(study
     # Re-reading the original result through a separate tool preserves its selected cell.
     alias = write("evidence.result", result_ref=location)
     another = write(GENERATE, report=draft(alias.result_ref)).data["value"]
-    assert another["evidence_updates"] == {"answer": updates["answer"]}
+    assert another["evidence_updates"] == {
+        _claim_ids(f, another["report_id"])[0]: updates[paths[0]]
+    }
     for rid in (old, new):
         saved = _payload(f, rid)
         assert "evidence_updates" not in saved
@@ -134,9 +154,9 @@ def test_title_change_and_reused_reading_keep_review_notes_on_each_edition(study
         refreshed = ok(f.a.get(f.root + f"/reports/{rid}/judgments"))
         assert public["html"] == saved["html"]
         assert public["affected_passages"] == refreshed
-        assert refreshed["answer"]["evidence_changes"] == updates["answer"]
-        assert refreshed["answer"]["status"] == "review"
-        assert refreshed["process[2]"]["status"] == "unresolved"
+        assert refreshed[paths[0]]["evidence_changes"] == updates[paths[0]]
+        assert refreshed[paths[0]]["status"] == "review"
+        assert refreshed[paths[3]]["status"] == "unresolved"
         assert _payload(f, rid) == saved
     with f.service.database.session() as session:
         history = {report.id: report for report in published_reports(session, f.id, [])}
@@ -174,9 +194,9 @@ def test_corrected_projection_is_distinct_from_an_old_copy_and_undecided_recode(
 
     updated, recoded = cell(corrected), cell(separate)
     doc = draft(copied)
-    doc["answer"]["text"] = "原版将 B 编作 Y。"
-    doc["process"] = [
-        dict(doc["answer"], text=text, evidence_refs=links)
+    doc["blocks"][0]["claims"][0]["text"] = "原版将 B 编作 Y。"
+    doc["blocks"][0]["claims"] += [
+        dict(doc["blocks"][0]["claims"][0], text=text, evidence_refs=links)
         for text, links in (
             ("更正后的 B 为 N。", [updated]),
             ("C 为 N。", [neighbor]),
@@ -186,11 +206,12 @@ def test_corrected_projection_is_distinct_from_an_old_copy_and_undecided_recode(
         )
     ]
     draft_receipt = write(GENERATE, report=doc).data["value"]
+    paths = _claim_ids(f, draft_receipt["report_id"])
     updates = draft_receipt["evidence_updates"]
     assert {path: [item["kind"] for item in causes] for path, causes in updates.items()} == {
-        "answer": ["fact"],
-        "process[3]": ["uncertain"],
-        "process[4]": ["fact"],
+        paths[0]: ["fact"],
+        paths[4]: ["uncertain"],
+        paths[5]: ["fact"],
     }
     assert all(causes[0]["id"] == event["id"] for causes in updates.values())
     rid = draft_receipt["report_id"]
@@ -221,7 +242,7 @@ def test_one_correction_is_shown_once_per_passage_even_when_it_also_affects_a_fi
         ),
     )
     doc = draft(ref)
-    doc["answer"]["evidence_refs"].append(finding.result_ref)
+    doc["blocks"][0]["claims"][0]["evidence_refs"].append(finding.result_ref)
     rid = write(GENERATE, report=doc).data["value"]["report_id"]
     _read(write, rid)
     assert "evidence_updates" not in _publish(write, rid)
@@ -231,11 +252,12 @@ def test_one_correction_is_shown_once_per_passage_even_when_it_also_affects_a_fi
     (change,) = body["judgment_updates"].values()
     assert [cause["id"] for cause in change["causes"]] == [event["id"]]
     assert "evidence_updates" not in body
-    passage = reports.read_report_updates(f.service, f.owner, f.id, rid)["answer"]
+    paths = _claim_ids(f, rid)
+    passage = reports.read_report_updates(f.service, f.owner, f.id, rid)[paths[0]]
     assert passage.status == "review" and not passage.evidence_changes
     assert len(passage.citations) == 1
     # A delivery retry returns current direct changes without replacing the edition.
-    assert _publish(write, rid)["evidence_updates"]["answer"][0]["id"] == event["id"]
+    assert _publish(write, rid)["evidence_updates"][paths[0]][0]["id"] == event["id"]
     assert _payload(f, rid) == original
 
 
@@ -285,22 +307,25 @@ with open('outputs/total.csv', 'w') as out:
         return write("workspace.read", part="evidence", target=target).result_ref
 
     doc = draft(cited("detail.csv", 0, "value"))
-    doc["answer"]["text"] = "B 在输出的首行。"
-    doc["process"] = [
+    doc["blocks"][0]["claims"][0]["text"] = "B 在输出的首行。"
+    doc["blocks"][0]["claims"] += [
         dict(
-            doc["answer"], text="A 在输出的末行。", evidence_refs=[cited("detail.csv", 1, "value")]
+            doc["blocks"][0]["claims"][0],
+            text="A 在输出的末行。",
+            evidence_refs=[cited("detail.csv", 1, "value")],
         ),
         dict(
-            doc["answer"],
+            doc["blocks"][0]["claims"][0],
             text="脚本又统计了 Y 的数量。",
             evidence_refs=[cited("total.csv", 0, "count")],
         ),
     ]
     saved = write(GENERATE, report=doc).data["value"]
+    paths = _claim_ids(f, saved["report_id"])
     updates = saved["evidence_updates"]
     assert {p: [(c["kind"], c["id"]) for c in changes] for p, changes in updates.items()} == {
-        "answer": [("fact", event["id"])],
-        "process[1]": [("uncertain", event["id"])],
+        paths[0]: [("fact", event["id"])],
+        paths[2]: [("uncertain", event["id"])],
     }
     rid = saved["report_id"]
     assert _read(write, rid)["evidence_updates"] == updates

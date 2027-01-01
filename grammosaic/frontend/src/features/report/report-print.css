@@ -1,0 +1,53 @@
+/* For the static reading copy. Keep the edition, sources and qualifications in print. */
+@page { size: A4; margin: 13mm 14mm; }
+@media print {
+  html, body { font-size: 10pt; line-height: 1.45; background: #fff; }
+  body { max-inline-size: none; }
+  body > header { padding-block-end: .54em; margin-block-end: .64em; }
+  header h1 { font-size: 16pt; line-height: 1.35; margin-top: .24em; }
+  .report-article > :is(h2, h3, h4) { margin-block: .7em .26em; line-height: 1.4; }
+  section p, .judgment-basis { margin-block: .4em; }
+  .report-figure { margin-block: .8em; }
+  .report-figure .figure-number { break-after: avoid; margin-bottom: .2em; }
+  .report-figure figure > img { margin-block: 0; width: auto; max-height: 215mm; }
+  .report-figure figcaption, .basis-links, .judgment-limit, .report-attachment,
+  .comparison-reading .comparison-scope, footer.reading-imprint {
+    font-size: 9pt;
+    line-height: 1.4;
+    margin-block: .24em;
+  }
+  /* Simple illustrations have room beside them for their caption. Detailed
+     chart readings and series of figures retain the full text width. */
+  .report-article:not(:has(.report-figure ~ .report-figure))
+    > .report-figure:has(> figure > img:first-child + figcaption:last-child):not(:has(.figure-reading > :not(.basis-links))) {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-rows: 1fr auto auto 1fr;
+    column-gap: 5mm;
+    break-inside: avoid;
+    align-items: center;
+    margin-block: .6em;
+    padding-block: .35em;
+    border-block: 1px solid #c4d5cd;
+    > figure { display: contents; }
+    > .figure-number { grid-column: 2; grid-row: 1; align-self: end; margin: 0; }
+    > figure > img { grid-column: 1; grid-row: 1 / -1; }
+    > figure > figcaption { grid-column: 2; grid-row: 2; margin-block: .46em; font-size: 9.5pt; }
+    > .figure-reading { grid-column: 2; grid-row: 3; }
+  }
+  .comparison-reading { padding-block: .22em; margin-block: .4em; }
+  .comparison-reading dl { margin-block: .18em; }
+  .comparison-reading:has(dl > div:only-child) {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: .15em 1em;
+  }
+  .comparison-reading dl:has(> div:only-child) {
+    display: block;
+    > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15em .8em; }
+  }
+  .comparison-reading dd { font-size: 1rem; margin: 0; }
+  .comparison-reading .comparison-scope, .basis-links { margin-block: 0; }
+  footer.reading-imprint { margin-top: .9em; padding-block: .6em 0; }
+}

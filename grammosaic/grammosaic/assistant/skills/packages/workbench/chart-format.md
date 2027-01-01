@@ -63,4 +63,4 @@ Declare `numerator_columns` and `denominator_columns` for relevant CSV headers. 
 
 For language proportions with a separate allocation CSV, `chart.contributions` supplies member links directly. Match `scenario` to `chart.x`. Keep one row per language key within each scenario and group. Preserve shared keys across groups. Specify the target category, scale, groups, any weights, strata and partners. For two separate rates bind `chart.group` to exact group codes with one unrounded value per scenario and group. For a difference use one value per scenario and set `focal` to the first group in the subtraction.
 
-Repair display or binding errors using the saved data. For a revised chart use `replaces={run_id,artifact_name}` pointing to the original `*.view.json` in the same analysis. Earlier selections retain their original file. Reports reference the saved chart in `findings[].artifacts`.
+Repair display or binding errors using the saved data. For a revised chart use `replaces={run_id,artifact_name}` pointing to the original `*.view.json` in the same analysis. Earlier selections retain their original file. Reports reference the saved chart as an `artifact` block.

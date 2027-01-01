@@ -30,14 +30,17 @@ def _cite(client, service, root, source):
         assert receipt.status == "ok", receipt.error
         ref = receipt.result_ref
         report = draft(ref)
-        report["answer"]["text"] = "原图中选中了两条记录。"
+        report["blocks"][0]["claims"][0]["text"] = "原图中选中了两条记录。"
         result = tools.call(ctx, "workspace.report.generate", {"report": report})
         assert result.status == "ok", result.error
         assert store.write(
             ctx.task_id,
             ctx.task_generation,
             "result",
-            {"text": report["answer"]["text"], "claims": [report["answer"]]},
+            {
+                "text": report["blocks"][0]["claims"][0]["text"],
+                "claims": [report["blocks"][0]["claims"][0]],
+            },
             status="succeeded",
             issued={ref: receipt.model_dump(mode="json")},
         )

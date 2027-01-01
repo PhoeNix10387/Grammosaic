@@ -2,15 +2,18 @@
 
 import re
 from html import escape, unescape
+from typing import Literal
 from uuid import uuid4
 
 from sqlalchemy import JSON, func, select
 from sqlalchemy import text as sql_text
 
+from grammosaic.app.report_edits import editable_report
 from grammosaic.app.report_narrative import report_source_issues
 from grammosaic.app.report_rendering import render_report
-from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError, StaleVersionError
 from grammosaic.platform.time import utc_now
+from grammosaic.research.mandates import check_operation
 from grammosaic.research.report_content import ReportContentError, ReportDraft, ReportEvidence
 from grammosaic.research.report_contracts import (
     ProgressReport,
@@ -21,7 +24,7 @@ from grammosaic.research.report_contracts import (
     ReportResearch,
     ReportSummary,
 )
-from grammosaic.research.report_delivery import report_request_id
+from grammosaic.research.report_delivery import confirmed_handover, report_request_id
 from grammosaic.research.report_editions import add_preferences, next_edition, require_current
 from grammosaic.research.report_evidence import (
     check_sample_scope,
@@ -44,11 +47,11 @@ from grammosaic.storage.workspace import (
 )
 
 
-def _report_projection(model):
+def _report_projection(model, *, include_narrative=True):
     fields = [
         field
         for field in model.model_fields
-        if field not in {
+        if (include_narrative or field != "narrative") and field not in {
             "judgment_updates", "affected_passages", "evidence_updates",
             "primary", "suggestion", "awaiting_researcher",
         }
@@ -101,7 +104,10 @@ def read_report(researches, owner, research_id, report_id, *, as_base=False):
         row = session.get(ReportRow, report_id)
         if row is None or row.research_id != research_id:
             raise NotFoundError("研究中找不到这份报告。")
-        report = ProgressReport.model_validate(row.payload)
+        if as_base:
+            report, _ = editable_report(row.payload)
+        else:
+            report = ProgressReport.model_validate(row.payload)
         if as_base and report.materials.judgment_citations:
             origin = session.scalar(
                 select(TaskRow.id).select_from(ReportRow).join(TaskRow, report_origin())
@@ -154,10 +160,11 @@ def read_report_preview(
     discussion=False,
     include_html=True,
     include_drafts=False,
+    narrative: Literal["stored", "editable", "draft_only", "omit"] = "stored",
 ):
     """Read original prose and identities without loading the materials snapshot."""
     model = (ReportReading if include_html else ReportDiscussion) if discussion else ReportPreview
-    fields, projection = _report_projection(model)
+    fields, projection = _report_projection(model, include_narrative=narrative != "omit")
     with researches.database.session() as session:
         study = researches.owned(session, owner, research_id)
         query = select(projection, TaskRow.id, follows_adoption()).select_from(ReportRow).outerjoin(
@@ -185,6 +192,10 @@ def read_report_preview(
             value.pop("judgment_citations"), origin
         )
         changes = _report_changes(session, study, citations)
+        if narrative == "editable" and value["publication"] != "snapshot":
+            ReportDraft.from_saved(value.get("narrative"), citations=citations)
+        if narrative == "draft_only" and value["publication"] != "draft":
+            value.pop("narrative", None)
         direct = evidence_updates(session, research_id, report_id, current=current).get(report_id)
         passages = affected_passages(changes, direct)
         if discussion:
@@ -336,8 +347,9 @@ def _check_report_artifacts(researches, owner, research_id, materials, session):
         raise InvalidInputError(str(error)) from error
 
 
-def _check_report_sources(materials):
-    draft = ReportDraft.model_validate(materials.narrative)
+def _check_report_sources(materials, draft=None):
+    if draft is None:
+        draft = ReportDraft.from_saved(materials.narrative, citations=materials.judgment_citations)
     issues = report_source_issues(draft, materials.evidence)
     if issues:
         locations = ", ".join(dict.fromkeys(issue["claim_path"] for issue in issues))
@@ -443,23 +455,42 @@ def publish_saved_report(
     with researches.database.session() as session:
         session.execute(sql_text("BEGIN IMMEDIATE"))
         current = researches.owned(session, owner, research_id)
-        task = researches.check_task(session, research_id, task_context)
+        try:
+            task = researches.check_task(session, research_id, task_context)
+            check_operation(session, task, {"report"})
+        except StaleVersionError:
+            # A concurrent publisher may have closed the mandate under the same lock.
+            # Only acknowledge the exact committed handover. Never resume a write.
+            from grammosaic.research.task_admission import yield_if_queued
+
+            if not delegation_id or not report_id:
+                raise
+            task = researches.check_task(session, research_id, task_context, existing_run=True)
+            yield_if_queued(session, task, during_write=True)
+            if (
+                task.payload.get("delegation_id") != delegation_id
+                or confirmed_handover(session, task) != report_id
+            ):
+                raise
+            report = ProgressReport.model_validate(session.get(ReportRow, report_id).payload)
+            if report.materials.closure_record_id != closure_record_id:
+                raise
+            return _annotated(session, report)
+
         row = session.get(ReportRow, report_id)
         if row is None or row.research_id != research_id:
             raise NotFoundError("研究中找不到这份报告。")
         if row.payload.get("proposal"):
             raise ConflictError("修订建议由研究者对照原文后采用，助手不能直接发布。")
-        report = ProgressReport.model_validate(row.payload)
+        if row.payload["publication"] == "draft":
+            report, draft = editable_report(row.payload)
+        else:
+            report, draft = ProgressReport.model_validate(row.payload), None
         if delegation_id is None:
             _require_bounded_report_request(session, current, task, row, report)
             if report.publication == "published":
                 return _annotated(session, report)
         else:
-            if (
-                row.payload.get("final_for_delegation_id") == delegation_id
-                and task.payload.get("delegation_id") == delegation_id
-            ):
-                return _annotated(session, report)
             delegation = active_for_task(current, task)
             if delegation is None or delegation["id"] != delegation_id:
                 raise ConflictError("报告必须来自当前研究委托。")
@@ -487,7 +518,7 @@ def publish_saved_report(
             records = read_records(session, current)
             check_current(citations, records, report_id=report_id)
         check_sample_scope(session, research_id, report.materials)
-        _check_report_sources(report.materials)
+        _check_report_sources(report.materials, draft)
         _check_report_artifacts(researches, owner, research_id, report.materials, session)
         if delegation_id is not None:
             _require_mandate_closure(
@@ -699,6 +730,9 @@ def generate_report(
         session.execute(sql_text("BEGIN IMMEDIATE"))
         record = researches.owned(session, owner, research_id)
         task = researches.check_task(session, research_id, task_context)
+        if task is not None:
+            effect = "report_suggestion" if suggestion is not None else "report"
+            check_operation(session, task, {effect})
         if materials.judgment_citations or review is not None:
             from grammosaic.research.records import read_records
 
@@ -755,6 +789,18 @@ def generate_report(
         proposal = None
         if narrative is not None:
             report.edition = next_edition(session, research_id, revision_of)
+            previous = None
+            if revision_of:
+                prior = session.scalar(
+                    select(ReportRow.payload["materials"]["narrative"]).where(
+                        ReportRow.id == revision_of, ReportRow.research_id == research_id
+                    )
+                )
+                previous = ReportDraft.from_saved(prior)
+            try:
+                narrative.check_origin(previous)
+            except ReportContentError as error:
+                raise InvalidInputError(str(error)) from error
             if report.edition.previous_id:
                 from grammosaic.app.report_revisions import record_changes
 

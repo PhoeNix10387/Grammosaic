@@ -201,8 +201,8 @@ save('control',7)
         seed(service, study, derived, [], parents=[link], scope_basis="current")
         decide(client, root, "apply", question_id=a, record_id=derived)
 
-    first = ReportCitation(claim_path="/paragraphs/0", record_id="original", question_id=a)
-    second = ReportCitation(claim_path="/paragraphs/1", record_id="original", question_id=b)
+    first = ReportCitation(claim_path="p_0000000000000001", record_id="original", question_id=a)
+    second = ReportCitation(claim_path="p_0000000000000002", record_id="original", question_id=b)
     historical = first.model_copy(update={"use": "historical"})
     edition = [first.model_dump(), second.model_dump()]
     check_current([first, second], [read(service, owner, study, "original")])

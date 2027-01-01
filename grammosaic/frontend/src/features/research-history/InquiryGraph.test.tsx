@@ -1280,3 +1280,56 @@ it("keeps failed comparisons, distinguishes targets and opens the exact rows beh
   fireEvent.click(screen.getByText("返回研究图"));
   expect(screen.getByText("比较方案")).toBeTruthy();
 });
+
+it("marks a challenged judgment once, keeping a branch alert for hidden objections", () => {
+  const challenged = finding("judgment", ["one"], ["b"], {
+    positions: [{ ...position("one", true), researcher_confirmed: true, argument_roles: ["challenge"] }],
+  });
+  const graph = { ...study, items: [question("one", ["b"])], findings: [challenged], pending_questions: ["one"] };
+  const changes = graphChanges(study, graph);
+  const props = { onSelect: vi.fn(), onOpen: vi.fn(), changes };
+  const view = render(<InquiryMap {...props} overview={graph} />);
+  const card = () => view.container.querySelector(".graph-branch")!.textContent!;
+  expect(card().match(/复核/g)).toHaveLength(1);
+  expect(card()).toContain("判断待复核");
+  view.rerender(<InquiryMap {...props} overview={{
+    ...graph, findings: [challenged, { ...challenged, id: "also-pending" }],
+  }} />);
+  expect(view.container.querySelector(".graph-branch-head")?.textContent).toContain("需复核");
+});
+
+it("places an analysis used only in one objection solely on that question", () => {
+  const graph: InquiryOverview = {
+    ...study, items: [question("one", []), question("two", [])], analyses: [study.analyses[1]],
+    findings: [{ ...synthesis, analysis_ids: [], cited_analysis_ids: [], positions: [
+      position("one"),
+      { ...position("two"), status: "pending", argument_roles: ["challenge"], argument_analysis_ids: ["b"] },
+    ] }],
+  };
+  const [card] = graphPage(graph, "one", false, 0, 1200).cards;
+  expect(card.here.map(item => item.q.id)).toEqual(["two"]);
+  expect(card.reading.fact).toBeUndefined();
+});
+
+it("keeps opposite roles of one source local to their questions, including after review", () => {
+  const items = [question("one", ["b"]), question("two", ["b"])];
+  for (const item of items) item.content.uses![0].role = "support";
+  const graph = (reviewed: boolean): InquiryOverview => ({
+    ...study, items, analyses: [study.analyses[1]],
+    findings: [{ ...synthesis, analysis_ids: ["b"], cited_analysis_ids: ["b"], positions: [
+      { ...position("one"), argument_roles: ["support"] },
+      { ...position("two"), argument_roles: reviewed ? ["limit"] : ["challenge"] },
+    ] }],
+  });
+  const props = { onSelect: vi.fn(), onOpen: vi.fn() };
+  const view = render(<InquiryMap {...props} overview={graph(false)} />);
+  expect(screen.getByText("查看支持依据")).toBeTruthy();
+  expect(screen.getByText("查看质疑")).toBeTruthy();
+  expect(graphPage(graph(false), "two", false, 0, 1200).visible[0].usage).toBeUndefined();
+  expect(graphChanges(graph(false), graph(true))).toEqual([
+    expect.objectContaining({ kind: "judgment", question: "two" }),
+  ]);
+  view.rerender(<InquiryMap {...props} overview={graph(true)} />);
+  expect(screen.getByText("查看限制")).toBeTruthy();
+  expect(screen.queryByText("查看质疑")).toBeNull();
+});

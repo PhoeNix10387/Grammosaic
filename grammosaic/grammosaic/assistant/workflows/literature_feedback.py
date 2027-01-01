@@ -497,7 +497,10 @@ def literature_catalogue_view(result, *, all_items=False):
             "reading_note": note,
         }
     selected = query.get("work_ids") is not None
-    bibliography_fields = {"title", "authors", "year", "venue", "doi", "bibliographic_url"}
+    bibliography_fields = {
+        "title", "authors", "year", "venue", "doi", "bibliographic_url",
+        "edition", "isbn", "volume", "issue", "publisher", "pages",
+    }
     term = query.get("query", "").strip()
     title = "" if selected or doi(term) else " ".join(term.casefold().split())
     main = _main_title(term) if title else ""
@@ -520,13 +523,24 @@ def literature_catalogue_view(result, *, all_items=False):
         base = result["result_ref"] + f"#/data/items/{index}"
         metadata = item.get("metadata") or {}
         document = item.get("document_id") if item.get("readable") else None
+        release = (result.get("resource_versions") or {}).get("literature")
+        page_source = {}
+        if (
+            release and item.get("document_id") and item.get("file_available")
+            and item.get("source_format") == "pdf" and item.get("file_sha256")
+        ):
+            page_source = {
+                "page_source": {"kind": "library", "id": item["document_id"], "release": release}
+            }
         rows.append(
             {
                 **{
                     key: value
                     for key, value in item.items()
-                    if key != "matched_chapters" and (key != "canonical_work_id" or value not in (None, item["work_id"]))
+                    if key not in {"matched_chapters", "file_sha256"}
+                    and (key != "canonical_work_id" or value not in (None, item["work_id"]))
                 },
+                **page_source,
                 "metadata": (
                     dict(metadata)
                     if selected
@@ -572,8 +586,9 @@ def literature_catalogue_view(result, *, all_items=False):
                 result["result_ref"] + "#/data/study_matches"
             )
         view["reading_note"] = (
-            "Library entries and study candidates are separate. Study lookup covers literature "
-            "filenames, available PDF metadata and saved web titles or DOIs. No live search. "
+            "Library entries and study candidates are separate. same_file_as matches exact file "
+            "bytes, not independent observations. page_source locates a PDF for authorized "
+            "evidence.page reads by physical page. No live search. "
             "Check author, edition and relevant passage via read. A search hit or matching "
             "title alone does not establish the original wording."
         )
@@ -622,7 +637,11 @@ def literature_reading(value, reference):
     return {
         "source": citation_preview({
             key: source[key]
-            for key in ("kind", "work_id", "document_id", "title", "authors", "year", "venue", "doi", "doi_conflict", "url", "chapter")
+            for key in (
+                "kind", "work_id", "document_id", "title", "authors", "year", "venue",
+                "doi", "doi_conflict", "url", "chapter", "edition", "volume", "issue",
+                "isbn", "publisher", "pages",
+            )
             if source.get(key) not in (None, [], "")
         }),
         "reading": {

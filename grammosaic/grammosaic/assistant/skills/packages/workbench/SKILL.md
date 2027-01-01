@@ -20,10 +20,12 @@ Saving guidance leaves its implementation open. An operation's optional `operati
 
 ## Findings and corrections
 
-Use `research.memory` to locate missing judgments and `research.record.read` for detail. Save consequential findings or reasons with `research.record.save`. Preserve qualifications and link the original evidence and targets. Use `related_record_ids` for support, `challenges_record_ids` for objections and `motivates` for work actually prompted. Check disputed source facts against the original.
+To resume a line of work, locate the finding via `research.memory` and inspect its basis with `research.record.read`. Check which version and expert guidance the work actually used. Follow later corrections to the affected uses in `workbench/history`.
+
+Save consequential findings or reasons with `research.record.save`. Preserve qualifications, original evidence and targets. Use `related_record_ids` for support, `challenges_record_ids` for objections and `motivates` for work actually prompted. Check disputed facts against the original.
 
 For a finding that depends on an adopted material, record its exact adoption, relevant aspects and reason in `material_dependencies`. A material target identifies only the subject. Compare `pending_impacts` with the evidence. A changed missing-value interpretation may affect no members of a frozen sample. For an inherited impact, check the upstream `check_record_id` once. Otherwise check the affected finding. In `judgment_review`, include only the examined `trigger_record_id` values in `trigger_record_ids`. Recalculate only when justified by the effect and authorized.
 
-For a finding already used in a question, reassess that use. Reserve `supersedes` for correcting or retiring an unassigned record. See `workbench/history` for question-specific decisions, shared facts and activities.
+Reassess a finding in the question that uses it. Reserve `supersedes` for correcting or retiring an unassigned record.
 
 Use `workbench/visualization` to choose or interpret a view, `workbench/chart-format` for native charts and `workbench/operations` for interface directions.

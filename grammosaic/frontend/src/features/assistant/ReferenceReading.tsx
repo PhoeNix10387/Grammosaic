@@ -5,6 +5,7 @@ import { memberFocusLabel, sameUpload, uploadReference } from "../code/chartMemb
 import { DomainVisualizationReading } from "../samples/LazyDomainVisualization";
 import { CodeRunReading, CodeSelectionSource } from "../code/CodeRunsPanel";
 import { FileReferenceReading } from "../files/DiscussionFiles";
+import { ProjectReferenceReading } from "../files/ProjectReader";
 import { OriginalSelection } from "../evidence/EvidenceReader";
 import { uploadLocation, type UploadReference } from "../files/discussionFiles";
 import { SavedReportPreview } from "../report/SavedReportPreview";
@@ -513,6 +514,9 @@ export function ReferenceReading({
     <div
       className={`reference-reading${snapshot.kind === "report" ? " reference-reading-report" : ""}`}
     >
+      {snapshot.kind === "project" && (
+        <ProjectReferenceReading research={research} project={snapshot.value} />
+      )}
       {snapshot.kind === "upload" && (snapshot.request.row_indices ? (
         <UploadRows research={research} source={snapshot.request} />
       ) : (

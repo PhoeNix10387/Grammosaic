@@ -319,6 +319,10 @@ function Finding({
   const use = position(fact, question?.id);
   const pending = use?.status === "pending";
   const name = findingLabel(fact, use);
+  const rolesHere = use?.argument_roles;
+  const inspectLabel = rolesHere?.includes("challenge") || use?.decision === "challenge" ? "查看质疑"
+    : rolesHere?.includes("limit") ? "查看限制"
+    : rolesHere?.includes("support") ? "查看支持依据" : "查看依据";
   const scopeLabel = judgmentScope(use);
   const detail = () => inspect(combined ? { combined: fact.id } : { question: question?.id, record: fact.id });
   return (
@@ -335,7 +339,7 @@ function Finding({
               {progress.label}
             </b>
           )}
-          {use?.researcher_confirmed ? name : scope?.label ?? (pending && progress?.review ? "" : name)}
+          {pending && progress?.review ? null : use?.researcher_confirmed ? name : scope?.label ?? name}
           {scopeLabel && `　${scopeLabel}`}
           {multi && question && <span title={question.content.text}>{question.content.text}</span>}
           {count > 1 && (
@@ -345,7 +349,7 @@ function Finding({
           )}
         </span>
         <button type="button" className="graph-check" data-graph-action="basis" onClick={detail}>
-          查看依据 <Icon name="arrow-right" size={16} />
+          {inspectLabel} <Icon name="arrow-right" size={16} />
         </button>
       </div>
       <button
@@ -848,6 +852,8 @@ export function InquiryMap({
                   data-single={questions.length === 1 || undefined}>
                   {branches.map((q,i) => {
                     const reading = !common && displayed.find(d=>d.q===q);
+                    const reviewOnCard = reading && position(reading.facts[0], q.id)?.status === "pending"
+                      && !reading.facts.slice(1).some(f => position(f, q.id)?.status === "pending");
                     return (
                     <section key={q.id} className="graph-branch" data-port={q.id}
                       data-material={materialHighlights?.has(q.id) ? materialHighlights.get(q.id)?.used ? "used" : "related" : undefined}
@@ -867,7 +873,7 @@ export function InquiryMap({
                       {questionMark(q.id) && !overview.pending_questions?.includes(q.id) ? (
                         <small className="graph-delta">{questionMark(q.id)?.label}</small>
                       ) : overview.pending_questions?.includes(q.id) ? (
-                        <small>需复核</small>
+                        !reviewOnCard && <small>需复核</small>
                       ) : (
                         branches.length > 1 && prompt(q) && <small className="unexplored">尚无分析</small>
                       )}

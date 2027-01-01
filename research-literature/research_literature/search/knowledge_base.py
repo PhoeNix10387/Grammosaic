@@ -223,7 +223,9 @@ class LiteratureKnowledgeBase:
         )
         return keyword, bool(keyword and _inside(self.folder, "vectors.npy").is_file())
 
-    def availability(self, document_id: str | None, *, include_search=True) -> dict:
+    def availability(
+        self, document_id: str | None, *, include_search=True, include_identity=False
+    ) -> dict:
         """Installed capabilities within the caller's checked catalogue snapshot."""
         row = (
             self.catalog.execute(
@@ -232,12 +234,18 @@ class LiteratureKnowledgeBase:
             if document_id
             else None
         )
-        file_available = bool(row and _inside(self.root, row["source_path"]).is_file())
+        path = _inside(self.root, row["source_path"]) if row and row["source_path"] else None
+        file_available = bool(path and path.is_file())
         item = self.documents.get(document_id)
         if item and row and item["file_sha256"] != row["sha256"]:
             raise ValueError("Selected document content identity changed")
         readable = bool(item and _inside(self.root, item["relative_path"]).is_file())
         basic = {"file_available": file_available, "readable": readable}
+        if include_identity and row:
+            if row["sha256"]:
+                basic["file_sha256"] = row["sha256"]
+            if path and path.suffix:
+                basic["source_format"] = path.suffix.removeprefix(".").lower()
         if not include_search:
             return basic
         keyword, semantic = self._search_files if readable else (False, False)
@@ -468,7 +476,7 @@ class LiteratureKnowledgeBase:
                     "canonical_work_id": row["canonical_work_id"],
                     "document_id": row["selected_document_id"],
                     "status": row["status"],
-                    **self.availability(row["selected_document_id"]),
+                    **self.availability(row["selected_document_id"], include_identity=True),
                 }
             )
         self.check()
@@ -577,8 +585,9 @@ class LiteratureKnowledgeBase:
     def _source(self, hit: dict) -> dict:
         row = self.catalog.execute(
             "SELECT d.work_id,d.sha256,d.source_path,d.title,d.authors,d.year,"
-            "d.doi,d.venue,c.record "
-            "FROM documents d LEFT JOIN work_classifications c USING(work_id) "
+            "d.doi,d.venue,c.record,w.payload "
+            "FROM documents d JOIN works w USING(work_id) "
+            "LEFT JOIN work_classifications c USING(work_id) "
             "WHERE d.document_id=?",
             (hit["document_id"],),
         ).fetchone()
@@ -608,6 +617,10 @@ class LiteratureKnowledgeBase:
                 if key in {"categories", "priority", "reason"}
             },
         }
+        metadata = json.loads(row["payload"])
+        for key in ("edition", "isbn", "publisher", "volume", "issue", "pages"):
+            if metadata.get(key):
+                source[key] = metadata[key]
         if reading_id := self.documents.get(hit["document_id"], {}).get("reading_id"):
             source["reading_id"] = reading_id
         if source_format == "pdf":

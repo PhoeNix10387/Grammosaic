@@ -11,43 +11,45 @@ const mark = (id: string) =>
 const report = {
   id: "rep", research_id: "s",
   html: `<!doctype html><nav aria-label="报告目录"><a href="#research-findings">发现</a><a href="#research-sources">文献</a></nav>
-  <section id="research-findings"><article class="finding"><h3>样本比较</h3>
+  <section id="research-findings"><div class="report-article"><h3>样本比较</h3>
   <div class="report-claim"><p>观察到的差异。<span class="evidence-links"><a id="cite" href="#source">文献</a>${mark("a")}</span></p>
   <p class="qualification">本次使用等权。</p></div><span data-cited-judgment="a"></span>
   <p class="judgment-limit qualification">条件　首尾差</p><p class="judgment-limit qualification">尚有异议　样本范围</p>
   <div class="report-figure">图 1</div>${mark("b")}
-  <p class="report-attachment"><a download="table.csv" href="data:text/csv,1">表</a></p>${mark("c")}</article></section>
+  <p class="report-attachment"><a download="table.csv" href="data:text/csv,1">表</a></p>${mark("c")}</div></section>
   <section id="research-sources"><h2>文献</h2><ol><li>例证<div class="source-position" id="source"><a class="citation-return" href="#cite">返回正文</a></div></li></ol></section>`,
 } as ProgressReport;
 
-it("moves files while keeping both the author's and the cited judgment's constraints beside the finding", () => {
+it("keeps standalone attachments apart from the preceding claim and retains both the author's and the cited judgment's constraints beside the finding", () => {
   const doc = new DOMParser().parseFromString(report.html, "text/html");
   linkReportOriginals(doc, report);
   expect(arrangeReportNotes(doc)).toBe(true);
   expect(arrangeReportNotes(doc)).toBe(false);
   expect(doc.querySelector(".report-note-call")?.getAttribute("href")).toBe("#report-note-1");
-  expect(doc.querySelector(".finding .judgment-limit")?.textContent).toBe("条件　首尾差");
-  expect(doc.querySelector(".finding .report-claim .qualification")?.textContent).toBe("本次使用等权。");
+  expect(doc.querySelector(".report-article .judgment-limit")?.textContent).toBe("条件　首尾差");
+  expect(doc.querySelector(".report-article .report-claim .qualification")?.textContent).toBe("本次使用等权。");
   expect(doc.querySelector("#report-note-1 .qualification")).toBeNull();
-  expect(doc.querySelector(".finding")?.textContent).toContain("尚有异议");
-  expect(doc.querySelector(".finding [data-cited-judgment]")).toBeTruthy();
-  expect(doc.querySelector(".finding [data-basis]")?.getAttribute("data-basis")).toBe("1");
+  expect(doc.querySelector(".report-article")?.textContent).toContain("尚有异议");
+  expect(doc.querySelector(".report-article [data-cited-judgment]")).toBeTruthy();
+  expect(doc.querySelector(".report-article [data-basis]")?.getAttribute("data-basis")).toBe("1");
   const attachment = doc.querySelector("#report-note-call-1");
-  expect(attachment?.textContent).toBe("[附件 1]");
-  expect(attachment?.getAttribute("aria-label")).toBe("查看附件与依据 1");
-  expect(doc.querySelector("#report-note-1 a[download]")).toBeTruthy();
+  expect(attachment?.textContent).toBe("[1]");
+  expect(attachment?.getAttribute("aria-label")).toBe("查看注释与依据 1");
+  expect(doc.querySelector("#report-note-1 a[download]")).toBeNull();
+  expect(doc.querySelector(".report-article .report-attachment a[download]")?.textContent)
+    .toBe("下载 table.csv");
   expect(doc.querySelector("#report-notes #cite")?.getAttribute("href")).toBe("#source");
   expect(doc.querySelector(".citation-return")?.getAttribute("href")).toBe("#report-note-call-1");
-  expect(doc.querySelectorAll("#report-notes [data-basis]")).toHaveLength(2);
+  expect(doc.querySelectorAll("#report-notes [data-basis]")).toHaveLength(1);
   expect(reportOriginal(report, 2)).toEqual({kind:"evidence",target:{kind:"record",id:"c"}});
 });
 
 it("retains the same note and source destinations in the portable reading copy without internal links", () => {
   const doc = new DOMParser().parseFromString(standaloneReportHtml(report), "text/html");
   expect(doc.querySelector("[data-workbench-object], [data-cited-judgment], [data-basis]")).toBeNull();
-  expect(doc.querySelector(".finding .report-attachment")).toBeNull();
-  expect(doc.querySelector(".finding")?.textContent).toContain("本次使用等权");
-  expect(doc.querySelector(".finding")?.textContent).toContain("条件　首尾差");
+  expect(doc.querySelector(".report-article .report-attachment")).toBeTruthy();
+  expect(doc.querySelector(".report-article")?.textContent).toContain("本次使用等权");
+  expect(doc.querySelector(".report-article")?.textContent).toContain("条件　首尾差");
   for (const a of doc.querySelectorAll<HTMLAnchorElement>('a[href^="#"]'))
     expect(doc.getElementById(a.hash.slice(1))).toBeTruthy();
 });
@@ -83,10 +85,10 @@ it("keeps prose and citations without repeating claim categories in text or note
 it("distinguishes identically named originals, combines only exact repeats and preserves file bytes", () => {
   const file = (run: string) =>
     `<span hidden data-workbench-object='{"kind":"code","id":"${run}","artifact_name":"list.csv"}'>查看 list.csv</span>`;
-  const source = { ...report, html: `<section><article class="finding"><h3>名单</h3>
+  const source = { ...report, html: `<section><div class="report-article"><h3>名单</h3>
     <div class="report-claim"><p>范围<span class="evidence-links">${mark("x")}${mark("y")}${file("a")}${file("b")}</span></p></div>
     <p class="report-attachment"><a download="list.csv" href="data:text/csv,1">下载：每组语言的清单</a></p>${file("a")}
-    </article></section>` };
+    </div></section>` };
   const doc = new DOMParser().parseFromString(source.html, "text/html");
   linkReportOriginals(doc, source);
   arrangeReportNotes(doc);

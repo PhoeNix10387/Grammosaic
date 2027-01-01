@@ -1,5 +1,4 @@
 """Synthetic saved execution completion creates ordinary durable child turns only."""
-# ruff: noqa: F401,F811
 
 from uuid import uuid4
 
@@ -8,7 +7,6 @@ import pytest
 from grammosaic.assistant.tasks.code_continuation import (
     after_turn,
     completed_run_reads,
-    install,
     recover_deliveries,
 )
 from grammosaic.assistant.tasks.store import StartTask
@@ -17,82 +15,11 @@ from grammosaic.platform.time import utc_now_iso
 from grammosaic.research.code import CodeRun, read_run
 from grammosaic.research.delegations import ResearchDelegation
 from grammosaic.storage.workspace import CodeRunRow, ResearchRecord, TaskRow
+from tests.fixtures.assistant.job_delivery import continuation as continuation
+from tests.fixtures.assistant.job_delivery import research_scope
 from tests.fixtures.assistant.native import current_frame, response
-from tests.fixtures.workspace import ManualExecutor, clients, create
-
-
-@pytest.fixture
-def continuation(clients, monkeypatch, request):
-    client, _, _ = clients
-    research = create(client)
-    runtime = client.app.state.assistant
-    service = runtime.store.service
-    owner = client.get("/api/auth/me").json()["id"]
-    pool = ManualExecutor()
-    monkeypatch.setattr(runtime.turns, "pool", pool)
-    submitted = []
-    monkeypatch.setattr(runtime, "submit", lambda *args: submitted.append(args))
-    source = runtime.store.command(
-        owner,
-        research["id"],
-        "start",
-        StartTask(
-            operation_id=uuid4().hex,
-            expected_version=research["version"],
-            origin=getattr(request, "param", "user"),
-            question="Inspect the existing synthetic table and explain the requested chart.",
-        ),
-    )
-    context = {"task_id": source["id"], "generation": source["generation"]}
-    install(runtime)
-
-    runs = []
-
-    def status(value):
-        with service.database.session() as session:
-            row = session.get(TaskRow, source["id"])
-            row.status = value
-            if value == "succeeded":
-                row.payload = {
-                    **row.payload,
-                    "result": {
-                        "disposition": "wait_background",
-                        "delivery": {
-                            "status": "partial",
-                            "items": [{"id": "pending:" + i, "state": "blocked"} for i in runs],
-                        },
-                    },
-                }
-            session.commit()
-
-    def run(value="succeeded"):
-        identity = uuid4().hex
-        item = CodeRun(
-            id=identity,
-            research_id=research["id"],
-            operation_id=identity,
-            title="Synthetic saved calculation",
-            language="python",
-            code="pass",
-            background=True,
-            status=value,
-            created_at=utc_now_iso(),
-            error="large saved failure" * 100 if value == "failed" else None,
-        )
-        with service.database.session() as session:
-            session.add(
-                CodeRunRow(
-                    id=identity,
-                    research_id=research["id"],
-                    operation_id=identity,
-                    payload={**item.model_dump(mode="json"), "task_context": context},
-                )
-            )
-            session.commit()
-        runs.append(identity)
-        return identity
-
-    return runtime, service, owner, research, source, context, pool, submitted, status, run
+from tests.fixtures.workspace import ManualExecutor, create
+from tests.fixtures.workspace import clients as clients
 
 
 def test_current_work_reads_only_its_background_index_and_skips_unrelated_payloads(continuation):
@@ -766,27 +693,6 @@ def test_normal_turn_and_shutdown_do_not_schedule_continuation_workers(continuat
     after_turn(runtime, owner, research["id"], source["id"], source["generation"])
     assert pool.jobs == []
     assert submitted == []
-
-
-def research_scope(continuation):
-    runtime, service, owner, research, source, context, *_ = continuation
-    with service.database.session() as session:
-        value = ResearchDelegation(
-            id=uuid4().hex,
-            request=source["question"],
-            origin="user_message",
-            status="active",
-            task_id=source["id"],
-            source_task_id=source["id"],
-            created_at=utc_now_iso(),
-            updated_at=utc_now_iso(),
-        ).model_dump(mode="json")
-        row = session.get(TaskRow, source["id"])
-        row.payload = {**row.payload, "delegation_id": value["id"]}
-        record = session.get(ResearchRecord, research["id"])
-        record.payload = {**record.payload, "delegations": [value]}
-        session.commit()
-    return value
 
 
 @pytest.mark.parametrize("user_state", ["running", "waiting_for_input"])
@@ -1791,3 +1697,36 @@ def test_grouped_wait_joins_inherited_and_new_runs_only_on_this_branch(continuat
     with service.database.session() as session:
         reads = completed_run_reads(session, rid, submitted[1][-1]["id"])
         assert {r["run_id"] for r in reads} == {fresh, inherited}
+
+
+def test_stopping_mandate_retires_undelivered_result_even_after_resume(continuation):
+    from grammosaic.research.background_work import mark
+    from grammosaic.research.delegations import control
+    from grammosaic.research.objects import Operation
+
+    runtime, service, owner, study, source, context, pool, submitted, status, run = continuation
+    rid = study["id"]
+    mandate = research_scope(continuation)
+    pending, late = run(), run()
+    status("succeeded")
+    with service.database.session() as session:
+        mark(session.get(CodeRunRow, pending), mandate["id"])
+        session.commit()
+    for resume in (False, True):
+        control(
+            service, owner, rid, mandate["id"], Operation(operation_id=uuid4().hex), resume=resume,
+        )
+    (resumed,) = submitted
+    child = resumed[-1]
+    assert runtime.store.write(
+        child["id"], 1, "result", {"disposition": "answer", "text": "继续核查。"},
+        status="succeeded",
+    )
+    submitted.clear()
+    for identity in (pending, late):
+        service.code_completed(owner, rid, identity, context)
+        pool.drain()
+        assert read_run(service, owner, rid, identity).status == "succeeded"
+    after_turn(runtime, owner, rid, child["id"], 1)
+    pool.drain()
+    assert submitted == []

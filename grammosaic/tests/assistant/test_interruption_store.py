@@ -10,6 +10,52 @@ from tests.fixtures.assistant.actions import action_lab, clients, start, task
 from tests.fixtures.workspace import op
 
 
+def test_independent_draft_survives_a_race_and_cannot_resume_the_old_thread(action_lab):
+    from grammosaic.assistant.tasks.session import recent_history
+    from grammosaic.assistant.tasks.store import StartTask
+    from grammosaic.errors import InvalidInputError
+
+    lab = action_lab
+    research_id = lab.research["id"]
+    store = lab.runtime.store
+    source = start(lab, "讨论甲里的暂定解释")
+    draft = StartTask(**op(
+        question="从另一处证据开始", expected_version=lab.research["version"],
+        new_discussion=True,
+    ))
+
+    def send(body):
+        return store.command(lab.owner, research_id, "start", body)
+
+    with pytest.raises(ConflictError, match="当前任务"):
+        send(draft)
+    assert store.live(source["id"], 1)
+    assert store.write(source["id"], 1, "result", {"text": "甲的回复"}, status="succeeded")
+    for conflict in (
+        {"parent_id": source["id"]}, {"parent_message_event_id": 1},
+        {"recommendation_index": 0}, {"origin": "initial_question"},
+    ):
+        with pytest.raises(InvalidInputError, match="另起讨论"):
+            send(draft.model_copy(update=conflict))
+    fresh = send(draft)
+    assert send(draft) == fresh
+    with pytest.raises(ConflictError, match="Operation ID reused"):
+        send(draft.model_copy(update={"new_discussion": False}))
+    assert not fresh["parent_id"] and not fresh.get("interrupted_work")
+
+    def history(row):
+        history = recent_history(lab.service, lab.owner, research_id, row["id"])
+        return {entry["task_id"] for entry in history}
+
+    assert not history(fresh)
+    assert store.write(fresh["id"], 1, "result", {"text": "乙的回复"}, status="succeeded")
+    back = start(lab, "回到讨论甲", parent_id=source["id"])
+    assert history(back) == {source["id"]}
+    assert store.write(back["id"], 1, "result", {"text": "继续解释"}, status="succeeded")
+    again = start(lab, "只按刚才引的另一处证据", parent_id=fresh["id"])
+    assert history(again) == {fresh["id"]}
+
+
 def test_duplicate_stop_receipt_cannot_cancel_a_resumed_attempt(action_lab):
     from tests.fixtures.assistant.actions import tools
 

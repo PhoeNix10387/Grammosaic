@@ -307,12 +307,21 @@ def test_web_receipt_to_shelf_next_task_record_and_report(
         "workspace.report.generate",
         report={
             "title": "WALS source note",
-            "answer": {
-                "text": "The returned snippet identifies the WALS publisher.",
-                "basis": "source",
-                "qualification": "Search snippet only; full page text has not been supplied.",
-                "evidence_refs": [reread.result_ref],
-            },
+            "blocks": [
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        {
+                            "text": "The returned snippet identifies the WALS publisher.",
+                            "basis": "source",
+                            "qualification": (
+                                "Search snippet only; full page text has not been supplied."
+                            ),
+                            "evidence_refs": [reread.result_ref],
+                        }
+                    ],
+                }
+            ],
         },
     )
     document = reports.read_report(

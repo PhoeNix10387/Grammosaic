@@ -160,20 +160,17 @@ def test_report_freezes_domain_svg_and_original_object_without_later_reads(value
     draft = ReportDraft.model_validate(
         dict(
             title="Report",
-            answer=claim,
-            findings=[
+            blocks=[
+                {"kind": "paragraph", "claims": [claim]},
+                {"kind": "heading", "title": "Coverage"},
+                {"kind": "paragraph", "claims": [claim]},
                 dict(
-                    title="Coverage",
-                    claim=claim,
-                    visualizations=[
-                        dict(
-                            visualization_id=value.id,
-                            reading="map",
-                            object_keys=[value.data.observations[0].object_key],
-                            caption="Original saved coverage",
-                        )
-                    ],
-                )
+                    kind="visualization",
+                    visualization_id=value.id,
+                    reading="map",
+                    object_keys=[value.data.observations[0].object_key],
+                    caption="Original saved coverage",
+                ),
             ],
         )
     )
@@ -232,27 +229,27 @@ def test_report_domain_readings_reuse_one_source_without_repeating_population(va
     draft = ReportDraft.model_validate(
         dict(
             title="Several readings",
-            answer=claim,
-            findings=[
-                dict(
-                    title="First",
-                    claim=claim,
-                    visualizations=[
-                        dict(visualization_id=value.id, reading=reading, object_keys=selection)
-                        for reading in ("map", "sample", "missing")
-                    ],
+            blocks=[
+                {"kind": "paragraph", "claims": [claim]},
+                {"kind": "heading", "title": "First"},
+                {"kind": "paragraph", "claims": [claim]},
+                *(
+                    dict(
+                        kind="visualization",
+                        visualization_id=value.id,
+                        reading=reading,
+                        object_keys=selection,
+                    )
+                    for reading in ("map", "sample", "missing")
                 ),
+                {"kind": "heading", "title": "Repeat map"},
+                {"kind": "paragraph", "claims": [claim]},
                 dict(
-                    title="Repeat map",
-                    claim=claim,
-                    visualizations=[
-                        dict(
-                            visualization_id=value.id,
-                            reading="map",
-                            object_keys=selection,
-                            caption="New caption",
-                        )
-                    ],
+                    kind="visualization",
+                    visualization_id=value.id,
+                    reading="map",
+                    object_keys=selection,
+                    caption="New caption",
                 ),
             ],
         )
@@ -311,13 +308,11 @@ def test_report_domain_cache_keeps_distinct_view_identities_and_actual_default_r
     draft = ReportDraft.model_validate(
         dict(
             title="Two views",
-            answer=claim,
-            findings=[
-                dict(
-                    title="Originals",
-                    claim=claim,
-                    visualizations=[dict(visualization_id=identity) for identity in originals],
-                )
+            blocks=[
+                {"kind": "paragraph", "claims": [claim]},
+                {"kind": "heading", "title": "Originals"},
+                {"kind": "paragraph", "claims": [claim]},
+                *(dict(kind="visualization", visualization_id=identity) for identity in originals),
             ],
         )
     )

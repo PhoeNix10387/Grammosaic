@@ -214,3 +214,28 @@ def note(f):
     t = dict(kind="upload", id=source["id"], row_indices=[0], column="tag")
     (item,) = save(f, entry(t, statement="entry-note", scope="scope-note"))
     return item
+
+
+SECRET = "unpublished-observation-tq78p"
+
+
+def lend(f):
+    local, criterion = save(
+        f,
+        coding(
+            dict(
+                kind="manual",
+                records=[
+                    dict(language="1", category="?", why="unclear"),
+                    dict(language="2", category="Y", why=SECRET),
+                ],
+            )
+        ),
+        dict(kind="criterion", statement="判定 " + SECRET, title="同类"),
+    )
+    return ok(
+        f.a.post(
+            f.base + "/retain",
+            json=op(entries=[dict(id=item["id"], include="note") for item in (local, criterion)]),
+        )
+    )

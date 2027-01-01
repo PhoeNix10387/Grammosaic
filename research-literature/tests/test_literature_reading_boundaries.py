@@ -116,6 +116,26 @@ def test_text_and_material_available_without_parse_or_search_production_files(in
     assert material_metadata(root, "metadata", version)["readable"] is False
 
 
+def test_catalogue_pages_report_registered_file_identity_without_exposing_paths(installed):
+    root, _, _ = installed
+    original = root / "paper.pdf"
+    digest = sha256(original)
+    with LiteratureKnowledgeBase(root) as library:
+        rows = library.catalogue()
+        assert rows == [
+            library.catalogue_page(offset=i, limit=1)["items"][0] for i in range(len(rows))
+        ]
+        works = {row["work_id"]: row for row in rows}
+        assert works["paper"]["file_sha256"] == digest
+        assert works["paper"]["source_format"] == "pdf"
+        assert "source_path" not in works["paper"] and "pdf_path" not in works["paper"]
+        assert {"file_sha256", "source_format"}.isdisjoint(works["metadata"])
+        original.unlink()
+        paper, = library.catalogue(work_ids=["paper"])
+        assert paper["file_available"] is False
+        assert paper["file_sha256"] == digest and paper["source_format"] == "pdf"
+
+
 def test_pdf_and_catalogue_remain_available_without_text(installed):
     root, version, _ = installed
     (root / TEXT).unlink()
@@ -137,7 +157,8 @@ def test_catalogue_identifies_a_doi_without_collapsing_same_title_or_citing_work
     with sqlite3.connect(root / CATALOG) as db:
         db.execute(
             "UPDATE works SET payload=? WHERE work_id='paper'",
-            (json.dumps({"title": title, "year": 2001, "doi": "10.1234/abc"}),),
+            (json.dumps({"title": title, "year": 2001, "doi": "10.1234/abc",
+                          "edition": "first", "isbn": ["123"]}),),
         )
         db.execute(
             "UPDATE works SET payload=? WHERE work_id='metadata'",
@@ -153,6 +174,9 @@ def test_catalogue_identifies_a_doi_without_collapsing_same_title_or_citing_work
         json.dumps({"release": VERSION, "sha256": sha256(root / VERSION)})
     )
     with LiteratureKnowledgeBase(root) as library:
+        source = library.contents("document")["source"]
+        assert source["edition"] == "first" and source["isbn"] == ["123"]
+        assert "volume" not in source
         matches = library.catalogue(title)
         assert {row["metadata"]["year"]: row["readable"] for row in matches} == {
             2001: True, 2009: False,
@@ -282,9 +306,9 @@ def test_catalogue_paging_reads_only_requested_file_states_and_reuses_order(inst
     calls = []
     original = LiteratureKnowledgeBase.availability
 
-    def counted(library, did):
+    def counted(library, did, **options):
         calls.append(did)
-        return original(library, did)
+        return original(library, did, **options)
 
     monkeypatch.setattr(LiteratureKnowledgeBase, "availability", counted)
     with LiteratureKnowledgeBase(root) as library:

@@ -12,14 +12,22 @@ from grammosaic.platform.contracts import Model
 from grammosaic.platform.time import utc_now
 from grammosaic.research.objects import Operation
 from grammosaic.research.operation_receipts import read_receipt, request_digest
-from grammosaic.research.report_content import ReportDraft
-from grammosaic.research.report_contracts import ProgressReport
+from grammosaic.research.report_content import (
+    ReportDraft,
+    ReportExample,
+    ReportHeading,
+    ReportParagraph,
+    ReportQuotation,
+)
+from grammosaic.research.report_contracts import editable_report
 from grammosaic.research.report_editions import next_edition
 from grammosaic.research.report_evidence import report_origin, visible_report
 from grammosaic.research.report_judgments import DeliveredCitations
 from grammosaic.storage.workspace import ReceiptRecord, ReportRow, TaskRow
 
-FieldKind = Literal["title", "text", "qualification", "caption"]
+FieldKind = Literal[
+    "title", "text", "qualification", "caption", "translation", "locator", "transcription_note"
+]
 
 
 @dataclass(frozen=True)
@@ -36,14 +44,21 @@ class Wording:
 def wording(document: ReportDraft):
     """All editing surfaces use the same paths as scientific references."""
     yield Wording("title", document, "title")
-    for index, finding in enumerate(document.findings):
-        yield Wording(f"findings[{index}].title", finding, "title")
-    for path, part in document.located_parts():
-        if hasattr(part, "caption"):
-            yield Wording(path, part, "caption")
-        else:
-            yield Wording(path, part, "text")
-            yield Wording(path, part, "qualification")
+    for block in document.blocks:
+        if isinstance(block, ReportHeading):
+            yield Wording(block.id, block, "title")
+            continue
+        for part in block.claims if isinstance(block, ReportParagraph) else (block,):
+            if hasattr(part, "caption"):
+                yield Wording(part.id, part, "caption")
+                continue
+            yield Wording(part.id, part, "text")
+            yield Wording(part.id, part, "qualification")
+            if isinstance(part, ReportQuotation | ReportExample):
+                yield Wording(part.id, part, "translation")
+                yield Wording(part.id, part, "locator")
+            if isinstance(part, ReportExample):
+                yield Wording(part.id, part, "transcription_note")
 
 
 class EditableText(Model):
@@ -60,16 +75,21 @@ def saved_text(service, owner, rid, report_id):
     """Text alone suffices for an edit. Do not send the figures or their inputs."""
     with service.database.session() as session:
         service.require_owner(session, owner, rid)
-        body = session.scalar(
-            select(ReportRow.payload["materials"]["narrative"]).where(
+        materials = ReportRow.payload["materials"]
+        saved = session.execute(
+            select(
+                materials["narrative"], materials["judgment_citations"],
+                ReportRow.payload["publication"].as_string(),
+            ).where(
                 ReportRow.id == report_id, ReportRow.research_id == rid, visible_report()
             )
-        )
-        if not body:
+        ).one_or_none()
+        if saved is None or saved[2] == "snapshot":
             raise NotFoundError("找不到这版报告的正文。")
+    draft = ReportDraft.from_saved(saved[0], citations=saved[1])
     return [
         EditableText(path=item.path, field=item.field, before=item.value)
-        for item in wording(ReportDraft.model_validate(body))
+        for item in wording(draft)
         if item.value
     ]
 
@@ -101,11 +121,11 @@ def replace_text(service, owner, rid, report_id, command):
             raise NotFoundError("研究中找不到这份已交付的报告。")
         edition = next_edition(session, rid, report_id, editor="researcher")
         payload, origin = value
-        materials = ProgressReport.model_validate(payload).materials
+        report, draft = editable_report(payload)
+        materials = report.materials
         materials.judgment_citations = DeliveredCitations(session, rid).read(
             payload["materials"].get("judgment_citations"), origin
         )
-    draft = ReportDraft.model_validate(materials.narrative)
     field = next(
         (
             item

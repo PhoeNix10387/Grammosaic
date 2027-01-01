@@ -1,6 +1,7 @@
 """Bind deliveries to their actual replies, reports and saved editions."""
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal
@@ -16,8 +17,10 @@ from grammosaic.research.memory_contracts import ClosureReview
 from grammosaic.research.objects import VisualizationReference
 from grammosaic.research.path import PathTarget
 from grammosaic.research.records import read_records
+from grammosaic.research.report_content import part_field
 from grammosaic.research.report_editions import ReportEditionRef
 from grammosaic.research.report_evidence import visible_report
+from grammosaic.research.report_products import report_blocks, selected_products
 from grammosaic.storage.workspace import (
     CodeRunRow,
     EventRow,
@@ -65,8 +68,8 @@ def visualization_delivery_key(item):
     return json.dumps(reading, sort_keys=True)
 
 
-def visualization_delivery(artifact):
-    """Project a successful explicit delivery alongside its saved receipt."""
+def visualization_delivery(artifact, *, inline=False):
+    """A cited view can be opened without adding an automatic product for every read."""
     if not artifact or artifact.get("status") != "ok" or not artifact.get("result_ref"):
         return None
     tool = artifact["tool"]
@@ -74,12 +77,28 @@ def visualization_delivery(artifact):
         return None
     value = artifact["data"]["value"]
     if tool == "workspace.visualize":
-        title, selection = value["title"], value["reference"]
-    elif value.get("deliver") is True:
-        title, selection = value["value"]["title"], value["request"]
+        view, selection = value, value["reference"]
+    elif inline or value.get("deliver") is True:
+        view, selection = value["value"], value["request"]
     else:
         return None
     reference = VisualizationReference.model_validate(selection)
+    if inline and (
+        view.get("id") != reference.visualization_id
+        or view.get("research_id") != artifact["research_id"]
+    ):
+        return None
+    return DeliveryArtifact(
+        label=_view_label(reference, view["title"]),
+        target=PathTarget(
+            kind="visualization",
+            id=reference.visualization_id,
+            visualization_reading=reference,
+        ),
+    ).model_dump(mode="json")
+
+
+def _view_label(reference, title):
     mode = {
         "map": "地图", "phylogeny": "谱系", "linked": "地图与谱系",
         "missing": "缺失", "sample": "共同样本",
@@ -91,18 +110,30 @@ def visualization_delivery(artifact):
         focus = "所选覆盖组"
     if not focus and reference.object_keys:
         focus = f"已选 {len(reference.object_keys)} 个对象"
-    return DeliveryArtifact(
-        label="｜".join(dict.fromkeys(part for part in (mode, focus, title) if part)),
-        target=PathTarget(
-            kind="visualization",
-            id=reference.visualization_id,
-            visualization_reading=reference,
-        ),
-    ).model_dump(mode="json")
+    return "｜".join(dict.fromkeys(part for part in (mode, focus, title) if part))
+
+
+def _report_targets(narrative):
+    for part in selected_products(narrative):
+        if part_field(part, "kind") == "artifact":
+            target = PathTarget(
+                kind="code", id=part_field(part, "run_id"), artifact_name=part_field(part, "name"),
+            )
+        else:
+            identity = part_field(part, "visualization_id")
+            target = PathTarget(
+                kind="visualization", id=identity,
+                visualization_reading=VisualizationReference(
+                    visualization_id=identity, reading=part_field(part, "reading"),
+                    object_keys=part_field(part, "object_keys") or None,
+                ),
+            )
+        yield part_field(part, "caption"), target
 
 
 def _code_directory(
-    session, research_id, *, require_task=True, include_readable_files=False, run_ids=None
+    session, research_id, *, require_task=True, include_readable_files=False, run_ids=None,
+    include_all_files=False,
 ):
     paths = {
         "status": "status",
@@ -185,7 +216,7 @@ def _code_directory(
             )
         )
         .select_from(output)
-        .where(readable, current_output)
+        .where(current_output, *([] if include_all_files else [readable]))
         .correlate(rows)
         .scalar_subquery()
     )
@@ -236,35 +267,45 @@ def _current_task(tasks, task, generation):
     )
 
 
-def cited_script_runs(session, research_id, result):
-    """Resolve links as for the workbench, looking up only runs named in this reply."""
-    text = result.get("text") or ""
-    if not text or "[" not in text:
-        return []
-    files = {}
+def _linked_runs(research_id, text):
+    candidates = set()
     if "/files/" in text:
         prefix = f"/api/researches/{research_id}/code-runs/"
-        candidates = set()
         for link, _ in reply_citations(text):
             url = link.lstrip("\u200b\ufeff")
             if url.startswith(prefix):
                 run, marker, _ = url[len(prefix):].partition("/files/")
                 if run and marker and "/" not in run:
                     candidates.add(run)
-        if candidates:
-            outputs = list(_code_directory(
-                session, research_id, require_task=False, include_readable_files=True,
-                run_ids=candidates,
-            ))
-            origins = delivery_origins(session, research_id, task_ids={row[1] for row in outputs})
-            for run, task, _, artifacts, _, generation in outputs:
-                if not _current_task(origins, task, generation):
-                    continue
-                for item in artifacts or []:
-                    if item["url"] and _code_product_label(item):
-                        files[unquote(item["url"])] = PathTarget(
-                            kind="code", id=run, artifact_name=item["name"],
-                        )
+    return candidates
+
+
+def _reply_files(session, research_id, runs, *, all_files=False):
+    """Resolve current outputs in this study, never a name guessed from a URL."""
+    if not runs:
+        return
+    outputs = list(_code_directory(
+        session, research_id, require_task=False, include_readable_files=True,
+        run_ids=runs, include_all_files=all_files,
+    ))
+    origins = delivery_origins(session, research_id, task_ids={row[1] for row in outputs})
+    for run, task, _, artifacts, _, generation in outputs:
+        if _current_task(origins, task, generation):
+            for item in artifacts or []:
+                if _code_product_label(item):
+                    yield run, item["name"], item["url"]
+
+
+def cited_script_runs(session, research_id, result):
+    """Resolve links as for the workbench, looking up only runs named in this reply."""
+    text = result.get("text") or ""
+    if not text or "[" not in text:
+        return []
+    files = {
+        unquote(url): PathTarget(kind="code", id=run, artifact_name=name)
+        for run, name, url in _reply_files(session, research_id, _linked_runs(research_id, text))
+        if url
+    }
     products = ResearchDeliveries({}, files)._product_references(result)
     return sorted({identity for kind, identity, _ in products if kind == "code"})
 
@@ -287,22 +328,27 @@ class ResearchDeliveries:
                 links[href] = target
         return links
 
-    def _product_references(self, result):
+    def cited_targets(self, result):
+        """Only resolved links occurring in the actual reply, preserving selections."""
         text = result.get("text") or ""
         links = {
             **self.reply_links(text),
             **(result.get("inline_links") or result.get("reply_links") or {}),
         }
-        cited = set()
         for href, _ in reply_citations(text):
             if href not in links:
                 continue
             link = PathTarget.model_validate(links[href])
             target = link.location if link.kind == "evidence" else link
-            if target and target.kind in {"code", "visualization"}:
-                cited.add((target.kind, target.id, target.artifact_name))
-        return cited
+            if target:
+                yield href, link, target
 
+    def _product_references(self, result):
+        return {
+            (target.kind, target.id, target.artifact_name)
+            for _, _, target in self.cited_targets(result)
+            if target.kind in {"code", "visualization"}
+        }
 
     def requested_products(self, kinds, tasks, result, *, stages=(), narrative=None):
         """Resolve actual handoffs before falling back to unambiguous new work."""
@@ -310,14 +356,7 @@ class ResearchDeliveries:
         # handed to the researcher even if the report also cites those diagnostics.
         citations = [self._product_references(result)]
         citations.extend(self._product_references(stage) for stage in stages)
-        if narrative:
-            report_items = set()
-            for finding in narrative.get("findings", []):
-                for item in finding.get("artifacts", []):
-                    report_items.add(("code", item["run_id"], item["name"]))
-                for figure in finding.get("visualizations", []):
-                    report_items.add(("visualization", figure["visualization_id"], None))
-            citations.append(report_items)
+        report_items = list(_report_targets(narrative)) if narrative else []
         available, produced = {}, {}
         for owner, items in self.by_task.items():
             for item in items:
@@ -340,8 +379,27 @@ class ResearchDeliveries:
                 if matches or cited - available.keys():
                     break
             else:
+                # The inventory establishes ownership. Only the manuscript
+                # establishes which reading of a saved view appears here.
+                missing = False
+                for caption, target in report_items:
+                    key = (target.kind, target.id, target.artifact_name)
+                    if key not in available:
+                        missing = True
+                        continue
+                    category, original = available[key]
+                    if category == kind:
+                        title = original.label
+                        if original.target.visualization_reading and original.target != target:
+                            title = _view_label(target.visualization_reading, "文中视图")
+                        matches.setdefault(
+                            target.location_key(),
+                            original.model_copy(
+                                update={"target": target, "label": caption or title}
+                            ),
+                        )
                 candidates = produced.get(kind, {})
-                if len(candidates) == 1:
+                if not matches and not missing and len(candidates) == 1:
                     matches = candidates
             if not matches:
                 raise InvalidInputError(
@@ -351,6 +409,37 @@ class ResearchDeliveries:
                 )
             chosen.extend(matches.values())
         return chosen
+
+
+def separate_reply_files(session, research_id, report_id, result, embedded):
+    """Whole files sent with a single edition. Co-delivery does not imply membership."""
+    typed = list(ResearchDeliveries({}, {}).cited_targets(result))
+    if {t.id for _, _, t in typed if t.kind == "report"} != {report_id}:
+        return []
+    runs = _linked_runs(research_id, result.get("text") or "")
+    runs.update(t.id for _, _, t in typed if t.kind == "code")
+    available, urls = set(), {}
+    for run, name, url in _reply_files(session, research_id, runs, all_files=True):
+        available.add((run, name))
+        if url:
+            urls[unquote(url)] = PathTarget(kind="code", id=run, artifact_name=name)
+    candidates = {}
+    for href, link, target in ResearchDeliveries({}, urls).cited_targets(result):
+        if target.kind != "code" or not target.artifact_name:
+            continue
+        # An exact product in a run directory is the whole file, unlike a
+        # selection underneath it. URL fragments in registered filenames are literal.
+        fragment = href.partition("#")[2]
+        if (fragment and fragment != "download" and href.removesuffix("#download") not in urls
+                and not re.fullmatch(r"/data/value/(artifacts|saved_tables)/\d+", fragment)):
+            continue
+        if any(t.part() or t.row_indices is not None or t.selection_ids is not None
+               for t in (link, target)):
+            continue
+        key = target.id, target.artifact_name
+        if key in available and key not in embedded:
+            candidates[key] = None
+    return list(candidates)
 
 
 def delivery_origins(session, research_id, *, task_ids=None):
@@ -446,7 +535,9 @@ def research_deliveries(
         code_owners[run_id] = task
         for artifact in artifacts or []:
             if label := _code_product_label(artifact):
-                code_products[(run_id, artifact["name"])] = (task, label, generation, artifact["category"])
+                code_products[(run_id, artifact["name"])] = (
+                    task, label, generation, artifact["category"],
+                )
                 if artifact["url"]:
                     files_by_url[unquote(artifact["url"])] = PathTarget(
                         kind="code", id=run_id, artifact_name=artifact["name"],
@@ -455,7 +546,10 @@ def research_deliveries(
                     revised.add((artifact["prior_run"], artifact["prior_name"]))
     for (run_id, name), (task, title, generation, category) in code_products.items():
         if (run_id, name) not in revised:
-            add(task, title, "code", run_id, name, generation=generation, artifact_category=category)
+            add(
+                task, title, "code", run_id, name,
+                generation=generation, artifact_category=category,
+            )
 
     # A revised finding can cite a figure created in a different turn.
     for task, targets in session.execute(
@@ -518,7 +612,9 @@ def research_deliveries(
             for key, value in products.get(parent, {}).items():
                 products.setdefault(task, {}).setdefault(key, value)
             parent = continuations.get(parent)
-    return ResearchDeliveries({task: list(values.values()) for task, values in products.items()}, files_by_url)
+    return ResearchDeliveries(
+        {task: list(values.values()) for task, values in products.items()}, files_by_url,
+    )
 
 
 def requested_products(session, research, delegation, task, result, *, narrative=None):
@@ -611,8 +707,9 @@ def read(service, owner, research_id):
                 ReportRow.id,
                 ReportRow.payload["title"].as_string(),
                 ReportRow.payload["created_at"].as_string(),
-                ReportRow.payload["materials"]["closure_record_id"].as_string(),
+                func.json_extract(ReportRow.payload, "$.materials.closure_record_id"),
                 ReportRow.payload["edition"],
+                report_blocks(products_only=True),
                 array_fields(
                     ReportRow,
                     "materials.science.results",
@@ -631,7 +728,7 @@ def read(service, owner, research_id):
         ).one_or_none()
         if projected is None:
             return None
-        report_id, title, created_at, closure_id, raw_edition, results = projected
+        report_id, title, created_at, closure_id, raw_edition, blocks, results = projected
         edition = ReportEditionRef.project(raw_edition)
         # Report revisions published independently never replace the bound delivery.
         later_report = edition and session.execute(
@@ -670,7 +767,7 @@ def read(service, owner, research_id):
         seen = set()
 
         def add(label, target):
-            key = (target.kind, target.id, target.artifact_name, target.pointer)
+            key = target.location_key()
             if key not in seen:
                 seen.add(key)
                 artifacts.append(DeliveryArtifact(label=label, target=target))
@@ -679,49 +776,35 @@ def read(service, owner, research_id):
             product = DeliveryArtifact.model_validate(item)
             add(product.label, product.target)
 
-        findings = func.json_each(ReportRow.payload, "$.materials.narrative.findings").table_valued(
-            "value", joins_implicitly=True
-        )
-        cited = func.json_each(findings.c.value, "$.artifacts").table_valued(
-            "value", joins_implicitly=True
-        )
-        citations = session.execute(
-            select(
-                func.json_extract(cited.c.value, "$.run_id"),
-                func.json_extract(cited.c.value, "$.name"),
-                func.json_extract(cited.c.value, "$.caption"),
-            )
-            .select_from(ReportRow, findings, cited)
-            .where(ReportRow.id == report_id)
-        )
-        for run_id, name, caption in citations:
-            if session.scalar(
-                select(CodeRunRow.id).where(
-                    CodeRunRow.id == run_id, CodeRunRow.research_id == research_id
-                )
-            ):
-                add(caption or name, PathTarget(kind="code", id=run_id, artifact_name=name))
+        citations = list(_report_targets({"blocks": blocks}))
+        run_ids = {t.id for _, t in citations if t.kind == "code"}
+        run_ids.update(result["run_id"] for result in results)
+        saved_runs = set(session.scalars(select(CodeRunRow.id).where(
+            CodeRunRow.id.in_(run_ids), CodeRunRow.research_id == research_id,
+        ))) if run_ids else set()
+        views = {t.id for _, t in citations if t.kind == "visualization"}
+        titles = dict(session.execute(select(
+            VisualizationRow.id, VisualizationRow.payload["title"].as_string(),
+        ).where(
+            VisualizationRow.id.in_(views), VisualizationRow.research_id == research_id,
+        )).all()) if views else {}
+        for caption, target in citations:
+            if target.kind == "code" and target.id in saved_runs:
+                add(caption or target.artifact_name, target)
+            elif target.kind == "visualization" and target.id in titles:
+                add(caption or _view_label(target.visualization_reading, titles[target.id]), target)
         # A report may cite an estimate without adopting a table or a figure.
-        if results:
-            saved_runs = set(
-                session.scalars(
-                    select(CodeRunRow.id).where(
-                        CodeRunRow.id.in_({result["run_id"] for result in results}),
-                        CodeRunRow.research_id == research_id,
-                    )
+        for result in results:
+            if result["run_id"] in saved_runs:
+                add(
+                    result["label"],
+                    PathTarget(
+                        kind="code",
+                        id=result["run_id"],
+                        artifact_name=result["name"],
+                        pointer=f"/items/{result['position']}",
+                    ),
                 )
-            )
-            for result in results:
-                if result["run_id"] in saved_runs:
-                    add(
-                        result["label"],
-                        PathTarget(
-                            kind="code",
-                            id=result["run_id"],
-                            artifact_name=result["name"],
-                            pointer=f"/items/{result['position']}",
-                        ),
-                    )
         return ReportDelivery(
             research_id=research_id,
             delegation_id=latest["id"],

@@ -44,10 +44,11 @@ def executed(client, root, title="冻结的计算", *, analysis=None, status="su
     return response.json(), run
 
 
-def wait_for_code(state, run):
-    end = time.monotonic() + 12
+def wait_for_code(state, run, *, timeout=12):
+    run_id = run if isinstance(run, str) else run.id
+    end = time.monotonic() + timeout
     while time.monotonic() < end:
-        run = code.read_run(*state, run.id)
+        run = code.read_run(*state, run_id)
         if run.status not in {"queued", "running"}:
             return run
         time.sleep(0.02)

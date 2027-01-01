@@ -17,7 +17,7 @@ from grammosaic.research import delegations
 from grammosaic.research.claims import Claim
 from grammosaic.research.objects import Operation
 from grammosaic.research.records import SaveResearchRecord, save
-from grammosaic.research.report_content import ReportCodeArtifact, ReportDraft, ReportFinding
+from grammosaic.research.report_content import ReportCodeArtifact, ReportDraft
 from grammosaic.storage.workspace import MemoryRow, ResearchRecord, TaskRow
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.workspace import clients as clients  # noqa: F401
@@ -119,7 +119,9 @@ def finding(reference="read#/data/value"):
 
 
 def draft(claim):
-    return ReportDraft(title="Research relationship", answer=claim)
+    return ReportDraft(
+        title="Research relationship", blocks=[{"kind": "paragraph", "claims": [claim]}]
+    )
 
 
 def save_closure(delivery, *, outcome="evidence_limited", related_record_ids=(), evidence_refs=()):
@@ -389,10 +391,14 @@ def test_all_narrative_claims_retain_evidence_and_original_saved_report(delivery
     )
     narrative = ReportDraft(
         title="A bounded research answer",
-        answer=answer,
-        process=[process],
-        findings=[ReportFinding(title="Evidence boundary", claim=result)],
-        limitations=[limit, answer],
+        blocks=[
+            {"kind": "paragraph", "claims": [answer]},
+            {"kind": "paragraph", "claims": [process]},
+            {"kind": "heading", "title": "Evidence boundary"},
+            {"kind": "paragraph", "claims": [result]},
+            {"kind": "paragraph", "claims": [limit]},
+            {"kind": "paragraph", "claims": [answer]},
+        ],
     )
     receipt = host.workspace_generate_report(ctx, final_report(delivery, report=narrative))
     saved = reports.read_report(host.service, f.owner, ctx.research_id, receipt["value"]["id"])
@@ -439,17 +445,15 @@ def test_all_narrative_claims_retain_evidence_and_original_saved_report(delivery
     assert download.json()["html"] == saved.html
 
 
-@pytest.mark.parametrize("section", ["process", "findings", "limitations"])
+@pytest.mark.parametrize("section", ["Methods", "Evidence", "Limits"])
 def test_invalid_evidence_in_any_section_prevents_the_entire_delivery(delivery, section):
     f, host, ctx, _ = delivery
-    draft = ReportDraft(title="No partial delivery", answer=finding())
-    from grammosaic.research.report_content import ReportClaim
-
-    invalid = ReportClaim.model_validate(finding("unknown#/data/value"))
-    if section == "findings":
-        draft.findings = [ReportFinding(title="Unsupported finding", claim=invalid)]
-    else:
-        setattr(draft, section, [invalid])
+    blocks = []
+    for title in ("Methods", "Evidence", "Limits"):
+        claim = finding("unknown#/data/value") if title == section else finding()
+        blocks.append({"kind": "heading", "title": title})
+        blocks.append({"kind": "paragraph", "claims": [claim]})
+    draft = ReportDraft(title="No partial delivery", blocks=blocks)
     with pytest.raises(ToolFailure, match="issued valid evidence"):
         host.workspace_generate_report(ctx, final_report(delivery, report=draft))
     assert reports.list_reports(host.service, f.owner, ctx.research_id) == []
@@ -461,13 +465,11 @@ def test_figure_without_a_saved_result_cannot_leave_a_delivery(delivery):
     f, host, ctx, _ = delivery
     narrative = ReportDraft(
         title="Unavailable figure",
-        answer=finding(),
-        findings=[
-            ReportFinding(
-                title="Cannot invent a result",
-                claim=finding(),
-                artifacts=[ReportCodeArtifact(run_id="missing", name="absent.view.json")],
-            )
+        blocks=[
+            {"kind": "paragraph", "claims": [finding()]},
+            {"kind": "heading", "title": "Cannot invent a result"},
+            {"kind": "paragraph", "claims": [finding()]},
+            ReportCodeArtifact(run_id="missing", name="absent.view.json"),
         ],
     )
     with pytest.raises(NotFoundError):
@@ -816,12 +818,19 @@ def test_saved_report_cites_reread_literature_without_retaining_source_body(deli
     reference = "paper-reread#/data/value"
     narrative = ReportDraft(
         title="Scientific question",
-        answer=Claim(
-            text="Qualified literature interpretation",
-            qualification="Limited to the cited passage.",
-            basis="inference",
-            evidence_refs=[reference],
-        ),
+        blocks=[
+            {
+                "kind": "paragraph",
+                "claims": [
+                    Claim(
+                        text="Qualified literature interpretation",
+                        qualification="Limited to the cited passage.",
+                        basis="inference",
+                        evidence_refs=[reference],
+                    )
+                ],
+            }
+        ],
     )
     receipt = host.workspace_generate_report(ctx, ReportGenerate(report=narrative))
     report = reports.read_report(host.service, f.owner, ctx.research_id, receipt["value"]["id"])

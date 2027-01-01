@@ -15,7 +15,12 @@ from grammosaic.data.exploration.observation_evidence import (
 from grammosaic.data.exploration.sampling import has_source_record, reason
 from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 
-FORMATION_VERSION = "sample-formation-v4"
+FORMATION_VERSION = "sample-formation-v5"
+
+
+def member_order(row):
+    """The member position used by the table, code input and observation lookup."""
+    return row["language_key"] or "", row["society_key"] or ""
 
 
 def pair_coverage(sample):
@@ -90,6 +95,18 @@ def _observation_metadata(row):
     return getattr(row, "source_context", {}) or observation_context(row.source, raw)
 
 
+def _reading(row):
+    """Keep the interpretation in force when the value was read, including partial knowledge."""
+    return row.model_dump(
+        mode="json",
+        exclude_none=True,
+        include={
+            "physical_state", "semantic", "support", "semantic_reason",
+            "known_information", "unresolved_information",
+        },
+    )
+
+
 def _record(card, row):
     evidence = observation_evidence(card, row)
     direct = []
@@ -115,6 +132,7 @@ def _record(card, row):
                     object_key=original.object_key,
                     observation_id=original.observation_id,
                     **original.model_dump(mode="json", include={"raw_code", "raw_value"}),
+                    **_reading(original),
                     **_observation_metadata(original),
                     source=dict(source=original.source, version=original.source_version),
                     location=item.location.model_dump(mode="json") if item.location else None,
@@ -132,6 +150,7 @@ def _record(card, row):
         object_key=row.object_key,
         observation_id=row.observation_id,
         status=row.status,
+        **_reading(row),
         **_observation_metadata(row),
         **({"transform_reason": row.transform_reason} if row.transform_reason else {}),
         value=row.value,
@@ -148,10 +167,37 @@ def _record(card, row):
 
 def _applicability(rows):
     """Absence from a source does not settle whether the construction is possible."""
+    if any(row.support == "conflicting" for row in rows):
+        return "conflict"
     actual = {row.status for row in rows if has_source_record(row)}
     if "not_applicable" in actual:
         return "conflict" if "usable" in actual else "not_applicable"
     return "attested" if "usable" in actual else "unknown"
+
+
+def _object_links(sample, columns):
+    """Index positions, without copying observations or deciding a later estimator's weights."""
+    links = {column: defaultdict(list) for column in columns}
+    members = {column: defaultdict(list) for column in columns}
+    if len(columns) > 1:
+        for index, row in enumerate(sample["candidates"]):
+            for column in columns:
+                for endpoint in row["variable_members"][column]:
+                    links[column][endpoint["object_key"]].append(index)
+    for index, row in enumerate(sorted(sample["members"], key=member_order)):
+        for column in columns:
+            members[column][row["object_keys"][column]].append(index)
+    return links, members
+
+
+def _object_counts(rows):
+    """All counts use the column's own roster. Repeated pairs never expand this denominator."""
+    return dict(
+        with_record=sum(bool(row["records"]) for row in rows),
+        with_value=sum(any(r["status"] == "usable" for r in row["records"]) for row in rows),
+        eligible=sum(not row["exclusions"] for row in rows),
+        contributing=sum(bool(row["member_indices"]) for row in rows),
+    )
 
 
 def scoped_language_key(row):
@@ -240,6 +286,7 @@ def build_sample_formation(population, sample):
         if row.column_id in indexed:
             indexed[row.column_id][row.object_key].append(row)
     paths = _classification_paths(population.topology)
+    links, members = _object_links(sample, columns)
     single_positions = (
         {
             (row["language_key"] or row["society_key"]): index
@@ -277,6 +324,11 @@ def build_sample_formation(population, sample):
                             {"site_index": single_positions[key]} if key in single_positions else {}
                         ),
                         applicability=_applicability(rows),
+                        member_indices=members[column].get(key, []),
+                        **(
+                            {"candidate_indices": links[column].get(key, [])}
+                            if len(columns) > 1 else {}
+                        ),
                         id=_id("object", column, key),
                         column_id=column,
                         records=[ref for ref in refs if ref["kind"] != "gap"],
@@ -323,6 +375,7 @@ def build_sample_formation(population, sample):
                     ),
                     column_id=column,
                     basis=card.population_basis,
+                    object_counts=_object_counts(enumerated),
                 ),
             )
         )

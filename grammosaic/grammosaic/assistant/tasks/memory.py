@@ -55,6 +55,12 @@ def select_entries(
     """Select explicit object/turn relationships; never guess relevance from prose."""
     if not scoped and not targets and not task_ids and not record_ids:
         return list(entries)
+
+    def local_sources(entry):
+        for use in entry.question_uses:
+            if use.status != "history" and (not question_id or use.question_id == question_id):
+                yield from (argument.source for argument in use.evidence_roles)
+
     anchors = {
         entry.id
         for entry in entries
@@ -64,6 +70,7 @@ def select_entries(
         or any(
             source.evidence_for(requested) for source in entry.evidence_objects for requested in targets
         )
+        or any(source.evidence_for(t) for source in local_sources(entry) for t in targets)
     }
     by_id = {entry.id: entry for entry in entries}
 
@@ -114,6 +121,7 @@ def select_entries(
             entry.superseded_by,
             *entry.related_record_ids,
             *entry.challenges_record_ids,
+            *(s.id for s in local_sources(entry) if s.kind == "record"),
             *triggers(entry),
             *(
                 [
@@ -264,10 +272,15 @@ def directory(entries, *, include_superseded_content=False, question_id=None, se
             # Keep the selected condition and interpretation discoverable without
             # repeating every correction, row index and passage in a directory.
             item["question_uses"] = [
-                {key: use[key] for key in (
-                    "question_id", "question", "status", "scope_basis", "decision_id",
-                    "scope_limit", "researcher_confirmed",
-                ) if key in use}
+                {
+                    **{key: use[key] for key in (
+                        "question_id", "question", "status", "scope_basis", "decision_id",
+                        "scope_limit", "researcher_confirmed",
+                    ) if key in use},
+                    **({"argument_roles": list(dict.fromkeys(
+                        item["role"] for item in use["evidence_roles"]
+                    ))} if use.get("evidence_roles") and use["status"] != "history" else {}),
+                }
                 for use in uses
             ]
         if uses or value.get("fact_checks"):
@@ -372,6 +385,8 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
             "report": "report_id",
         }.get(kind)
         identity = request.get(field) if field else None
+        if kind == "common_sample" and identity and request.get("source_record"):
+            targets.append(RecordTarget.sample_source(identity, request["source_record"]))
         if kind == "code" and request.get("selection_ids"):
             focus = request.get("member_focus")
             if focus:

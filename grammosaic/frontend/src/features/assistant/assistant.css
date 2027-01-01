@@ -459,9 +459,8 @@
   flex: 0 0 auto;
 }
 .assistant-compose .compose-actions {
-  /* The stop control comes and goes beside the shortcut and send button. */
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 32px auto auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto auto;
   gap: 5px;
   margin: 0;
 }
@@ -484,7 +483,7 @@
   background: var(--color-selected-surface);
 }
 .assistant-compose .compose-actions > button[type="submit"] {
-  grid-column: 5;
+  grid-column: 6;
   min-inline-size: calc(4em + 44px);
   padding-inline: 10px;
   white-space: nowrap;
@@ -496,19 +495,31 @@
   text-wrap: balance;
 }
 .assistant-compose .web-permission > span { flex: none; }
-.assistant-compose .compose-actions > .stop-task { grid-column: 3; padding: 0; }
+.assistant-compose .compose-actions > .discussion-switch {
+  grid-column: 3;
+  padding-inline: 4px;
+  white-space: nowrap;
+  font-size: var(--text-small);
+}
+.assistant-independent {
+  padding: 3px 4px;
+  color: var(--color-primary);
+  font-size: var(--text-small);
+}
+.assistant-compose .compose-actions > .stop-task { grid-column: 4; padding: 0; }
 .compose-shortcut {
-  grid-column: 4;
+  grid-column: 5;
   white-space: nowrap;
   padding-left: 4px;
   color: var(--color-text-secondary);
   font-size: 11px;
 }
-@container composer (max-width: 400px) {
+@container composer (max-width: 430px) {
   .compose-shortcut { display: none; }
 }
 @container composer (max-width: 330px) {
   .assistant-compose .compose-actions { gap: 3px; }
+  .assistant-compose .compose-actions > .discussion-switch { padding-inline: 0; font-size: 12px; }
   .assistant-compose .compose-actions > .web-permission { font-size: 12px; gap: 4px; }
   .assistant-compose .compose-actions > button[type="submit"] {
     min-inline-size: calc(4em + 32px);

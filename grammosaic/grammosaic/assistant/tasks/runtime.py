@@ -38,7 +38,7 @@ from grammosaic.assistant.tasks.surrogate_threads import (
 from grammosaic.assistant.tools.dispatcher import REUSABLE_READS, Invocation, ToolFailure
 from grammosaic.assistant.tools.handlers.actions import ACTION_TOOLS, ACTION_WRITES
 from grammosaic.assistant.tools.native_bindings import direct_readers, opening_tools
-from grammosaic.assistant.tools.types import background_reader
+from grammosaic.assistant.tools.types import available_under
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from grammosaic.config import ResourceConfig
 from grammosaic.errors import diagnostic
@@ -66,6 +66,8 @@ class AssistantRuntime:
         self.client_factory = (
             client_factory if client_factory is not None else ContinuousCodexClient
         )
+        # Controlled clients never fall back to a live CLI for secondary work.
+        self.review_client_factory = None
         self.turns = StudyQueue(RESEARCH_TASK_WORKERS, "research-task")
         self.warmup_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="retrieval-warmup")
         self.gpu = threading.Lock()
@@ -391,6 +393,9 @@ class AssistantRuntime:
                 ctx.results[ref] = value
                 ctx.trace.append({"arguments": value["input"], "result": value})
                 if identity != row["id"]:
+                    # Reuse the evidence, never the parent's act of delivering it.
+                    # A fresh tool call will mark its own observation as issued.
+                    ctx.loaded_evidence_refs.add(ref)
                     inherited.append(ref)
             if not self.store.record_inherited_reads(
                 row["id"], generation, identity, inherited
@@ -423,8 +428,12 @@ class AssistantRuntime:
                     if original is None:
                         row["interrupted_work"] = None
                     else:
+                        from grammosaic.research.background_work import interruptible_runs
+                        from grammosaic.research.mandates import operating_scope
                         from grammosaic.research.user_messages import bound_user_message
 
+                        row["interrupted_scope"] = operating_scope(session, original)
+                        row["interruptible_runs"] = interruptible_runs(session, original)
                         request = bound_user_message(session, original)
                         row["interrupted_question"] = (
                             request.text if request else original.payload["question"]
@@ -533,7 +542,7 @@ class AssistantRuntime:
             ):
                 client.codex_home = cli_home(self.config, ctx.research_id)
                 client.native_web = tools.web_provider == "codex"
-                client.web_allowed = lambda: web_allowed(
+                client.web_allowed = lambda: "external" not in tools.limits and web_allowed(
                     self.store.database, ctx.owner, ctx.research_id, row
                 )
                 if type(client) is ContinuousCodexClient:
@@ -554,6 +563,14 @@ class AssistantRuntime:
             else None,
             research_id=ctx.research_id,
         )
+        tools.review_parent = logged
+        tools.review_loop = asyncio.get_running_loop()
+        tools.review_factory = self.review_client_factory
+        if (tools.review_factory is None and self.client_factory is ContinuousCodexClient
+                and type(client) is ContinuousCodexClient):
+            # _assist already holds the study's private-directory lease. Only
+            # credentials are needed, never the transport or bound thread.
+            tools.review_factory = lambda: CodexClient(codex_home=client.codex_home)
         try:
             bind_research_thread = getattr(client, "bind_research_thread", None)
             if callable(bind_research_thread):
@@ -650,10 +667,23 @@ class AssistantRuntime:
                 None,
             )
             from grammosaic.assistant.tasks.autoresearch import permitted
+            from grammosaic.assistant.tools.types import captured_selections
 
-            allowed = permitted(tools.tools, delegation)
+            ctx.captured_selections = captured_selections(
+                ctx.references, row.get("screen_focus_at_send"),
+                row["session_context"].get("previous_subject"),
+            )
+            scope = tools.refresh_scope(ctx)
+            allowed = {
+                name for name in permitted(tools.tools, delegation)
+                if available_under(tools.tools[name], tools.limits, ctx)
+            }
+            if "report" in tools.limits:
+                draft_delivery = None
             research_delegation = delegation is not None
             tools.research_delegation = research_delegation
+            if row.get("background_delivery") or tools.review_factory is None:
+                allowed.discard("research.review")
             background_delivery = bool(row.get("background_delivery") and not research_delegation)
             if background_delivery:
                 from grammosaic.assistant.tasks.autoresearch import background_report_request
@@ -662,9 +692,7 @@ class AssistantRuntime:
                 allowed = {
                     name
                     for name in allowed
-                    if background_reader(tools.tools[name])
-                    or name == "research.ask"
-                    or name == "workspace.activity.update"
+                    if name not in {"workspace.report.generate", "workspace.report.progress"}
                     or (name == "workspace.report.generate" and report_request is not None)
                 }
             needs_confirmation = any(
@@ -676,7 +704,6 @@ class AssistantRuntime:
                 allowed = set(allowed) - {"code.execute"}
             if logged.pages is None:
                 allowed = set(allowed) - {"evidence.page"}
-            tools.workspace_reads_only = background_delivery
             screen_focus = row.get("screen_focus_at_send") if focused_request else None
             references = ctx.references or ([screen_focus] if screen_focus else [])
             initial = set(opening_tools(allowed, references))
@@ -690,7 +717,9 @@ class AssistantRuntime:
             if draft_delivery:
                 initial.add("workspace.report.read")
             requirements = TaskRequirements(
-                requested_output=row.get("requested_output"),
+                requested_output=(
+                    row.get("requested_output") if "report" not in tools.limits else None
+                ),
                 background_delivery=background_delivery,
                 allowed_tools=sorted(initial & allowed),
                 discoverable_tools=sorted(allowed),
@@ -699,6 +728,12 @@ class AssistantRuntime:
                 tools, ctx, requirements, skills=registry,
                 thread_addresses=(prompt_state or {}).get("addresses"),
             )
+            driver.operation_limits = tools.limits
+            from grammosaic.assistant.tasks.evidence_delivery import bind_receipts
+
+            logged.emit = bind_receipts(emit, driver.handles)
+            if not scope.get("mode"):
+                driver.bind_scope = lambda reading: tools.bind_scope(ctx, reading)
             if logged.pages is not None:
                 logged.pages.encode = driver.handles.encode
             if prompt_state is not None:
@@ -764,6 +799,8 @@ class AssistantRuntime:
                     ) if operation in allowed
                 },
             }
+            if scope:
+                frame["operation_scope"] = scope
             if requirements.requested_output == "report":
                 frame["requested_output"] = (
                     "Publish a research report in the workbench and hand it over in chat."
@@ -781,6 +818,8 @@ class AssistantRuntime:
                 agreement = driver.interrupted_delegation()
                 frame["interrupted_work"] = {
                     **link, "original_request": row["interrupted_question"],
+                    **({"scope": row["interrupted_scope"]} if row.get("interrupted_scope") else {}),
+                    **({"runs": row["interruptible_runs"]} if row["interruptible_runs"] else {}),
                     **({"mandate": {
                         key: agreement[key]
                         for key in ("request", "requested_outputs", "change_source")
@@ -789,7 +828,9 @@ class AssistantRuntime:
                     "instruction": "Answer this follow-up first. Use "
                     "finish.interrupted_work_disposition when this reply delivers the outstanding "
                     "original request (fulfilled), or the researcher replaces or withdraws it. "
-                    "Plain text answers continue the original work.",
+                    "For a partial change use finish with disposition=answer, "
+                    "interrupted_work_disposition=continue and delivery_change. "
+                    "Plain text answers continue the original work unchanged.",
                 }
             else:
                 original = {"task_id": ctx.task_id, "generation": ctx.task_generation}
@@ -832,6 +873,9 @@ class AssistantRuntime:
                         else:
                             conversation.surface.shared_replies.clear()
                     if exchanges:
+                        driver.restrict_operations(
+                            conversation.surface.frame, tools.refresh_scope(ctx)
+                        )
                         resume = conversation.surface.frame.setdefault("resume_original_work", {
                             "original_request": text, "answered_followups": [],
                             "instruction": "Resume the remaining original work using these "
@@ -962,7 +1006,10 @@ class AssistantRuntime:
             result = await driver.run(
                 logged,
                 frame,
-                user_turn=row.get("origin") in {"initial_question", "user"},
+                user_turn=request is not None or (
+                    not scope.get("mode") and not background_delivery and not research_delegation
+                    and (row.get("delegated_request") or {}).get("task_id") == row["id"]
+                ),
                 initial_actions=state,
                 history=[
                     {

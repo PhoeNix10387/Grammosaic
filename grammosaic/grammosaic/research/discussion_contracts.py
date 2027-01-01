@@ -22,7 +22,7 @@ from grammosaic.research.activities import Activity, ActivitySourceRef
 from grammosaic.research.code import CodeRun
 from grammosaic.research.code_views import CodeVisualSelection
 from grammosaic.research.common_samples import CommonSampleView
-from grammosaic.research.evidence_parts import SampleReading
+from grammosaic.research.evidence_parts import SampleReading, SourceRecord
 from grammosaic.research.files import ResearchFile
 from grammosaic.research.objects import (
     CodeReference,
@@ -38,6 +38,7 @@ from grammosaic.research.objects import (
     VisualizationReference,
 )
 from grammosaic.research.path import PathSelection
+from grammosaic.research.projects import ProjectSummary
 from grammosaic.research.report_contracts import ReportDiscussion
 from grammosaic.research.visualizations import VisualizationSummary
 
@@ -149,12 +150,19 @@ class LiteratureSnapshot(Model):
     value: LiteratureMaterial
 
 
+class ProjectReference(Model):
+    kind: Literal["project"] = "project"
+    project_id: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
+
+
 class SelectedCodeRun(Model):
     scope: Literal["selection"] = "selection"
     id: str
     title: str
     status: str
     artifacts: list[dict[str, JsonValue]]
+    project: ProjectReference | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class CodeSnapshot(Model):
@@ -163,6 +171,18 @@ class CodeSnapshot(Model):
     value: SelectedCodeRun | CodeRun
     selection: CodeTableSelection | None = None
     visual_selection: CodeVisualSelection | None = None
+
+
+class ProjectSnapshot(Model):
+    kind: Literal["project"] = "project"
+    request: ProjectReference
+    value: ProjectSummary
+
+    @model_validator(mode="after")
+    def same_revision(self):
+        if self.request.project_id != self.value.id or self.request.revision != self.value.revision:
+            raise ValueError("项目与所引用的版本不一致。")
+        return self
 
 
 class UploadReference(Model):
@@ -254,8 +274,15 @@ class ReductionSnapshot(Model):
 
 class CommonSampleReference(Model):
     sample_reading: SampleReading | None = Field(default=None, exclude_if=lambda v: v is None)
+    source_record: SourceRecord | None = Field(default=None, exclude_if=lambda v: v is None)
     kind: Literal["common_sample"] = "common_sample"
     sample_ref: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def source_scope(self):
+        if self.source_record and self.sample_reading and self.sample_reading.audit is None:
+            raise ValueError("引用原始记录时，请使用候选选区或单独引用这一条原始记录。")
+        return self
 
 
 class CommonSampleSnapshot(Model):
@@ -271,6 +298,7 @@ ResearchObjectReference = Annotated[
     | VisualizationReference
     | CodeReference
     | UploadReference
+    | ProjectReference
     | ReportReference
     | ReductionReference
     | TransformReference
@@ -368,6 +396,7 @@ ResearchObjectSnapshot = Annotated[
     | VisualizationSnapshot
     | CodeSnapshot
     | UploadSnapshot
+    | ProjectSnapshot
     | ReportSnapshot
     | ReductionSnapshot
     | TransformSnapshot

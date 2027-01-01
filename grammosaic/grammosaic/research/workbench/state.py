@@ -19,6 +19,7 @@ from grammosaic.research.objects import (
     ResearchRequirement,
     TransformSummary,
 )
+from grammosaic.research.projects import ProjectSummary
 from grammosaic.research.workbench.views import ProcessingPage, ViewState
 
 
@@ -72,6 +73,7 @@ class ResearchOut(Model):
     notes: str
     literature: list[LiteratureMaterial] = Field(default_factory=list)
     files: list[ResearchFile] = Field(default_factory=list)
+    projects: list[ProjectSummary] = Field(default_factory=list, exclude_if=lambda v: not v)
     bag: list[str]
     materials: list[Material]
     exclusions: list[MaterialExclusion]

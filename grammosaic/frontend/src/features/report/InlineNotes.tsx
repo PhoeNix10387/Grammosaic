@@ -12,24 +12,10 @@ type Props={
   remember:(index:number,top:number)=>void;
 };
 
-function targets({call,note}:Slot,addresses:string[]){
+function targets({note}:Slot,addresses:string[]){
   // The other anchors in the appendix are companion downloads. Keep the
   // selected cells here, with their own identities, even beside a full file.
   const links = Array.from(note.querySelectorAll<HTMLAnchorElement>(".evidence-links a[data-basis]"));
-  const figureLinks=new Map<HTMLAnchorElement,string>();
-  const finding=call.closest("article.finding");
-  // Figures belong to their finding, never to other uses of the source table.
-  if(finding && finding.querySelector(".report-claim")===call.closest(".report-claim")){
-    for(const figure of finding.querySelectorAll<HTMLElement>(":scope > .report-figure")){
-      const link = figure.querySelector<HTMLAnchorElement>(
-        ":scope > .figure-reading > .figure-tools > a[data-basis]",
-      );
-      if (link) {
-        links.push(link);
-        figureLinks.set(link, figure.querySelector(".figure-number")?.textContent||"原图");
-      }
-    }
-  }
   const seen=new Set<string>();
   const items=links.flatMap(link=>{
     const index=Number(link.dataset.basis);
@@ -45,8 +31,7 @@ function targets({call,note}:Slot,addresses:string[]){
     const file=selected?.kind==="code" && selected.artifact_name;
     const part=selected?.kind==="evidence" ? selected.target : undefined;
     let name=label;
-    if(figureLinks.has(link)) name=figureLinks.get(link)!;
-    else if(selected?.kind==="code"){
+    if(selected?.kind==="code"){
       if(!file) name="运行记录";
       else if(selected.row_indices?.length) name=file+"（"+
         (selected.row_indices.length===1 ? codePart(selected) : selected.row_indices.length+" 行")+"）";
@@ -148,7 +133,7 @@ export function InlineNotes({content,active,research,addresses,remember}:Props){
         holder.id=id;
         holder.setAttribute("aria-label","本段依据");
         holder.hidden=true;
-        claim.after(holder);
+        (claim.closest('p.report-paragraph') ?? claim).after(holder);
       }
       call.setAttribute("aria-controls",id);
       call.setAttribute("aria-expanded",String(!holder.hidden));

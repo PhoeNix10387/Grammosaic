@@ -67,10 +67,18 @@ def ambiguous_site(site):
 
 
 def split_objects(sites, selected, observations, object_keys):
-    """A rejected correspondence is not a link between the original observations."""
+    """A rejected crosswalk need not invalidate an exact language–society pair."""
     other = set(range(len(sites))) - selected
-    left = set(object_keys)
-    left.update(site_objects(sites, (i for i in selected if not ambiguous_site(sites[i]))))
+    requested = set(object_keys)
+    left = requested.copy()
+    for i in selected:
+        site = sites[i]
+        if not ambiguous_site(site):
+            left.update(site["object_keys"])
+        elif site["society_key"] and site["language_key"] in site["object_keys"]:
+            pair = {site["language_key"], site["society_key"]}
+            if requested.intersection(pair):
+                left.update(pair)
     right = site_objects(sites, other)
     right.update(r.object_key for r in observations if r.object_key not in left)
     return left, right

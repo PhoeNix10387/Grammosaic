@@ -406,24 +406,26 @@ def test_reports_keep_exact_targets_and_group_only_by_explicit_work(record_path)
                         "created_at": "2026-11-01",
                         "edition": {
                             "work_id": "other" if identity == "copy" else "paper",
-                            "number": number, "delivered_at": f"2026-11-0{number + 1}",
+                            "number": number,
+                            "delivered_at": f"2026-11-0{number + 1}",
                             "changed_paths": ["title"],
                         },
                         "materials": {
                             "records": [{"id": value} for value in records],
                             "evidence": [{"reference": value} for value in refs],
                             "narrative": {
-                                "findings": [
+                                "title": "同名研究",
+                                "blocks": [
                                     {
-                                        "artifacts": [
-                                            {
-                                                "run_id": "first",
-                                                "name": artifact,
-                                                "caption": "同一图表",
-                                            },
-                                        ]
+                                        "kind": "artifact",
+                                        "id": "p_0000000000000002"
+                                        if identity == "copy"
+                                        else "p_0000000000000001",
+                                        "run_id": "first",
+                                        "name": artifact,
+                                        "caption": "同一图表",
                                     }
-                                ]
+                                ],
                             },
                         },
                     },

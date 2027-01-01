@@ -57,6 +57,57 @@ def test_formation_page_returns_addressable_rows_and_preserves_the_stage_denomin
     assert read["data"]["value"] == rows[7]
 
 
+def test_small_diagnostic_page_keeps_every_identity_but_not_observation_payloads():
+    rows = [
+        {
+            "site_index": 700 + i, "label": f"Same language → Society {i}",
+            "language_key": "key", "language_object_level": "dialect",
+            "society_key": str(i), "usable": False, "unavailable": ["b"],
+            "original": {"text": "long source note" * 2000},
+        } for i in range(12)
+    ]
+    original = receipt("exploration.diagnose", {
+        "sample_ref": "sample:a", "rows": rows, "view": "records", "offset": 100, "total": 112,
+    })
+    directory = compact(original)["data"]["value"]["rows"]
+    assert_bounded(directory)
+    assert "preview" not in directory and directory["offset"] == 100
+    assert "count entries" in directory["reading_note"]
+    table = directory["page_identities"]
+    assert "original" not in table["columns"]
+    assert [dict(zip(table["columns"], r, strict=True)) for r in table["rows"]] == [
+        {k: v for k, v in row.items() if k != "original"} for row in rows
+    ]
+    assert code_selection(directory, {original["result_ref"]: original}) == rows
+    _, read = select(original, "/data/value/rows")
+    assert read["data"]["value"]["page_identities"] == table
+    _, last = select(original, "/data/value/rows/11/site_index")
+    assert last["data"]["value"] == 711
+    rows[-1]["label"] = "x" * 20000
+    assert "page_identities" not in compact(original)["data"]["value"]["rows"]
+
+
+def test_small_pairing_page_separates_assignment_from_joint_support_in_both_readings():
+    rows = []
+    for i in range(12):
+        keys = [f"s{i}"]
+        side = {"society_keys": keys, "joint_society_keys": keys if i else []}
+        rows.append({
+            "language_key": f"l{i}", "language_name": "Name", "language_object_level": "dialect",
+            "selected": side, "baseline": side,
+        })
+    original = receipt("exploration.pairing", {"view": "languages", "rows": rows, "offset": 0})
+    page = compact(original)["data"]["value"]["rows"]["page_identities"]
+    assert page["rows"][0] == ["l0", "Name", "dialect", ["s0"], []]
+    assert not any(c.startswith("baseline.") for c in page["columns"])
+    rows[-1]["selected"] = {"society_keys": [], "joint_society_keys": []}
+    _, read = select(original, "/data/value/rows")
+    table = read["data"]["value"]["page_identities"]
+    last = dict(zip(table["columns"], table["rows"][-1], strict=True))
+    assert last["baseline.joint_society_keys"] == ["s11"]
+    assert last["selected.society_keys"] == []
+
+
 def test_diagnostic_preview_and_reopening_distinguish_observations_from_rows():
     from grammosaic.assistant.workflows.object_facts import diagnosis_locator
     from grammosaic.research.cited_objects import cited_objects

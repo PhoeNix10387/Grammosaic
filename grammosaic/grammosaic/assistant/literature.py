@@ -43,7 +43,7 @@ def _upload_candidates(service, ctx):
         }
 
 
-def study_candidates(service, ctx, query, *, web_enabled):
+def study_candidates(service, ctx, query, *, web_enabled, library_items=()):
     """Keep editions separate. Only a selected reader can supply source text."""
     from grammosaic.research.web_readings import web_candidates
 
@@ -58,9 +58,19 @@ def study_candidates(service, ctx, query, *, web_enabled):
                 return key
         return None
 
+    documents = {}
+    for item in library_items:
+        if item.get("document_id") and item.get("file_sha256"):
+            documents.setdefault(item["file_sha256"], []).append(item["document_id"])
     for upload in _upload_candidates(service, ctx):
-        if matched := match(upload):
-            yield {**upload, "matched_by": [matched]}
+        matched = match(upload)
+        copies = documents.get(upload.get("sha256"))
+        if matched or copies:
+            yield {
+                **upload,
+                "matched_by": [matched] if matched else ["file_sha256"],
+                **({"same_file_as": copies} if copies else {}),
+            }
     for page in web_candidates(
         service, ctx.owner, ctx.research_id, task_id=ctx.task_id, current=ctx.results
     ):

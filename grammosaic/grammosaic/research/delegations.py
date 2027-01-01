@@ -17,6 +17,7 @@ from grammosaic.errors import (
     StaleVersionError,
 )
 from grammosaic.platform.contracts import Model
+from grammosaic.platform.request_scope import Product, Restriction
 from grammosaic.platform.time import utc_now
 from grammosaic.research.delivery import DeliveryArtifact, ReplyReference
 from grammosaic.research.objects import (
@@ -31,7 +32,7 @@ from grammosaic.storage.workspace import (
 )
 
 RequestedOutputs = Annotated[
-    list[Literal["table", "figure", "report"]],
+    list[Product],
     AfterValidator(lambda items: list(dict.fromkeys(items))),
 ]
 
@@ -40,6 +41,18 @@ class DeliveryChange(Model):
     excerpt: str = Field(
         min_length=1, max_length=20000,
         description="Quote the current researcher's explicit change to the agreed deliverables.",
+    )
+    forbid: list[Restriction] = Field(
+        default_factory=list, exclude_if=lambda items: not items,
+        description="Additional actions explicitly forbidden on the original work. "
+        "Prohibiting new computations does not withdraw any existing run.",
+    )
+    stop_run_ids: list[str] = Field(
+        default_factory=list, exclude_if=lambda ids: not ids,
+        description=(
+            "Only the linked background runs the researcher explicitly withdraws, including "
+            "undelivered results. Leave unrelated calculations running."
+        ),
     )
     requested_outputs: RequestedOutputs = Field(
         description="All saved products still requested after that change. [] means answer only.",
@@ -266,6 +279,72 @@ def queue_delivery(service, session, record, value, *, resources):
     return task_id
 
 
+def validate_run_change(session, study, owner, task, result):
+    """Validate the actual message and all targets before retiring any run."""
+    from grammosaic.research.background_work import change_runs
+    from grammosaic.research.user_messages import read_user_message
+
+    change = DeliveryChange.model_validate(result["delivery_change"])
+    message = read_user_message(session, task)
+    if (
+        task.payload.get("background_delivery")
+        or not change.excerpt.strip() or change.excerpt not in message.text
+        or owner.research_id != study.id or task.research_id != study.id
+        or not (
+            change.stop_run_ids or change.forbid or change.requested_outputs
+            or owner.payload.get("delegation_id")
+            or (owner.payload.get("operation_scope") or {}).get("products")
+        )
+    ):
+        raise InvalidAuthorizationError(
+            "Quote the current change exactly and name the restrictions or linked runs."
+        )
+    ids = set(change.stop_run_ids)
+    runs = change_runs(session, owner, ids, message.event_id) if ids else []
+    if len(runs) != len(ids):
+        raise InvalidAuthorizationError(
+            "Withdraw only pending runs of the interrupted request or current delegation."
+        )
+    return runs
+
+
+def check_interrupted_products(session, study, owner, task, result):
+    """A side answer can close ordinary work only with the still-promised products."""
+    from grammosaic.research.delivery import research_deliveries
+    from grammosaic.research.mandates import operating_scope
+
+    change = result.get("delivery_change")
+    products = (
+        change["requested_outputs"] if change
+        else operating_scope(session, owner).get("products", [])
+    )
+    if "report" in products:
+        raise InvalidInputError("Continue the original work to deliver its report.")
+    if products:
+        research_deliveries(session, study, products_only=True).requested_products(
+            products, {task.id, owner.id}, result,
+        )
+
+
+def apply_change(session, service, study, owner, task, result):
+    """Save the quoted change on its owner in the same transaction as the reply."""
+    from grammosaic.research.background_work import retire
+
+    runs = validate_run_change(session, study, owner, task, result)
+    change = DeliveryChange.model_validate(result["delivery_change"])
+    event_id = task.payload["user_message_event_id"]
+    entry = {
+        "message_event_id": event_id, "task_id": task.id, "excerpt": change.excerpt,
+        "forbid": change.forbid, "stop_run_ids": change.stop_run_ids,
+        "requested_outputs": change.requested_outputs,
+    }
+    history = owner.payload.get("mandate_changes", [])
+    if any(v["message_event_id"] == event_id for v in history):
+        return
+    retire(session, service, runs, event_id=event_id)
+    owner.payload = {**owner.payload, "mandate_changes": [*history, entry]}
+
+
 def revised_request(session, value, row, result):
     """Bind a change to this actual message, keeping the original request intact."""
     from grammosaic.research.user_messages import read_user_message
@@ -274,6 +353,10 @@ def revised_request(session, value, row, result):
         return value, False
     change = DeliveryChange.model_validate(result["delivery_change"])
     message = read_user_message(session, row)
+    if change.stop_run_ids:
+        owner = session.get(TaskRow, value["task_id"])
+        study = session.get(ResearchRecord, row.research_id)
+        validate_run_change(session, study, owner, row, result)
     previous = (value.get("change_source") or {}).get("message_event_id")
     if (
         message.event_id == previous
@@ -314,7 +397,8 @@ def check_reply(session, record, value, row, result, *, narrowed=False):
     ):
         raise InvalidInputError("The agreed reply is still incomplete.")
     if not narrowed:
-        check_background_finished(record, value)
+        withdrawing = (result.get("delivery_change") or {}).get("stop_run_ids", ())
+        check_background_finished(record, value, withdrawing=withdrawing)
     require_shelf_delivery(record, value)
     return requested_products(session, record, value, row, result)
 
@@ -356,6 +440,8 @@ def update_from_task(session, service, row, status):
     disposition = result.get("disposition")
     if status == "succeeded":
         value, narrowed = revised_request(session, value, row, result)
+        if result.get("delivery_change"):
+            apply_change(session, service, record, row, row, result)
         if disposition == "deliver":
             if complete_reply(session, service, record, value, row, narrowed=narrowed):
                 return
@@ -430,6 +516,10 @@ def control(service, owner, research_id, identity, command, *, resume=False):
         value = find(record, identity)
         if resume:
             current_task = session.get(TaskRow, value["task_id"]) if value["task_id"] else None
+            if current_task and (current_task.payload.get("work_resolution") or {}).get(
+                "disposition"
+            ) in {"stopped", "superseded"}:
+                raise ConflictError("这项工作已在追问中撤回或替换，请从新的请求继续。")
             if current_task is not None and current_task.status in {"queued", "running"}:
                 raise ConflictError("原研究任务仍在进行，请等待或停止。")
             if current_task is not None and current_task.status == "waiting_for_input":

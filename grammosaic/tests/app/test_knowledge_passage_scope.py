@@ -321,8 +321,8 @@ def test_library_primary_hit_units_and_neighbors_retain_the_selected_unit_and_sp
         "file_sha256": "c" * 64,
         "title": "Grammar",
     }
-    primary = {"id": "u1", "text": "Primary wording", "page": 5}
-    adjacent = {"id": "u2", "text": "Adjacent wording", "page": 6}
+    primary = {"id": "u1", "text": "Primary wording", "page": 5, "pages": [5]}
+    adjacent = {"id": "u2", "text": "Adjacent wording", "page": 6, "pages": [6, 7]}
     book = _register(
         f,
         "book",
@@ -345,6 +345,9 @@ def test_library_primary_hit_units_and_neighbors_retain_the_selected_unit_and_sp
     anchors = [_source(f, target, "Primary") for target in same]
     assert len({a["key"] for a in anchors}) == 1
     assert anchors[0]["address"]["identity"] == primary["id"]
+    assert anchors[0]["address"]["page"] == 5
+    # Opening page 6 for navigation does not place each word of u2 on that page.
+    assert "page" not in _source(f, _target(page, "/units/0"), "Adjacent")["address"]
     neighbour = _target(book, "/content/adjacent_blocks/0/text")
     assert (
         _source(f, neighbour, "Adjacent")["key"]
@@ -371,4 +374,7 @@ def test_library_primary_hit_units_and_neighbors_retain_the_selected_unit_and_sp
     assert len({a["key"] for a in selected}) == 1
     assert selected[0]["key"] != anchors[0]["key"]
     assert selected[0]["address"]["text_range"] == [0, 7]
+    other = _source(f, _target(book, "/content/hit/text/@8:15"), "wording")
+    assert other["key"] != selected[0]["key"]
+    assert other["address"]["text_range"] == [8, 15]
     _reject(f, hit, "wording")

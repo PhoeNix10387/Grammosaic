@@ -26,7 +26,7 @@ def read_authored_report(runtime, ctx, report_id, *, reading="body"):
         tools.close()
 
 
-def run_observed(f, row, decisions, *, automatic, before_response=None):
+def run_observed(f, row, decisions, *, automatic, before_response=None, scope=None):
     """Execute the maintained worker and inspect every actual provider input."""
     frames = []
     requests = []
@@ -62,7 +62,9 @@ def run_observed(f, row, decisions, *, automatic, before_response=None):
                 assert frame["delegation"]["status"] == delegation["status"]
             if not self.browsed:
                 self.browsed = True
-                return response({"step": {"kind": "tools", "names": ["discover:functions"]}}), {}
+                return response(
+                    {"step": {"kind": "tools", "names": ["discover:functions"]}}, scope=scope
+                ), {}
             if not self.discovered:
                 self.discovered = True
                 replies = list(tool_receipts(args["input"]))

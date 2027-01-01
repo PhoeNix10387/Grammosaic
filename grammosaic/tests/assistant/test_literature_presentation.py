@@ -56,6 +56,41 @@ def catalogue_result(**filters):
     }
 
 
+def test_catalogue_distinguishes_file_copies_title_matches_and_authorized_pdf_reads(monkeypatch):
+    from types import SimpleNamespace
+
+    from grammosaic.assistant import literature
+    from grammosaic.research import web_readings
+
+    result = catalogue_result(query="Scientific title", include_study=True)
+    result["resource_versions"] = {"literature": "release"}
+    book = result["data"]["items"][0]
+    book.update(file_sha256="a" * 64, source_format="pdf", readable=False)
+    book["metadata"].update(edition="2", publisher="Press")
+    copies = [
+        {"filename": "renamed.pdf", "sha256": "a" * 64},
+        {"filename": "Scientific title.pdf", "sha256": "b" * 64},
+        {"filename": "another.pdf", "sha256": "c" * 64},
+    ]
+    monkeypatch.setattr(literature, "_upload_candidates", lambda *_: copies)
+    monkeypatch.setattr(web_readings, "web_candidates", lambda *_, **kw: ())
+    ctx = SimpleNamespace(owner="a", research_id="r", task_id="t", results=[])
+    result["data"]["study_matches"] = list(literature.study_candidates(
+        None, ctx, result["input"]["query"], web_enabled=False, library_items=[book]
+    ))
+    view = compact(result)["data"]
+    renamed, similar = view["study_matches"]
+    assert renamed["same_file_as"] == ["document:one"]
+    assert renamed["matched_by"] == ["file_sha256"]
+    assert similar["matched_by"] == ["filename"] and "same_file_as" not in similar
+    item = view["items"][0]
+    assert item["metadata"]["edition"] == "2"
+    assert "read" not in item and "file_sha256" not in item
+    assert item["page_source"] == {"kind": "library", "id": "document:one", "release": "release"}
+    book["file_available"] = False
+    assert "page_source" not in compact(result)["data"]["items"][0]
+
+
 def test_readable_work_has_a_direct_reader_without_requiring_a_search_index():
     from grammosaic.assistant.tools.native_bindings import direct_readers
 

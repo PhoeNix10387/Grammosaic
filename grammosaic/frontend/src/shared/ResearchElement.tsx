@@ -204,6 +204,8 @@ export function isResearchReference(value: unknown): value is ResearchObjectRefe
         (value.row_indices == null ||
           (text(value.artifact_name) && selectedRows(value.row_indices)))
       );
+    case "project":
+      return text(value.project_id) && text(value.revision);
     case "upload":
       return uploadedFile(value)
         && (value.sheet == null || text(value.sheet))

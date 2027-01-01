@@ -99,6 +99,9 @@ def test_real_background_code_native_tools_resume_original_request_once(
             if self.turn == 0:
                 if step == 0:
                     result = native_call("tools", {"names": ["code.execute"]}, "discover-code")
+                    result["request_scope"] = dict(
+                        mode="research", target=original, products=["table", "figure"], forbid=[],
+                    )
                 elif step == 1:
                     result = native_call(
                         "code.execute",
@@ -379,6 +382,10 @@ def test_saved_foreground_table_survives_lost_receipt_and_rejected_chart(clients
             calls.append(step)
             if step == 0:
                 call = native_call("tools", {"names": ["code.execute"]}, "open")
+                call["request_scope"] = dict(
+                    mode="research", target="Save counts and draw the chart",
+                    products=["table", "figure"], forbid=[],
+                )
             elif step == 1:
                 call = native_call("code.execute", {
                     "title": "Saved table", "language": "python",

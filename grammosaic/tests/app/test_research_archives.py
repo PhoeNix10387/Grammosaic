@@ -8,7 +8,8 @@ from uuid import uuid4
 import pymupdf
 import pytest
 
-from grammosaic.research import archives
+from grammosaic.research import archives, operation_receipts
+from grammosaic.storage.workspace import ReceiptRecord, ResearchRecord
 from tests.fixtures.research_archives import packed, send
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import create
@@ -61,7 +62,9 @@ def test_originals_bound_to_archive_and_path_once(clients):
     assert one["purpose"] == two["purpose"] == "data"
     assert pdf["purpose"] == "literature"
     root = config.runtime_root / "uploads" / rid
-    assert {d.name for d in root.iterdir()} == {f["id"] for f in body["files"]}
+    stored = {d.name for d in root.iterdir()}
+    assert {f["id"] for f in body["files"]} | {body["project"]["id"]} <= stored
+    assert len(stored) == body["project"]["file_count"] + 1 == 8
     assert (root / pdf["id"] / "prepare").read_text() == "local"
     for member, expected in [(one, "甲"), (two, "乙")]:
         preview = a.get(f"{base}/files/{member['id']}/content").json()
@@ -96,6 +99,73 @@ def test_same_zip_name_keeps_two_independent_import_receipts(clients):
         assert response.json() == batch["skipped"]
 
 
+@pytest.mark.parametrize("late", [False, True])
+def test_material_only_receipt_cannot_claim_a_project_or_register_again(clients, monkeypatch, late):
+    client, _, config = clients
+    rid = create(client)["id"]
+    base = f"/api/researches/{rid}"
+    data = packed(("data.csv", b"id,x\n1,2"))
+    op = uuid4().hex
+    original = send(client, rid, data, op).raise_for_status().json()
+    owner = client.get("/api/auth/me").json()["id"]
+    with client.app.state.database.session() as session:
+        study = session.get(ResearchRecord, rid)
+        study.payload = {**study.payload, "projects": []}
+        receipt = session.get(ReceiptRecord, (owner, op))
+        receipt.result = {
+            "research_id": rid,
+            "archive": {"files": original["files"], "skipped": original["skipped"]},
+        }
+        session.commit()
+    # A second upload of the same bytes has no bearing on the earlier operation.
+    send(client, rid, data).raise_for_status()
+    before = client.get(base).json()
+    root = config.runtime_root / "uploads" / rid
+    stored = set(root.iterdir())
+    if late:
+        read = operation_receipts.read_receipt
+        checks = 0
+
+        def miss_once(*args):
+            nonlocal checks
+            checks += 1
+            return None if checks == 1 else read(*args)
+
+        monkeypatch.setattr(operation_receipts, "read_receipt", miss_once)
+    response = send(client, rid, data, op)
+    assert response.status_code == 409
+    assert "材料已登记" in response.json()["detail"]
+    assert client.get(base).json() == before
+    assert set(root.iterdir()) == stored
+
+
+def test_replayed_project_must_match_the_original_upload_not_the_current_revision(clients):
+    client, _, config = clients
+    rid = create(client)["id"]
+    base = f"/api/researches/{rid}"
+    data = packed(("main.R", b"1"))
+    op = uuid4().hex
+    first = send(client, rid, data, op).raise_for_status().json()
+    project = first["project"]
+    edit = operation(base_revision=project["revision"], action="edit", path="main.R", text="2")
+    head = client.post(base + "/projects/" + project["id"], json=edit).raise_for_status().json()
+    assert send(client, rid, data, op).json() == first
+    owner = client.get("/api/auth/me").json()["id"]
+    with client.app.state.database.session() as session:
+        receipt = session.get(ReceiptRecord, (owner, op))
+        original = receipt.result
+        receipt.result = {**original, "archive": {**first, "project": head}}
+        session.commit()
+        assert send(client, rid, data, op).status_code == 409
+        receipt.result = original
+        session.commit()
+    path = config.runtime_root / "uploads" / rid / project["id"] / "original"
+    path.unlink()
+    path.write_bytes(data[:-1] + b"!")
+    assert send(client, rid, data, op).status_code == 409
+    assert client.get(base).json()["projects"] == [head]
+
+
 def test_zip_integrity_and_limits_leave_no_partial_registration(clients, monkeypatch):
     client, _, config = clients
     study = create(client)
@@ -108,7 +178,7 @@ def test_zip_integrity_and_limits_leave_no_partial_registration(clients, monkeyp
     late = packed(first, ("last.txt", b"second entry"))
     for data in [
         b"not zip",
-        packed(("empty.txt", b""), ("a.exe", b"1")),
+        packed(),
         packed(first, (link, b"first.csv")),
         packed(first, ("./first.csv", b"duplicate")),
         packed(first, ("../escape.csv", b"escape")),

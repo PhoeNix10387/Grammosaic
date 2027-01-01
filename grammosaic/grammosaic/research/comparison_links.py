@@ -10,6 +10,7 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research.code_basis import RunStatus
 from grammosaic.research.comparison_binding import comparison_for, question_version
 from grammosaic.research.comparison_target import DesignUse
+from grammosaic.research.exploration_choices import ExplorationChoice
 from grammosaic.research.objects import RecordTarget
 from grammosaic.storage import workspace as s
 
@@ -60,6 +61,10 @@ class ResearchComparison(Model):
         default=None, description="Exact finding under examination, if already recorded."
     )
     reason: Text
+    selection: ExplorationChoice | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="For a consequential discovery or prediction only. Explain why in reason.",
+    )
     target: Text = Field(
         description="Population, unit, denominator, event and direction as relevant."
     )
@@ -74,6 +79,13 @@ class ResearchComparison(Model):
     @property
     def cases(self):
         return (self.baseline, *self.alternatives)
+
+    def sources(self):
+        for case in self.cases:
+            for source in case.sources:
+                yield source, case.label
+        if self.selection:
+            yield from self.selection.sources()
 
     @model_validator(mode="after")
     def distinct_cases(self):
@@ -154,8 +166,7 @@ def comparison_runs(session, record, items):
         src.id
         for item in items
         if isinstance(item.content, ResearchComparison)
-        for case in item.content.cases
-        for src in case.sources
+        for src, _ in item.content.sources()
         if src.kind == "code"
     }
     if not ids:

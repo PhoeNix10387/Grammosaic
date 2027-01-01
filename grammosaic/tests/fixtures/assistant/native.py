@@ -115,7 +115,7 @@ def expanded_memory(memory):
     return memory
 
 
-def response(value):
+def response(value, *, scope=None):
     if hasattr(value, "model_dump"):
         value = value.model_dump(mode="json")
     step = value["step"]
@@ -146,7 +146,10 @@ def response(value):
                 "content": [{"type": "output_text", "text": step["text"]}],
             }
         ]
-    return {"id": "resp_" + uuid4().hex, "status": "completed", "output": output}
+    envelope = {"id": "resp_" + uuid4().hex, "status": "completed", "output": output}
+    if scope is not None:
+        envelope["request_scope"] = scope
+    return envelope
 
 
 def native_parameters(agent, name):

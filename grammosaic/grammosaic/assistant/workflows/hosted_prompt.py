@@ -154,7 +154,7 @@ def _after_compaction(previous, frame):
         "source_recovery", "saved_evidence", "evidence_scopes", "source_access",
         "authorized_page_readings",
         "current_work", "completed_code_runs", "completed_work", "delegated_request", "delegation",
-        "resume_original_work", "interrupted_work", "execution_recovery",
+        "resume_original_work", "interrupted_work", "execution_recovery", "operation_scope",
         "capabilities", "tool_discovery", "active_skills",
     ):
         if field in frame:
@@ -163,7 +163,9 @@ def _after_compaction(previous, frame):
         # A pinned reader can point to an earlier edition. Recover the distinct
         # working copy alongside it, without replaying the full material list.
         previous["research_state"] = dict(previous["research_state"])
-        for field in ("requirements", "revised_since_reference"):
+        # The current goal and its author can differ from the original interest
+        # and from the particular question under discussion.
+        for field in ("question", "goal_origin", "requirements", "revised_since_reference"):
             if field in (frame.get("research_state") or {}):
                 previous["research_state"].pop(field, None)
     return previous

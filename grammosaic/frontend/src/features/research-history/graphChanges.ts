@@ -116,6 +116,7 @@ function snapshot(research: string, graph: InquiryOverview) {
               use?.decision,
               use?.reason,
               use?.status,
+              ...(use?.argument_roles ?? []).slice().sort(),
             ),
           ];
         }),

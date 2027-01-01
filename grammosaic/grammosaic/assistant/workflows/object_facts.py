@@ -1,5 +1,6 @@
 """Scientific facts that remain useful when a detailed reading leaves the current turn."""
 
+from grammosaic.assistant.project_readings import project_reader
 from grammosaic.assistant.tools.types import CODE_WRITES
 
 from .tabular_feedback import compact_table
@@ -34,7 +35,7 @@ def workspace_import(run_id, code_writes):
     }}
 
 
-def artifact_access(run_id, name, row_indices=None, *, code_writes=CODE_WRITES):
+def artifact_access(run_id, name, row_indices=None, *, code_writes=CODE_WRITES, project=None):
     """Carry the original coordinates through screen, citation and retained readings."""
     from grammosaic.research.cited_objects import original_reader
     from grammosaic.research.code_inputs import artifact_bindings
@@ -46,7 +47,10 @@ def artifact_access(run_id, name, row_indices=None, *, code_writes=CODE_WRITES):
         **artifact_bindings(run_id, name, row_indices),
         "read": original_reader(target),
         "run_read": {"tool": "code.read", "arguments": {"run_id": run_id}},
-        **workspace_import(run_id, code_writes),
+        **(
+            {"project_read": project_reader(project["project_id"], project["revision"])}
+            if project else workspace_import(run_id, code_writes)
+        ),
     }
 
 
@@ -158,7 +162,7 @@ def frozen_sample_read(receipt, pointer=""):
     return {"sample_ref": value["sample_ref"], **fields(prior, "scenario_ref")}
 
 
-def common_sample_locator(tool, value):
+def common_sample_locator(tool, value, *, include_source=False):
     """The frozen population is shared. A table also identifies its axes and weighting."""
     if not isinstance(value, dict):
         return None
@@ -256,6 +260,24 @@ def common_sample_locator(tool, value):
         result["table_read"] = {"tool":"exploration.sample", "arguments":table_read}
     if sample.get("diagnosis"):
         result["diagnosis"] = diagnosis_locator(sample["diagnosis"])
+    evidence = sample.get("observation_evidence") or {}
+    if evidence.get("scope") == "frozen_source_record":
+        from grammosaic.research.cited_objects import original_reader
+
+        result["source_record"] = evidence["target"]["source_record"]
+        result["source_read"] = original_reader(evidence["target"])
+        # Earlier turns need the exact locator, not another copy of the coding notes.
+        if include_source:
+            item, = evidence["observations"]
+            result["selected_source"] = {
+                **fields(evidence, "label", "selected_candidates", "selected_joint"),
+                **fields(
+                    item, "measurement_id", "raw_code", "category_label", "raw_value",
+                    "value", "physical_state", "status", "semantic", "source",
+                    "source_notes", "source_citations", "source_works", "reported_scope",
+                    "location", "uploaded_file", "execution_ref", "exclusions",
+                ),
+            }
     if sample.get("design_refs"):
         result["designs"] = [
             {"tool": "exploration.form", "arguments": {"mode": "read", "design_ref": ref}}
@@ -297,6 +319,11 @@ def diagnosis_locator(value):
 def cell_actions(sample, reference):
     """Routes for the exact saved reading, without copying the table into later turns."""
     focus = sample.get("sample_reading") or {}
+    if sample.get("source_record"):
+        return {
+            "selected_ref": reference + "/observation_evidence",
+            **({"diagnosis_ref": reference + "/diagnosis"} if sample.get("diagnosis") else {}),
+        }
     if focus.get("estimate"):
         args = {
             "sample_ref": sample["sample_ref"],

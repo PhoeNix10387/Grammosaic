@@ -89,20 +89,19 @@ class Splits:
     skipped: tuple[Partition, ...] = ()
 
 
-def _links(value):
-    """A list of related endpoints is an overlap set, never a single group label."""
+def _link_evidence(value):
+    """Known endpoints and completeness. A partial list can still reveal a match."""
     if isinstance(value, str) and value.strip():
         try:
             value = json.loads(value)
         except json.JSONDecodeError as exc:
             raise ValueError("Use a list of link IDs, encoded as a JSON array in CSV") from exc
     if not _present(value):
-        return None
+        return frozenset(), False
     if not isinstance(value, (list, tuple)):
         raise ValueError("Use a list of link IDs, encoded as a JSON array in CSV")
-    if not value or not all(map(_present, value)):
-        return None
-    return frozenset(_identifier(x) for x in value)
+    known = frozenset(_identifier(x) for x in value if _present(x))
+    return known, bool(value) and all(map(_present, value))
 
 
 def link_membership(row, fields):
@@ -111,11 +110,169 @@ def link_membership(row, fields):
     for field in fields:
         if field not in row:
             raise ValueError(f"Missing link column {field}")
-        if endpoints := _links(row[field]):
+        endpoints, complete = _link_evidence(row[field])
+        if complete:
             keys.update((field, endpoint) for endpoint in endpoints)
         else:
             missing.append(field)
     return frozenset(keys), missing
+
+
+def _roster(ids):
+    if isinstance(ids, (str, bytes, Mapping)):
+        raise ValueError("Supply a collection of original unit IDs for each stage.")
+    keys = [_identifier(value) for value in ids]
+    if len(set(keys)) != len(keys):
+        raise ValueError("Supply distinct original unit IDs within each roster.")
+    return keys
+
+
+def _matches(rows, members, test, field, *, links):
+    def index(units):
+        seen, unknown = defaultdict(list), []
+        for key in units:
+            value = rows.get(key, {}).get(field)
+            if links:
+                values, complete = _link_evidence(value)
+            else:
+                complete = _present(value)
+                values = [_identifier(value)] if complete else []
+            if not complete:
+                unknown.append(key[1])
+            for identity in values:
+                seen[identity].append(key[1])
+        return seen, unknown
+
+    used, unknown_members = index(members)
+    held, unknown_test = index(test)
+    return dict(
+        shared=[
+            dict(value=k[1], members=used[k], test=held[k])
+            for k in sorted(used.keys() & held.keys())
+        ],
+        unknown_members=unknown_members,
+        unknown_test=unknown_test,
+    )
+
+
+def _within_support(rows, train, test, fields):
+    """One distinct fitted peer must match every within-field simultaneously."""
+
+    def cell(key):
+        values = [rows.get(key, {}).get(field) for field in fields]
+        return tuple(map(_identifier, values)) if all(map(_present, values)) else None
+
+    peers = defaultdict(set)
+    for key in train:
+        peers[cell(key)].add(key)
+    support = dict(supported=[], unsupported=[], unresolved=[])
+    for key in test:
+        group = cell(key)
+        if group is None or not train:
+            outcome = "unresolved"
+        elif len(peers[group]) > int(key in peers[group]):
+            outcome = "supported"
+        elif peers[None]:
+            outcome = "unresolved"
+        else:
+            outcome = "unsupported"
+        support[outcome].append(key[1])
+    return support
+
+
+def audit_holdout(
+    records: Sequence[Mapping],
+    *,
+    unit: str,
+    design: Holdout,
+    train,
+    test,
+    tuning=None,
+    audit: Sequence[str] = (),
+    audit_links: Sequence[str] = (),
+    planned_train=None,
+    planned_test=None,
+):
+    """Check one realized fold using original IDs, without consulting outcomes.
+
+    Supply all members used by fitting and by selection or tuning separately.
+    None denotes an unavailable roster. An empty tuning roster declares no tuning.
+    Only the declared constraints are tested. An audit-only match is descriptive.
+    Optional planned rosters document changes without replacing actual evidence.
+    """
+    if isinstance(audit, str) or isinstance(audit_links, str):
+        raise ValueError("List audit fields separately.")
+    groups = tuple(dict.fromkeys([*design.blocks, *design.within, *audit]))
+    links = tuple(dict.fromkeys([*design.purge_links, *audit_links]))
+    if set(links).intersection([unit, *groups]):
+        raise ValueError("Keep link fields separate from unit and group fields.")
+    rows = {}
+    for row in records:
+        key = _identifier(row.get(unit))
+        if key in rows:
+            raise ValueError("Supply one row per original unit.")
+        rows[key] = row
+
+    violations, unresolved, differences = [], [], {}
+    actual = dict(train=train, tuning=tuning, test=test)
+    rosters = {}
+    for stage, ids in actual.items():
+        keys = rosters[stage] = _roster(ids) if ids is not None else []
+        if ids is None or (not keys and stage != "tuning"):
+            reason = "missing_roster" if ids is None else "empty"
+            unresolved.append(dict(stage=stage, reason=reason))
+        if missing := [k[1] for k in keys if k not in rows]:
+            unresolved.append(dict(stage=stage, reason="unknown_units", members=missing))
+    for stage, plan in (("train", planned_train), ("test", planned_test)):
+        if plan is not None and actual[stage] is not None:
+            planned, used = set(_roster(plan)), set(rosters[stage])
+            differences[stage] = dict(
+                added=[k[1] for k in sorted(used - planned)],
+                omitted=[k[1] for k in sorted(planned - used)],
+            )
+
+    held = rosters["test"]
+    result = dict(
+        design=design.model_dump(),
+        test=[k[1] for k in held] if test is not None else None,
+        violations=violations,
+        unresolved=unresolved,
+        differences=differences,
+        within=None,
+    )
+    for stage in ("train", "tuning"):
+        members = rosters[stage]
+        seen = set(members)
+        shared = [k[1] for k in held if k in seen]
+        if shared:
+            violations.append(dict(stage=stage, reason="shared_units"))
+        report = result[stage] = dict(
+            members=[k[1] for k in members] if actual[stage] is not None else None,
+            shared_units=shared,
+            groups={},
+            links={},
+        )
+        for kind, fields, blocked in (
+            ("groups", groups, design.blocks),
+            ("links", links, design.purge_links),
+        ):
+            for field in fields:
+                match = _matches(rows, members, held, field, links=kind == "links")
+                report[kind][field] = match
+                if field in blocked:
+                    if match["shared"]:
+                        violations.append(dict(stage=stage, reason="shared_" + kind, field=field))
+                    if members and (match["unknown_members"] or match["unknown_test"]):
+                        unresolved.append(dict(stage=stage, reason="unknown_" + kind, field=field))
+    if design.within:
+        support = _within_support(rows, rosters["train"], held, design.within)
+        result["within"] = support
+        if support["unsupported"]:
+            violations.append(dict(stage="train", reason="no_training_peer"))
+        if support["unresolved"]:
+            unresolved.append(dict(stage="train", reason="unknown_training_peer"))
+    result["status"] = "violated" if violations else "unresolved" if unresolved else "consistent"
+    return result
 
 
 def split_records(

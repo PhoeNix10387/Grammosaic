@@ -7,6 +7,7 @@ import {
 } from "../shared/api/memberLists";
 import { useObjectRead } from "../shared/useObjectRead";
 import { sourceNumber, materialLimits } from "../shared/materials";
+import { conditionNames } from "../features/samples/sampleReasons";
 import { loadTables, type SavedSample } from "./tableInputs";
 
 type Axis = NonNullable<ListRule["audit"]["by"]>[number];
@@ -18,6 +19,8 @@ const names: Partial<Record<Axis, string>> = {
   family_root: "Glottolog 语系",
   language_area: "语言所在地区",
   society_area: "社会所在地区",
+  dplace_xd_id: "D-PLACE 跨调查对照编号",
+  dplace_focal_year: "D-PLACE 社会参照年",
 };
 export function ruleLabel(rule: ListRule, columns: RuleFields["columns"] = []) {
   const {
@@ -30,7 +33,6 @@ export function ruleLabel(rule: ListRule, columns: RuleFields["columns"] = []) {
     lineage,
     base_codes,
     contrast,
-    condition,
   } = rule.audit;
   const codesFor = (choice: NonNullable<typeof codes>[number]) => {
     const column = columns.find((c) => c.id === choice.column_id);
@@ -55,7 +57,7 @@ export function ruleLabel(rule: ListRule, columns: RuleFields["columns"] = []) {
     pattern && "指定缺失组合",
     lineage && "指定谱系",
     contrast && "选定对照组",
-    condition && "指定适用条件",
+    rule.audit.condition_state && conditionNames[rule.audit.condition_state],
     complement && "取其余记录",
   ]
     .filter(Boolean)

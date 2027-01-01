@@ -86,6 +86,8 @@ class NativeTurn:
             for position, op in enumerate(args["calls"], 1)
         ]
         response = {"status": "completed", "output": output}
+        if self.conversation.opening:
+            response["request_scope"] = args.get("request_scope")
         if args.get("work_intent"):
             response["work_intent"] = args["work_intent"]
         if web := self.new_sources(sources):

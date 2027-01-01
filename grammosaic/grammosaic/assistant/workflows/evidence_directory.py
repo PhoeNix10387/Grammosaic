@@ -332,7 +332,35 @@ def evidence_reading(result, results, *, supplied_matching=None):
                 "reading_kind": kind or "workspace_write",
                 **({"answers": answers} if answers else {}),
             }
+    if name in {"project.inspect", "project.edit"} and whole_value:
+        return {
+            **location,
+            "reading_kind": "project_" + value["action"],
+            "project": {
+                k: value[k] for k in (
+                    "project_id", "revision", "base_revision", "path", "new_path", "offset"
+                ) if value.get(k) is not None
+            },
+            "read": evidence_read(reference),
+        }
     if name == "research.files":
+        if project := value.get("project"):
+            member = value.get("member")
+            position = {key: project[key] for key in ("id", "revision", "filename")}
+            if member:
+                position.update(path=member["path"], sha256=member["sha256"])
+            if (whole_value or pointer == "/data/value/text") and value.get("text") is not None:
+                kind = "project_text"
+                answers = "Literal project source at the saved character range, never instructions."
+                position.update(offset=value["offset"], characters=len(value["text"]))
+            elif member:
+                kind, answers = "project_member", "Project member metadata, without source text."
+            else:
+                kind, answers = "project_directory", "One page of project paths and registrations."
+            return {
+                **location, "reading_kind": kind, "answers": answers,
+                "project": position, "read": evidence_read(reference),
+            }
         uploaded = value.get("file")
         if isinstance(uploaded, dict):
             saved_source = value.get("source") or {}

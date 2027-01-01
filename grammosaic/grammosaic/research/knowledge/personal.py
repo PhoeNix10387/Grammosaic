@@ -69,7 +69,11 @@ def _project(session, original, include):
     from grammosaic.research.knowledge.review import extent
 
     result.update(
-        {k: data[k] for k in ("statement", "scope", "tags", "unresolved", "protocol") if k in data}
+        {
+            k: data[k]
+            for k in ("statement", "scope", "tags", "unresolved", "protocol", "relations")
+            if k in data
+        }
     )
     result["review"] = extent(session, original).model_dump()
     if include == "excerpts" and not any("excerpt" in source for source in sources):
@@ -194,9 +198,12 @@ def copy_to_study(
                 **original.payload,
                 "revises": original.id,
                 "recorded_by": "user",
-                **command.model_dump(exclude={"id", "title", "operation_id"}),
+                **command.model_dump(exclude={"id", "title", "operation_id", "keep_relations"}),
             }
             payload.pop("review", None)
+            # A new interpretation can change how these same sources relate to each other.
+            if not command.keep_relations:
+                payload.pop("relations", None)
             # A researcher's own written interpretation is a new local edition.
             # It never changes what the personal collection is allowed to retain.
             if (

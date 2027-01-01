@@ -10,7 +10,11 @@ from math import fsum
 from research_methods.alignment import original_language_groups
 from research_methods.contributions import allocate_contributions
 
-from grammosaic.data.exploration.pairing import decision_table, link_endpoints
+from grammosaic.data.exploration.pairing import (
+    ambiguous_language_sources,
+    decision_table,
+    link_endpoints,
+)
 from grammosaic.errors import InvalidInputError, SocietyCollectionRequiredError
 
 UNRESOLVED_REASONS = {
@@ -252,6 +256,12 @@ def select_sample(
     rows = {v: defaultdict(list) for v in by_id}
     for observation in observations:
         rows[observation.column_id][observation.object_key].append(observation)
+    for column in required:
+        for records in rows[column].values():
+            if len(records) > 1:
+                records.sort(
+                    key=lambda r: (getattr(r, "ordinal", None) or 0, r.observation_id or "")
+                )
     sources_by_column = {
         v: object_source(by_id[v], (row for rs in rows[v].values() for row in rs)) for v in required
     }
@@ -291,7 +301,7 @@ def select_sample(
             )
             return {
                 code if code is not None else "unmapped:" + unmapped: {
-                    v: [(key, rows[v][key]) for key in keys] for v, keys in group.items()
+                    v: [(key, rows[v][key]) for key in sorted(keys)] for v, keys in group.items()
                 }
                 for (code, unmapped), group in groups.items()
             }
@@ -310,7 +320,9 @@ def select_sample(
         keys_by_source = defaultdict(set)
         for v in languages:
             keys_by_source[sources_by_column[v]].update(key for key, _ in group.get(v, []))
-        return {source for source, keys in keys_by_source.items() if len(keys) > 1}
+        return ambiguous_language_sources(
+            keys_by_source, binding.language_source if binding else None
+        )
 
     def unwrap(group, variables, ambiguous, language_anchor):
         values, reasons, keys, ids = {}, {}, {}, {}
@@ -405,6 +417,15 @@ def select_sample(
         candidates, key=lambda row: (row[0] or "", row[1] or "")
     ):
         ambiguous = ambiguous_sources(group)
+        if binding and len(language_sources) > 1:
+            # Count all same-code objects above, before narrowing this fixed
+            # endpoint to its own records. Do not transfer a sibling's scope or value.
+            group = {
+                v: [(key, records) for key, records in entries if key == language_key]
+                if v in matching_columns
+                else entries
+                for v, entries in group.items()
+            }
         anchor = language_key if binding is not None and society_key is not None else None
         values, reasons, keys, ids = unwrap(group, required, ambiguous, anchor)
         if binding is not None:

@@ -240,6 +240,10 @@ class EvidenceWindow:
             }
             if receipt.get("tool") in {"code.workspace", "code.edit"} and value.get("revision"):
                 kept.update({k: value[k] for k in ("name", "revision", "read") if k in value})
+            if receipt.get("tool") == "project.edit":
+                kept.update({
+                    k: value[k] for k in ("path", "new_path", "read", "diff_read") if value.get(k)
+                })
             if kept:
                 brief["data"] = {"value": kept}
                 if data.get("feedback"):

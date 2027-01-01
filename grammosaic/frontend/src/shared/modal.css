@@ -46,6 +46,21 @@
   background: var(--color-selected-surface);
   color: var(--color-primary);
 }
+.modal .modal-assistant-toggle[data-unread] {
+  position: relative;
+  color: var(--color-primary);
+}
+.modal .modal-assistant-toggle[data-unread]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 2px var(--color-surface);
+}
 .modal .modal-heading button:hover {
   border-color: var(--color-border);
   background: var(--color-selected-surface);

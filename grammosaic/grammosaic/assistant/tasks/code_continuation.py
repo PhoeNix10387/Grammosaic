@@ -11,7 +11,13 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import aliased
 
 from grammosaic.errors import ConflictError, NotFoundError, diagnostic
-from grammosaic.research.background_work import responsibility_columns, responsible_turn
+from grammosaic.research.background_work import (
+    inherited_background_link,
+    notice_live,
+    record_delivery,
+    responsibility_columns,
+    responsible_turn,
+)
 from grammosaic.research.task_admission import work_ended
 from grammosaic.research.user_messages import USER_INPUT_SOURCES, bound_user_message
 from grammosaic.storage.workspace import (
@@ -102,7 +108,7 @@ def recovery_reads(session, task):
         CodeRunRow.research_id == task.research_id,
         task_id == task.id,
         generation.between(floor, task.generation),
-        orphaned | saved,
+        notice_live(), orphaned | saved,
     ).order_by(run["created_at"].as_string(), CodeRunRow.id))
     reads.extend(_run_read(identity, state, state == "stopped") for identity, state in direct)
     return reads
@@ -112,7 +118,6 @@ def can_resume_delivery(session, task):
     """Recheck the original request and its saved, still outstanding products at startup."""
     from grammosaic.assistant.tasks.session import before_dispatch
     from grammosaic.research.background_work import (
-        inherited_background_link,
         latest_background_turn,
         outstanding_code_ids,
     )
@@ -184,7 +189,7 @@ def _superseded(task_id):
 
 def _undelivered():
     notice = CodeRunRow.payload["continuation_task_id"].as_string()
-    return notice.is_(None) | _superseded(notice)
+    return notice_live() & (notice.is_(None) | _superseded(notice))
 
 
 def after_turn(runtime, owner, research_id, task_id, generation):
@@ -340,14 +345,13 @@ def _enqueue(runtime, owner, research_id, context, run_id=None):
 def _ready_siblings(session, source, known, deferred):
     """One wait may join earlier and newly submitted work on the same branch."""
     from grammosaic.research.background_work import (
-        inherited_background_link,
         origin_turns,
         outstanding_code_ids,
         pending_delivery_ids,
     )
 
     ids = pending_delivery_ids(source) - known - deferred
-    if not ids or not inherited_background_link(source):
+    if not ids:
         return
     origins = origin_turns(session, source.research_id, source.id, source.generation)
     outstanding = {}
@@ -364,6 +368,18 @@ def _ready_siblings(session, source, known, deferred):
             outstanding[origin] = outstanding_code_ids(session, parent, source)
         if row.id in outstanding[origin]:
             yield row
+
+
+def collect_ready_siblings(session, task):
+    """Close the commit-to-dispatch gap under the queued turn's writer lock."""
+    from grammosaic.research.background_work import deferred_notices, mark, waiting_source
+
+    source = waiting_source(session, task)
+    if source is None:
+        return
+    for row in _ready_siblings(session, source, set(), deferred_notices(session, source)):
+        mark(row, task.payload.get("delegation_id"))
+        record_delivery(row, task.id)
 
 
 def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=False):
@@ -452,7 +468,9 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
                 if not rows:
                     session.commit()
                     return
-                rows.extend(_ready_siblings(session, source, {row.id for row in rows}, deferred))
+                if inherited_background_link(source):
+                    known = {row.id for row in rows}
+                    rows.extend(_ready_siblings(session, source, known, deferred))
                 delegation = None
                 if delegation_id := source.payload.get("delegation_id"):
                     delegation = next(
@@ -502,7 +520,7 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
                     )
                 message = (
                     "Authorized background code work has finished. Continue the original saved "
-                    "request within its existing scope; this host notification grants no new "
+                    "request subject to subsequent restrictions. This notification grants no new "
                     "scientific execution authority. Read exact saved outputs, stdout/stderr and "
                     "failure details with code.read and code.artifact before interpreting them.\n"
                     + "\n".join(summaries)
@@ -518,7 +536,7 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
                     continuation_reason="background_work",
                 )
                 for row in rows:
-                    row.payload = {**row.payload, "continuation_task_id": identity}
+                    record_delivery(row, identity)
                 session.commit()
             if recovering:
                 return [identity]

@@ -1,6 +1,7 @@
 """Read original scope and citations at a frozen observation, independently of adoption."""
 
 from collections import Counter
+from math import fsum
 
 from grammosaic.errors import InvalidInputError
 
@@ -10,17 +11,18 @@ from .common_samples import (
     formation_rows,
     member_source_positions,
 )
-from .source_review import cited_bibliography, work_trace
+from .source_review import cited_bibliography, provenance_read, work_trace
 
 
-def records_for_object(service, study, sample, column, object_key):
-    """The source stage is ordered by object key, then original ordinal, at freeze time."""
+def records_for_object(service, study, sample, column, object_key, *, roster=False):
+    """Both source rows and enumerated objects are sorted by the original key."""
     if column not in sample["columns"]:
         raise InvalidInputError("Choose a column of this sample.")
+    stage_name = "enumerated_population" if roster else "source_records"
     count = next(
         stage["count"]
         for stage in sample["formation"]["stages"]
-        if stage["stage"] == "source_records" and stage["column_id"] == column
+        if stage["stage"] == stage_name and stage["column_id"] == column
     )
     from .common_samples import _FORMATION_PAGE_SIZE as size
 
@@ -32,7 +34,7 @@ def records_for_object(service, study, sample, column, object_key):
             CommonSampleRead(
                 sample_ref=sample["sample_ref"],
                 view="formation",
-                stage="source_records",
+                stage=stage_name,
                 column_id=column,
                 offset=page * size,
                 limit=size,
@@ -77,9 +79,16 @@ def scope_evidence(root, sample, records):
                 "source_groups",
                 "observation_id",
                 "raw_code",
+                "raw_value",
                 "value",
                 "kind",
                 "status",
+                "physical_state",
+                "semantic",
+                "support",
+                "semantic_reason",
+                "known_information",
+                "unresolved_information",
                 "location",
                 "source",
                 "observation_time",
@@ -94,6 +103,14 @@ def scope_evidence(root, sample, records):
             )
             if record.get(k) is not None and record.get(k) != []
         }
+        if action := provenance_read(record):
+            item["provenance_read"] = action
+        if item.get("inputs"):
+            item["inputs"] = [
+                {**entry, "provenance_read": action}
+                if (action := provenance_read(entry)) else entry
+                for entry in item["inputs"]
+            ]
         observed.append(dict(column_id=column, measurement_id=info["measurement_id"], **item))
         for reading in (record, *record.get("inputs", [])):
             if reading.get("source_works"):
@@ -247,7 +264,41 @@ def _matching_notes(service, study, sample, query, columns):
     )
 
 
-def original_scope(service, study, sample, query):
+def _object_path(service, study, sample, column, key, members):
+    """Separate an absent endpoint from an enumerated object with no record."""
+    row = next(records_for_object(service, study, sample, column, key, roster=True), None)
+    if row is None:
+        return {"column_id": column, "in_roster": False}
+    indices = row["member_indices"]
+    contributions = [
+        {
+            "member_index": index,
+            "language_key": members[index]["language_key"],
+            "society_key": members[index]["society_key"],
+            "weight": members[index]["weight"],
+        }
+        for index in indices
+    ]
+    path = dict(
+        column_id=column,
+        in_roster=True,
+        records=len(row["records"]),
+        eligible=not row["exclusions"],
+        column_exclusions=[c["reason"] for c in row["exclusions"]],
+        contributions=contributions,
+        total_weight=fsum(item["weight"] for item in contributions),
+    )
+    if sites := row.get("candidate_indices"):
+        path["candidates_read"] = dict(
+            tool="exploration.diagnose",
+            arguments=dict(
+                sample_ref=sample["sample_ref"], view="members", audit={"site_indices": sites}
+            ),
+        )
+    return path
+
+
+def original_scope(service, study, sample, query, *, members=None):
     if not sample.get("formation") or sample.get("match_filter"):
         raise InvalidInputError("Choose a full frozen sample to look up its original observations.")
     columns = [query.column_id] if query.column_id else sorted(sample["columns"])
@@ -282,6 +333,13 @@ def original_scope(service, study, sample, query):
     stop = query.offset + query.limit
     return {
         "object_key": query.object_key,
+        **(
+            {"object_paths": [
+                _object_path(service, study, sample, col, query.object_key, members)
+                for col in columns
+            ]}
+            if members is not None else {}
+        ),
         "total": len(records),
         "offset": query.offset,
         "next_offset": stop if stop < len(records) else None,

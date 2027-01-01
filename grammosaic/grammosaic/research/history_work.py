@@ -291,13 +291,12 @@ def revision_links(content, titles):
                 purpose=use.purpose,
             )
     elif content.kind == "comparison":
-        for case in content.cases:
-            for original in case.sources:
-                yield TurnLink(
-                    target=_target(original),
-                    title=_title(original, titles),
-                    purpose=case.label,
-                )
+        for original, label in content.sources():
+            yield TurnLink(
+                target=_target(original),
+                title=_title(original, titles),
+                purpose=label,
+            )
     else:
         for reading in content.readings:
             measurement = RecordTarget(

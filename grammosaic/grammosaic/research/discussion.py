@@ -1,5 +1,6 @@
 """The subject of a discussion is a versioned question, independent of the selected tab."""
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -199,6 +200,53 @@ def question_basis(question, decisions):
     return value
 
 
+def question_comparisons(session, research_id, items, question_id):
+    """Locate the comparison as recorded. Execution status alone says nothing about its result."""
+    from grammosaic.research.study_audit import comparison_run_links, revision_read
+
+    comparisons = [
+        item for item in items
+        if item.content.kind == "comparison" and item.content.question_id == question_id
+    ]
+    links = comparison_run_links(session, research_id, comparisons)
+    result = []
+    for item in comparisons:
+        content = item.content
+        brief = {
+            "id": item.id,
+            "version": item.version,
+            "name": content.name,
+            "question_version": item.compared_question_version,
+            "read": revision_read(item),
+        }
+        if content.record_id:
+            brief["record_id"] = content.record_id
+        runs = links[item.id, item.version]
+        if runs["run_status"]:
+            brief.update(runs)
+        limitations = [
+            {"label": case.label, "limitation": case.limitation}
+            for case in content.cases if case.limitation
+        ]
+        if limitations:
+            brief["limitations"] = limitations
+        if choice := content.selection:
+            brief["selection"] = choice.focus
+            if choice.prediction:
+                brief["prediction"] = choice.prediction.model_dump(exclude_none=True)
+            if choice.unselected:
+                brief["unselected"] = choice.unselected
+            if item.selection_snapshot and choice.screens:
+                brief["screens"] = [
+                    {"unit": screen.unit, **facts.model_dump(include={"rows", "not_estimated"})}
+                    for screen, facts in zip(
+                        choice.screens, item.selection_snapshot.tables, strict=True
+                    )
+                ]
+        result.append(brief)
+    return result
+
+
 def discussion_frame(session, research, task_id, entries, *, decisions=None):
     """Compact, refreshable orientation. No duplicate evidence or graph reconstructed from prose."""
     items = inquiry.current_items(session, research.id)
@@ -222,6 +270,9 @@ def discussion_frame(session, research, task_id, entries, *, decisions=None):
     # A different branch can contain an observation worth checking. Advertise
     # the local uses, never import its claims or their decision IDs into focus.
     other_uses = {}
+    comparison_counts = Counter(
+        item.content.question_id for item in items if item.content.kind == "comparison"
+    )
     for entry in entries:
         for use in entry.question_uses:
             if use.question_id != focus and use.status != "history":
@@ -236,8 +287,14 @@ def discussion_frame(session, research, task_id, entries, *, decisions=None):
                 "version": i.version,
                 "text": i.content.text,
                 **({"finding_counts": other_uses[i.id]} if i.id in other_uses else {}),
-                **({"analysis_links": len(i.content.uses)}
-                   if i.id != focus and i.content.uses else {}),
+                **{
+                    name: count for name, count in (
+                        ("analysis_links", len(i.content.uses)),
+                        ("evidence_links", len(i.content.evidence_uses or [])),
+                        ("material_links", len(i.content.material_uses or [])),
+                        ("comparison_count", comparison_counts[i.id]),
+                    ) if i.id != focus and count
+                },
                 **({"clarification": i.clarification} if i.clarification else {}),
                 **({"related": i.content.related_ids} if i.content.related_ids else {}),
             }
@@ -259,13 +316,7 @@ def discussion_frame(session, research, task_id, entries, *, decisions=None):
         ]
     current = questions.get(focus)
     if current:
-        comparisons = [
-            {"id": item.id, "version": item.version, "name": item.content.name,
-             "question_version": item.compared_question_version}
-            for item in items
-            if item.content.kind == "comparison" and item.content.question_id == focus
-        ]
-        if comparisons:
+        if comparisons := question_comparisons(session, research.id, items, focus):
             value["comparisons"] = comparisons
         if current.content.concept_ids:
             value["concepts"] = [
@@ -287,6 +338,7 @@ def discussion_frame(session, research, task_id, entries, *, decisions=None):
                 "scope": u.scope_basis,
                 **({"scope_limit": u.scope_limit} if u.scope_limit else {}),
                 "status": u.status,
+                **({"argument_roles": u.argument_roles} if u.evidence_roles else {}),
                 "summary": e.summary,
                 **({"basis": e.basis} if e.basis else {}),
                 **({"comparisons": len(e.key_comparisons)} if e.key_comparisons else {}),

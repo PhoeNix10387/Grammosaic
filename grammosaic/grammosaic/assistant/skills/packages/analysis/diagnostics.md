@@ -10,6 +10,8 @@ For MCMC, preserve post-warmup draws by chain. Check warnings, chain agreement a
 
 ## Does the model reproduce the observations?
 
+Compare a group's effect with the overall effect to identify a reversal. A deviation from a fitted expectation may instead reinforce the overall direction. Show both sides of the comparison where the distinction matters.
+
 Compare like units, coding, denominators and weights. If earlier findings used a wider sample, check whether the pattern holds on fitted members before attributing a discrepancy to the model. Use `code.artifact` for missing details. Saved probabilities allow comparisons in expectation. Only simulated outcomes support a claim about replicated observations.
 
 - A prior predictive check uses the generative model before fitting to responses. Priors on selected coefficients alone describe only part of that model. With the R components from `analysis/regression`, `source(Sys.getenv("RESEARCH_PRIOR_R"))` provides `regression_prior_draws(z, n, seed, ...)`. Specify scales and ordered thresholds as needed.
@@ -31,6 +33,10 @@ Use likelihood contributions for the intended holdout unit. For the shared R reg
 In `research_methods.holdouts`, `Holdout(name=..., blocks=["area"])` holds out whole areas. A second blocked field removes training rows sharing that field with the held-out units. A design using `within=["area"]` requires training peers in the same area. Use `audit` to measure overlap without imposing a restriction and `purge_links` for shared sources or related units.
 
 For authorized refits, pass `plan = split_records(rows, unit=..., target=..., design=..., audit=...)` directly to `research_methods.evaluation.refit_folds(X, y, plan, fit=..., predict=..., log_score=..., task=...)`. Fold labels alone train on the entire complement and lose extra exclusions. Key X and y by original unit. Learn preprocessing and selection inside fit on training data. Predict from test features alone. Inspect the returned folds for training, held-out and removed keys and `scores.refit_support["ineligible"]` for unscored cases. See `materials/assessment-code` for process isolation. A split alone establishes no predictive performance.
+
+For each fitted fold, check actual IDs with `audit_holdout(rows, unit=..., design=..., train=..., tuning=..., test=...)`. Supply `tuning=[]` only when there was no tuning. Include anyone used to learn transformations or select features. Compare `planned_train` and `planned_test` separately. Use `audit_links` to inspect shared sources without declaring them forbidden. A group label in the test set can be unseen even though its source informed training. Missing rosters leave leakage unresolved. Matching rosters cannot detect preprocessing performed on future outcomes.
+
+Check which keys identify works, passages and observations. For a CLDF Source cell, `research_data.citations.cited_works(cell)` returns local bibliography IDs without page locators. Use the same bibliography or reconcile identities first. Retain raw passages. For multiple required sources preserve unresolved links, even alongside known ones. Shared works flag possible dependence. Different IDs or missing references cannot establish independence.
 
 ### Comparing predictions
 

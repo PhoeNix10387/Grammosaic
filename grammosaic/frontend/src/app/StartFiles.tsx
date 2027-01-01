@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { fileSize } from "../features/files/FileUpload";
-import { acceptedUploads, uploadProblem } from "../features/files/uploadOriginal";
+import { acceptedUploads, archiveType, uploadProblem } from "../features/files/uploadOriginal";
 import { Icon } from "../shared/Icon";
 import { stageFile, type StagedFile } from "./researchStart";
 
@@ -73,7 +73,7 @@ export function StartFiles({
         </button>
         <small id={help}>
           {!files.length
-            ? "表格、文献或 ZIP，也可以只带材料开始。"
+            ? "表格、文献或项目包（ZIP、TAR、TAR.GZ、TGZ），也可以只带材料开始。"
             : question
               ? "提交时上传文件，随问题交给助手。"
               : "开始时上传文件，先看材料，不向助手提问。"}
@@ -84,7 +84,7 @@ export function StartFiles({
         <ul>
           {files.map((entry, index) => {
             const known = !!entry.saved;
-            const zip = /\.zip$/i.test(entry.name);
+            const archive = archiveType(entry.name);
             const ordinal = files.slice(0, index + 1).filter((f) => f.name === entry.name).length;
             const name =
               entry.name +
@@ -98,13 +98,12 @@ export function StartFiles({
                   <small>
                     {fileSize(entry.size)}
                     {known
-                      ? "　已登记" + (zip ? " " + entry.saved?.length + " 份" : "")
+                      ? archive ? "　已保存完整项目" : "　已登记"
                       : !entry.file
                         ? "　需重新选择"
                         : !entry.error && !pending
                           ? "　尚未上传"
                           : ""}
-                    {!!entry.skipped && "，另有 " + entry.skipped + " 份未导入"}
                   </small>
                 </span>
                 {!entry.file && !known ? (
@@ -127,7 +126,7 @@ export function StartFiles({
                         )
                       }
                     >
-                      {zip && <option value="auto">按类型分配</option>}
+                      {archive && <option value="auto">按类型分配</option>}
                       <option value="data">研究数据</option>
                       <option value="literature">参考文献</option>
                     </select>
@@ -152,7 +151,10 @@ export function StartFiles({
           })}
         </ul>
       )}
-      {files.some((f) => /\.(pdf|zip)$/i.test(f.name) && f.purpose !== "data") && (
+      {files.some((f) => archiveType(f.name)) && (
+        <small>项目包会保留原包和目录。可在项目副本上修改文件，上传不会运行脚本。</small>
+      )}
+      {files.some((f) => (archiveType(f.name) || /\.pdf$/i.test(f.name)) && f.purpose !== "data") && (
         <small>
           {web
             ? "开启网页搜索时，文献 PDF 可用题名或书号向外部书目库查询，不发送正文。"

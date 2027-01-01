@@ -43,14 +43,19 @@ const readings = new Set([
   "exploration.read", "exploration.sample", "exploration.missing_records", "exploration.pairing",
 ]);
 
+export function isReviewCall(event: Event) {
+  return event.kind.startsWith("model_") && event.data.review_step != null;
+}
+
 /** Keep completed research work separate from activity on the model connection.
  * A delivered stage takes the place of the brief that prompted that work. */
 export function researchProgress(task: Task, events: Event[]): ResearchProgress {
   const progress: ResearchProgress = {};
   if (task.status !== "running") return progress;
   const seen = new Set<string>();
-  for (const { generation, kind, data, at } of events) {
-    if (generation !== task.generation) continue;
+  for (const event of events) {
+    if (event.generation !== task.generation || isReviewCall(event)) continue;
+    const { kind, data, at } = event;
     if (kind === "result" || kind === "error" || kind === "stopped") return {};
     if (kind === "work_intent" && typeof data.text === "string") {
       progress.intent = data.text.trim();
@@ -71,6 +76,8 @@ export function researchProgress(task: Task, events: Event[]): ResearchProgress 
         seen.add(ref);
       }
       if (sample) progress.latest = { at, label: "取得样本" };
+      else if (data.tool === "research.review")
+        progress.latest = { at, label: "收到复核意见" };
       else if (data.tool === "chart.save" || data.tool === "workspace.visualize")
         progress.latest = { at, label: "保存图表" };
       else if (readings.has(String(data.tool)))

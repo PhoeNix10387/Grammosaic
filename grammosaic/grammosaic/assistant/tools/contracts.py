@@ -11,6 +11,7 @@ from grammosaic.research.evidence_trace import EvidenceTrace
 from grammosaic.research.inquiry import InquiryOverview
 from grammosaic.research.judgment_state import JudgmentReading
 from grammosaic.research.objects import Measurement
+from grammosaic.research.study_audit import AuditOriginal, AuditPage
 
 QUESTION_SCOPE = (
     "Separate independently answerable comparisons even when they share an analysis. "
@@ -225,6 +226,7 @@ class JudgmentPreview(JudgmentReading):
 
     basis_read: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda v: v is None)
     analyses: QuestionLinks
+    comparisons: QuestionLinks
     evidence_uses: QuestionLinks
     material_uses: QuestionLinks
     working_materials: QuestionLinks
@@ -237,7 +239,13 @@ class JudgmentOutput(Model):
     judgments: JudgmentPreview
 
 
-class WorkspaceOutput(RootModel[WorkspaceDirectory | InquiryOutput | TraceOutput | JudgmentOutput]):
+class AuditOutput(Model):
+    audit: AuditPage | AuditOriginal
+
+
+class WorkspaceOutput(
+    RootModel[WorkspaceDirectory | InquiryOutput | TraceOutput | JudgmentOutput | AuditOutput]
+):
     pass
 
 

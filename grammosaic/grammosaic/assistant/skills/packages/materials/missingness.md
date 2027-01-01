@@ -8,7 +8,7 @@ For a missingness chart, use `exploration.missing_records` with the exact `selec
 
 Use `view=members` for names or `view=records` for original observations when the cause needs checking. Preserve competing records for ambiguous identities. Distinguish absent rows, blanks, structural inapplicability, unresolved keys, missing correspondences, undefined transformations and scope exclusions. If the source only records “unknown”, the cause remains unknown. Count members once per joint combination. Affected columns and distinct reasons are different counts, and marginal causes can overlap.
 
-For group losses, `view=groups` distinguishes `selected` from `selected_not_included / eligible`. Show numerator and denominator for the relevant family or area. Keep the classification source, unassigned members and losses for all reasons visible where they affect interpretation. A large fraction in a tiny group gives weak evidence of a general difference. A coverage imbalance can motivate sensitivity checks but cannot establish a missingness mechanism.
+For group losses, use `view=groups`. Reconstruct the chart from `displayed_comparison` within each family or area. `selected_not_included / eligible` measures complete loss in the wider population. A selected link can disappear while other societies still contribute for that language. Use `sample_record_read` to follow a selected member back to the frozen sample. Name the classification and keep unassigned members visible where relevant. A high rate in a tiny group is weak evidence of a general difference. Coverage alone cannot establish a missingness mechanism.
 
 ## What could still change the judgment?
 
@@ -25,6 +25,12 @@ For a discrete society target use an eligible `prediction_frame` and `society_fr
 On one `Population` call `event_bounds(event=[...], inapplicable=[...], members=unit_ids, missing_applicability="unknown", target=..., assumptions=...)` per group. Use `"known"` for established eligibility or supply the unresolved keys. `ratio_difference(reference=..., comparison=..., target=..., assumptions=...)` requires independent choices across arms. Shared uncertainty needs joint calculations. Retain both fractions at attainable endpoints. The direction can be settled while the magnitude remains uncertain.
 
 ## Which source check could resolve the question?
+
+Trace the code back to what could actually be observed. Look at positive examples, explicit denials and gaps where they distinguish readings. Preserve the construction, variety, period, edition and search scope. An inaccessible work, no example found in a passage and an explicit grammatical restriction support different claims. If an editor groups them together, test the reading on the original units. See `analysis/inclusion` for predictions under rival recording processes.
+
+Choose cases for the question. A targeted counterexample can settle an absolute claim. Its frequency in a purposive search cannot estimate the population error rate. For that aim define the population at risk, audit criterion and chance of selection before inspecting answers. Retain every sampled unit, including inaccessible or inconclusive checks. Explain coverage, nonresponse and any adjustment assumptions. Never silently replace failures with available items.
+
+For a probability sample, `plan = research_methods.sampling.draw_units(frame, unit=..., strata=..., quota=..., repeats=1, seed=...)` draws whole units. Save the selection before checking sources with `grammosaic.research.sample_views.write_review_draw(frame, plan, target=..., purpose=...)`. Join later evidence by the text key `unit` in `review.units.csv`. Use `inclusion`, not proposal chances or realized frequencies. Blank means unknown, zero means no chance. Keep answers and evidence separate from the draw.
 
 Compare single and joint checks on the same remaining possibilities. Consider which answers narrow the range, settle an open direction or distinguish explanations. Include effort, access, overlapping facts and relevant groups. Frequencies require an explicit joint model to represent probabilities.
 

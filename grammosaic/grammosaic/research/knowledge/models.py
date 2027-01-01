@@ -311,6 +311,21 @@ class TablePage(Model):
     fields: list[Text] | None = Field(default=None, min_length=1)
 
 
+class SourceRelation(Model):
+    """A scoped judgment on the attached sources. Never a property of a whole book."""
+
+    left: Index = Field(description="Zero-based source position in this reading.")
+    right: Index = Field(description="Another source position. For includes, left covers right.")
+    relation: Literal[
+        "transcription", "independent_readings", "includes", "conflict", "unresolved"
+    ] = Field(description=(
+        "Transcription means the same observation, without assuming who copied whom. "
+        "Use includes for a broader scope, not identical copies. "
+        "Independent readings of shared material do not add observations."
+    ))
+    basis: Text = Field(description="Why this relation applies here, or what remains unknown.")
+
+
 class ReadingDraft(Model):
     kind: Kind
     title: Text
@@ -330,6 +345,7 @@ class ReadingDraft(Model):
     )
     tags: list[Text] = Field(default_factory=list)
     sources: list[SourceChoice] = Field(default_factory=list)
+    relations: list[SourceRelation] = Field(default_factory=list, exclude_if=lambda v: not v)
     revises: Text | None = Field(
         default=None,
         description="Revise this exact study edition. Omit for a parallel interpretation.",
@@ -341,6 +357,9 @@ class ReadingDraft(Model):
             raise ValueError("Choose coding for a keyed result.")
         if self.kind in {"observation", "annotation"} and not self.sources:
             raise ValueError("Attach the actual source location or the researcher's message.")
+        for link in self.relations:
+            if link.left == link.right or max(link.left, link.right) >= len(self.sources):
+                raise ValueError("Choose two distinct zero-based positions in sources.")
         return self
 
 
@@ -387,6 +406,7 @@ class Reading(Summary):
     statement: str
     unresolved: str | None = None
     sources: list[Anchor]
+    relations: list[SourceRelation] = Field(default_factory=list, exclude_if=lambda v: not v)
     recorded_by: Literal["user", "assistant"]
     revises: str | None = None
     retained_from: str | None = None
@@ -557,3 +577,4 @@ class EditNote(Operation):
     statement: Text
     scope: Text | None = None
     unresolved: Text | None = None
+    keep_relations: bool = False

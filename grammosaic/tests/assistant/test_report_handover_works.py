@@ -2,7 +2,7 @@
 
 import pytest
 
-from grammosaic.app.reports import list_reports
+from grammosaic.app.reports import list_reports, read_report
 from grammosaic.assistant.tasks.store import TaskCommand
 from grammosaic.research.report_delivery import saved_draft_id
 from grammosaic.storage.workspace import TaskRow
@@ -22,6 +22,60 @@ def _restart(ctx, store):
     store.recover()
     store.recover()
     return store.get(ctx.owner, ctx.research_id, ctx.task_id)
+
+
+def test_followup_can_cite_the_parent_report_but_does_not_deliver_it_again(clients, monkeypatch):
+    from grammosaic.assistant.tasks.execution import DurableTools
+    from grammosaic.assistant.tasks.store import StartTask
+    from tests.fixtures.assistant.native import response
+
+    client, _, config = clients
+    tools, ctx, store, identity = draft_report(client, config)
+    runtime = client.app.state.assistant
+    parent = store.get(ctx.owner, ctx.research_id, ctx.task_id)
+    publisher = DurableTools(runtime, parent, ctx.task_generation, lambda *_: None)
+    try:
+        read = publisher.call(
+            ctx, "workspace.report.read", {"report_id": identity, "reading": "body"}
+        )
+        assert read.status == "ok"
+        published = publisher.call(
+            ctx, "workspace.report.generate", {"report_id": identity, "complete": True}
+        )
+        assert published.status == "ok", published.error
+    finally:
+        publisher.close()
+    assert store.write(
+        ctx.task_id, ctx.task_generation, "result", {"text": "已交付。"}, status="succeeded"
+    )
+
+    class Comment:
+        client = None
+
+        async def respond(self, **kwargs):
+            return response({"step": {
+                "kind": "finish", "disposition": "answer",
+                "text": "可以核实原来的表。我没有修改报告。", "report": None,
+            }}), {}
+
+        async def close(self):
+            pass
+
+    runtime.client_factory = Comment
+    monkeypatch.setattr(runtime, "submit", lambda *args: None)
+    study = tools.service.get(ctx.owner, ctx.research_id)
+    child = store.command(ctx.owner, ctx.research_id, "start", StartTask(**op(
+        expected_version=study["version"], parent_id=ctx.task_id, question="只讨论，不改报告。"
+    )))
+    runtime._work(ctx.owner, ctx.research_id, child)
+    events = store.events(ctx.owner, ctx.research_id, child["id"])
+    assert any(
+        e["kind"] == "evidence_inherited" and published.result_ref in e["data"]["result_refs"]
+        for e in events
+    )
+    saved = store.get(ctx.owner, ctx.research_id, child["id"])
+    assert saved["status"] == "succeeded", saved["error"]
+    assert not any(i["id"].startswith("report:") for i in saved["result"]["delivery"]["items"])
 
 
 @pytest.mark.parametrize("remaining", ["other_work", "earlier_attempt", "newer_edition"])
@@ -46,8 +100,11 @@ def test_unfinished_work_prevents_confirmation_even_across_attempts(clients, rem
     publish_report(client, tools, ctx, store, paper)
     if remaining != "earlier_attempt":
         # Identical titles and text do not establish that the works are the same.
-        args = {"revision_of": paper} if remaining == "newer_edition" else {}
-        pending = _save(tools, ctx, report=doc, **args)
+        if remaining == "newer_edition":
+            saved = read_report(tools.service, ctx.owner, ctx.research_id, paper)
+            pending = _save(tools, ctx, report=saved.materials.narrative, revision_of=paper)
+        else:
+            pending = _save(tools, ctx, report=doc)
     task = _restart(ctx, store)
     assert task["status"] == "interrupted" and task["result"] is None
     saved = list_reports(tools.service, ctx.owner, ctx.research_id)

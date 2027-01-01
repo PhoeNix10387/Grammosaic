@@ -11,7 +11,7 @@ from typing import Literal
 from uuid import uuid4
 from xml.etree import ElementTree
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 from pymupdf import FileDataError
 from sqlalchemy import text
 
@@ -27,8 +27,14 @@ from grammosaic.data.sources.record_files import (
 from grammosaic.data.sources.table_schemas import declared_tables
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
-from grammosaic.research import archives
-from grammosaic.research.private_files import private_directory, writing
+from grammosaic.research import archives, projects
+from grammosaic.research.private_files import (
+    original_path,
+    private_directory,
+    store_original,
+    verified_bytes,
+    writing,
+)
 from grammosaic.research.table_locations import unique_column
 
 MAX_FILE_SIZE = 50 * 1024 * 1024
@@ -48,6 +54,9 @@ MEDIA_TYPES = {
 }
 PREVIEW_ERRORS = (
     ValueError,
+    RecursionError,
+    OverflowError,
+    IndexError,
     OSError,
     KeyError,
     FileDataError,
@@ -95,6 +104,7 @@ class SkippedFile(Model):
 class ArchiveImport(Model):
     files: list[ResearchFile]
     skipped: list[SkippedFile]
+    project: projects.ProjectSummary
 
 
 class FileContent(Model):
@@ -130,8 +140,8 @@ def validate_upload(filename, purpose, operation_id, *, archive=False):
     ):
         raise InvalidInputError("文件名无效，请使用不含路径的文件名。")
     if archive:
-        if Path(filename).suffix.lower() != ".zip":
-            raise InvalidInputError("请上传 ZIP 格式的压缩包。")
+        if not archives.media_type(filename):
+            raise InvalidInputError("请上传 ZIP、TAR、TAR.GZ 或 TGZ 格式的项目包。")
     elif Path(filename).suffix.lower() not in MEDIA_TYPES:
         raise InvalidInputError(
             "支持 CSV、TSV、XLSX、JSON、TXT、Markdown、PDF、DOCX、PNG 和 JPEG。"
@@ -142,9 +152,14 @@ def validate_upload(filename, purpose, operation_id, *, archive=False):
         raise InvalidInputError("上传操作标识无效，请重试。")
 
 
-def list_files(service, owner, research_id):
+def list_sources(service, owner, research_id):
     with service.database.session() as session:
-        return list(service.owned(session, owner, research_id).payload.get("files", []))
+        payload = service.owned(session, owner, research_id).payload
+        return list(payload.get("files", [])), list(payload.get("projects", []))
+
+
+def list_files(service, owner, research_id):
+    return list_sources(service, owner, research_id)[0]
 
 
 def read_file(service, owner, research_id, file_id):
@@ -163,6 +178,8 @@ def skipped_members(service, owner, research_id, archive_id):
         if not any(
             (item.get("archive") or {}).get("id") == archive_id
             for item in study.payload.get("files", [])
+        ) and not any(
+            project.get("archive_id") == archive_id for project in study.payload.get("projects", [])
         ):
             raise NotFoundError
         receipt = session.get(ReceiptRecord, (owner, archive_id))
@@ -176,9 +193,8 @@ def skipped_members(service, owner, research_id, archive_id):
 
 
 def original_file(service, owner, research_id, file_id, *, include_archive=False):
-    # The public ZIP is downloadable as a whole, but only inspected members are
-    # available to table readers and scripts. Lookup stays inside the active study.
-    items = list_files(service, owner, research_id)
+    # Whole archives are downloadable but are never inputs to a material reader.
+    items, directories = list_sources(service, owner, research_id)
     item = next((row for row in items if row["id"] == file_id), None)
     if item is None and include_archive and file_id:
         for row in items:
@@ -186,31 +202,21 @@ def original_file(service, owner, research_id, file_id, *, include_archive=False
             if archive and archive["id"] == file_id:
                 item = {**archive, "created_at": row["created_at"]}
                 break
+        if item is None:
+            item = next((
+                {**project, "media_type": archives.media_type(project["filename"])}
+                for project in directories if project["id"] == file_id and project["sha256"]
+            ), None)
     if item is None:
         raise NotFoundError
-    # IDs come from the owned registry; user filenames never enter a host path.
-    path = (
-        private_directory(service.config.runtime_root, "uploads", research_id)
-        / item["id"]
-        / "original"
-    )
-    if not path.is_file():
-        raise ConflictError("原上传文件暂时无法读取。")
-    return item, path
+    return item, original_path(service.config.runtime_root, research_id, item["id"])
 
 
 def verified_original(service, owner, research_id, file_id, *, include_archive=False):
     item, path = original_file(
         service, owner, research_id, file_id, include_archive=include_archive
     )
-    try:
-        with path.open("rb") as original:
-            data = original.read(item["size"] + 1)
-    except OSError as error:
-        raise ConflictError("原上传文件暂时无法读取。") from error
-    if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
-        raise ConflictError("原上传文件与登记内容不一致，无法确认来源。")
-    return item, data
+    return item, verified_bytes(path, item)
 
 
 def _cell(value):
@@ -528,14 +534,6 @@ def read_content(
     return {"file": item, "source": source, **value}
 
 
-def _save_bytes(root, identity, data, targets):
-    target = root / identity
-    target.mkdir()
-    targets.append(target)
-    (target / "original").write_bytes(data)
-    (target / "original").chmod(0o444)
-
-
 def _register_original(root, name, data, purpose, archive, targets, public_source=None):
     from grammosaic.platform.time import utc_now_iso
 
@@ -570,7 +568,7 @@ def _register_original(root, name, data, purpose, archive, targets, public_sourc
         archive=ArchiveMember(**archive, path=name) if archive else None,
         public_source=public_source,
     )
-    _save_bytes(root, item.id, data, targets)
+    store_original(root, item.id, data, targets)
     return item.model_dump(mode="json")
 
 
@@ -580,6 +578,8 @@ def save_upload(
 ):
     """Commit all selected originals and one idempotent receipt in one research revision."""
     validate_upload(filename, purpose, operation_id, archive=archive)
+    if archive and public_urls and archives.media_type(filename) != "application/zip":
+        raise InvalidInputError("公开数据压缩包仅支持 ZIP。")
     if not 0 < staged.seek(0, io.SEEK_END) <= MAX_FILE_SIZE:
         raise InvalidInputError("文件不能为空，且不能超过 50 MiB。")
     staged.seek(0)
@@ -588,6 +588,40 @@ def save_upload(
             service, owner, research_id, staged, filename, purpose, operation_id, archive=archive,
             public_urls=public_urls, task_context=task_context,
         )
+
+
+def _replay_archive(service, session, owner, research_id, previous, origin):
+    """Only the registered import revision can confirm a local project upload."""
+    record = service.owned(session, owner, research_id)
+    files = [
+        item for item in record.payload.get("files", [])
+        if (item.get("archive") or {}).get("id") == origin["id"]
+    ]
+    verified = all(origin.items() <= item["archive"].items() for item in files)
+    message = (
+        "本批材料已登记，但无法核实原包或项目初版。"
+        if files and verified else "无法核实这次上传的项目登记。"
+    ) + "本次未重复登记，请刷新文件列表核对。"
+    if not verified or not isinstance(previous, dict) or previous.get("research_id") != research_id:
+        raise ConflictError(message)
+    try:
+        project = ArchiveImport.model_validate(previous.get("archive")).project
+        saved, _ = projects._load(session, record, project.id, project.revision)
+    except (ValidationError, NotFoundError) as error:
+        raise ConflictError(message) from error
+    if (
+        project != saved or project.generation != 1
+        or project.archive_id != origin["id"] or project.filename != origin["filename"]
+        or project.sha256 != origin["sha256"] or not 0 < (project.size or 0) <= MAX_FILE_SIZE
+        or previous["archive"]["files"] != files
+    ):
+        raise ConflictError(message)
+    try:
+        path = original_path(service.config.runtime_root, research_id, project.id)
+        verified_bytes(path, project.model_dump())
+    except ConflictError as error:
+        raise ConflictError(message) from error
+    return previous["archive"]
 
 
 def _save_upload(
@@ -618,36 +652,70 @@ def _save_upload(
         {"filename": filename, "purpose": purpose, "sha256": digest,
          **({"url": public_source.url} if public_source else {})},
     )
-    with service.database.session() as session:
+    origin = {"id": operation_id, "filename": filename, "sha256": digest} if archive else None
+
+    def replay(session):
         previous = read_receipt(session, owner, operation_id, request_hash)
-        if previous is not None:
-            return previous[key]
+        if previous is None:
+            return None
+        if archive and not public_source:
+            # A concurrent upload may have won while we staged files. Release the
+            # write reservation before checking the registered original.
+            session.rollback()
+            return _replay_archive(service, session, owner, research_id, previous, origin)
+        return previous[key]
+
+    with service.database.session() as session:
+        if (previous := replay(session)) is not None:
+            return previous
 
     root = private_directory(service.config.runtime_root, "uploads", research_id)
     targets, prepare, skipped = [], [], []
     # One owned operation registers exactly one batch. Member IDs remain server-generated.
-    origin = {"id": operation_id, "filename": filename, "sha256": digest} if archive else None
-    # Keep the exact downloaded ZIP. Do not run remote scripts, start document
-    # preparation or interpret nested archives when importing a dataset.
-    formats = {*DELIMITED_FORMATS, ".json", ".txt", ".md", ".bib"} if public_source else MEDIA_TYPES
-    incoming = (
-        archives.members(staged, formats, MAX_FILE_SIZE, skipped)
-        if archive
-        else [(filename, staged.read())]
-    )
     committed = False
     try:
-        items = [
-            _register_original(root, name, data, purpose, origin, targets, public_source)
-            for name, data in incoming
-        ]
+        project = None
+        if archive and not public_source:
+            # Use the same immutable bytes for the original, digest and extraction.
+            data = staged.read(MAX_FILE_SIZE + 1)
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ConflictError("上传的压缩包在登记前发生变化，请重新上传。")
+            project_id = uuid4().hex
+            items, members = [], {}
+            for entry in archives.project_members(
+                io.BytesIO(data), MEDIA_TYPES, MAX_FILE_SIZE, skipped, filename=filename
+            ):
+                material = None
+                if entry.data is not None and not entry.reason:
+                    material = _register_original(
+                        root, entry.path, entry.data, purpose, origin, targets
+                    )
+                    items.append(material)
+                members[entry.path] = projects.import_member(root, entry, material, targets)
+            store_original(root, project_id, data, targets)
+            project, revision = projects.initial(
+                research_id, project_id, filename, members,
+                archive_id=operation_id, sha256=digest, size=len(data),
+            )
+        elif archive:
+            # Network imports retain their narrower, data-only material contract.
+            formats = {*DELIMITED_FORMATS, ".json", ".txt", ".md", ".bib"}
+            items = [
+                _register_original(root, name, data, purpose, origin, targets, public_source)
+                for name, data in archives.members(staged, formats, MAX_FILE_SIZE, skipped)
+            ]
+            staged.seek(0)
+            store_original(root, public_source.archive_file_id, staged.read(), targets)
+        else:
+            items = [_register_original(
+                root, filename, staged.read(), purpose, None, targets, public_source
+            )]
         if archive:
             for item in items:
                 item["archive"]["skipped_count"] = len(skipped)
-            if public_source:
-                staged.seek(0)
-                _save_bytes(root, public_source.archive_file_id, staged.read(), targets)
         value = {"files": items, "skipped": skipped} if archive else items[0]
+        if project:
+            value["project"] = project
         with service.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             record = service.owned(session, owner, research_id)
@@ -657,12 +725,14 @@ def _save_upload(
                     from grammosaic.errors import InvalidAuthorizationError
 
                     raise InvalidAuthorizationError("本研究已关闭联网，未保存公开数据。")
-            previous = read_receipt(session, owner, operation_id, request_hash)
-            if previous is not None:
-                return previous[key]
+            if (previous := replay(session)) is not None:
+                return previous
             allowed = service.config.web_available and record.payload.get("web_search_enabled")
-            for item, target in zip(items, targets[:len(items)], strict=True):
+            if project:
+                projects.register(session, record, project, revision)
+            for item in items:
                 if is_literature_pdf(item):
+                    target = root / item["id"]
                     (target / "prepare").write_text("registry" if allowed else "local")
                     prepare.append(target)
             record.payload = {**record.payload, "files": [*record.payload.get("files", []), *items]}

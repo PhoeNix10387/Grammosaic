@@ -40,6 +40,40 @@ save_results("outputs/summary.science.json", "Estimated count", list(list(
 )))
 ```
 
+## Compare the records behind two estimates
+
+Use `keep_calculation=True` in [compare_sensitivity](sensitivity.md) to retain the rows counted by the point estimator. Missing outcomes, zero weights and rows outside the contrast are excluded. A fixed reference still contributes to the point. Each alternative records the paired interval design and, when draws were generated, the generator, seed and number of repetitions. The baseline point alone has no unique paired draw plan.
+
+```python
+import json
+from pathlib import Path
+from research_methods.results import save_results
+from research_methods.sensitivity import compare_sensitivity
+
+# baseline and revised contain rows with stable unit_key, language_id, value and weight.
+fit = compare_sensitivity(
+    baseline, {"revision": revised}, target_key="count", statistic="mean",
+    bootstrap_replicates=1000, seed=42, keep_calculation=True,
+)
+endpoint = fit["alternatives"]["revision"]
+interval = endpoint["bootstrap"]["alternative"]["interval"]
+if interval:
+    endpoint["lower"], endpoint["upper"] = interval
+Path("outputs/fit.json").write_text(json.dumps(fit, allow_nan=False), encoding="utf-8")
+at = "/alternatives/revision"
+save_results("outputs/count.science.json", title="Weighted count", items=[dict(
+    key="count", label="Mean count", kind="estimate",
+    source=dict(file="fit.json", pointer=at),
+    fields=dict(point="estimate", **(dict(lower="lower", upper="upper") if interval else {})),
+    interval_status="reported" if interval else "unavailable",
+    relations=[dict(role="calculation", source=dict(file="fit.json", pointer=at + "/calculation"))],
+)])
+```
+
+For other estimators, save a `research_methods.results.Calculation` as JSON and link one such object per point via the same relation. Supply a flat `statistic` mapping describing the quantity and one `members` entry per contributing record. Each entry needs a unique string or composite string `unit_key`, the original `value` and a positive finite `weight` before normalization. Optional fields include `group`, `language_id`, `assignment_key` and `observation`. Use flat `interval` and `randomness` mappings for known settings. Keep the draw frame, failures and exclusions separately. A paired change depends on both endpoints.
+
+The workbench compares sorted keys, keyed weights and complete keyed contributions independently of row order. Replacing a key changes the keyed weights even when all weights are one. A missing comparison is unknown. The digests describe the script's evidence. They cannot establish that a script used the listed records, that identifiers denote the same entities across sources or that a resampling design is appropriate.
+
 ## Method references in Python and R
 
 Both examples attach the entry for the bootstrap procedure to the item's `references` field. State the resampled units, any pairing and the confidence level in `interval_method` and link saved repetitions separately when available. A reference for resampling supplies no evidence that the particular languages were independent.

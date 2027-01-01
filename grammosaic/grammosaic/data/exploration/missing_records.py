@@ -27,6 +27,7 @@ from grammosaic.platform.contracts import Model
 class FrozenMissingSelection(Protocol):
     read_assets_id: str
     missing_pattern: DescriptiveMissingPattern | None
+    missing_diagnosis: dict | None
     sample_sites: list[DescriptiveSampleSite] | None
     variables: list[ExplorationVariable]
     observations: list[ExplorationObservation]
@@ -49,7 +50,7 @@ class MissingMemberColumn(Model):
 
 
 class MissingRecordMember(Model):
-    site_index: int = Field(ge=0)
+    site_index: int | None = Field(ge=0, exclude_if=lambda value: value is None)
     site: DescriptiveSampleSite
     columns: list[MissingMemberColumn]
 
@@ -63,6 +64,16 @@ class MissingRecordsPage(Model):
     offset: int = Field(ge=0)
     limit: int = Field(ge=1)
     has_more: bool
+
+
+def frozen_site_indices(diagnosis, count):
+    """Never substitute a selection-relative offset for a position in the original sample."""
+    positions = (diagnosis or {}).get("site_indices")
+    if positions is None:
+        return [None] * count
+    if len(positions) != count or len(set(positions)) != count:
+        raise ConflictError("缺失组合的成员与原样本位置不一致，请重新选择。")
+    return positions
 
 
 def missing_cause_lookup(observations: Iterable[ExplorationObservation]):
@@ -136,7 +147,11 @@ def read_missing_records(
 
     details = missing_cause_lookup(data.observations)
     matches = []
-    for index, site in enumerate(sites):
+    positions = (
+        range(len(sites)) if isinstance(data, ExplorationResult)
+        else frozen_site_indices(data.missing_diagnosis, len(sites))
+    )
+    for index, site in zip(positions, sites, strict=True):
         if site.reasons != pattern.reasons or (
             not pattern.reasons and site.common_usable is not True
         ):

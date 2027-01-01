@@ -26,6 +26,9 @@ class IssuedObservation(dict):
 
 CODE_WORKSPACE_READ_ACTIONS = ("list", "read", "search", "diff")
 CODE_WRITES = frozenset({"code.workspace", "code.edit", "code.execute"})
+REPORT_SUGGESTION_FIELDS = frozenset({
+    "report_id", "suggestion", "text_edits", "citation_edits", "complete",
+})
 INLINE_CODE_CHARACTERS = 8000
 
 
@@ -41,28 +44,115 @@ def supports_read(tool):
     return tool.effect == "read" or getattr(tool, "name", None) == "code.workspace"
 
 
-# A read may produce evidence without changing adopted objects. Some such
-# operations start fresh analyses, which an automatic delivery cannot initiate.
+# Evidence identity and authority are different. A reproducible estimate can
+# have a read receipt while still starting a new scientific comparison.
 _NEW_ANALYSES = frozenset({
     "exploration.pairing_compare", "exploration.sensitivity", "exploration.masked_prediction",
+    "exploration.compare", "code.execute",
 })
+_ADOPTIONS = frozenset({
+    "knowledge.adopt", "knowledge.review", "measurement.interpret",
+    "workspace.proposal.resolve", "workspace.judgment.save", "code.save_measurement",
+    "materials.reduction.select", "materials.scope", "materials.categories",
+    "code.artifact.replace", "workspace.delegation.materials",
+})
+_MIXED_READS = {
+    "code.workspace": {"action": "read"},
+    "exploration.form": {"mode": "read"},
+    "exploration.imputation": {"mode": "coverage"},
+}
+
+
+def _selection(query):
+    # Only paging can vary. Do not accept a model's claim that its own
+    # input_materials or filters are the same as the submitted selection.
+    return {k: v for k, v in query.items() if k not in {"offset", "limit"}}
+
+
+def captured_selections(references, screen, previous):
+    """Exact observation requests issued by the workbench at message time."""
+    queries = [ref.get("read_query") for ref in references]
+    if screen:
+        queries.append(screen.get("read_query"))
+    queries.extend(
+        item["arguments"].get("query") for item in (previous or {}).get("readers", [])
+        if item["tool"] == "exploration.read"
+    )
+    return tuple(_selection(q) for q in queries if q and q.get("input_materials"))
+
+
+def operation_effects(tool, arguments, ctx=None):
+    """Authority needed for the actual sub-operation, independent of receipt storage."""
+    name = tool.name
+    if name == "research.review":
+        return {"compute"} if arguments.get("allow_calculation") else set()
+    if name == "exploration.read":
+        query = arguments.get("query")
+        pinned = getattr(ctx, "captured_selections", ())
+        if isinstance(query, dict) and _selection(query) in pinned:
+            return set()
+        return {"compute"}
+    if name in _NEW_ANALYSES or (
+        name == "exploration.form" and arguments.get("mode") != "read"
+        or name == "exploration.imputation" and arguments.get("mode", "coverage") != "coverage"
+        or name == "exploration.sample" and (
+            arguments.get("estimate") is not None or arguments.get("view") == "table"
+            or arguments.get("weighting") is not None
+        )
+    ):
+        return {"compute"}
+    if name == "materials.transform":
+        return {"edit", "compute"}
+    if name == "workspace.delegation.start":
+        reports = "report" in (arguments.get("requested_outputs") or [])
+        return {"delegate", "report"} if reports else {"delegate"}
+    if (
+        name == "workspace.report.generate"
+        and arguments.get("complete", False) is False
+        and all(isinstance(arguments.get(k), str) and arguments[k].strip()
+                for k in ("report_id", "suggestion"))
+        and (arguments.get("text_edits") or arguments.get("citation_edits"))
+        and all(k in REPORT_SUGGESTION_FIELDS or v is None for k, v in arguments.items())
+    ):
+        return {"report_suggestion"}
+    if name in {"workspace.report.generate", "workspace.report.progress"}:
+        return {"report"}
+    if name == "web.import_data":
+        return {"external", "edit"}
+    if name == "web.fetch":
+        return {"external"}
+    if name == "code.workspace" and arguments.get("action") in {"create", "fork"}:
+        return {"edit"}
+    if name in _ADOPTIONS:
+        return {"adopt", "edit"}
+    if name == "research.ask" or tool_effect(tool, arguments) == "read":
+        return set()
+    return {"edit"}
+
+
+def available_under(tool, limits, ctx=None):
+    """The catalog includes a mixed tool only if at least one reading remains."""
+    if tool.name == "exploration.read" and getattr(ctx, "captured_selections", ()):
+        return True
+    if tool.name == "workspace.report.generate" and "report_suggestion" not in limits:
+        return True
+    return not limits.intersection(operation_effects(tool, _MIXED_READS.get(tool.name, {})))
 
 
 def background_reader(tool):
-    return supports_read(tool) and tool.name not in _NEW_ANALYSES
+    from grammosaic.research.mandates import READ_ONLY
+
+    return (
+        tool.name != "research.review" and supports_read(tool) and available_under(tool, READ_ONLY)
+    )
 
 
-def background_operation(tool, arguments):
-    """Read the original work, including its design, without rerunning an analysis."""
-    if tool.name in {"research.ask", "workspace.activity.update"}:
-        return True
-    if not background_reader(tool) or tool_effect(tool, arguments) != "read":
-        return False
-    if tool.name == "exploration.form":
-        return arguments.get("mode") == "read"
-    if tool.name == "exploration.imputation":
-        return arguments.get("mode", "coverage") == "coverage"
-    return True
+def background_operation(tool, arguments, ctx=None):
+    from grammosaic.research.mandates import READ_ONLY
+
+    return tool.name != "research.review" and not READ_ONLY.intersection(
+        operation_effects(tool, arguments, ctx)
+    )
 
 
 @dataclass(frozen=True)
@@ -112,11 +202,12 @@ class Invocation:
     task_id: str | None = None
     task_generation: int | None = None
     references: list[dict] = field(default_factory=list)
+    captured_selections: tuple[dict, ...] = ()
     # Bound to the working model view, not to a label in an assistant response.
     reply_direction: tuple[BaseModel, dict] | None = None
     unknown_operations: set[str] = field(default_factory=set)
     unknown_requests: dict[str, tuple] = field(default_factory=dict)
-    # Lazy evidence can support a claim without becoming a tool action of this task.
+    # Inherited or lazily loaded evidence can support a claim without counting as our action.
     loaded_evidence_refs: set[str] = field(default_factory=set)
     unavailable_tools: dict[str, str] = field(default_factory=dict)
     # Exact source revisions delivered by this invocation, excluding loaded evidence.

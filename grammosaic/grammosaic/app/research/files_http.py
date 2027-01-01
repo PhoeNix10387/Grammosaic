@@ -4,19 +4,72 @@ import tempfile
 from datetime import datetime
 from email.utils import format_datetime
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import Depends, Query, Request
 from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from grammosaic.errors import InvalidInputError
-from grammosaic.research import code_table, files
+from grammosaic.research import code_table, files, projects
 from grammosaic.research.downloads import download_snapshot
 
 
 def install_routes(app, research, user):
     CurrentUser = Annotated[object, Depends(user)]
     base = "/api/researches/{research_id}/files"
+    directory = "/api/researches/{research_id}/projects"
+
+    @app.get(directory + "/{project_id}", response_model=projects.ProjectTree)
+    def project_tree(
+        research_id: str, project_id: str, current: CurrentUser, revision: str | None = None,
+    ):
+        return projects.tree(research, current.id, research_id, project_id, revision)
+
+    @app.get(directory + "/{project_id}/content", response_model=projects.ProjectContent)
+    def project_content(
+        research_id: str, project_id: str, current: CurrentUser, revision: str, path: str,
+        offset: int = Query(default=0, ge=0), limit: int = Query(default=4000, ge=1, le=20000),
+    ):
+        return projects.content(
+            research, current.id, research_id, project_id, revision, path, offset, limit
+        )
+
+    @app.get(
+        directory + "/{project_id}/download", response_class=Response,
+        responses={
+            200: {"content": {"application/octet-stream": {
+                "schema": {"type": "string", "format": "binary"}
+            }}}
+        },
+    )
+    def project_download(
+        research_id: str, project_id: str, current: CurrentUser, revision: str, path: str,
+    ):
+        _, member, data = projects.read_member(
+            research, current.id, research_id, project_id, revision, path
+        )
+        name = quote(member.path.rsplit("/", 1)[-1], safe="")
+        return Response(
+            data, media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{name}",
+                "Cache-Control": "private, no-store",
+                "Content-Security-Policy": "sandbox; default-src 'none'",
+                "X-Content-Type-Options": "nosniff",
+                "ETag": f'"{member.sha256}"',
+            },
+        )
+
+    @app.post(directory + "/{project_id}", response_model=projects.ProjectSummary)
+    def change_project(
+        research_id: str, project_id: str, body: projects.ProjectChange, current: CurrentUser,
+    ):
+        return projects.change(research, current.id, research_id, project_id, body)
+
+    @app.post(directory, response_model=projects.ProjectSummary)
+    def copy_project_file(research_id: str, body: projects.ProjectCopy, current: CurrentUser):
+        return projects.copy_file(research, current.id, research_id, body)
 
     binary = {
         "requestBody": {

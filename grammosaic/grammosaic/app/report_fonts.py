@@ -12,6 +12,9 @@ FAMILY = "noto-serif-sc"
 FONT_FILE = f"files/{FAMILY}-chinese-simplified-600-normal.woff"
 FRONTEND_FONT = f"node_modules/@fontsource/{FAMILY}"
 RELEASE_FONT = f"public/{FAMILY}"
+_SVG_PREFIX = re.compile(
+    rb"(?:\xef\xbb\xbf)?(?:<\?xml\s+[^?<>]*\?>)?\s*(?=<svg[\s>])"
+)
 
 
 @lru_cache(maxsize=24)
@@ -74,7 +77,13 @@ def with_plot_font(svg: bytes) -> bytes:
 
 def with_artifact_font(svg: bytes) -> bytes:
     """Style only an isolated image copy. Leave authored Latin faces and text positions intact."""
-    if not svg.startswith(b"<svg ") or svg.isascii() or b"<!DOCTYPE" in svg:
+    # XML writers often precede the root with a declaration. Keep it outside the
+    # styled document body, including its optional BOM and separating newline.
+    prefix = _SVG_PREFIX.match(svg)
+    if not prefix or svg.isascii() or b"<!DOCTYPE" in svg:
+        return svg
+    encoding = re.search(rb"""encoding\s*=\s*["']([^"']+)""", prefix[0])
+    if encoding and encoding[1].lower() not in {b"utf-8", b"utf8"}:
         return svg
     try:
         # Decline nonstandard XML and never expand a document type or resolve external resources.
@@ -94,10 +103,10 @@ def with_artifact_font(svg: bytes) -> bytes:
                 rb"\g<0>ReportCJK,", element, flags=re.I,
             )
 
-        styled = re.sub(rb"<style\b[^>]*>[^<]*</style>|<[^>]+>", style, svg)
+        styled = re.sub(rb"<style\b[^>]*>[^<]*</style>|<[^>]+>", style, svg[prefix.end():])
         opening, _, rest = styled.partition(b">")
         display = (
-            opening + b"><style>" + face +
+            prefix[0] + opening + b"><style>" + face +
             b":where(svg:not([font-family])){font-family:ReportCJK,serif}</style>" + rest
         )
         # The simple insertion above cannot handle e.g. ">" inside a root attribute.

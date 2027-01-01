@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 
+from grammosaic.data.exploration.coverage import endpoint_category
 from grammosaic.data.exploration.observation_evidence import (
     excluded_by_categories,
     in_measurement_domain,
@@ -40,23 +41,23 @@ def _counts(states):
     )
 
 
-def _category(rows, dimension):
-    if dimension == "family":
-        values = {(row.family_root, row.family_name) for row in rows if row.family_root}
-        keys = {key for key, _ in values}
-        if len(keys) == 1:
-            key = next(iter(keys))
-            return key, min((name for _, name in values if name), default=key)
-    else:
-        areas = {row.society_area for row in rows if row.society_area}
-        if len(areas) == 1:
-            area = next(iter(areas))
-            return area, area
-    return None, "未知语系" if dimension == "family" else "未知地区"
-
-
 def _site_identity(site):
     return site.language_key, site.society_key
+
+
+def _displayed_counts(states):
+    return {
+        "denominator": sum("displayed" in s for s in states.values()),
+        "selected_in_base": sum("displayed_selected" in s for s in states.values()),
+        "joint_in_base": sum("displayed_joint" in s for s in states.values()),
+    }
+
+
+def inside_missing_base(scope, columns, unavailable):
+    """Apply the chart denominator to a site, independently of pattern membership."""
+    if scope.base == "any":
+        return any(c not in unavailable for c in columns)
+    return scope.base == "all" or scope.column_id not in unavailable
 
 
 def pattern_comparison(exploration, scope, matched):
@@ -100,14 +101,12 @@ def pattern_comparison(exploration, scope, matched):
             population = [site for site in population if group_key(site) == group.key]
 
     def in_base(site):
-        if scope.base == "any":
-            return any(c not in site.reasons for c in ids)
-        return scope.base == "all" or scope.column_id not in site.reasons
+        return inside_missing_base(scope, ids, site.reasons)
 
     members = {_site_identity(site) for site in population}
     selected = [site for site in matched if _site_identity(site) in members]
     base = [site for site in population if in_base(site)]
-    return selected, {
+    return selected, {_site_identity(site) for site in base}, {
         **scope.model_dump(),
         "unit": summary.candidate_unit,
         "denominator": len(base),
@@ -118,7 +117,7 @@ def pattern_comparison(exploration, scope, matched):
     }
 
 
-def diagnose_missing_pattern(exploration, reasons, *, sites=None):
+def diagnose_missing_pattern(exploration, reasons, *, sites=None, displayed_base=None):
     """Return a compact diagnosis over the saved, unpaginated exploration.
 
     Compare complete and incomplete candidates on the same eligible base:
@@ -135,15 +134,18 @@ def diagnose_missing_pattern(exploration, reasons, *, sites=None):
     ):
         raise InvalidInputError("Missingness diagnosis requires the full saved exploration.")
     exact = {
-        _site_identity(site)
-        for site in summary.sample_sites
+        _site_identity(site): index
+        for index, site in enumerate(summary.sample_sites)
         if (site.reasons == reasons if reasons else site.common_usable is True)
     }
     if reasons and not exact:
         raise InvalidInputError("Unknown exact missing pattern in the saved exploration.")
-    selected = exact if sites is None else {_site_identity(site) for site in sites}
-    if not selected <= exact:
+    ordered = list(exact) if sites is None else [_site_identity(site) for site in sites]
+    selected = set(ordered)
+    if not selected <= exact.keys():
         raise InvalidInputError("Selected sites do not belong to the exact missing pattern.")
+    # Keep the index in the original sample, even for a filtered and paginated attachment.
+    site_indices = [exact[key] for key in ordered]
     columns = set(summary.sample_column_ids or summary.sample_variables)
     originals = defaultdict(list)
     for row in exploration.observations:
@@ -175,6 +177,12 @@ def diagnose_missing_pattern(exploration, reasons, *, sites=None):
             for items in by_column.values()
         )
         state = set()
+        if displayed_base is not None and identity in displayed_base:
+            state.add("displayed")
+            if site.common_usable is True:
+                state.add("displayed_joint")
+            if identity in selected:
+                state.add("displayed_selected")
         if eligible:
             state.add("included" if site.common_usable is True else "not_included")
         if identity in selected:
@@ -196,12 +204,10 @@ def diagnose_missing_pattern(exploration, reasons, *, sites=None):
             if key is None or not context:
                 continue
             overall[unit][key].update(state)
-            anchor = [row for row in context if row.object_key == key] or context
-            categories = [
-                (dimension, group_key, label)
-                for dimension in ("family", "area")
-                for group_key, label in [_category(anchor, dimension)]
-            ]
+            categories = []
+            for dimension, unknown in (("family", "未知语系"), ("area", "未知地区")):
+                group_key, label = endpoint_category(context, key, dimension)
+                categories.append((dimension, group_key, label or group_key or unknown))
             for source, version in {(row.source, row.source_version) for row in context}:
                 categories.append(
                     ("source", (source, version), " ".join(filter(None, (source, version))))
@@ -213,6 +219,12 @@ def diagnose_missing_pattern(exploration, reasons, *, sites=None):
 
     return dict(
         pattern=dict(reasons),
+        sample_ref=getattr(summary, "sample_ref", None),
+        site_indices=site_indices,
+        **(
+            {"pair_coverage": summary.pair_coverage.model_dump(mode="json")}
+            if getattr(summary, "pair_coverage", None) else {}
+        ),
         sample_column_ids=list(summary.sample_column_ids or summary.sample_variables),
         candidate_unit=summary.candidate_unit,
         basis=summary.basis,
@@ -241,6 +253,10 @@ def diagnose_missing_pattern(exploration, reasons, *, sites=None):
                 source_version=key[1] if dimension == "source" else None,
                 label=labels[dimension, unit, key],
                 **_counts(states),
+                **(
+                    {"displayed_comparison": _displayed_counts(states)}
+                    if displayed_base is not None else {}
+                ),
             )
             for (dimension, unit, key), states in sorted(
                 groups.items(), key=lambda item: (*item[0][:2], item[0][2] is None, str(item[0][2]))

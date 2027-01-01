@@ -305,3 +305,26 @@ def test_run_overview_preserves_bound_shape_and_defers_row_examples(tool):
     assert "example_fields" not in rows["first_item"]
     assert entry["preview_read"]["arguments"] == {"run_id": "run-a", "input_file": "data"}
     assert preview["structure"]["collections"]["rows"]["first_item"]["example_fields"]["value"] == 3
+
+
+@pytest.mark.parametrize(
+    "suffix,trace",
+    [
+        ("py", '  File "/work/scripts/{path}", line 2'),
+        ("R", 'Error in source: scripts/{path}:2:8: unexpected symbol'),
+    ],
+)
+def test_workspace_traceback_requires_the_exact_mounted_path(suffix, trace):
+    entry, helper = "a/main." + suffix, "b/deep/main." + suffix
+    value = {
+        "id": "run", "status": "failed",
+        "workspace_snapshot": {"entry": entry, "files": {entry: "entry", helper: "helper"}},
+        "stderr": "\n".join(trace.format(path=p) for p in (
+            helper, "main." + suffix, "a/../" + helper, "missing/main." + suffix,
+        )),
+    }
+    view = code_run_feedback({"result_ref": "E1"}, "code.execute", {}, value)["data"]["value"]
+    site, = view["failure"]["locations"]
+    assert (site["name"], site["revision"], site["line"]) == (helper, "helper", 2)
+    assert site["context_read"]["arguments"]["name"] == helper
+    assert "context" not in site

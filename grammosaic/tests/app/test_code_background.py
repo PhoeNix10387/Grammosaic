@@ -234,6 +234,10 @@ def test_exit_recovery_never_repeats_script_or_promotes_unconfirmed_output(
         with pytest.raises(RuntimeError, match="process lost"):
             executor.run()
     assert path.read_text() == "x,y\na,2\n"
+    if after_exit == "unconfirmed":
+        # Both the host's sealed record and the independent process receipt
+        # must be absent to simulate an unconfirmed exit.
+        (code._root(service, research, job.id) / "exit.json").unlink()
     with service.database.session() as session:
         proof = session.get(CodeExitRow, job.id)
         assert (proof is None) == (after_exit == "unconfirmed")

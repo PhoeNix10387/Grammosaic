@@ -391,6 +391,7 @@ class SourceStore:
             "doi",
             "venue",
             "publisher",
+            "edition",
             "volume",
             "issue",
             "pages",

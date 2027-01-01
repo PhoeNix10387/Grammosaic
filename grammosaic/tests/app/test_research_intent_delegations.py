@@ -1041,6 +1041,16 @@ def test_report_selects_the_cited_original_when_distinct_tables_exist(ordinary):
     with actions.database.session() as session:
         research = session.get(ResearchRecord, rid)
         writer = session.get(TaskRow, tid)
-        narrative = {"findings": [{"artifacts": [{"run_id": "cited", "name": "table.csv"}]}]}
+        narrative = {
+            "title": "Saved table",
+            "blocks": [
+                {
+                    "kind": "artifact",
+                    "id": "p_0000000000000001",
+                    "run_id": "cited",
+                    "name": "table.csv",
+                }
+            ],
+        }
         result, = requested_products(session, research, value, writer, {}, narrative=narrative)
         assert result["target"] == table

@@ -4,7 +4,7 @@ import type { components } from "../../shared/api/generated";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { databaseName, sourceNumber } from "../../shared/materials";
 import { useObjectRead } from "../../shared/useObjectRead";
-import type { FormationRecord } from "./CommonSampleFormation";
+import type { FormationRecord } from "./RecordIdentity";
 import { languageEntries, pairingChangeLabel, pairingReason, sampleReason, type PairingComparison } from "./sampleReasons";
 import { fractionText } from "../code/contributionReading";
 import "./pairing-review.css";

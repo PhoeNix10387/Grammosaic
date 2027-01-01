@@ -204,10 +204,12 @@ function MaterialsBrowser({
     (item) => !materialExcluded(study.server, item),
   );
   const hasMaterials = registered.length > 0;
+  const archives = new Set(study.server.projects?.map(item => item.archive_id));
   const counts = {
     variables: registered.length,
     literature: study.server.literature?.length ?? 0,
-    files: study.server.files?.length ?? 0,
+    files: (study.server.projects?.length ?? 0) +
+      (study.server.files?.filter(file => !file.archive || !archives.has(file.archive.id)).length ?? 0),
   };
   const readingFor = (item: Material) =>
     item.adoption ? readings?.get(item.adoption.digest) : undefined;

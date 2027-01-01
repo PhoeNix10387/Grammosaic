@@ -43,6 +43,13 @@ class SampleOutput(Model):
     selected_rows: int | None = None
 
 
+class SampleMount(Model, frozen=True):
+    """Original named input, not a claim that a later script reused its weights."""
+
+    run_id: str
+    name: str
+
+
 class SampleInput(Model):
     sample_ref: str
     kind: str
@@ -52,6 +59,7 @@ class SampleInput(Model):
     scenario_ref: str | None = None
     population: Literal["joint", "eligible"] | None = None
     source: inquiry.AnalysisFile | None = None
+    origins: list[SampleMount] = Field(default_factory=list, exclude_if=lambda v: not v)
     selected_rows: int | None = None
     pointer: str | None = None
     outputs: list[SampleOutput] = Field(default_factory=list)
@@ -263,6 +271,7 @@ def _run_links(session, record, refs, owners):
     outputs = defaultdict(list)
     pending = deque()
     available = defaultdict(list)
+    by_sample = {}
     materials = defaultdict(list)
     originals = defaultdict(list)
     edition_ids = set()
@@ -287,7 +296,9 @@ def _run_links(session, record, refs, owners):
         for name, item in mounts.items():
             key = identity, name
             if item.get("sample_ref") in refs:
-                pending.append((key, item["sample_ref"]))
+                # The same sample can enter one output through several weight rules,
+                # cells or scenarios. Keep following each mount, even after a merge.
+                pending.append((key, SampleMount(run_id=identity, name=name)))
             elif item["kind"] in {"sample", "context", "materials"}:
                 for material in item.get("materials") or ():
                     if adoption := material.get("adoption"):
@@ -347,9 +358,10 @@ def _run_links(session, record, refs, owners):
                 )
             )
         else:
-            available[identity].append(
-                SampleInput(
-                    sample_ref=ref,
+            sample_ref = inputs[ref.run_id, ref.name]["sample_ref"]
+            if (key, sample_ref) not in by_sample:
+                link = SampleInput(
+                    sample_ref=sample_ref,
                     kind=item["kind"],
                     name=name,
                     source=source,
@@ -361,7 +373,10 @@ def _run_links(session, record, refs, owners):
                     pointer=item.get("pointer"),
                     outputs=outputs[key],
                 )
-            )
+                by_sample[key, sample_ref] = link
+                available[identity].append(link)
+            if source:
+                by_sample[key, sample_ref].origins.append(ref)
         for output in outputs[key]:
             for consumer in consumers.get((identity, output.name), ()):
                 pending.append((consumer, ref))

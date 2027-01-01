@@ -86,8 +86,9 @@ def test_background_delivery_does_not_displace_latest_user_exchange():
 
 
 def test_unavailable_screen_never_substitutes_another_sample_or_changes_write_scope(monkeypatch):
-    def missing(service, owner, research_id, sample, selection):
+    def missing(service, owner, research_id, sample, selection, *, source_record=None):
         assert (owner, research_id, sample) == ("owner", "study", "sample")
+        assert source_record is None
         raise NotFoundError("Missing original")
 
     monkeypatch.setattr("grammosaic.research.common_samples.read_sample_location", missing)

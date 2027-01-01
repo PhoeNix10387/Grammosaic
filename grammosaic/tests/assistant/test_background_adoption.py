@@ -1,6 +1,7 @@
 """A late calculation keeps its inputs while a continuation reads current adoptions."""
 
 import os
+import time
 from contextlib import ExitStack, contextmanager
 from select import select
 from threading import Event
@@ -21,11 +22,17 @@ for name in ("group", "scope"):
 """
 
 HANDSHAKE = """
+import os
+import signal
+signal.alarm(60)
+os.mkfifo("release")
+os.mkfifo("ready")
 with open("ready", "w") as ready:
     ready.write(",".join(groups.values()))
     ready.flush()
     with open("release", "rb") as release:
         assert release.read(1) == b"1"
+signal.alarm(0)
 """
 
 WRITE = """
@@ -72,24 +79,35 @@ def _during_calculation(lab, log, monkeypatch, request, question_id):
 
     def synchronize(run, *args):
         work = code._root(lab.service, run.research_id, run.id) / "work"
-        for pipe in (work / "ready", work / "release"):
-            os.mkfifo(pipe)
-            stack.callback(pipe.unlink, missing_ok=True)
-        ready = os.open(work / "ready", os.O_RDONLY | os.O_NONBLOCK)
-        stack.callback(os.close, ready)
-        release = os.open(work / "release", os.O_RDWR)
-        stack.callback(os.close, release)
         future = submit(run, *args)
-        pending.append((ready, release, future))
+        pending.append((work, future))
         return future
 
     with ExitStack() as stack, monkeypatch.context() as patch:
         patch.setattr(executor, "submit_run", synchronize)
         patch.setattr(lab.runtime, "submit", enqueue)
+        release = None
         try:
-            parent = log.ask(request, inquiry_id=question_id)
+            parent = log.ask(
+                request, inquiry_id=question_id,
+                scope=dict(mode="research", target="分组和纳入范围", products=[], forbid=[]),
+            )
             run_id = reading(log.requests[-1])["value"]["id"]
-            [(ready, _, _)] = pending
+            [(work, future)] = pending
+            # Only the admitted script may create files in the verified empty checkout.
+            deadline = time.monotonic() + 60
+            while not (work / "ready").exists():
+                if future.done():
+                    result = future.result()
+                    raise AssertionError(
+                        f"Calculation ended before handshake: {result and result.error}"
+                    )
+                assert time.monotonic() < deadline, "Script did not create handshake pipes"
+                time.sleep(0.01)
+            ready = os.open(work / "ready", os.O_RDONLY | os.O_NONBLOCK)
+            stack.callback(os.close, ready)
+            release = os.open(work / "release", os.O_RDWR)
+            stack.callback(os.close, release)
             assert select([ready], [], [], 60)[0]
             assert os.read(ready, 64) == b"YYYY,YYYY"
             # The script holds its writer open until released. EOF would also be readable.
@@ -98,9 +116,12 @@ def _during_calculation(lab, log, monkeypatch, request, question_id):
             yield parent, run_id
             assert not select([ready], [], [], 0)[0]
         finally:
-            for _, release, future in pending:
+            if release is not None:
                 os.write(release, b"1")
+            for work, future in pending:
                 future.result(timeout=60)
+                for pipe in (work / "ready", work / "release"):
+                    pipe.unlink(missing_ok=True)
         assert queued.wait(60)
 
 

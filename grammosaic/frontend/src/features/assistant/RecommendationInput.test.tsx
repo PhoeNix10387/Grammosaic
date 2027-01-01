@@ -136,6 +136,7 @@ function View({
       prompt={prompt}
       setPrompt={setPrompt}
       references={references}
+      replaceReferences={setReferences}
       addReference={(value) => setReferences((old) => [...old, value])}
       removeReference={(index) =>
         setReferences((old) => old.filter((_, at) => at !== index))
@@ -354,6 +355,20 @@ it("fills one editable composer with the exact object selection and sends only t
     recommendationIndex: 0,
     references: [selected],
   });
+});
+
+it.each([false, true])("detaches a suggested question while keeping its text and selection (return: %s)", async back => {
+  render(<View />);
+  select(primary);
+  fireEvent.click(screen.getByRole("button", {name: "单独提问"}));
+  expect(message().value).toBe(primary.message);
+  expect(screen.getByText(/仍共用本研究的资料和判断/)).toBeTruthy();
+  if (back) fireEvent.click(screen.getByRole("button", {name: "接回当前讨论"}));
+  sendMessage();
+  await waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith(primary.message, {
+    viewing: focus, references: [selected],
+    ...(back ? {parentTaskId: first.id} : {parentTaskId: null, new_discussion: true}),
+  }));
 });
 
 it("renders a single editable direction without an option list or repeated title", () => {

@@ -63,6 +63,28 @@ def install_routes(app, research, user):
     def execution(research_id: str, run_id: str, current: CurrentUser):
         return code_environment.execution_record(research, current.id, research_id, run_id)
 
+    @app.get(
+        base + "/{run_id}/rebuild",
+        response_class=Response,
+        responses={
+            200: {
+                "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}
+            }
+        },
+    )
+    def rebuild(research_id: str, run_id: str, current: CurrentUser):
+        from grammosaic.research.code_handover import bundle
+
+        return Response(
+            content=bundle(research, current.id, research_id, run_id),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": 'attachment; filename="grammosaic-run.zip"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @app.get(base + "/{run_id}/part/{name:path}")
     def json_part(research_id: str, run_id: str, name: str, pointer: str, current: CurrentUser):
         import json

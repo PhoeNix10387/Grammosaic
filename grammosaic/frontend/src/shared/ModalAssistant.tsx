@@ -81,6 +81,7 @@ function restoreReading(reading: Reading[]) {
 }
 export const ModalAssistantContext = createContext<Dock | null>(null);
 export const RecallAssistantContext = createContext<(() => void) | undefined>(undefined);
+export const ModalReplyContext = createContext<(() => void) | undefined>(undefined);
 export const AssistantModalContext = createContext<Pick<ModalSlot, "panel"> | null>(null);
 export const ModalDiscussionContext =
   createContext<ResearchObjectReference | null>(null);
@@ -94,6 +95,7 @@ export function ModalAssistantProvider({
   attachmentRequest,
   windowSlot,
   onRecall,
+  onReply,
   children,
 }: {
   assistant: ReactNode;
@@ -104,6 +106,7 @@ export function ModalAssistantProvider({
   attachmentRequest?: object;
   windowSlot?: HTMLElement;
   onRecall?: () => void;
+  onReply?: () => void;
   children: ReactNode;
 }) {
   const homeHidden = useRef(homeCollapsed);
@@ -227,7 +230,9 @@ export function ModalAssistantProvider({
   return (
     <ModalAssistantContext.Provider value={dock}>
       <RecallAssistantContext.Provider value={windowSlot ? onRecall : undefined}>
-        {children}
+        <ModalReplyContext.Provider value={windowSlot ? undefined : onReply}>
+          {children}
+        </ModalReplyContext.Provider>
         {workStatus && createPortal(workStatus, workHost)}
         {createPortal(
           <AssistantModalContext.Provider value={modal}>

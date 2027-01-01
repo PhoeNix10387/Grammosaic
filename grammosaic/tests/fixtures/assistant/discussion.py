@@ -27,6 +27,7 @@ class Discussion:
             lab.research = {"id": study}
             lab.root = "/api/researches/" + study
         self.requests = []
+        self.scope = None
         self.threads = []
         self.steps = []
         self.read = None
@@ -55,7 +56,9 @@ class Discussion:
                     }
                 else:
                     step = {"kind": "answer", "text": f"答复编号{len(log.requests)}"}
-                return response({"step": step}), {"codex_context_compacted": log.compact}
+                scope, log.scope = log.scope, None
+                result = response({"step": step}, scope=scope)
+                return result, {"codex_context_compacted": log.compact}
 
             async def close(self):
                 pass
@@ -69,7 +72,8 @@ class Discussion:
         assert result["status"] == "succeeded", result.get("error")
         return row["id"]
 
-    def ask(self, text, **kwargs):
+    def ask(self, text, *, scope=None, **kwargs):
+        self.scope = scope
         return self.run(start(self.lab, text, **kwargs))
 
     def body(self, index):

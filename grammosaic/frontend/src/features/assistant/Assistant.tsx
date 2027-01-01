@@ -29,7 +29,7 @@ import {
 import type { MessageCommands } from "../../shared/MessageDiscussion";
 import { Icon } from "../../shared/Icon";
 import { WebSearchPermission } from "../../shared/WebSearchPermission";
-import { activeTask, deliveredAnswerText } from "./taskState";
+import { activeTask, deliveredAnswerText, labels as taskLabels, workingTask } from "./taskState";
 import type { Task } from "./taskState";
 import {
   AssistantActivity,
@@ -63,7 +63,7 @@ import type {
   EvidenceNavigation,
   ReadingPosition,
 } from "../sources/evidenceNavigation";
-import { fileTitle, selectedFile, type DraftAddition } from "../files/discussionFiles";
+import { fileTitle, projectTitle, selectedFile, type DraftAddition } from "../files/discussionFiles";
 import { RecommendationInput } from "./RecommendationInput";
 import type { DiscussionSurface } from "./DiscussionSketch";
 
@@ -122,8 +122,6 @@ export function Assistant({
   onOpenDirection,
   recommendationDraft,
   setRecommendationDraft,
-  newDiscussion = false,
-  onNewDiscussionChange,
   beforeReply,
   requestedTask,
   resumeDiscussion = true,
@@ -167,8 +165,6 @@ export function Assistant({
   onOpenDirection?: (id: string) => void;
   recommendationDraft?: RecommendationDraft | null;
   setRecommendationDraft?: (draft: RecommendationDraft | null) => void;
-  newDiscussion?: boolean;
-  onNewDiscussionChange?: (value: boolean) => void;
   openCandidates?: (task: Task) => void;
   assistance: Assistance;
   openCard?: (measurement: Measurement) => void;
@@ -336,9 +332,7 @@ export function Assistant({
     formalQuestions.length > 0 && formalQuestions.every((question) => !question.blocking);
   const [replyQuestionId, setReplyQuestionId] = useState<string>();
   const [replyDrafts, setReplyDrafts] = useState<Record<string, QuestionDraft>>(restored?.replies ?? {});
-  const replyQuestion = !newDiscussion
-    ? unanswered.find((question) => question.id === replyQuestionId)
-    : undefined;
+  const replyQuestion = unanswered.find((question) => question.id === replyQuestionId);
   const answerKey = (id: string) => JSON.stringify([study.server.id, task?.id, task?.generation, id]);
   const replyKey = replyQuestion ? answerKey(replyQuestion.id) : "";
   const answerDraft = replyKey ? replyDrafts[replyKey] ?? emptyQuestionDraft : undefined;
@@ -357,20 +351,20 @@ export function Assistant({
   // question belongs to the current conversation. Existing drafts and
   // explicit replies keep their own destinations below.
   const currentParent = {
-    parentTaskId: newDiscussion ? null : conversation?.id ?? null,
-    ...(!newDiscussion && assistance.loadingTasks && { pendingParent: true }),
+    parentTaskId: conversation?.id ?? null,
+    ...(assistance.loadingTasks && { pendingParent: true }),
   };
   const currentReading: DraftReading = {
     ...currentParent,
     caption: visibleReading?.reference && discussionReference &&
       researchReferenceKey(visibleReading.reference) === researchReferenceKey(discussionReference)
       ? visibleReading.caption : undefined,
-    ...(!inModal && !discussionReference && !newDiscussion && inquiryAtSend
+    ...(!inModal && !discussionReference && inquiryAtSend
       ? { inquiry_id: inquiryAtSend } : {}),
     ...(discussionReference && hasDiscussionReference(discussionReference)
       ? { viewing: discussionReference } : {}),
   };
-  const savedReading = draftReading ?? (recommendationDraft && !newDiscussion
+  const savedReading = draftReading ?? (recommendationDraft
     ? { ...currentReading, parentTaskId: recommendationDraft.parentTaskId }
     : currentReading);
   // Persist the distinction between waiting for the list and deliberately
@@ -379,8 +373,12 @@ export function Assistant({
     if (assistance.loadingTasks || !draftReading?.pendingParent) return;
     setDraftReading({ ...draftReading, pendingParent: undefined, parentTaskId: currentParent.parentTaskId });
   }, [assistance.loadingTasks, draftReading, currentParent.parentTaskId]);
+  const independent = savedReading.explicitParent && savedReading.parentTaskId === null;
+  const working = tasks.some(workingTask);
+  const waitToSend = independent && working && !replyQuestion;
   const destination = {
     parentTaskId: savedReading.parentTaskId,
+    ...(independent && { new_discussion: true }),
     ...(savedReading.parentEventId != null && { parentEventId: savedReading.parentEventId }),
     ...(savedReading.viewing && { viewing: savedReading.viewing }),
     ...(!savedReading.explicitParent && savedReading.inquiry_id && { inquiry_id: savedReading.inquiry_id }),
@@ -395,7 +393,7 @@ export function Assistant({
     ("user_message_event_id" in selectedTask && selectedTask.user_message_event_id === savedReading.parentEventId) ||
     ("assistant_message_event_id" in selectedTask && selectedTask.assistant_message_event_id === savedReading.parentEventId)
   );
-  const separateDiscussion = newDiscussion ||
+  const separateDiscussion = independent ||
     (!!recommendationDraft && (earlierMessage || destination.parentTaskId !== recommendationDraft.parentTaskId));
   // A saved result can add a host turn to the same discussion. Compare the
   // researcher's message for display only. The draft keeps its exact parent.
@@ -487,9 +485,22 @@ export function Assistant({
     onComposeEdit?.();
     requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
   };
+  const returnToConversation = () => {
+    setDraftReading(withDiscussion(savedReading, currentParent));
+    focusOrdinary();
+  };
+  const startDiscussion = () => {
+    // The suggested wording and evidence are now ordinary draft contents.
+    // Returning to the conversation must not silently reselect the suggestion.
+    if (recommendationDraft && replaceReferences) {
+      replaceReferences(ordinaryReferences);
+      setRecommendationDraft?.(null);
+    }
+    setDraftReading(withDiscussion(savedReading, { parentTaskId: null, explicitParent: true }));
+    focusOrdinary();
+  };
   const commands: MessageCommands = {
     onContinue(taskId, eventId) {
-      onNewDiscussionChange?.(false);
       setDraftReading(withDiscussion(savedReading, { parentTaskId: taskId, explicitParent: true, parentEventId: eventId }));
       focusOrdinary();
     },
@@ -540,7 +551,6 @@ export function Assistant({
   };
   const writeReply = (id: string, addition?: DraftAddition) => {
     setReplyQuestionId(id);
-    onNewDiscussionChange?.(false);
     if (addition) {
       const key = answerKey(id);
       setReplyDrafts(drafts => {
@@ -617,9 +627,9 @@ export function Assistant({
   useLayoutEffect(() => {
     if (!book) return;
     writeComposer(book, study.server.id, {prompt, references, web, labels:[...draftLabels], reading:draftReading,
-      revision:messageEdit, recommendation:recommendationDraft, newDiscussion, replies:replyDrafts});
+      revision:messageEdit, recommendation:recommendationDraft, replies:replyDrafts});
   }, [book,study.server.id,prompt,references,draftLabels,draftReading,messageEdit,recommendationDraft,
-      newDiscussion,replyDrafts,web]);
+      replyDrafts,web]);
   const editingMessage = messageEdit && editableMessage?.event_id === messageEdit.event_id;
   useEffect(() => {
     if (!draftLabels.size) return;
@@ -674,7 +684,6 @@ export function Assistant({
     setDraftWeb(undefined);
     if (currentDraft.current.recommendationDraft) {
       setRecommendationDraft?.(null);
-      if (newDiscussion) onNewDiscussionChange?.(false);
     } else clearReferences?.();
   };
   const acknowledged = useRef<string | undefined>(undefined);
@@ -727,11 +736,13 @@ export function Assistant({
     busy || researchActions.unknown || !researchActions.state?.applicable;
   const composerLocked = replyQuestion ? replyLocked : busy;
   const replyText = answerDraft && !composerText.trim() &&
-      answerDraft.references.some(r => r.kind === "upload")
+      answerDraft.references.some(r => r.kind === "upload" || r.kind === "project")
     ? "请使用这条回答所附的文件。" : composerText;
   const missingUpload = [...submittedReferences, ...(!answerDraft && destination.viewing ? [destination.viewing] : [])]
-    .some(ref => ref.kind === "upload" && !selectedFile(ref, study.server.files ?? []));
-  const sendDisabled = missingUpload || changedWeb || assistance.loadingTasks || composerLocked || !replyText.trim() || messageTooLong ||
+    .some(ref => ref.kind === "project"
+      ? !study.server.projects?.some(project => project.id === ref.project_id)
+      : ref.kind === "upload" && !selectedFile(ref, study.server.files ?? []));
+  const sendDisabled = waitToSend || missingUpload || changedWeb || assistance.loadingTasks || composerLocked || !replyText.trim() || messageTooLong ||
     !!assistance.unconfirmed;
   const reply = async () => {
     if (!replyQuestion || replyLocked || !replyText.trim()) return;
@@ -907,6 +918,7 @@ export function Assistant({
   );
   const interrupted = task?.interrupted_work;
   const originalWork = interruptedAnswer(task, tasks);
+  const originalWaiting = originalWork?.result?.disposition === "wait_background";
   // Stopping an operation advances its generation. Its resolution still names
   // the generation interrupted by this question, even though it cannot reopen.
   const resolution = linkedWork(task, tasks)?.work_resolution;
@@ -1010,6 +1022,11 @@ export function Assistant({
         item.document_id === value.document_id && item.release === value.release &&
         item.identity === value.identity);
       return String(source?.chapter?.title || source?.title || "所选原文");
+    }
+    if (value.kind === "project") {
+      const project = study.server.projects?.find(item => item.id === value.project_id);
+      if (!project) return "无法核对这份项目";
+      return project.revision === value.revision ? projectTitle(project) : project.filename + "　引用时的版本";
     }
     if (value.kind === "upload") {
       const files = study.server.files ?? [];
@@ -1283,14 +1300,14 @@ export function Assistant({
               (choices.length === 1 ? (
                 <button type="button" className="assistant-paired-result" ref={el => { pairButton.current = el; }}
                   onClick={() => openPair(choices[0])}>
-                  <span>一起看{choices[0].noun === "报告" ? "报告" : "新" + choices[0].noun}和原问题的答复</span>
+                  <span>一起看{choices[0].noun === "报告" ? "报告" : "新" + choices[0].noun}和{originalWaiting ? "原任务进展" : "原问题的答复"}</span>
                   <small>{choices[0].title}</small>
                 </button>
               ) : choices.length > 1 ? (
                 <div className="assistant-paired-actions">
                   <button type="button" className="text-button" ref={el => { pairButton.current = el; }}
                     onClick={() => openPair()}>
-                    {originalWork.result?.disposition === "wait_background" ? "查看原任务进展" : "查看原问题的答复"}
+                    {originalWaiting ? "查看原任务进展" : "查看原问题的答复"}
                   </button>
                   <details className="assistant-paired-results">
                     <summary ref={chooseReading}>一起看成果（{choices.length}）</summary>
@@ -1301,11 +1318,11 @@ export function Assistant({
               ) : (
                 <button type="button" className="text-button" ref={el => { pairButton.current = el; }}
                   onClick={() => openPair()}>
-                  {originalWork.result?.disposition === "wait_background" ? "查看原任务进展" :
+                  {originalWaiting ? "查看原任务进展" :
                     originalWork.status === "running" ? "原任务正在继续" :
                     originalWork.status === "succeeded" && originalWork.result?.text ? "查看原问题的答复" :
                     originalWork.status === "succeeded" ? "原任务已完成" :
-                    originalWork.status === "queued" ? "原任务等待继续" : "查看原任务"}
+                    originalWork.status === "queued" ? "原任务等待继续" : "原任务" + taskLabels[originalWork.status]}
                 </button>
               ))}
             {result?.question && !canonicalResultQuestion && (
@@ -1434,17 +1451,19 @@ export function Assistant({
           </small>
         )}
         {messageTooLong && <small role="alert">消息超过 20000 字，请缩短后发送。</small>}
-        {!replyQuestion && changedParent && (
+        {!replyQuestion && independent && (
+          <small role="status" className="assistant-independent">
+            单独提问，仍共用本研究的资料和判断。{waitToSend && "请等当前任务结束后再发送。"}
+          </small>
+        )}
+        {!replyQuestion && !independent && changedParent && (
           <div className="assistant-discussion-origin" role="group" aria-label="接续讨论">
             <Icon name="reply" size={15} />
             <span title={selectedQuestion}>
-              {savedReading.parentTaskId ? "接着问　" + (selectedQuestion || "此前讨论") : "单独提问"}
+              {savedReading.parentTaskId ? "接着问　" + (selectedQuestion || "此前讨论") : "未指定讨论"}
             </span>
             <button type="button" className="text-button" title={draftDiscussion(currentParent.parentTaskId)?.text}
-              onClick={() => {
-                setDraftReading(withDiscussion(savedReading, currentParent));
-                focusOrdinary();
-              }}>接回当前讨论</button>
+              onClick={returnToConversation}>接回当前讨论</button>
           </div>
         )}
         {!replyQuestion && readingChanged && !hasEvidence ? (
@@ -1551,7 +1570,7 @@ export function Assistant({
           placeholder={
             replyQuestion
               ? "填写你的回答…"
-              : task?.status === "running" && !newDiscussion
+              : task?.status === "running" && !independent
                 ? "向助手追问…"
                 : "讨论研究问题…"
           }
@@ -1630,6 +1649,15 @@ export function Assistant({
               study.edit({ web_search_enabled: enabled });
               void study.flush().catch(() => {}); // The workbench owns save errors and retry.
             }} />
+          {!replyQuestion && conversation && !assistance.loadingTasks && (independent || !working) && (
+            <button type="button" className="text-button discussion-switch"
+              title={independent ? conversation.question : "不接续此前的讨论，仍共用本研究的资料和判断"}
+              aria-label={independent ? "接回当前讨论" : "单独提问"}
+              disabled={composerLocked}
+              onClick={independent ? returnToConversation : startDiscussion}>
+              {independent ? "接回讨论" : "单独提问"}
+            </button>
+          )}
           {stopTask && stopTask.status !== "stopping" && (!workStatusManaged || (matchingActivity && task === stopTask)) && (
             <button
               type="button"

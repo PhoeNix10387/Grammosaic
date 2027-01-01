@@ -19,7 +19,7 @@ import { originalDestination } from "../../app/workspaceNavigation";
 import { ReportPanel } from "./ReportPanel";
 import { currentReportWork, reportRequest } from "./reportWork";
 import type { Task } from "../assistant/taskState";
-import { RESEARCH_ELEMENT_MIME } from "../../shared/ResearchElement";
+import { RESEARCH_ATTACHMENT_EVENT, RESEARCH_ELEMENT_MIME } from "../../shared/ResearchElement";
 import { reportApi, type ProgressReport } from "../../shared/api/report";
 import type { Study } from "../../shared/study";
 vi.mock("../../shared/api/report", () => ({
@@ -169,7 +169,7 @@ it("reopens cited selections and shows later corrections without changing the sa
     artifact_name: "contrast.science.json",
   };
   const html =
-    '<html><head></head><body><p>原判断</p><span data-cited-judgment="record" data-citation-key="answer:record"></span>' +
+    '<html><head></head><body><p>原判断</p><span data-cited-judgment="record" data-citation-key="p_2233445566778899:record"></span>' +
     [mark, map, result]
       .map(
         (item) =>
@@ -183,9 +183,9 @@ it("reopens cited selections and shows later corrections without changing the sa
     ...saved("edition"),
     html,
     affected_passages: {
-      answer: { status:"revised" as const, citations: { "answer:record": {
+      p_2233445566778899: { status:"revised" as const, citations: { "p_2233445566778899:record": {
         record_id: "record",
-        claim_path: "answer",
+        claim_path: "p_2233445566778899",
         historical: false,
         current_id: "revised",
         retired: false,
@@ -393,7 +393,7 @@ it("expands just this paragraph, preserving two figures and an unavailable sourc
     `<div class="report-figure"><p class="figure-number">图 ${number}</p><figure></figure>`+
     `<div class="figure-reading"><span hidden data-workbench-object='{"kind":"code","id":"${id}","artifact_name":"same.view.json"}'>打开原图</span></div></div>`;
   const report={...saved("plots"), html:`<html><head></head><body><section>
-    <article class="finding"><div class="report-claim"><p>两次观察
+    <article class="report-article"><div class="report-claim"><p>两次观察
     <span class="evidence-links"><span hidden data-workbench-object='broken'>原件</span></span>
     </p></div>${figure("first",1)}${figure("last",2)}</article>
     </section></body></html>`};
@@ -409,9 +409,11 @@ it("expands just this paragraph, preserving two figures and an unavailable sourc
   expect(call.getAttribute("aria-expanded")).toBe("true");
   const inline=doc.querySelector(".inline-note:not([hidden])")!;
   expect(inline.textContent).toContain("原件待核实");
-  const figures=inline.querySelectorAll("a");
-  fireEvent.click(figures[2]);
+  expect(inline.textContent).not.toContain("图 1");
+  const figures=doc.querySelectorAll(".report-figure .figure-tools > a[data-basis]");
+  expect(figures).toHaveLength(2);
   fireEvent.click(figures[1]);
+  fireEvent.click(figures[0]);
   expect(onOriginal.mock.calls.map(([t])=>t.id)).toEqual(["last","first"]);
   fireEvent.click(inline.querySelector("button")!);
   expect(doc.activeElement).toBe(call);
@@ -446,6 +448,8 @@ it("keeps report evidence links inside the preview and exports the saved HTML", 
     "<table><tr><td>−0.000012346</td></tr></table>" +
     '<svg><g><title>SE = 0.000012346</title><text x="0.123456">12.34567%</text></g></svg>' +
     "<blockquote>Original evidence 0.123456</blockquote><pre>value = 0.123456</pre>" +
+    '<div class="verbatim glosses"><span class="gloss">0.123456</span></div>' +
+    '<table class="report-table verbatim"><tr><td>12.34567%</td></tr></table>' +
     "</body></html>";
   const report = { ...saved("report"), html };
   vi.mocked(reportApi.list).mockResolvedValue([report]);
@@ -453,10 +457,18 @@ it("keeps report evidence links inside the preview and exports the saved HTML", 
   const study = { server: { id: "r" }, flush: vi.fn() } as unknown as Study;
   render(<ReportPanel study={study} />);
   await screen.findByRole("button", { name: "下载报告" });
-  const title = screen.getByText("引用报告").closest('[draggable="true"]');
-  expect(title).toBeTruthy();
+  const title = screen.getByRole("button", { name: "引用报告" });
+  const cite = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, cite, { once: true });
+  fireEvent.click(title);
+  expect(cite).toHaveBeenCalledOnce();
+  expect(cite.mock.calls[0][0].detail).toEqual({
+    researchId: report.research_id,
+    references: [{ kind: "report", report_id: report.id }],
+    intent: "ask",
+  });
   const setData = vi.fn();
-  fireEvent.dragStart(title!, { dataTransfer: { setData } });
+  fireEvent.dragStart(title, { dataTransfer: { setData } });
   expect(setData).toHaveBeenCalledWith(
     RESEARCH_ELEMENT_MIME,
     JSON.stringify({
@@ -495,6 +507,8 @@ it("keeps report evidence links inside the preview and exports the saved HTML", 
     "Original evidence 0.123456",
   );
   expect(preview.querySelector("pre")?.textContent).toBe("value = 0.123456");
+  expect(preview.querySelector(".gloss")?.textContent).toBe("0.123456");
+  expect(preview.querySelector(".report-table td")?.textContent).toBe("12.34567%");
   expect(standaloneReportHtml(report)).toBe(html);
 });
 
@@ -1056,7 +1070,7 @@ it("checks the question attached to each passage on return without reloading the
   const study = { server: { id: "r" } } as unknown as Study;
   const html =
     "<html><head></head><body>" +
-    ["answer", "process[0]"]
+    ["p_2233445566778899", "p_0011223344556677"]
       .map(
         (path) =>
           '<div class="report-claim">组内比较的范围更小。</div><span data-cited-judgment="r1" data-citation-key="' +
@@ -1068,7 +1082,7 @@ it("checks the question attached to each passage on return without reloading the
   const original = { ...saved("edition"), html };
   const update = {
     record_id: "r1",
-    claim_path: "process[0]",
+    claim_path: "p_0011223344556677",
     question_id: "q2",
     question: "组内差异如何？",
     historical: false,
@@ -1080,7 +1094,7 @@ it("checks the question attached to each passage on return without reloading the
   };
   vi.mocked(reportApi.read).mockResolvedValue(original);
   vi.mocked(reportApi.updates)
-    .mockResolvedValueOnce({ "process[0]": { status:"revised",citations:{"process[0]:r1":update} } })
+    .mockResolvedValueOnce({ "p_0011223344556677": { status:"revised",citations:{"p_0011223344556677:r1":update} } })
     .mockResolvedValueOnce({});
   const open = vi.fn();
   const panel = (active: boolean, version = "1") => (
@@ -1141,7 +1155,7 @@ it("checks the question attached to each passage on return without reloading the
 
 it("keeps a later edition free of the previous edition's delayed review even with identical prose", async () => {
   const html =
-    '<p>两组的分布不同。</p><span data-cited-judgment="r1" data-citation-key="answer:r1"></span>';
+    '<p>两组的分布不同。</p><span data-cited-judgment="r1" data-citation-key="p_2233445566778899:r1"></span>';
   const study = { server: { id: "r" } } as unknown as Study;
   let complete!: (changes: Awaited<ReturnType<typeof reportApi.updates>>) => void;
   vi.mocked(reportApi.read).mockImplementation(async (_, id) => ({ ...saved(id), html }));
@@ -1161,9 +1175,9 @@ it("keeps a later edition free of the previous edition's delayed review even wit
   second.contentDocument!.body.innerHTML = html;
   fireEvent.load(second);
   await act(async () => complete({
-    answer: {status: "review", citations: {
-      "answer:r1": {
-        record_id:"r1", claim_path:"answer", current_id:"r1", historical:false, retired:false,
+    p_2233445566778899: {status: "review", citations: {
+      "p_2233445566778899:r1": {
+        record_id:"r1", claim_path:"p_2233445566778899", current_id:"r1", historical:false, retired:false,
         needs_review:true, summary:"", reason:"另一版的质疑", question_id:"q", question:"哪一组？",
       }
     }}
@@ -1175,13 +1189,13 @@ it("keeps a later edition free of the previous edition's delayed review even wit
 
 it("retains each objection once with its own scope while review of a passage proceeds", () => {
   const html = ["a","b","c"].map(id =>
-    '<span data-cited-judgment="' + id + '" data-citation-key="answer:' + id + '"></span>'
+    '<span data-cited-judgment="' + id + '" data-citation-key="p_2233445566778899:' + id + '"></span>'
   ).join("");
   const review = {id:"1", kind:"objection" as const, reason:"复核成员是否重叠。"};
   const other = {id:"2", kind:"objection" as const, reason:"复核各组的权重。"};
   function entry(id: string, reasons: Array<{id:string; kind:"support"|"objection"; reason:string}>) {
     return {
-      record_id:id, claim_path:"answer", question_id:"q", question:"组间差异有多大？",
+      record_id:id, claim_path:"p_2233445566778899", question_id:"q", question:"组间差异有多大？",
       historical:false, current_id:id, retired:false, needs_review:true, summary:"", reason:"",
       causes:reasons,
     };
@@ -1190,12 +1204,12 @@ it("retains each objection once with its own scope while review of a passage pro
   function preview(stage: number) {
     const citations: Record<string,ReturnType<typeof entry>> = {};
     if (stage === 0) {
-      citations["answer:a"] = entry("a", [{ ...review,kind:"support",reason:"传递来的第一条"}]);
-      citations["answer:b"] = entry("b", [review,other]);
-    } else if (stage === 1) citations["answer:b"] = entry("b", [other]);
-    if (stage < 2) citations["answer:c"] = entry("c", [{...other,kind:"support",reason:"传递来的第二条"}]);
+      citations["p_2233445566778899:a"] = entry("a", [{ ...review,kind:"support",reason:"传递来的第一条"}]);
+      citations["p_2233445566778899:b"] = entry("b", [review,other]);
+    } else if (stage === 1) citations["p_2233445566778899:b"] = entry("b", [other]);
+    if (stage < 2) citations["p_2233445566778899:c"] = entry("c", [{...other,kind:"support",reason:"传递来的第二条"}]);
     const report = {...saved("edition"), html, affected_passages: stage < 2
-      ? { answer:{ status:"review" as const, citations } }
+      ? { p_2233445566778899:{ status:"review" as const, citations } }
       : undefined};
     return <SavedReportPreview report={report} onOriginal={original} />;
   }
@@ -1216,7 +1230,7 @@ it("retains each objection once with its own scope while review of a passage pro
 });
 
 it("keeps the cited caption and the review explanation together across intervening comparisons", () => {
-  const path = "findings[0].artifacts[0]";
+  const path = "p_1a2b3c4d5e6f7890";
   const report = {
     ...saved("old"),
     html: `<html><head></head><body><div class="report-figure">
@@ -1275,7 +1289,7 @@ it("cycles through updated passages and skips a stale record key even at the end
     "</body></html>";
   const update = {
     record_id: "r1",
-    claim_path: "answer",
+    claim_path: "p_2233445566778899",
     question_id: "q2",
     question: "同群是否也成立？",
     historical: false,
@@ -1289,11 +1303,11 @@ it("cycles through updated passages and skips a stale record key even at the end
     ...saved("old"),
     html,
     affected_passages: {
-      answer: {status:"review" as const,citations:{
+      p_2233445566778899: {status:"review" as const,citations:{
         a: update, b: { ...update, record_id: "different" }
       }},
-      "process[0]": {status:"review" as const,citations:{
-        c: {...update,claim_path:"process[0]"}
+      "p_0011223344556677": {status:"review" as const,citations:{
+        c: {...update,claim_path:"p_0011223344556677"}
       }},
     },
   };
@@ -1317,15 +1331,15 @@ it("cycles through updated passages and skips a stale record key even at the end
 it("opens an exact corrected cell from a direct citation and keeps the archived reading unchanged", async () => {
   const study = { server: { id: "r" } } as unknown as Study;
   const source = {kind: "upload" as const, id: "raw", version: "sha256", row_indices: [4], column: "class"};
-  const html = '<html><body><p>两组都有记录。</p><span hidden data-evidence-passage="answer"></span>' +
-    '<p>语言分布。</p><span hidden data-evidence-passage="process[0]"></span>' +
+  const html = '<html><body><p>两组都有记录。</p><span hidden data-evidence-passage="p_2233445566778899"></span>' +
+    '<p>语言分布。</p><span hidden data-evidence-passage="p_0011223344556677"></span>' +
     '<span hidden data-workbench-object=\'' + JSON.stringify(source) + '\'>查看上传原表第 6 行</span></body></html>';
   const original = {...saved("edition"), html};
   const reason = "此处标的是词类，不代表具体形式。";
   const open = vi.fn();
   vi.mocked(reportApi.read).mockResolvedValue(original);
   vi.mocked(reportApi.updates).mockResolvedValueOnce({
-    answer: {
+    p_2233445566778899: {
       status: "review", citations: {},
       evidence_changes: [{ id: "fact-v2", kind: "fact", source, reason }],
     },
@@ -1343,7 +1357,7 @@ it("opens an exact corrected cell from a direct citation and keeps the archived 
   await waitFor(() => expect(contents.body.textContent).toContain(reason));
   const note = contents.querySelector<HTMLElement>(".reading-change")!;
   expect(note.hidden).toBe(false);
-  expect(note.dataset.passage).toBe("answer");
+  expect(note.dataset.passage).toBe("p_2233445566778899");
   expect(note.querySelector("button")?.textContent).toBe("核对本段依据");
   expect(contents.querySelectorAll(".reading-change")).toHaveLength(1);
   fireEvent.click(note.querySelector("button[data-change-key]")!);
@@ -1371,10 +1385,10 @@ it("opens the cited sample when the population changes without a factual correct
       },
     },
   };
-  const html = '<p>两组的比例不同。</p><span hidden data-evidence-passage="answer"></span>';
+  const html = '<p>两组的比例不同。</p><span hidden data-evidence-passage="p_2233445566778899"></span>';
   const reason = "当前采用范围已排除 A。";
   const original = { ...saved("edition"), html, affected_passages: {
-    answer: { status: "review" as const, citations: {}, evidence_changes: [
+    p_2233445566778899: { status: "review" as const, citations: {}, evidence_changes: [
       { id: "population", kind: "material" as const, source, reason },
     ] },
   } };
@@ -1398,13 +1412,13 @@ it("compares a proposed local revision from the affected paragraph and keeps the
   const study = { server: { id: "r" } } as unknown as Study;
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   HTMLDialogElement.prototype.close = function () { this.open = false; };
-  const original = { ...saved("essay"), html: '<p>原文</p><span hidden data-evidence-passage="answer"></span>' };
-  const pending = { ...original, suggestion: {report_id:"suggested", paths:["answer"], reason:"依据有变"} };
+  const original = { ...saved("essay"), html: '<p class="report-paragraph"><span id="p_2233445566778899" class="report-claim">原文<span hidden data-evidence-passage="p_2233445566778899"></span></span></p>' };
+  const pending = { ...original, suggestion: {report_id:"suggested", paths:["p_2233445566778899"], reason:"依据有变"} };
   vi.mocked(reportApi.list).mockResolvedValueOnce([pending]).mockResolvedValue([original]);
   vi.mocked(reportApi.read).mockResolvedValue(pending);
   vi.mocked(reportApi.changes).mockResolvedValue({
-    base_id:"essay", report_id:"suggested", reason:"只有部分语系可比。", decision_required:true,
-    changes:[{path:"answer", before:"原文", after:"限定后", citations_changed:true, links:[]}],
+    base_id:"essay", report_id:"suggested", reason:"只有部分语系可比。", decision_required:true, partial:false,
+    changes:[{path:"p_2233445566778899", before:"原文", after:"限定后", manual_fields:[], citations_changed:true, moved:false, disposition:"retained", links:[]}],
   });
   vi.mocked(reportApi.decide).mockResolvedValue("essay");
   render(<ReportPanel study={study} onOriginal={vi.fn()}/>);
@@ -1447,11 +1461,11 @@ it("uses delivery time and version and omits owner links even from the portable 
   expect(content).toContain('href="https://example.org/chapters/5"');
 });
 
-it("opens the edition's figure origin from a paragraph without taking an adjacent judgment for the figure", () => {
+it("opens the edition's figure origin independently of a paragraph without taking an adjacent judgment for the figure", () => {
   const source = { kind: "code", id: "chart-run", artifact_name: "chart.view.json" };
   const mark = (target: object) => `<span hidden data-workbench-object='${JSON.stringify(target)}'>原件</span>`;
   const report = { ...saved("archive"), html: `<html><head></head><body><section>
-    <article class="finding"><div class="report-claim"><p>分布
+    <article class="report-article"><div class="report-claim"><p>分布
       <span class="evidence-links">${mark({kind:"record",id:"claim"})}</span>
     </p></div><div class="report-figure"><p class="figure-number">图 3</p>
       <figure><figcaption>词序</figcaption></figure>
@@ -1464,8 +1478,9 @@ it("opens the edition's figure origin from a paragraph without taking an adjacen
   doc.body.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").body.innerHTML;
   fireEvent.load(frame);
   fireEvent.click(doc.querySelector(".report-note-call")!);
-  const link = doc.querySelector<HTMLAnchorElement>(".inline-note a:last-child")!;
-  expect(link.textContent).toBe("图 3");
+  const link = doc.querySelector<HTMLAnchorElement>(".report-figure .figure-tools > a[data-basis]")!;
+  expect(doc.querySelector(".inline-note a[data-basis='1']")).toBeNull();
+  expect(link.closest(".report-figure")?.textContent).toContain("图 3");
   fireEvent.click(link);
   expect(onOriginal).toHaveBeenCalledWith(source, report);
   expect(link.hash).toBe("#study=r&report=archive&basis=1");

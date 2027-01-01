@@ -13,6 +13,7 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research import inquiry, judgment_evolution
 from grammosaic.research.comparison_members import ContributionChange, contribution_change
 from grammosaic.research.inquiry_graph import GraphComparison, comparison_reading
+from grammosaic.research.judgment_state import remaining_evidence
 from grammosaic.research.member_changes import MembershipChange, compare_members
 from grammosaic.research.records import read_records
 from grammosaic.research.report_editions import ReportEditionRef
@@ -49,10 +50,18 @@ class ReadingUpdate(Model):
     separate_reason: str | None = Field(default=None, exclude_if=lambda v: not v)
 
 
-def _chart(record):
+def _supporting_code(record, position):
+    """Only a positive use can connect two readings through a shared analysis."""
+    roles = position.evidence_roles
+    sources = remaining_evidence(record.evidence_objects, roles)
+    sources.extend(item.source for item in roles if item.role == "support")
+    return [source for source in sources if source.kind == "code"]
+
+
+def _chart(record, position):
     views = {}
-    for item in record.evidence_objects:
-        if (item.kind != "code" or not (item.artifact_name or "").endswith(".view.json")
+    for item in _supporting_code(record, position):
+        if (not (item.artifact_name or "").endswith(".view.json")
                 or item.pointer or item.version):
             continue
         ref = inquiry.AnalysisReading(
@@ -64,13 +73,13 @@ def _chart(record):
         return next(iter(views.values()))
 
 
-def _edition(record, report_id):
+def _edition(record, position, report_id):
     return ComparisonEdition(
         record_id=record.id,
         title=record.title or "",
         statement=record.summary or record.content or record.text,
         scope=record.evidence_scope,
-        chart=_chart(record),
+        chart=_chart(record, position),
         report_id=report_id,
     )
 
@@ -147,8 +156,8 @@ def compare(update, before, after, members, load=None):
         ]
 
 
-def _analyses(record, question):
-    originals = [o for o in record.evidence_objects if o.kind == "code"]
+def _analyses(record, position, question):
+    originals = _supporting_code(record, position)
     return {
         use.analysis_id
         for use in question.uses
@@ -194,7 +203,7 @@ def _pairs(entries, events, items, prior):
                         continue
                     original = prior.get((qid, previous.question_version))
                     if not original or not (
-                        _analyses(old, original) & _analyses(new, question.content)
+                        _analyses(old, scope, original) & _analyses(new, use, question.content)
                     ):
                         continue
                 yield question, old, scope, new, use
@@ -253,7 +262,7 @@ def _updates(session, study, report_id, target, source_edition):
             ):
                 continue
         elif not any(
-            o.kind == "code" and (o.id, o.artifact_name) == target for o in old.evidence_objects
+            (o.id, o.artifact_name) == target for o in _supporting_code(old, scope)
         ):
             continue
         after = (question.id, new.id, use.decision_id)
@@ -271,8 +280,8 @@ def _updates(session, study, report_id, target, source_edition):
                 question_id=question.id,
                 question=question.content.text,
                 reason=scope.scope_limit or scope.reason,
-                before=_edition(old, report_id),
-                after=_edition(new, published),
+                before=_edition(old, scope, report_id),
+                after=_edition(new, use, published),
             ),
             old,
             new,

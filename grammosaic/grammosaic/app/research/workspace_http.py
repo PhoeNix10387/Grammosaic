@@ -288,8 +288,17 @@ def install_routes(app, research, user):
         return inquiry.save(research, current.id, research_id, body)
 
     @app.get(base + "/inquiry/{subject_id}/versions", response_model=list[inquiry.InquiryItem])
-    def inquiry_versions(research_id: str, subject_id: str, current: CurrentUser):
-        return inquiry.versions(research, current.id, research_id, subject_id)
+    def inquiry_versions(
+        research_id: str, subject_id: str, current: CurrentUser, delivery: bool = False
+    ):
+        from grammosaic.assistant.tasks.choice_evidence import add_prior_delivery
+
+        items = inquiry.versions(research, current.id, research_id, subject_id)
+        if delivery:
+            with research.database.session() as session:
+                research.require_owner(session, current.id, research_id)
+                add_prior_delivery(session, research_id, items)
+        return items
 
     @app.get(base + "/analyses", response_model=list[ResearchAnalysis])
     def list_analyses(research_id: str, current: CurrentUser):

@@ -10,7 +10,7 @@ export type DraftReading = {
   parentTaskId: string | null;
   /** Local only. The task list was still loading when this draft started. */
   pendingParent?: boolean;
-  /** An explicit choice survives even before the first character is typed. */
+  /** An explicit null parent starts a separate discussion, even before typing. */
   explicitParent?: boolean;
   parentEventId?: number;
   viewing?: ResearchObjectReference;
@@ -27,13 +27,14 @@ export function withDiscussion(subject: DraftReading, discussion: DraftReading):
   return { ...subject, parentTaskId, pendingParent, explicitParent, parentEventId };
 }
 
-export function readingKey(reading: DraftReading) {
+export function readingKey(reading: DraftReading & { new_discussion?: boolean }) {
   return JSON.stringify([
     reading.parentTaskId,
     ...(reading.parentEventId != null ? [reading.parentEventId] : []),
     reading.inquiry_id,
     reading.viewing && researchReferenceKey(reading.viewing),
     ...(reading.reading_cleared ? ["cleared"] : []),
+    ...(reading.new_discussion ? ["new_discussion"] : []),
   ]);
 }
 

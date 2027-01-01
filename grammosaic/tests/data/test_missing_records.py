@@ -69,6 +69,12 @@ def test_transform_cause_reads_input_and_saved_raw_record_without_repeating_grou
     member = read_missing_records(restored, cause_group=cause).members[0]
     assert member.site == page.members[0].site
     assert member.columns == page.members[0].columns
+    # The original rows remain readable without a saved frame, but position zero
+    # would silently point at a different member of the full population.
+    assert "site_index" not in member.model_dump(mode="json")
+    restored.missing_diagnosis = {"site_indices": [5, 6]}
+    with pytest.raises(ConflictError, match="原样本位置"):
+        read_missing_records(restored)
 
 
 def test_original_population_real_pair_missing_records_and_paging(public_data_root):

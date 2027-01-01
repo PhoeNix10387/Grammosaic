@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from grammosaic.platform.model_requests import ModelResponseError
+from grammosaic.platform.request_scope import SCOPE_SCHEMA
 
 
 def _object(**fields):
@@ -46,6 +47,7 @@ WORKBENCH = {
                 ),
             },
             work_intent={"type": "string"},
+            request_scope=SCOPE_SCHEMA,
         ),
         "required": ["calls"],
     },
@@ -115,7 +117,7 @@ def valid_invocation(params):
         and params.get("namespace") is None
         and params.get("supportedResultFormat") == "structuredContent"
         and isinstance(args, dict)
-        and args.keys() <= {"calls", "work_intent"}
+        and args.keys() <= {"calls", "work_intent", "request_scope"}
         and isinstance(args.get("work_intent", ""), str)
         and isinstance(args.get("calls"), list)
         and bool(args["calls"])

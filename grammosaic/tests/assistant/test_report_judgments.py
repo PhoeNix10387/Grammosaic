@@ -1,5 +1,7 @@
 """One archived report, separate question-scoped readings, and a live revision trail."""
 
+import re
+
 import pytest
 
 from grammosaic.app import reports
@@ -61,6 +63,10 @@ def author(clients):
 
         def write(self, **args):
             return self.run(GENERATE, **args).data["value"]["report_id"]
+
+        def claim_ids(self, rid):
+            narrative = reports.read_report(*self.args, rid).materials.narrative
+            return [claim["id"] for claim in narrative["blocks"][0]["claims"]]
 
         def preview(self, rid):
             return reports.read_report_preview(*self.args, rid)
@@ -124,11 +130,11 @@ def reference(author, source):
 def test_delivery_at_each_correction_boundary(author, source, when):
     old_ref = reference(author, source)
     doc = draft(old_ref)
-    doc["answer"]["text"] = ORIGINAL
+    doc["blocks"][0]["claims"][0]["text"] = ORIGINAL
     other = author.finding("The two categories are measured independently.")
-    doc["process"] = [
+    doc["blocks"][0]["claims"] += [
         {
-            **doc["answer"],
+            **doc["blocks"][0]["claims"][0],
             "text": "The two categories are measured independently.",
             "evidence_refs": [other.result_ref],
         }
@@ -136,31 +142,35 @@ def test_delivery_at_each_correction_boundary(author, source, when):
     if when == "before_draft":
         new = author.amend()
         rejected = author.call(GENERATE, report=doc)
-        assert rejected.status != "ok" and "answer" in str(rejected.error)
+        assert rejected.status != "ok" and re.search(r"p_[0-9a-f]{16}:", str(rejected.error))
         assert new.data["value"]["id"] in str(rejected.error)
-        doc["introduction"] = [
-            dict(doc["answer"], judgment_uses=[dict(record_id=author.old, use="historical")])
+        doc["blocks"][0]["claims"] += [
+            dict(
+                doc["blocks"][0]["claims"][0],
+                judgment_uses=[dict(record_id=author.old, use="historical")],
+            )
         ]
-        doc["answer"].update(text=REVISED, evidence_refs=[new.result_ref])
+        doc["blocks"][0]["claims"][0].update(text=REVISED, evidence_refs=[new.result_ref])
     rid = author.write(report=doc)
     reading = author.check(rid)
+    paths = author.claim_ids(rid)
     if when == "after_read":
         new = author.amend()
         denied = author.call(GENERATE, report_id=rid, complete=True)
         assert denied.status != "ok"
-        assert "answer" in str(denied.error) and "process[0]" not in str(denied.error)
+        assert paths[0] in str(denied.error) and paths[1] not in str(denied.error)
         assert new.data["value"]["id"] in str(denied.error)
         old_draft = rid
         rid = author.write(
             report_id=old_draft,
-            text_edits=[dict(claim_path="answer", before=ORIGINAL, after=REVISED)],
-            citation_edits=[dict(claim_path="answer", evidence_refs=[new.result_ref])],
+            text_edits=[dict(claim_path=paths[0], before=ORIGINAL, after=REVISED)],
+            citation_edits=[dict(claim_path=paths[0], evidence_refs=[new.result_ref])],
         )
         assert rid != old_draft
         assert author.call(GENERATE, report_id=rid, complete=True).status != "ok"
         author.check(rid)
     final = author.release(rid)
-    assert doc["process"][0]["text"] in final.html
+    assert doc["blocks"][0]["claims"][1]["text"] in final.html
     assert final.publication == "published"
     if when == "after_publication":
         assert not author.preview(rid).affected_passages
@@ -169,7 +179,7 @@ def test_delivery_at_each_correction_boundary(author, source, when):
         assert ORIGINAL in final.html and REVISED not in final.html
         assert reports.read_report(*author.args, rid).materials == final.materials
         assert any(
-            c.record_id == author.old and c.claim_path == "answer"
+            c.record_id == author.old and c.claim_path == paths[0]
             for c in final.materials.judgment_citations
         )
         assert not reading.get("judgment_updates")
@@ -180,7 +190,7 @@ def test_delivery_at_each_correction_boundary(author, source, when):
         assert not changes and ORIGINAL not in final.html
     else:
         historical = when == "before_draft"
-        path = "introduction[0]" if historical else "answer"
+        path = paths[2] if historical else paths[0]
         assert ("回顾当时的判断" in final.html) == historical
         assert list(changes) == [path]
         assert changes[path].status == "revised"
@@ -206,13 +216,19 @@ def test_affected_question_only_and_unrelated_mutations(author):
     doc = draft(shared)
     ambiguous = a.call(GENERATE, report=doc)
     assert ambiguous.status != "ok" and "judgment_uses" in str(ambiguous.error)
-    doc["answer"]["judgment_uses"] = [dict(record_id=a.old, question_id=left)]
-    doc["process"] = [dict(doc["answer"], judgment_uses=[dict(record_id=a.old, question_id=right)])]
+    doc["blocks"][0]["claims"][0]["judgment_uses"] = [dict(record_id=a.old, question_id=left)]
+    doc["blocks"][0]["claims"] += [
+        dict(
+            doc["blocks"][0]["claims"][0], judgment_uses=[dict(record_id=a.old, question_id=right)]
+        )
+    ]
     mixed = a.write(report=doc)
+    paths = a.claim_ids(mixed)
+    assert len(set(paths)) == 2
     assert a.client.get(a.root + f"/reports/{mixed}/judgments").status_code == 404
     a.check(mixed)
     a.release(mixed)
-    del doc["process"]
+    del doc["blocks"][0]["claims"][1:]
     independent = a.write(report=doc)
     a.check(independent)
     a.finding("Unrelated replacement.", action="correct", supersedes=other.data["value"]["id"])
@@ -222,7 +238,20 @@ def test_affected_question_only_and_unrelated_mutations(author):
     part, = a.preview(mixed).affected_passages.values()
     assert part.status == "review"
     (change,) = part.citations.values()
-    assert change.claim_path == "process[0]" and change.needs_review and change.question_id == right
+    assert change.claim_path == paths[1] and change.needs_review and change.question_id == right
+    def inspect(**fields):
+        return a.run("workspace.report.read", report_id=mixed, **fields).data["value"]
+
+    audit = inspect(reading="audit")
+    assert audit["outline"]["review_paths"] == [paths[1]]
+    entry = next(x for x in audit["items"] if x.get("id") == a.old)
+    assert {q["question_id"]: q["cited_as_current"] for q in entry["question_uses"]} == {
+        left: [paths[0]], right: [paths[1]],
+    }
+    for path, q in zip(paths, questions, strict=True):
+        (citation,) = inspect(reading="trace", claim_path=path)["judgments"]
+        assert citation["question_id"] == q
+        assert ("update" in citation) == (q == right)
     a.release(independent)
     assert not a.preview(independent).affected_passages
     revised = a.finding(REVISED).data["value"]["id"]
@@ -239,16 +268,17 @@ def test_affected_question_only_and_unrelated_mutations(author):
     assert part.status == "revised"
     (change,) = part.citations.values()
     assert (change.claim_path, change.current_id, change.summary, change.reason) == (
-        "process[0]",
+        paths[1],
         revised,
         REVISED,
         "revise理由",
     )
     assert not a.preview(independent).affected_passages
     assert a.client.get(a.root + f"/reports/{mixed}/judgments").json() == {
-        "process[0]": {"status": "revised", "citations": {
-            f"process[0]:{a.old}": change.model_dump(mode="json")
-        }}
+        paths[1]: {
+            "status": "revised",
+            "citations": {f"{paths[1]}:{a.old}": change.model_dump(mode="json")},
+        }
     }
 
 
@@ -273,8 +303,12 @@ def test_authorship_and_endorsement_belong_to_the_cited_question_at_release(auth
     }
     assert answers(a.client, a.root, left)[a.old]["researcher_confirmed"] is False
     doc = draft(a.source)
-    doc["answer"]["judgment_uses"] = [dict(record_id=a.old, question_id=left)]
-    doc["process"] = [dict(doc["answer"], judgment_uses=[dict(record_id=a.old, question_id=right)])]
+    doc["blocks"][0]["claims"][0]["judgment_uses"] = [dict(record_id=a.old, question_id=left)]
+    doc["blocks"][0]["claims"] += [
+        dict(
+            doc["blocks"][0]["claims"][0], judgment_uses=[dict(record_id=a.old, question_id=right)]
+        )
+    ]
     rid = a.write(report=doc)
     a.check(rid)
     frozen = a.release(rid)
@@ -284,7 +318,7 @@ def test_authorship_and_endorsement_belong_to_the_cited_question_at_release(auth
     assert frozen.html.count("研究者在本题采纳") == 1
     decide(a.client, a.root, "narrow", question_id=left, record_id=a.old, previous_id=linked["id"])
     updated = a.preview(rid)
-    assert list(updated.affected_passages) == ["answer"]
+    assert list(updated.affected_passages) == [a.claim_ids(rid)[0]]
     assert updated.html == frozen.html
     assert reports.read_report(*a.args, rid).materials == frozen.materials
 
@@ -349,7 +383,7 @@ def test_resumed_task_cannot_supply_a_previous_attempts_application(author):
     questions = [
         save(a.client, a.root, dict(kind="question", text=q))["id"] for q in ("总体", "组内")
     ]
-    raw = [{"claim_path": "answer", "record_id": a.old}]
+    raw = [{"claim_path": "p_0000000000000001", "record_id": a.old}]
     service, _, study = a.args
     first = a.apply(questions[0])
     a.resume()
@@ -402,7 +436,9 @@ def test_same_reply_application_completes_the_report_scope_before_later_changes(
     assert not updates() and edition().passages_to_review == 0
     decide(a.client, a.root, "narrow", record_id=a.old, question_id=citation.question_id,
            previous_id=citation.decision_id)
-    note, = updates()["answer"].citations.values()
+    (note,) = updates()[
+        original.materials.narrative["blocks"][0]["claims"][0]["id"]
+    ].citations.values()
     assert note.needs_review and note.question_id == citation.question_id
     assert edition().passages_to_review == 1
     archived = reports.read_report(*a.args, rid)
@@ -435,7 +471,9 @@ def test_two_causes_on_one_paragraph_are_individually_addressable(author):
     uses = {i: decide(a.client, a.root, "apply", record_id=i, question_id=q)
             for i in (a.old, second)}
     doc = draft(a.source)
-    doc["answer"]["judgment_uses"] = [dict(record_id=i, question_id=q) for i in uses]
+    doc["blocks"][0]["claims"][0]["judgment_uses"] = [
+        dict(record_id=i, question_id=q) for i in uses
+    ]
     rid = a.write(report=doc)
     a.check(rid)
     archived = a.release(rid)
@@ -449,7 +487,9 @@ def test_two_causes_on_one_paragraph_are_individually_addressable(author):
             edition, = published_reports(session, a.args[2], records)
         assert edition.passages_to_review == len(preview.affected_passages) == int(bool(ids))
         if ids:
-            passage = preview.affected_passages["answer"]
+            passage = preview.affected_passages[
+                archived.materials.narrative["blocks"][0]["claims"][0]["id"]
+            ]
             assert passage.status == "review"
             assert {n.record_id for n in passage.citations.values()} == ids
             assert {c.id for n in passage.citations.values() for c in n.causes} == {
@@ -498,7 +538,12 @@ def test_report_origin_cannot_cross_task_generations(author):
     opened = a.preview(rid)
     assert opened.html == delivered.html
     assert opened.affected_passages == reports.read_report_updates(*a.args, rid)
-    assert opened.affected_passages["answer"].status == "unresolved"
+    assert (
+        opened.affected_passages[
+            delivered.materials.narrative["blocks"][0]["claims"][0]["id"]
+        ].status
+        == "unresolved"
+    )
 
 
 def test_same_finding_used_for_another_question_is_visible_in_a_proposal(author):
@@ -510,7 +555,7 @@ def test_same_finding_used_for_another_question_is_visible_in_a_proposal(author)
     for q in (left, right):
         decide(a.client, a.root, "apply", record_id=a.old, question_id=q)
     doc = draft(a.source)
-    doc["answer"]["judgment_uses"] = [dict(record_id=a.old, question_id=right)]
+    doc["blocks"][0]["claims"][0]["judgment_uses"] = [dict(record_id=a.old, question_id=right)]
     paper = a.write(report=doc)
     a.check(paper)
     a.release(paper)
@@ -519,12 +564,14 @@ def test_same_finding_used_for_another_question_is_visible_in_a_proposal(author)
         root + "/primary", json=dict(report_id=paper, expected=None, maintain=True)
     ).status_code == 200
     proposed = a.write(
-        report_id=paper, suggestion="This is a past position on a different question.",
-        citation_edits=[dict(
-            claim_path="answer", judgment_uses=[
-                dict(record_id=a.old, question_id=left, use="historical")
-            ],
-        )],
+        report_id=paper,
+        suggestion="This is a past position on a different question.",
+        citation_edits=[
+            dict(
+                claim_path=a.claim_ids(paper)[0],
+                judgment_uses=[dict(record_id=a.old, question_id=left, use="historical")],
+            )
+        ],
     )
     change, = a.client.get(f"{root}/{paper}/changes/{proposed}").json()["changes"]
     changed = [r for r in change["links"] if r["change"] != "retained"]
@@ -547,14 +594,14 @@ def test_direct_citation_tracks_only_the_named_use_and_edition(author):
     for q in (left, right):
         applied = decide(a.client, a.root, "apply", record_id=a.old, question_id=q)
     doc = draft(a.source)
-    independent = dict(doc["answer"])
-    doc["answer"]["judgment_uses"] = [dict(record_id=a.old, question_id=right)]
-    doc["process"] = [
+    independent = dict(doc["blocks"][0]["claims"][0])
+    doc["blocks"][0]["claims"][0]["judgment_uses"] = [dict(record_id=a.old, question_id=right)]
+    doc["blocks"][0]["claims"] += [
         independent,
         dict(independent, judgment_uses=[dict(record_id=a.old, question_id=left)]),
-        dict(independent, judgment_uses=[
-            dict(record_id=a.old, question_id=right, use="historical")
-        ]),
+        dict(
+            independent, judgment_uses=[dict(record_id=a.old, question_id=right, use="historical")]
+        ),
     ]
 
     def editions():
@@ -572,8 +619,11 @@ def test_direct_citation_tracks_only_the_named_use_and_edition(author):
     (edition,) = editions()
     assert edition.id == rid
     assert len(edition.judgments) == 3
+    paths = a.claim_ids(rid)
     assert {c.claim_path for c in original.materials.judgment_citations} == {
-        "answer", "process[1]", "process[2]"
+        paths[0],
+        paths[2],
+        paths[3],
     }
     assert "查看原判断《Reported contrast》" in original.html
     decide(
@@ -583,7 +633,7 @@ def test_direct_citation_tracks_only_the_named_use_and_edition(author):
     assert changed.html == original.html
     links = [u for p in changed.affected_passages.values() for u in p.citations.values()]
     alerts = [u for u in links if u.needs_review]
-    assert [(u.claim_path, u.question_id) for u in alerts] == [("answer", right)]
+    assert [(u.claim_path, u.question_id) for u in alerts] == [(paths[0], right)]
     assert "narrow理由" in alerts[0].reason
     assert editions()[0].passages_to_review == 1
     assert all(u.question_id == right for u in links)
@@ -599,7 +649,7 @@ def test_direct_citation_tracks_only_the_named_use_and_edition(author):
 
 def test_direct_citation_requires_an_available_finding(author):
     doc = draft(author.source)
-    doc["answer"]["judgment_uses"] = [dict(record_id="absent")]
+    doc["blocks"][0]["claims"][0]["judgment_uses"] = [dict(record_id="absent")]
     rejected = author.call(GENERATE, report=doc)
     assert rejected.status != "ok" and "absent" in str(rejected.error)
 
@@ -615,7 +665,9 @@ def test_correction_between_collection_and_draft_commit(author, monkeypatch):
     monkeypatch.setattr(reports, "render_report", correct)
     result = author.call(GENERATE, report=draft(author.saved.result_ref))
     assert (
-        result.status != "ok" and "answer" in str(result.error) and "revised" in str(result.error)
+        result.status != "ok"
+        and re.search(r"p_[0-9a-f]{16}:", str(result.error))
+        and "revised" in str(result.error)
     )
 
 
@@ -644,12 +696,12 @@ def test_selected_application_is_not_interchangeable_with_another_question(autho
         ref = view.result_ref + "#/data/evidence/original/text"
     doc = draft(ref)
     if via == "trace":
-        doc["answer"]["judgment_uses"] = [dict(record_id=a.old, question_id=left)]
+        doc["blocks"][0]["claims"][0]["judgment_uses"] = [dict(record_id=a.old, question_id=left)]
     else:
-        doc["answer"]["judgment_uses"] = [dict(record_id=a.old, question_id=right)]
+        doc["blocks"][0]["claims"][0]["judgment_uses"] = [dict(record_id=a.old, question_id=right)]
         invalid = a.call(GENERATE, report=doc)
         assert invalid.status != "ok" and left in str(invalid.error)
-        del doc["answer"]["judgment_uses"]
+        del doc["blocks"][0]["claims"][0]["judgment_uses"]
     edition = a.write(report=doc)
     (citation,) = a.check(edition)["judgment_citations"]
     assert citation["question_id"] == left and citation["decision_id"] == d["id"]
@@ -664,9 +716,12 @@ def test_repeated_excerpt_and_only_its_changed_evidence_are_replaced(author):
     before = reference(author, "read")
     other = author.finding("Different grounds for the same observation.")
     doc = draft(before)
-    doc["answer"]["text"] = ORIGINAL
-    doc["process"] = [{**doc["answer"], "evidence_refs": [other.result_ref]}]
+    doc["blocks"][0]["claims"][0]["text"] = ORIGINAL
+    doc["blocks"][0]["claims"] += [
+        {**doc["blocks"][0]["claims"][0], "evidence_refs": [other.result_ref]}
+    ]
     first = author.write(report=doc)
+    paths = author.claim_ids(first)
     author.check(first)
     new = author.amend()
     edit = dict(before=ORIGINAL, after=REVISED)
@@ -674,16 +729,19 @@ def test_repeated_excerpt_and_only_its_changed_evidence_are_replaced(author):
     assert ambiguous.status != "ok" and "exactly once" in str(ambiguous.error)
     next_id = author.write(
         report_id=first,
-        text_edits=[dict(claim_path="answer", **edit)],
-        citation_edits=[dict(claim_path="answer", evidence_refs=[new.result_ref])],
+        text_edits=[dict(claim_path=paths[0], **edit)],
+        citation_edits=[dict(claim_path=paths[0], evidence_refs=[new.result_ref])],
     )
     author.check(next_id)
     delivered = author.release(next_id)
     prior = reports.read_report(*author.args, first)
     assert prior.publication == "draft"
-    assert prior.materials.narrative["process"] == delivered.materials.narrative["process"]
-    assert delivered.materials.narrative["answer"]["text"] == REVISED
-    assert prior.materials.narrative["answer"]["text"] == ORIGINAL
+    assert (
+        prior.materials.narrative["blocks"][0]["claims"][1:]
+        == delivered.materials.narrative["blocks"][0]["claims"][1:]
+    )
+    assert delivered.materials.narrative["blocks"][0]["claims"][0]["text"] == REVISED
+    assert prior.materials.narrative["blocks"][0]["claims"][0]["text"] == ORIGINAL
     assert prior.materials.judgment_citations[1] == delivered.materials.judgment_citations[1]
 
 
@@ -716,15 +774,15 @@ def test_direct_upload_citation_changes_only_the_cited_passage_without_a_judgmen
     ref = author.run("research.files", file_id=source["id"]).result_ref
     rows = ref + "#/data/value/rows/"
     doc = draft(rows + "0/1")
-    doc["answer"]["text"] = "The first language has an affix."
-    doc["process"] = [
+    doc["blocks"][0]["claims"][0]["text"] = "The first language has an affix."
+    doc["blocks"][0]["claims"] += [
         {
-            **doc["answer"],
+            **doc["blocks"][0]["claims"][0],
             "text": "The second language has an affix.",
             "evidence_refs": [rows + "1/1"],
         },
         {
-            **doc["answer"],
+            **doc["blocks"][0]["claims"][0],
             "text": "The same source supplies the inventory.",
             "evidence_refs": [ref],
         },
@@ -733,7 +791,8 @@ def test_direct_upload_citation_changes_only_the_cited_passage_without_a_judgmen
     author.check(rid)
     edition = author.release(rid)
     assert "查看上传原表第 2 行" in edition.html
-    assert 'data-evidence-passage="process[0]"' in edition.html
+    paths = author.claim_ids(rid)
+    assert f'data-evidence-passage="{paths[1]}"' in edition.html
     assert not author.preview(rid).affected_passages
     assert not edition.materials.judgment_citations
     original = dict(kind="upload", id=source["id"], version=source["sha256"])
@@ -743,15 +802,16 @@ def test_direct_upload_citation_changes_only_the_cited_passage_without_a_judgmen
     assert preview.html == edition.html
     passages = preview.affected_passages
     assert {path: p.status for path, p in passages.items()} == {
-        "answer": "review", "process[1]": "unresolved",
+        paths[0]: "review",
+        paths[2]: "unresolved",
     }
-    assert passages["answer"].evidence_changes[0].id == event["id"]
+    assert passages[paths[0]].evidence_changes[0].id == event["id"]
     assert reports.read_report_updates(*author.args, rid) == passages
     for mode in ("body", "figures", "draft", "html"):
         review = author.run("workspace.report.read", report_id=rid, reading=mode)
         updates = review.data["value"]["evidence_updates"]
         assert set(updates) == set(passages)
-        assert updates["answer"][0]["source"] == event["decision"]["source"]
+        assert updates[paths[0]][0]["source"] == event["decision"]["source"]
     from grammosaic.research.inquiry import published_reports
 
     service, _, study = author.args

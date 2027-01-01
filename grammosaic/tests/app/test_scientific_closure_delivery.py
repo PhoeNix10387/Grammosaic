@@ -79,12 +79,19 @@ def generate(delivery, complete=False):
         task_context={"task_id": delegation["task_id"], "generation": 1},
         narrative=ReportDraft(
             title="Source-based answer",
-            answer=Claim(
-                text="Only the source definition is known.",
-                basis="inference",
-                evidence_refs=[],
-                qualification="Population association is unknown.",
-            ),
+            blocks=[
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        Claim(
+                            text="Only the source definition is known.",
+                            basis="inference",
+                            evidence_refs=[],
+                            qualification="Population association is unknown.",
+                        )
+                    ],
+                }
+            ],
         ),
     )
 
@@ -156,6 +163,29 @@ def test_simultaneous_final_deliveries_publish_once(delivery, clients, monkeypat
     response = clients[0].get(f"/api/researches/{f.research['id']}/delivery")
     assert response.status_code == 200
     assert response.json()["report_id"] == report.id
+
+
+def test_only_exact_live_handover_can_be_acknowledged_again(delivery):
+    from grammosaic.errors import InvalidAuthorizationError, StaleVersionError
+    from grammosaic.research.mandates import performing
+    from grammosaic.storage.workspace import TaskRow
+
+    f, service, delegation = delivery
+    earlier = generate(delivery)
+    report = finalize(delivery, generate(delivery))
+    with performing(delegation["task_id"], 1, {"report"}):
+        assert publish(delivery, report).edition == report.edition
+        with pytest.raises(StaleVersionError):
+            publish(delivery, earlier)
+        with pytest.raises(StaleVersionError):
+            publish((f, service, {**delegation, "id": "different"}), report)
+
+    with service.database.session() as session:
+        task = session.get(TaskRow, delegation["task_id"])
+        task.payload = {**task.payload, "withdrawn": True}
+        session.commit()
+    with pytest.raises(InvalidAuthorizationError):
+        publish(delivery, report)
 
 
 def test_final_report_is_visible_without_an_assistant_tool_receipt(delivery, clients):

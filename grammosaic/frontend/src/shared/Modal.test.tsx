@@ -159,6 +159,26 @@ it("opens a reading with the home preference and keeps the draft when the reader
   }
 });
 
+it("indicates a new reply on the closed dock and opens it without replacing the document", () => {
+  const reply = vi.fn();
+  const window = (onReply?: () => void) => (
+    <ModalAssistantProvider assistant={<textarea aria-label="Draft" />} homeCollapsed onReply={onReply}>
+      <AssistantHome />
+      <Modal title="样本核查" layout="reading"><div>原图选区</div></Modal>
+    </ModalAssistantProvider>
+  );
+  const { rerender } = render(window());
+  const doc = screen.getByText("原图选区");
+  const toggle = screen.getByRole("button", { name: "展开助手" });
+  rerender(window(reply));
+  expect(screen.getByRole("button", { name: "查看新回复" })).toBe(toggle);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(toggle);
+  expect(reply).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("textbox")).toBeTruthy();
+  expect(screen.getByText("原图选区")).toBe(doc);
+});
+
 it("gives a short reading window to one pane at a time and restores the wide dock without remounting", () => {
   const width = window.innerWidth, height = window.innerHeight;
   const resize = (innerWidth: number, innerHeight: number) => {

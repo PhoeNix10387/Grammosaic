@@ -422,7 +422,19 @@ def _missing_diagnosis_reading(diagnosis, members_ref):
         # Compare numbers of affected members, not unqualified percentages in tiny groups.
         rows.sort(key=lambda r: (-r["selected"], -r["eligible"], r["label"]))
         highlights.extend(rows[:2])
-    reading = {k: v for k, v in diagnosis.items() if k not in {"distributions", "causes"}}
+    reading = {
+        k: v for k, v in diagnosis.items()
+        if k not in {"distributions", "causes", "sample_ref", "site_indices"}
+    }
+    if diagnosis.get("sample_ref") and diagnosis.get("pair_coverage"):
+        reading["all_corresponding_pairs_read"] = {
+            "tool": "exploration.diagnose",
+            "arguments": {
+                "sample_ref": diagnosis["sample_ref"],
+                "audit": {"base": "corresponding"},
+                "view": "overview",
+            },
+        }
     causes = diagnosis["causes"]
     reading.update(
         causes=causes[:6],
@@ -613,6 +625,8 @@ def selected_exploration_reading(snapshot, members_ref=None):
             unit=sample.get("missing_pattern_unit"),
         )
     if (diagnosis := members.get("missing_diagnosis")) is not None:
+        if diagnosis.get("sample_ref"):
+            reading["common_sample_ref"] = diagnosis["sample_ref"]
         reading["missing_diagnosis"] = _missing_diagnosis_reading(diagnosis, members_ref)
         if scope := diagnosis.get("displayed_comparison"):
             reading["selected_missing_pattern"] = {
@@ -708,14 +722,29 @@ def missing_records_reading(page, base):
                     **({"records_ref": ref} if records else {}),
                 }
             )
-        members.append(
-            {
-                "site": {
-                    k: site[k] for k in ("language_key", "society_key", "name") if site.get(k)
-                },
-                "columns": columns,
-            }
-        )
+        summary = {
+            "site": {
+                k: site[k]
+                for k in (
+                    "language_key", "society_key", "name", "common_usable",
+                    "complete_societies", "weight",
+                )
+                if site.get(k) is not None
+            },
+            "columns": columns,
+        }
+        if (index := member.get("site_index")) is not None:
+            summary["site_index"] = index
+            if page.get("sample_ref"):
+                summary["sample_record_read"] = {
+                    "tool": "exploration.diagnose",
+                    "arguments": {
+                        "sample_ref": page["sample_ref"],
+                        "audit": {"site_indices": [index]},
+                        "view": "records",
+                    },
+                }
+        members.append(summary)
     if len(page["members"]) > len(members):
         return {
             **page,

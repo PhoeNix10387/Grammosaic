@@ -140,6 +140,7 @@ def test_question_change_on_delivery_does_not_carry_the_old_attachment_into_the_
     parent = shared.log.ask(
         "这条是左问题的原判断，请切到右问题。",
         inquiry_id=left, references=[finding("first")],
+        scope=dict(mode="research", target="右问题", products=[], forbid=[]),
     )
     shared.log.lose = True
     _, inquiry, files, _ = opening(shared, parent_id=parent)

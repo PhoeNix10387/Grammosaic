@@ -840,7 +840,7 @@
 | 这个测量实际记录了什么 | 原定义与概念评估分开，显示相应名录中有值的对象数 | 区分只记录缺失值与没有记录。跨名录的社会属性逐个名录核对 |
 | 重新编码改变了什么 | 材料名称、适用范围和各类的去向 | 保存后重新打开，按所选类别核对全部对象的原值和新值，能回到原设置继续调整 |
 
-[工作台导航](../../implementation/frontend/workspace-navigation.md#材料加工与样本形成)说明加工与对照的阅读位置。[上传资料](../../implementation/app/research-files.md#zip-批量导入)说明导入回执的范围。
+[工作台导航](../../implementation/frontend/workspace-navigation.md#材料加工与样本形成)说明加工与对照的阅读位置。[上传资料](../../implementation/app/research-files.md#项目包批量导入)说明导入回执的范围。
 
 #### 07.7 样本形成与分布
 

@@ -57,8 +57,8 @@ export const workspaceApi = {
     request<S["ActivityWorkCatalog"]>(`${root(research)}/history/work`, { signal }),
   saveInquiry: (research: string, body: S["SaveInquiry"]) =>
     post<InquiryItem>(`${root(research)}/inquiry`, body),
-  inquiryVersions: (research: string, subject: string, signal?: AbortSignal) =>
-    request<InquiryItem[]>(`${root(research)}/inquiry/${encodeURIComponent(subject)}/versions`, { signal }),
+  inquiryVersions: (research: string, subject: string, signal?: AbortSignal, delivery = false) =>
+    request<InquiryItem[]>(`${root(research)}/inquiry/${encodeURIComponent(subject)}/versions${delivery ? "?delivery=true" : ""}`, { signal }),
   history: (research: string, query: HistoryQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     Object.entries(query).forEach(([key, value]) => {

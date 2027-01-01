@@ -3,8 +3,9 @@ import { type ComponentProps, type ReactNode, useState, useEffect } from "react"
 import { createPortal } from "react-dom";
 import { ResearchResults } from "../features/analysis/ResearchResults";
 import { RunDirectory } from "../features/code/CodeRunsPanel";
+import { ProjectSoftware } from "../features/code/ProjectSoftware";
 import { RunScripts } from "../features/code/RunScripts";
-import { runStatus } from "../features/code/runStatus";
+import { calculationState } from "../features/code/runStatus";
 import {
   CalculationChoices,
   CalculationInputs,
@@ -75,7 +76,7 @@ function RunMethod({ run, active, initial }: { run: CodeRunSummary; active: bool
       onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
       <summary>
-        {run.title} <small>{runStatus[run.status]}</small>
+        {run.title} <small>{calculationState(run)}</small>
       </summary>
       {expanded &&
         (error ? (
@@ -87,7 +88,7 @@ function RunMethod({ run, active, initial }: { run: CodeRunSummary; active: bool
             {value.science_choices ? (
               <CalculationChoices run={value} />
             ) : (
-              <p>这次计算没有单独保存方法说明。可核对下方的输入和脚本。</p>
+              <p>这次计算没有单独保存方法说明。可核对下方的输入和{value.project ? "项目命令" : "脚本"}。</p>
             )}
             {!!value.resolved_files?.length && (
               <details>
@@ -96,9 +97,10 @@ function RunMethod({ run, active, initial }: { run: CodeRunSummary; active: bool
               </details>
             )}
             <details>
-              <summary>查看实际执行的脚本</summary>
+              <summary>{value.project ? "查看项目命令与访问范围" : "查看实际执行的脚本"}</summary>
               <RunScripts run={value} />
             </details>
+            {value.project && <ProjectSoftware run={value} />}
           </>
         ) : (
           <p role="status">正在读取本次计算…</p>

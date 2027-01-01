@@ -110,6 +110,49 @@ def test_only_a_repeated_unchanged_directory_stops_and_never_a_research_read():
         observe()
 
 
+def test_study_discovery_distinguishes_question_readings_originals_and_decisions():
+    from grammosaic.assistant.workflows.runner import Decision
+
+    agent = driver()
+    agent.requirements.allowed_tools = []
+    agent.requirements.discoverable_tools = list(agent.tools.tools)
+
+    def discover(*purposes):
+        return agent.apply(Decision(step={
+            "kind": "tools", "names": ["discover:" + p for p in purposes],
+        }))
+
+    def workspace_fields():
+        return next(
+            f["parameters"]["properties"] for f in agent.native_surface(hosted=True)[0]
+            if f["name"] == "workspace__read"
+        )
+
+    receipt = discover("research graph", "audit", "failed runs", "current judgments",
+                       "judgment history", "read evidence roles")
+    assert receipt["opened_tools"] == ["workspace.read"]
+    for result in receipt["catalogue"]["results"]:
+        group, = result["groups"]
+        assert [t["name"] for t in group["tools"]] == ["workspace.read"]
+    assert {"inquiry", "judgments", "audit"} <= set(workspace_fields()["part"]["enum"])
+    assert "target" not in workspace_fields()
+    assert discover("source dependencies")["opened_tools"] == ["workspace.read"]
+    assert "target" in workspace_fields()
+    assert discover("read finding")["opened_tools"] == ["research.memory", "research.record.read"]
+    assert discover("assign evidence roles")["opened_tools"] == ["workspace.judgment.save"]
+
+
+def test_evidence_roles_can_be_read_without_offering_a_decision_outside_scope():
+    reader, writer = "workspace.read", "workspace.judgment.save"
+    permitted = set(driver().tools.tools)
+    assert route_requests(["discover:evidence roles"], permitted)[0] == []
+    assert route_requests(["discover:evidence roles"], permitted - {writer})[0] == [reader]
+    assert route_requests(["discover:evidence uses"], permitted)[0] == [reader]
+    assert route_requests(["discover:read original observations"], permitted)[0] == [
+        "variables.read", "data.connections",
+    ]
+
+
 def test_registered_tools_are_reachable_from_domains():
     dispatcher = driver().tools
     dispatcher.web_provider = "codex"

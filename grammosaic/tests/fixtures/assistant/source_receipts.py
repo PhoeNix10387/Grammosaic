@@ -75,3 +75,18 @@ def web_receipt(url, *, scope="search_snippet", title="Typology overview"):
             }
         },
     }
+
+
+def upload_receipt(page=3, purpose="literature"):
+    return {
+        "tool": "research.files", "status": "ok", "research_id": "study-a",
+        "data": {"value": {
+            "file": {"id": "upload-a", "filename": "paper.pdf", "sha256": "hash-a",
+                     "purpose": purpose},
+            "source": {"title": "paper.pdf", "upload_id": "upload-a", "sha256": "hash-a",
+                       "purpose": purpose,
+                       "url": "/api/researches/study-a/files/upload-a/download",
+                       "page_start": page, "page_end": page},
+            "format": "pdf", "page": page, "text": "Whole source body must not be duplicated",
+        }},
+    }

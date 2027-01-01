@@ -115,13 +115,3 @@ def edit_payload(r, **patch):
         expected_version=r["version"],
         **{k: patch.get(k, r[k]) for k in ("title", "question", "notes")},
     )
-
-
-def plan_content(plan, **patch):
-    return {
-        **{
-            key: plan[key]
-            for key in ("title", "question", "variables", "definition", "objective", "outputs")
-        },
-        **patch,
-    }

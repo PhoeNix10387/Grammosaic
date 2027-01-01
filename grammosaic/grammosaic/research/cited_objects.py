@@ -319,6 +319,24 @@ def _comparison_inputs(value, part):
     ]
 
 
+_INCOMPLETE = {"failed", "timed_out", "stopped"}
+_DIAGNOSTICS = {"status", "error", "stderr", "exit_code"}
+
+
+def judgment_objects(original, pointer="", *, for_write=False):
+    """Keep one reply destination, and index the run alongside its frozen reading."""
+    targets = cited_objects(original, pointer, for_write=for_write)
+    if (targets and targets[0].kind == "observation"
+            and original.get("tool") in {"code.execute", "code.read"}):
+        value = original["data"]["value"]
+        if value.get("text_field"):
+            if value.get("run_status") in _INCOMPLETE | {"succeeded"}:
+                targets.append(RecordTarget(kind="code", id=value["run_id"]))
+        elif value.get("status") in _INCOMPLETE:
+            targets.append(RecordTarget(kind="code", id=value["id"]))
+    return targets
+
+
 def cited_objects(original, pointer="", *, for_write=False):
     """Leave unmatched content readable, but never save an ambiguous row as a broader claim."""
     try:
@@ -488,11 +506,15 @@ def _locations(original, pointer):
                 return _saved(original, "/data/value/text")
             return []
         run = value.get("id")
-        if (
-            not run
-            or args.get("run_id") not in {None, run}
-            or value.get("status") not in {None, "succeeded"}
-        ):
+        if not run or args.get("run_id") not in {None, run}:
+            return []
+        if value.get("status") in _INCOMPLETE:
+            # Partial stdout or files cannot stand for a completed result.
+            field = part.removeprefix("/")
+            if field in _DIAGNOSTICS and value.get(field) not in (None, ""):
+                return _saved(original, pointer)
+            return []
+        if value.get("status") not in {None, "succeeded"}:
             return []
         if value.get("input_file") and (whole or part.startswith("/preview")):
             if (value.get("original") or {}).get("kind") == "upload":
@@ -516,9 +538,18 @@ def _locations(original, pointer):
                 row_indices=address.get("row_indices"), column=address.get("column"),
             )]
         if kind == "common_sample" and (whole or _under(part, "/value")):
-            return _sample(
-                value.get("value") or {}, part.removeprefix("/value"), address.get("sample_reading")
-            )
+            sample = value.get("value") or {}
+            position = part.removeprefix("/value")
+            if address.get("source_record") and (
+                not position or _under(position, "/observation_evidence")
+            ):
+                return [RecordTarget.sample_source(address["sample_ref"], address["source_record"])]
+            if _under(position, "/diagnosis") and sample.get("diagnosis"):
+                return [RecordTarget(
+                    kind="common_sample", id=sample["sample_ref"],
+                    sample_reading={"audit": sample["diagnosis"]["audit"]},
+                )]
+            return _sample(sample, position, address.get("sample_reading"))
         if kind == "material" and part == "/measurement_reading/measurement":
             ref = (value.get("measurement_reading") or {}).get("measurement")
             if ref and ref.get("digest"):

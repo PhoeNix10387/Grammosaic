@@ -130,6 +130,28 @@ Purging uses the original holdout before requiring a training peer. For each sco
 
 For [refitting with explicit training data](prediction.md#refit-with-explicit-training-data), pass the complete `Splits` object to `refit_folds`. It binds input positions to the original unit identifiers. A test-fold label alone loses exclusions. `Splits.skipped` records folds with no supported test case for auditing without scheduling a prediction worker.
 
+### Check the rosters used in a particular fold
+
+Call `audit_holdout` on the scoring host with the original unit IDs recorded during execution. The frame can omit outcomes. Keep one row per original unit, including those excluded by the planned split. Use `train` for the fitted sample, `test` for all attempted predictions including failures, and `tuning` for the union of units consulted in preprocessing, selection or tuning. A unit may occur in both training and tuning. Supply each ID once per roster. Use `tuning=[]` when no such selection took place. An unavailable roster is `None`, the default for tuning. Retain the execution record supporting each roster. If the only evidence is which records were released to a worker, describe the check as an audit of access. A worker might have used a smaller sample.
+
+```python
+from research_methods.holdouts import Holdout, audit_holdout
+
+rows = [
+    dict(id="a", family="A", works=["first"]),
+    dict(id="b", family="B", works=["second"]),
+    dict(id="c", family="C", works=["first", "third"]),
+]
+design = Holdout(name="new family and works", blocks=["family"], purge_links=["works"])
+check = audit_holdout(rows, unit="id", design=design, train=["b"], test=["a"], tuning=["c"])
+assert check["status"] == "violated"
+assert check["tuning"]["links"]["works"]["shared"][0]["value"] == "first"
+```
+
+Read `train` and `tuning` separately. Both must exclude the test units, each blocked level, and any shared endpoint in a required link field. For interpolation, `within` requires one distinct fitted peer in the same joint cell. A tuning record alone cannot supply this peer. Use `audit` for additional grouping columns and `audit_links` for descriptive overlap, such as common publications permitted by a within-family design. A shared publication may indicate dependence even if observations differ. For cross-column exposure, pool work IDs across the target and all consulted auxiliaries, including candidates screened out. Use the same ID namespace on both sides. A partial list such as `["first", None]` preserves a known match and records uncertainty about the rest.
+
+The status concerns the declared restrictions only. A known violation takes precedence over unresolved checks. Inspect both `violations` and `unresolved`. Missing rosters, empty training or test samples, unmatched IDs and insufficient evidence for required conditions prevent a `consistent` result. Each audited field retains known matches and units with incomplete keys. Optional `planned_train` and `planned_test` ID lists give additions and omissions in `differences`. Explain changes to eligibility or denominators separately. Agreement with recorded restrictions cannot establish independence from unrecorded sources, rule out earlier access, or establish predictive skill.
+
 ## An externally scored prediction procedure
 
 ```python

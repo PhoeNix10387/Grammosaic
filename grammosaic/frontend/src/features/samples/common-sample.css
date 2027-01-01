@@ -93,7 +93,7 @@
 .sample-cell-heading strong { font-size: var(--text-section); font-family: var(--research-reading-title-font); }
 .sample-cell-heading span, .sample-cell-actions small { color: var(--color-text-secondary); font-size: var(--text-control); }
 .sample-cell-actions { align-items: center; }
-.sample-cell-actions .sample-continue { margin-inline-start: auto; color: var(--color-primary); font-weight: 600; }
+.sample-cell-actions > .cite-selection { margin-inline-start: auto; }
 .sample-rates {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -151,6 +151,8 @@
 .formation-inputs > div > strong { flex: 1; min-width: 12em; font-weight: 500; }
 .formation-inputs summary { font-size: var(--text-small); padding-block: 6px; }
 .formation-stage-summary { font-variant-numeric: tabular-nums; }
+.formation-counts { display: flex; flex-wrap: wrap; gap: .4rem 1.1rem; align-items: baseline; font-variant-numeric: tabular-nums; }
+.formation-counts small, .formation-members th small { display: block; color: var(--color-text-secondary); font-size: var(--text-small); font-weight: 400; }
 
 .sample-member-name.text-button {
   font: inherit;
@@ -165,3 +167,13 @@
 .sample-member-relationships p, .sample-member-relationships ul { margin: .35em 0; }
 .sample-member-relationships ul { padding-inline-start: 1.25em; }
 .sample-member-relationships strong { color: var(--color-data-primary); }
+
+.source-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem 1rem; margin-block: .4rem; }
+.formation-record .source-row-actions .cite-selection { display: inline-flex; }
+
+/* Expanding the discussion leaves the reader at the same desktop width. */
+.modal.common-sample-dialog.modal-with-assistant[open]:not(.paired-originals) {
+  --sample-width: min(74rem, 90vw);
+  width: min(calc(100vw - 32px), calc(var(--sample-width) + 4px + var(--modal-assistant-width, 460px)));
+}
+.modal.common-sample-dialog.modal-assistant-collapsed[open]:not(.paired-originals) { width: var(--sample-width); }

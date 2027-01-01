@@ -454,6 +454,7 @@ class CodexSession:
                     self._retired_checks.add(check)
                     check = None
                 self.receipt["codex_native_callbacks"] = len(dispatched)
+                self.receipt.setdefault("codex_feedback_ids", [])
                 for stream in streams.values():
                     if stream is not None:
                         stream.padding = 0
@@ -468,6 +469,7 @@ class CodexSession:
                     await self._send({"id": event["id"], "result": {
                         "success": True, "structuredContent": feedback,
                     }})
+                    self.receipt["codex_feedback_ids"].append(identity)
                     self.receipt["codex_feedback_characters"] = (
                         self.receipt.get("codex_feedback_characters", 0)
                         + len(json.dumps(feedback, ensure_ascii=False, separators=(",", ":")))

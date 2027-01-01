@@ -10,6 +10,12 @@ Trace entries, losses, changed assignments, values, groups and weights. Compare 
 
 When linking checks across analyses use `workspace.read(part="inquiry")` and `workspace.inquiry.save` with `kind="comparison"`. Link the question, finding if any, reference and attempted alternatives to their exact results or runs, including failures. A proposal may lack sources. File availability alone cannot establish use.
 
+## Features with different coverage
+
+For a multi-feature claim, keep a row per feature even when one side has no observation. Give each contrast its direction, raw numerators and denominators, relevant uncertainty and a way back to the examples. A category mean can hide cancellation or a single dominant comparison. Check whether the same group supplies both sides.
+
+`research_methods.feature_support.feature_partitions` applies named exclusion rules to the original frame. Preserve source presence, observed codes and applicability as separate facts. Compare each feature on its own eligible rows, the intersection needed by the question, and the original rows it loses. Inspect joint reasons for losses. Reuse the positions in `group_contrasts` before changing weights. A different eligibility rule or a new target distribution can change the answer even with identical coding.
+
 ## Support and composition
 
 For a fixed exposure contrast, add `"within":{"by":["family_root","language_area"],"weighting":"equal"}` to `exploration.sensitivity`. The baseline alone suffices. Choose `society_area` for a social location. Trace `all_pooled` → `retained_pooled` → `within_supported`. The first step changes membership and the second changes aggregation. Check `redistributed_path` separately when dropping links changes language shares.
@@ -44,6 +50,8 @@ else:
 ```
 
 Map `baseline`, `alternative` and `delta` to descriptive targets. Delta is alternative minus baseline. Inspect original rows, multiplicities, fixed rows and failed draws. A failure such as `baseline.comparison` identifies the missing arm.
+
+When attributing a change to a group, state the comparison behind the number. A term in a decomposition of a joint change generally differs from removing that group alone and recomputing denominators. For a claim about removing particular groups, recompute that omission.
 
 ## Drawing other samples
 

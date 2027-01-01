@@ -7,6 +7,62 @@ from tests.fixtures.research_journey import journey
 from tests.fixtures.workspace import op
 
 
+def test_example_and_observation_have_distinct_native_positions_and_revisable_scope(study):
+    f = study
+    ref = "r:derbyshire"
+    detail = {
+        "kind": "observation",
+        "source_location": {
+            "source": {"source": "wals", "version": "pinned"},
+            "table": "observations", "ordinal": 60,
+        },
+        "observation": {"observation_id": "81A-hix", "_source_row": 60, "value_raw": "5"},
+        "examples": [{"example_id": "igt-1033", "_source_row": 17, "gloss": "jaguar"}],
+        "source_works": ["Derbyshire-1979"],
+    }
+    receipt(f, dict(
+        tool="data.connections", input={}, status="ok", result_ref=ref,
+        research_id=f.id, data={"value": detail},
+    ))
+
+    def target(pointer):
+        return dict(kind="observation", id=ref, pointer="/data/value/" + pointer)
+
+    obs, example = target("observation"), target("examples/0")
+    anchors = [dict(target=obs), dict(target=example)]
+    link = dict(left=0, right=1, relation="unresolved", basis="取值引第 40 页，例句引第 87 页")
+    (note, cell) = save(
+        f, entry(obs, sources=anchors, relations=[link]), entry(target("observation/value_raw"))
+    )
+    row = read(f, note)
+    a, b = row["sources"]
+    assert row["relations"] == [link]
+    assert a["address"]["table"] == "observations" and a["address"]["ordinal"] == 60
+    assert b["address"]["table"] == "examples" and b["address"]["ordinal"] == 17
+    assert b["address"]["record"] == "igt-1033" and not b["address"].get("works")
+    comparison = ok(f.a.post(f.base + "/compare", json={"left": note["id"], "right": cell["id"]}))
+    assert comparison["left"]["relations"] == [link]
+    assert comparison["sources"]["independence"] == "not_inferred"
+    assert "native_row" in {item["by"] for item in comparison["sources"]["overlap"]}
+    assert "location" not in {item["by"] for item in comparison["sources"]["overlap"]}
+    (only,) = ok(
+        f.a.post(f.base + "/retain", json=op(entries=[dict(id=note["id"], include="locations")]))
+    )
+    assert not read(f, only).get("relations")
+    carried = ok(f.a.post(f.base + "/edit", json=op(
+        id=note["id"], title="章节与取值", statement="仍未核定例句来源", keep_relations=True
+    )))
+    changed = ok(f.a.post(f.base + "/edit", json=op(
+        id=carried["id"], title="仅看例句", statement="这句话具有 OVS 语序"
+    )))
+    assert not read(f, changed).get("relations")
+    assert read(f, carried)["relations"] == read(f, note)["relations"] == [link]
+    assert read(f, changed)["sources"] == row["sources"]
+    for wrong in (0, 2, -1):
+        draft = entry(obs, sources=anchors, relations=[dict(link, right=wrong)])
+        assert f.a.post(f.base, json=op(entries=[draft])).status_code == 422
+
+
 def test_source_row_matches_projection_and_scope_receipt(journey):
     f = journey
     f.base = f.root + "/knowledge"

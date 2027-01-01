@@ -183,6 +183,17 @@ def read_population(
                     }
                     for item in reader.table("languages", raw=True)
                 }
+            if database == "dplace" and database not in published_groups:
+                # The society's reference year is not the date of any particular value.
+                # Collection + ID identifies the published row. An xd_id may span several.
+                published_groups[database] = {
+                    (item["society_collection_id"], item["society_id"]): {
+                        f"dplace.societies.{field}": item[field]
+                        for field in ("society_collection_id", "xd_id", "main_focal_year")
+                        if item.get(field) not in (None, "")
+                    }
+                    for item in reader.table("societies", raw=True)
+                }
             source = FoundationMeasurementSource(reader)
             try:
                 published = source.definition(
@@ -256,7 +267,8 @@ def read_population(
                         object_key=object_id, name=obj.name, glottocode=code
                     )
                 point = obj.point
-                source_groups = published_groups.get(database, {}).get(obj.source_id, {})
+                key = (obj.collection_id, obj.source_id) if society else obj.source_id
+                source_groups = published_groups.get(database, {}).get(key, {})
                 if not society and obj.source_level:
                     # This is the publication's own level, not today's classification node.
                     source_groups = {

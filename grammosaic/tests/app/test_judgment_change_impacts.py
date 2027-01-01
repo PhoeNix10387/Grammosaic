@@ -603,7 +603,9 @@ def test_sample_change_projects_expert_correction_to_every_reader(lab):
     ))
     assert response.status_code == 200, response.text
     correction = next(item["id"] for item in response.json()["entries"] if item["supersedes"] == prior.id)
-    citations = [ReportCitation(claim_path="answer", record_id=k) for k in (prior.id, correction)]
+    citations = [
+        ReportCitation(claim_path="p_0000000000000001", record_id=k) for k in (prior.id, correction)
+    ]
 
     def check(pending):
         response = lab.client.get(lab.root + "/history/work")

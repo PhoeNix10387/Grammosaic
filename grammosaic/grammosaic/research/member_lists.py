@@ -121,6 +121,8 @@ def rule_fields(service, owner, study, sample_ref):
         "family_root",
         "language_area",
         "society_area",
+        "dplace_xd_id",
+        "dplace_focal_year",
     ):
         values = {row["groups"].get(name) for row in result["rows"]} - {None}
         if values:

@@ -272,7 +272,14 @@ def test_saved_report_input_is_read_on_demand_without_replaying_old_writing(tool
     runtime = AssistantRuntime(tools.service, tools.config)
     try:
         row = start(runtime, research, "请保存报告，保留这条研究者原话。")
-        original_input = {"report": {"title": "旧报告", "answer": {"text": "旧写作正文"}}}
+        original_input = {
+            "report": {
+                "title": "旧报告",
+                "blocks": [
+                    {"kind": "paragraph", "claims": [{"text": "旧写作正文", "basis": "inference"}]}
+                ],
+            }
+        }
         artifact = {
             "tool": "workspace.report.generate",
             "status": "ok",

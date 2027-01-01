@@ -23,6 +23,8 @@ def test_agent_audits_pairs_without_requesting_identifiers(tools, tmp_path):
     question = "两份资料里的语言和社会能直接对上吗？看看只保留精确对应时，会少掉哪些。"
 
     class Reader:
+        first = True
+
         async def respond(self, **request):
             if user_text(request["input"]) == "沿用刚才的对照，看看影响了哪些已有分析。":
                 frame = current_frame(request["input"])
@@ -56,10 +58,16 @@ def test_agent_audits_pairs_without_requesting_identifiers(tools, tmp_path):
                     seen[(record.get("tool"), value.get("view"))] = value
 
             def call(name, args):
+                scope = dict(
+                    mode="trial", target=question, products=[], forbid=["external"],
+                ) if self.first else None
+                self.first = False
                 if name.replace(".", "__") not in {t["name"] for t in request["tools"]}:
-                    return response({"step": {"kind": "tools", "names": [name]}}), {}
+                    return response({"step": {"kind": "tools", "names": [name]}}, scope=scope), {}
                 calls.append((name, args))
-                return response({"step": {"kind": "tool", "name": name, "arguments": args}}), {}
+                return response(
+                    {"step": {"kind": "tool", "name": name, "arguments": args}}, scope=scope
+                ), {}
 
             coverage = seen.get(("data.connections", None))
             if not coverage:

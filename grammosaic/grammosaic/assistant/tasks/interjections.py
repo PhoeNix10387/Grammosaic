@@ -117,9 +117,17 @@ def remaining_work(session, research_id, link):
 
 def resolve(store, session, question, disposition):
     """Apply a saved follow-up decision once, under the writer lock."""
+    from grammosaic.errors import InvalidInputError
     from grammosaic.platform.time import utc_now_iso
     from grammosaic.research import background_work
-    from grammosaic.research.delegations import complete_reply, find, put, revised_request
+    from grammosaic.research.delegations import (
+        apply_change,
+        check_interrupted_products,
+        complete_reply,
+        find,
+        put,
+        revised_request,
+    )
     from grammosaic.research.user_messages import bound_user_message, preserve_user_request
 
     link = question.payload.get("interrupted_work")
@@ -130,18 +138,24 @@ def resolve(store, session, question, disposition):
         return
     waiting_on_background = original.status == "succeeded"
     result = question.payload.get("result") or {}
-    if (
-        disposition == "continue"
-        and result.get("delivery_change")
-        and original.payload.get("delegation_id")
-    ):
+    if result.get("delivery_change") and disposition in {"continue", "fulfilled"}:
         research = session.get(ResearchRecord, question.research_id)
-        value = find(research, original.payload["delegation_id"])
-        if value["task_id"] != original.id or value["status"] in {"completed", "stopped"}:
-            return
-        updated, _ = revised_request(session, value, question, result)
-        if updated is not value:
-            put(research, {**updated, "feedback": "已按最新要求调整交付内容，原工作继续。"})
+        if identity := original.payload.get("delegation_id"):
+            value = find(research, identity)
+            if value["task_id"] != original.id or value["status"] in {"completed", "stopped"}:
+                return
+            if disposition == "continue":
+                updated, _ = revised_request(session, value, question, result)
+                if updated is not value:
+                    put(research, {**updated, "feedback": "已按最新要求调整交付内容，原工作继续。"})
+        apply_change(session, store.service, research, original, question, result)
+    if disposition == "fulfilled" and not original.payload.get("delegation_id"):
+        research = session.get(ResearchRecord, question.research_id)
+        try:
+            check_interrupted_products(session, research, original, question, result)
+        except InvalidInputError:
+            # A cited product may have been withdrawn since the model's reply.
+            disposition = "continue"
     if disposition in {None, "continue"}:
         if waiting_on_background:
             _remember_reply(session, original, question)

@@ -292,3 +292,28 @@
     margin-top: 12px;
   }
 }
+
+.judgment-roles {
+  margin: 8px 0;
+  font-size: var(--text-prose);
+  overflow-wrap: anywhere;
+}
+.judgment-roles summary {
+  color: var(--leaf);
+  cursor: pointer;
+}
+.judgment-roles > div {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background-color: #f2f7f3;
+}
+.judgment-roles [data-role="challenge"] {
+  background-color: #fcf6ec;
+}
+.judgment-roles [data-role="limit"] {
+  background-color: #f5f4f0;
+}
+.judgment-roles [data-role="challenge"] strong {
+  color: #894616;
+}

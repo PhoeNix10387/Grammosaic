@@ -60,7 +60,10 @@ def _question(lab, monkeypatch, scenario):
     disposition = "wait_researcher" if waiting_for_user else "wait_background"
     decisions.append(lambda: {"step": {"kind": "finish", "disposition": disposition,
                                        "text": "The count is under way."}})
-    waiting = run_script(lab, original, decisions)
+    waiting = run_script(
+        lab, original, decisions,
+        scope=dict(mode="trial", target="Count the defined rows", products=[], forbid=[]),
+    )
     lab.pool.drain()
     expected = "waiting_for_input" if waiting_for_user else "succeeded"
     assert waiting["status"] == expected, waiting.get("error")

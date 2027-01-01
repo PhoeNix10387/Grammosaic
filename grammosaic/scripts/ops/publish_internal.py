@@ -227,7 +227,7 @@ def installed_settings(config, previous):
     old = json.loads((previous / "deployment.json").read_bytes())
     fields = (
         "environment", "extra_browser_origins", "session_lifetime_hours", "web_provider",
-        "calculation_slots", "database_url_override",
+        "calculation_slots", "public_software", "database_url_override",
         "research_data_root", "literature_root", "variable_search_root", "models_root",
     )
     settings = type(config)(**{

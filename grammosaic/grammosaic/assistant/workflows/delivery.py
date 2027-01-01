@@ -442,9 +442,14 @@ class ResearchDelivery:
                 expected_ids=[item["id"]],
             )
 
-        if delivery_change and not (self.current_delegation() or self.interrupted_delegation()):
-            raise ValueError("There is no linked mandate to revise in this discussion.")
-        dropping_report = delivery_change and "report" not in delivery_change.requested_outputs
+        if delivery_change and not (
+            self.current_delegation() or getattr(self, "interrupted_work", None)
+        ):
+            raise ValueError("There is no linked work to revise in this discussion.")
+        dropping_report = (
+            delivery_change and self.current_delegation()
+            and "report" not in delivery_change.requested_outputs
+        )
         if (
             getattr(self, "draft_delivery", None)
             and disposition in {"answer", "deliver"}
@@ -483,6 +488,9 @@ class ResearchDelivery:
             pending = [
                 item for item in self.pending_background() if item["id"] in self.inherited_code
             ]
+        if delivery_change and delivery_change.stop_run_ids and self.current_delegation():
+            withdrawn = set(delivery_change.stop_run_ids)
+            pending = [item for item in pending if item["id"] not in withdrawn]
         if disposition == "wait_background" and not pending:
             raise ValueError(
                 "No background work is currently pending. Recheck current work, "
@@ -547,7 +555,13 @@ class ResearchDelivery:
         """Give the assistant a repairable response before a premature handoff."""
         from grammosaic.assistant.tasks.interjections import remaining_work
         from grammosaic.errors import ConflictError, InvalidAuthorizationError, InvalidInputError
-        from grammosaic.research.delegations import check_reply, find, revised_request
+        from grammosaic.research.delegations import (
+            check_interrupted_products,
+            check_reply,
+            find,
+            revised_request,
+            validate_run_change,
+        )
 
         with self.tools.service.database.session() as session:
             study = self.tools.service.owned(session, self.ctx.owner, self.ctx.research_id)
@@ -555,15 +569,21 @@ class ResearchDelivery:
                 "task_id": self.ctx.task_id, "generation": self.ctx.task_generation,
             })
             owner = remaining_work(session, study.id, self.interrupted_work) if linked else task
-            if not owner or not owner.payload.get("delegation_id"):
+            if not owner:
                 raise ValueError(
                     "The original work has already changed. Answer the current question only."
                 )
-            mandate = find(study, owner.payload["delegation_id"])
-            if mandate["status"] == "completed":
-                # Publishing the reviewed report already completed this precise mandate.
-                return
             try:
+                if linked and not owner.payload.get("delegation_id"):
+                    if result.get("delivery_change"):
+                        validate_run_change(session, study, owner, task, result)
+                    if final:
+                        check_interrupted_products(session, study, owner, task, result)
+                    return
+                mandate = find(study, owner.payload["delegation_id"])
+                if mandate["status"] == "completed":
+                    # Publishing the reviewed report already completed this precise mandate.
+                    return
                 effective, narrowed = revised_request(session, mandate, task, result)
                 if final:
                     check_reply(session, study, effective, task, result, narrowed=narrowed)

@@ -218,11 +218,13 @@ function ArtifactContent({
   const start = paged ? page * pageSize : Math.max(0, Math.min(page, pages - 1)) * pageSize;
   const focusAt = useRef<number | null>(null);
   const outgoing = useRef<string | null>(null);
+  const localChange = useRef<string | null>(null);
   useLayoutEffect(() => {
     const fromCheckbox = outgoing.current === selectionKey;
     outgoing.current = null;
     const changed = priorSelection.current !== selectionKey;
     priorSelection.current = selectionKey;
+    if (changed) localChange.current = fromCheckbox ? selectionKey : null;
     if (fromCheckbox) {
       resume.current = undefined;
       return;
@@ -269,16 +271,36 @@ function ArtifactContent({
     row?.scrollIntoView?.({block: "nearest", inline: "nearest"});
   }, [start, visibleKey, order, !!csv]);
   useEffect(() => {
-    if (resume.current) return;
+    if (resume.current || localChange.current === selectionKey) return;
     if (!locateSelection && !rowIndices?.length) return;
     const first = rowIndices?.length ? rowIndices.reduce((a,b) => Math.min(a,b)) : null;
     const at = first === null ? 0 : remote ? start + remote.row_indices.indexOf(first)
       : positions ? positions.indexOf(first) : first;
     if (at < start || at >= start + pageSize) return;
-    table.current?.querySelector(first === null ? "tbody tr" : `[data-row-index="${first}"]`)?.scrollIntoView?.({
-      block: first === null ? "center" : "nearest", inline: "nearest",
+    const frame = table.current;
+    const row = frame?.querySelector(first === null ? "tbody tr" : `[data-row-index="${first}"]`);
+    if (!frame || !row) return;
+    const reveal = () => row.scrollIntoView?.({block: "center", inline: "nearest"});
+    reveal();
+    // The findings and table controls may arrive after the cited page. Only
+    // keep the citation in view until the reader takes over.
+    if (first === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (!row.isConnected) return;
+      const target = row.getBoundingClientRect();
+      const bounds = frame.getBoundingClientRect();
+      const top = frame.querySelector("thead")?.getBoundingClientRect().bottom ?? bounds.top;
+      if (target.top < top || target.bottom > bounds.bottom) reveal();
     });
-  }, [locateSelection, selectionKey, start, total, pageSize]);
+    observer.observe(frame);
+    const events = ["wheel", "pointerdown", "keydown", "touchstart"];
+    function release() {
+      observer.disconnect();
+      for (const name of events) document.removeEventListener(name, release, true);
+    }
+    for (const name of events) document.addEventListener(name, release, true);
+    return release;
+  }, [locateSelection, selectionKey, start, total, pageSize, !!csv]);
   useLayoutEffect(() => {
     if (!userSelected.current) return;
     userSelected.current = false;

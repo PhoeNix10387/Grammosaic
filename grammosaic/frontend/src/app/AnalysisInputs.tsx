@@ -11,6 +11,7 @@ import {
   AnalysisUses,
   InputUse,
   RunNotes,
+  indexSampleInputs,
   runOutput,
   useSampleLinks,
 } from "./TableUses";
@@ -77,12 +78,14 @@ function RunInputs({
   samples,
   open,
   designated,
+  originals,
 }: {
   run: Run;
   actions: TableActions;
   samples: Map<string, SavedSample>;
   open: boolean;
   designated?: boolean;
+  originals: ReturnType<typeof indexSampleInputs>;
 }) {
   const groups = new Map<string, S["SampleInput"][]>();
   const outputs = new Set<string>();
@@ -124,6 +127,7 @@ function RunInputs({
                 sample={sample}
                 run={run}
                 browse={actions.browse}
+                originals={originals}
               />
             ))}
           </div>
@@ -212,6 +216,7 @@ function Inputs({
   tables: SavedSample[];
 }) {
   const samples = new Map(tables.map((s) => [s.sample_ref, s]));
+  const originals = indexSampleInputs(links);
   // Never fall back from a missing run to its analysis's other calculations.
   const runs = (links.runs ?? []).filter(
     (run) =>
@@ -274,6 +279,7 @@ function Inputs({
             run={run}
             actions={actions}
             samples={samples}
+            originals={originals}
             open={runs.length === 1 || designated}
             designated={runs.length > 1 && designated}
           />

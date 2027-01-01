@@ -15,7 +15,7 @@ from grammosaic.assistant.workflows.native_turn import NativeTurn
 from grammosaic.platform.codex_cli import TERMINAL_SCHEMA, ContinuousCodexClient
 from grammosaic.platform.codex_session import CodexSession
 from grammosaic.platform.codex_web import WebSearch
-from grammosaic.platform.codex_workbench import WORKBENCH, verify_registration
+from grammosaic.platform.codex_workbench import WORKBENCH, valid_invocation, verify_registration
 from grammosaic.platform.model_requests import ModelResponseError
 
 
@@ -601,6 +601,13 @@ def test_resume_checks_session_identity_home_and_full_persisted_definition(tmp_p
 
 def test_native_research_loop_returns_typed_readings_and_logs_one_turn_across_loops(tmp_path):
     thread_id = str(uuid4())
+    scope = {"mode": "read", "target": "原表", "products": [], "forbid": ["compute"]}
+    expanded = {**scope, "mode": "delegate", "forbid": []}
+    schema = WORKBENCH["inputSchema"]
+    assert "request_scope" not in schema["required"]
+    assert schema["properties"]["request_scope"] == (
+        TERMINAL_SCHEMA["properties"]["request_scope"]["anyOf"][0]
+    )
     wire = []
     journal = []
     first = [{"type": "function", "name": "read", "parameters": {}}]
@@ -637,6 +644,12 @@ def test_native_research_loop_returns_typed_readings_and_logs_one_turn_across_lo
                         "work_intent": "我会核对原表。",
                     },
                 )
+                if idx == 0:
+                    params["arguments"]["request_scope"] = scope
+                elif idx == 1:
+                    # Compaction does not create another researcher message.
+                    params["arguments"]["request_scope"] = expanded
+                assert valid_invocation(params)
                 wire.append(
                     await asyncio.to_thread(
                         asyncio.run,
@@ -646,7 +659,9 @@ def test_native_research_loop_returns_typed_readings_and_logs_one_turn_across_lo
             web.observe({
                 "id": "final", "action": {"type": "openPage", "url": "https://example.org/last"}
             }, done=True)
-            return {"text": "完成", "calls": []}, receipt
+            return {
+                "text": "完成", "calls": [], "research_title": None, "request_scope": expanded,
+            }, receipt
 
         client.session = SimpleNamespace(step=step)
         logged = LoggedClient(client, lambda k, d: journal.append((k, d)) or True, asyncio.Event())
@@ -660,6 +675,11 @@ def test_native_research_loop_returns_typed_readings_and_logs_one_turn_across_lo
                 ["earlier"] if idx == 0 else []
             )
             assert response["work_intent"] == "我会核对原表。"
+            if idx == 0:
+                assert response["request_scope"] == scope
+                conversation.opening = False
+            else:
+                assert "request_scope" not in response
             assert metrics["call_id"] == journal[0][1]["call_id"]
             assert metrics["codex_context_compacted"] == (idx == 1)
             (call,) = response["output"]
@@ -679,6 +699,7 @@ def test_native_research_loop_returns_typed_readings_and_logs_one_turn_across_lo
         assert [s["id"] for s in response["web_calls"]] == ["final"]
         assert client.project_tools(changed) is None
         assert response["output"][0]["content"][0]["text"] == "完成"
+        assert "request_scope" not in response
         await exchange.interrupt()
 
     asyncio.run(run())

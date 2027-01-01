@@ -89,11 +89,23 @@ def test_report_visibility_and_delivery_origin_are_distinct_without_rendering(mo
                         "source_task_generation": generation,
                         "materials": {
                             "narrative": {
-                                "answer": {
-                                    "comparison_refs": [
-                                        {"record_id": "answer", "comparison_index": 0}
-                                    ]
-                                }
+                                "title": "Comparison",
+                                "blocks": [
+                                    {
+                                        "kind": "paragraph",
+                                        "id": "p_0000000000000001",
+                                        "claims": [
+                                            {
+                                                "id": "p_0000000000000002",
+                                                "basis": "inference",
+                                                "text": "The comparison remains open.",
+                                                "comparison_refs": [
+                                                    {"record_id": "answer", "comparison_index": 0}
+                                                ],
+                                            }
+                                        ],
+                                    }
+                                ],
                             }
                         },
                     },

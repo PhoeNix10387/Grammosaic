@@ -60,7 +60,12 @@ def test_scope_options_pages_authoritative_children_and_search(monkeypatch):
 
 def test_report_tools_keep_original_and_use_shared_generation(monkeypatch):
     report = NS(
-        model_dump=Mock(return_value={"html": "original prose", "materials": {"narrative": None}})
+        publication="published",
+        model_dump=Mock(return_value={
+            "publication": "published",
+            "html": "original prose",
+            "materials": {"narrative": None},
+        }),
     )
     generate, read = Mock(return_value=report), Mock(return_value=report)
     monkeypatch.setattr("grammosaic.app.reports.generate_report", generate)
@@ -73,13 +78,13 @@ def test_report_tools_keep_original_and_use_shared_generation(monkeypatch):
         "operation_id": "operation",
     }
     assert "delegation_id" not in generate.call_args.kwargs
-    assert (
-        reader.workspace_report_read(context(), ReportRead(report_id="saved"))["value"]["body"]
-        == "original prose"
-    )
+    saved = reader.workspace_report_read(context(), ReportRead(report_id="saved"))["value"]
+    assert saved["body"] == "original prose"
+    assert saved["publication"] == "published"
+    assert "materials" not in saved
     read.assert_called_once_with(
         reader.service, "owner", "research", "saved", discussion=True, include_drafts=True,
-        include_html=True,
+        include_html=True, narrative="draft_only",
     )
     report.model_dump.assert_called_with(mode="json")
 

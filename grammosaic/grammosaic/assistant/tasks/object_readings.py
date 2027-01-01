@@ -312,19 +312,20 @@ def object_readings(service, ctx, screen, *, code_writes=CODE_WRITES):
             elif ref["kind"] == "common_sample" and captured is None:
                 from grammosaic.assistant.workflows.object_facts import common_sample_locator
                 from grammosaic.research.common_samples import read_sample_location
-                from grammosaic.research.evidence_parts import SampleReading
+                from grammosaic.research.discussion_contracts import CommonSampleReference
 
-                focus = ref.get("sample_reading")
+                selection = CommonSampleReference.model_validate(ref)
                 value = read_sample_location(
                     service,
                     ctx.owner,
                     ctx.research_id,
-                    ref["sample_ref"],
-                    SampleReading.model_validate(focus) if focus else None,
+                    selection.sample_ref,
+                    selection.sample_reading,
+                    source_record=selection.source_record,
                 )
-                reading = common_sample_locator("exploration.sample", value)
-                if focus and focus.get("member_index") is not None:
-                    reading.update(sample_reading=focus, members=value["members"])
+                reading = common_sample_locator("exploration.sample", value, include_source=True)
+                if selection.sample_reading and selection.sample_reading.member_index is not None:
+                    reading.update(sample_reading=ref["sample_reading"], members=value["members"])
             elif source == "screen" and ref["kind"] == "exploration" and ref.get("matrix_base"):
                 from grammosaic.assistant.workflows.sample_feedback import matrix_location
 
@@ -370,11 +371,15 @@ def object_readings(service, ctx, screen, *, code_writes=CODE_WRITES):
             ):
                 if captured:
                     continue  # A cited table already has its frozen requested_read.
-                # The workbench checked this location at send time. Do not load a
-                # potentially large result or pick a replacement by its display name.
+                from grammosaic.research.code import read_run_fields
+
+                # Resolve the program at this run, without opening the artifact or inputs.
+                project = read_run_fields(
+                    service, ctx.owner, ctx.research_id, ref["run_id"], "project",
+                )["project"] if service is not None else None
                 reading = artifact_access(
                     ref["run_id"], ref["artifact_name"], ref.get("row_indices"),
-                    code_writes=code_writes,
+                    code_writes=code_writes, project=project,
                 )
             elif ref["kind"] == "visualization" and captured is None:
                 from grammosaic.research.visualizations import saved_reading

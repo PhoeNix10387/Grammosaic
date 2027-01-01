@@ -108,9 +108,15 @@ it("uses the same selected sites for original records, map and tree even without
   ]);
   expect(keys).toEqual(["original:L1"]);
   expect(selectionObjects(data, {missing_pattern: missing, missing_scope: scope})).toEqual(keys);
-  expect(
-    selectedSampleReading(data, { missing_pattern: missing, missing_scope: scope, object_keys: keys }).audit.site_indices,
-  ).toEqual([1]);
+  const audit = selectedSampleReading(data, {
+    missing_pattern: missing, missing_scope: scope, object_keys: keys,
+  }).audit;
+  expect(audit).toEqual({ base: "candidates", base_scope: scope, site_indices: [1], complement: false });
+  const outside = selectedSampleReading(data, {
+    missing_pattern: missing, missing_scope: { ...scope, column_id: "b" },
+  });
+  expect(outside.outside).toBe(true);
+  expect(outside.audit).toMatchObject({ base_scope: { base: "all", group: scope.group }, site_indices: [1] });
   const plot = spatialOverview(
     data,
     null,

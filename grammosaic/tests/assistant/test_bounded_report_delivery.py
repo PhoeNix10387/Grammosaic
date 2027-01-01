@@ -3,6 +3,7 @@
 import pytest
 
 from grammosaic.app import reports
+from grammosaic.research.report_content import ReportDraft
 from grammosaic.research.report_contracts import ReportRequirement
 from grammosaic.storage.workspace import ReportRow
 from tests.fixtures.assistant.report_author import draft, writing_task
@@ -16,20 +17,33 @@ def test_report_and_finding_titles_can_be_addressed_independently_of_evidence():
 
     document = draft("source")
     document["title"] = "领属标记"
-    document["findings"] = [{"title": "领属标记", "claim": document["answer"]}]
+    document["blocks"].extend(
+        [{"kind": "heading", "title": "领属标记"}, draft("source")["blocks"][0]]
+    )
+    document = ReportDraft.model_validate(document).model_dump(mode="json")
+    opening, heading, _ = document["blocks"]
     update = dict(before="领属标记", after="南美语言的领属标记")
     with pytest.raises(ToolFailure, match="exactly once"):
         edit_report_text(document, [ReportTextEdit(**update)])
     with pytest.raises(ToolFailure, match="Unknown report text path"):
-        edit_report_text(document, [ReportTextEdit(claim_path="findings[1].title", **update)])
-    edited, caption_change = edit_report_text(document, [
-        ReportTextEdit(claim_path="title", **update),
-        ReportTextEdit(claim_path="findings[0].title", before="领属标记", after="两端的标记"),
-        ReportTextEdit(claim_path="answer", before="saved source", after="table"),
-    ])
-    assert edited.title == update["after"] and edited.findings[0].title == "两端的标记"
-    assert edited.answer.text.startswith("The table") and caption_change is None
-    assert edited.answer.evidence_refs == edited.findings[0].claim.evidence_refs == ["source"]
+        edit_report_text(document, [ReportTextEdit(claim_path="p_0000000000000001", **update)])
+    edited, caption_change = edit_report_text(
+        document,
+        [
+            ReportTextEdit(claim_path="title", **update),
+            ReportTextEdit(claim_path=heading["id"], before="领属标记", after="两端的标记"),
+            ReportTextEdit(
+                claim_path=opening["claims"][0]["id"], before="saved source", after="table"
+            ),
+        ],
+    )
+    assert edited.title == update["after"] and edited.blocks[1].title == "两端的标记"
+    assert edited.blocks[0].claims[0].text.startswith("The table") and caption_change is None
+    assert (
+        edited.blocks[0].claims[0].evidence_refs
+        == edited.blocks[2].claims[0].evidence_refs
+        == ["source"]
+    )
     assert all(not path.endswith("title") for path, _ in edited.located_parts())
     assert document["title"] == "领属标记"
 
@@ -50,16 +64,20 @@ def test_data_upload_can_be_reclassified_in_place_without_dropping_evidence(clie
     assert read.status == "ok", read.error
     rows = read.result_ref + "#/data/value/rows"
     report = draft(rows)
-    report["process"] = [{
-        "text": "The uploaded table has two rows.",
-        "basis": "source", "source_use": "passage", "source_refs": [read.result_ref],
-        "qualification": "", "evidence_refs": [rows],
-    }]
+    report["blocks"][0]["claims"] += [
+        {
+            "text": "The uploaded table has two rows.",
+            "basis": "source",
+            "source_use": "passage",
+            "source_refs": [read.result_ref],
+            "qualification": "",
+            "evidence_refs": [rows],
+        }
+    ]
     first = tools.call(ctx, "workspace.report.generate", {"report": report})
     assert first.status == "ok", first.error
     value = first.data["value"]
     issue, = value["source_citation_issues"]
-    assert issue["claim_path"] == "process[0]" and "evidence_refs" in issue["reason"]
     second = tools.call(ctx, "workspace.report.generate", {
         "report_id": value["report_id"],
         "citation_edits": [{
@@ -76,10 +94,14 @@ def test_data_upload_can_be_reclassified_in_place_without_dropping_evidence(clie
         ).materials.narrative
 
     before, after = saved(value), saved(second.data["value"])
-    assert before["answer"] == after["answer"]
-    assert before["process"][0]["basis"] == "source"
-    corrected = after["process"][0]
-    assert corrected["text"] == report["process"][0]["text"]
+    assert (
+        issue["claim_path"] == before["blocks"][0]["claims"][1]["id"]
+        and "evidence_refs" in issue["reason"]
+    )
+    assert before["blocks"][0]["claims"][0] == after["blocks"][0]["claims"][0]
+    assert before["blocks"][0]["claims"][1]["basis"] == "source"
+    corrected = after["blocks"][0]["claims"][1]
+    assert corrected["text"] == report["blocks"][0]["claims"][1]["text"]
     assert corrected["basis"] == "program_fact" and not corrected.get("source_use")
     assert corrected["evidence_refs"] == [rows, read.result_ref]
     assert not corrected["source_refs"]
@@ -96,7 +118,7 @@ def test_method_citation_is_frozen_at_its_claim_and_survives_revision(clients):
     report = draft(artifact)
     source, = method_references("sampling-diversity")
     url = source["url"]
-    report["process"] = [
+    report["blocks"][0]["claims"] += [
         {
             "text": "Sampling by family follows the cited method.",
             "basis": "source",
@@ -106,7 +128,7 @@ def test_method_citation_is_frozen_at_its_claim_and_survives_revision(clients):
             "evidence_refs": [],
         }
     ]
-    report["answer"]["method_references"] = [url]
+    report["blocks"][0]["claims"][0]["method_references"] = [url]
     result = tools.call(ctx, "workspace.report.generate", {"report": report})
     assert result.status == "ok", result.error
     assert not result.data["value"].get("source_citation_issues")
@@ -116,35 +138,57 @@ def test_method_citation_is_frozen_at_its_claim_and_survives_revision(clients):
     assert len(entries) == 1 and entries[0].value["source"]["supports"] == source["supports"]
     assert saved.html.count(f'href="{url}"') == 1
     assert saved.html.count("方法文献 1</a>") == 2
-    assert saved.materials.narrative["answer"]["evidence_refs"] == [artifact]
+    assert saved.materials.narrative["blocks"][0]["claims"][0]["evidence_refs"] == [artifact]
+    method_path = saved.materials.narrative["blocks"][0]["claims"][1]["id"]
     # Rechecking raw evidence must not erase the separately resolved source.
-    wording = tools.call(ctx, "workspace.report.generate", {
-        "report_id": report_id, "text_edits": [{
-            "claim_path": "process[0]", "before": report["process"][0]["text"],
-            "after": "Families are the sampling units in this study.",
-        }],
-    })
+    wording = tools.call(
+        ctx,
+        "workspace.report.generate",
+        {
+            "report_id": report_id,
+            "text_edits": [
+                {
+                    "claim_path": method_path,
+                    "before": report["blocks"][0]["claims"][1]["text"],
+                    "after": "Families are the sampling units in this study.",
+                }
+            ],
+        },
+    )
     assert wording.status == "ok", wording.error
     amended = reports.read_report(
         tools.service, ctx.owner, ctx.research_id, wording.data["value"]["report_id"]
     )
-    assert amended.materials.narrative["process"][0]["citation_status"] == "resolved"
-    assert amended.materials.narrative["process"][0]["method_references"] == [url]
+    assert amended.materials.narrative["blocks"][0]["claims"][1]["citation_status"] == "resolved"
+    assert amended.materials.narrative["blocks"][0]["claims"][1]["method_references"] == [url]
 
-    revision = tools.call(ctx, "workspace.report.generate", {
-        "report_id": report_id, "citation_edits": [{
-            "claim_path": "process[0]", "method_references": ["https://example.org/unread"],
-        }],
-    })
+    revision = tools.call(
+        ctx,
+        "workspace.report.generate",
+        {
+            "report_id": report_id,
+            "citation_edits": [
+                {
+                    "claim_path": method_path,
+                    "method_references": ["https://example.org/unread"],
+                }
+            ],
+        },
+    )
     assert revision.status == "ok", revision.error
     issues = revision.data["value"]["source_citation_issues"]
-    assert {i["claim_path"] for i in issues} == {"process[0]"}
+    assert {i["claim_path"] for i in issues} == {method_path}
     assert any(i["reference"] == "https://example.org/unread" for i in issues)
     bad_id = revision.data["value"]["report_id"]
     assert "example.org" not in reports.read_report(tools.service, ctx.owner, ctx.research_id, bad_id).html
-    corrected = tools.call(ctx, "workspace.report.generate", {
-        "report_id": bad_id, "citation_edits": [{"claim_path": "process[0]", "method_references": [url]}],
-    })
+    corrected = tools.call(
+        ctx,
+        "workspace.report.generate",
+        {
+            "report_id": bad_id,
+            "citation_edits": [{"claim_path": method_path, "method_references": [url]}],
+        },
+    )
     assert corrected.status == "ok" and "source_citation_issues" not in corrected.data["value"]
     final = corrected.data["value"]["report_id"]
     reader = DurableTools(client.app.state.assistant, store.get(ctx.owner, ctx.research_id, ctx.task_id),
@@ -182,54 +226,98 @@ def test_reports_require_the_exact_source_and_preserve_the_reviewed_edition(clie
     }
     report = {
         "title": "Report sources",
-        "answer": {
-            "text": "Dunn et al. discuss word order.",
-            "basis": "source", "qualification": "", "evidence_refs": [calculation],
-        },
-        "introduction": [{
-            "text": "WALS defines the genitive construction.",
-            "basis": "source", "qualification": "", "evidence_refs": [],
-            "source_refs": ["search"],
-        }, {
-            "text": "This calculated result motivates comparing Dunn et al. in future.",
-            "basis": "inference", "qualification": "", "evidence_refs": [calculation],
-        }],
+        "blocks": [
+            {
+                "kind": "paragraph",
+                "claims": [
+                    {
+                        "text": "Dunn et al. discuss word order.",
+                        "basis": "source",
+                        "qualification": "",
+                        "evidence_refs": [calculation],
+                    }
+                ],
+            },
+            {
+                "kind": "paragraph",
+                "claims": [
+                    {
+                        "text": "WALS defines the genitive construction.",
+                        "basis": "source",
+                        "qualification": "",
+                        "evidence_refs": [],
+                        "source_refs": ["search"],
+                    }
+                ],
+            },
+            {
+                "kind": "paragraph",
+                "claims": [
+                    {
+                        "text": "This calculated result motivates comparing Dunn et al. in future.",
+                        "basis": "inference",
+                        "qualification": "",
+                        "evidence_refs": [calculation],
+                    }
+                ],
+            },
+        ],
     }
     bad = tools.call(ctx, "workspace.report.generate", {"report": report})
     assert bad.status == "ok", bad.error
-    assert [(issue["claim_path"], issue["reference"]) for issue in
-            bad.data["value"]["source_citation_issues"]] == [
-        ("answer", None), ("introduction[0]", "search"),
-    ]
     blocked_id = bad.data["value"]["report_id"]
     blocked = reports.read_report(tools.service, ctx.owner, ctx.research_id, blocked_id)
-    assert blocked.materials.narrative["answer"]["citation_status"] == "unresolved"
-    assert blocked.materials.narrative["introduction"][1]["citation_status"] == "resolved"
+    first, second, _ = [b["claims"][0]["id"] for b in blocked.materials.narrative["blocks"]]
+    assert [
+        (issue["claim_path"], issue["reference"])
+        for issue in bad.data["value"]["source_citation_issues"]
+    ] == [
+        (first, None),
+        (second, "search"),
+    ]
+    assert blocked.materials.narrative["blocks"][0]["claims"][0]["citation_status"] == "unresolved"
+    assert blocked.materials.narrative["blocks"][2]["claims"][0]["citation_status"] == "resolved"
     assert blocked.html.count("来源引用待核对。") == 2
     assert "https://doi.org/" not in blocked.html
     attempt = tools.call(ctx, "workspace.report.generate", {"report_id": blocked_id, "complete": True})
     assert attempt.error.code == "invalid_input"
-    assert "answer, introduction[0]" in attempt.error.message
+    assert f"{first}, {second}" in attempt.error.message
     assert "source_refs" in attempt.error.message
 
     exact = "search#/data/items/0/context"
     reread = tools.call(ctx, "evidence.result", {"result_ref": exact})
     assert reread.status == "ok", reread.error
-    correction = tools.call(ctx, "workspace.report.generate", {
-        "report_id": blocked_id, "citation_edits": [
-            {"claim_path": "answer", "source_refs": [reread.result_ref]},
-            {"claim_path": "introduction[0]", "source_refs": ["chapter#/data/items/0/source_details/section"]},
-        ],
-    })
+    correction = tools.call(
+        ctx,
+        "workspace.report.generate",
+        {
+            "report_id": blocked_id,
+            "citation_edits": [
+                {"claim_path": first, "source_refs": [reread.result_ref]},
+                {
+                    "claim_path": second,
+                    "source_refs": ["chapter#/data/items/0/source_details/section"],
+                },
+            ],
+        },
+    )
     assert correction.status == "ok", correction.error
     assert "source_citation_issues" not in correction.data["value"]
     corrected = reports.read_report(tools.service, ctx.owner, ctx.research_id, correction.data["value"]["report_id"])
-    assert corrected.materials.narrative["answer"]["text"] == report["answer"]["text"]
-    assert corrected.materials.narrative["introduction"][1] == blocked.materials.narrative["introduction"][1]
+    assert (
+        corrected.materials.narrative["blocks"][0]["claims"][0]["text"]
+        == report["blocks"][0]["claims"][0]["text"]
+    )
+    assert (
+        corrected.materials.narrative["blocks"][2]["claims"][0]
+        == blocked.materials.narrative["blocks"][2]["claims"][0]
+    )
     assert corrected.publication == "draft"
-    report["answer"]["source_refs"] = [reread.result_ref]
-    report["answer"]["evidence_refs"].append("search")
-    report["introduction"][0]["source_refs"] = ["chapter#/data/items/0/source_details/section"]
+    report["blocks"][0]["claims"][0]["source_refs"] = [reread.result_ref]
+    report["blocks"][0]["claims"][0]["evidence_refs"].append("search")
+    report["blocks"][1]["claims"][0]["source_refs"] = [
+        "chapter#/data/items/0/source_details/section"
+    ]
     good = tools.call(ctx, "workspace.report.generate", {"report": report})
     assert good.status == "ok", good.error
     assert "source_citation_issues" not in good.data["value"]
@@ -256,7 +344,7 @@ def test_reports_require_the_exact_source_and_preserve_the_reviewed_edition(clie
         row = session.get(ReportRow, report_id)
         assert row.payload["publication"] == "published"
         assert row.payload["html"] == saved.html
-        assert row.payload["materials"]["narrative"]["answer"]["source_refs"] == [
+        assert row.payload["materials"]["narrative"]["blocks"][0]["claims"][0]["source_refs"] == [
             reread.result_ref
         ]
 
@@ -358,8 +446,8 @@ def test_standalone_report_is_saved_without_completing_research(
     assert saved.id not in a.get(root + "/path").text
     assert saved.materials.delegations == []
     assert saved.materials.evidence[0].reference == source.result_ref
-    assert report["answer"]["text"] in saved.html
-    assert report["answer"]["qualification"] in saved.html
+    assert report["blocks"][0]["claims"][0]["text"] in saved.html
+    assert report["blocks"][0]["claims"][0]["qualification"] in saved.html
     assert "这是部分进度报告" not in saved.html
     assert tools.service.get(ctx.owner, ctx.research_id)["delegations"] == before
     assert store.get(ctx.owner, ctx.research_id, ctx.task_id).get("delegation_id") is None
@@ -498,13 +586,18 @@ def figure_draft(clients):
     })
     assert run.status == "ok", run.error
     report = draft(source.result_ref)
-    report["findings"] = [{
-        "title": "A finding with a figure",
-        "claim": report["answer"],
-        "artifacts": [{
-            "run_id": run.data["value"]["id"], "name": "figure.svg", "caption": "Original caption",
-        }],
-    }]
+    report["blocks"].extend(
+        [
+            {"kind": "heading", "title": "A finding with a figure"},
+            draft(source.result_ref)["blocks"][0],
+            {
+                "kind": "artifact",
+                "run_id": run.data["value"]["id"],
+                "name": "figure.svg",
+                "caption": "Original caption",
+            },
+        ]
+    )
     return tools, ctx, store, report
 
 
@@ -513,11 +606,12 @@ def test_unknown_report_location_offers_only_a_unique_exact_match(figure_draft):
     from grammosaic.assistant.tools.types import ToolFailure
 
     _, _, _, report = figure_draft
-    path = "findings[0].artifacts[0]"
+    report = ReportDraft.model_validate(report).model_dump(mode="json")
+    path = report["blocks"][3]["id"]
     edit = ReportTextEdit(claim_path=path + ".caption", before="Original caption", after="New")
-    with pytest.raises(ToolFailure, match=r"only at claim_path='findings\[0\].artifacts\[0\]'"):
+    with pytest.raises(ToolFailure, match=f"only at claim_path='{path}'"):
         edit_report_text(report, [edit])
-    assert report["findings"][0]["artifacts"][0]["caption"] == "Original caption"
+    assert report["blocks"][3]["caption"] == "Original caption"
     fixed = edit.model_copy(update={"claim_path": path})
     _, change = edit_report_text(report, [fixed])
     assert change == (edit.before, edit.after)
@@ -534,10 +628,16 @@ def test_agent_edits_caption_citations_without_changing_prose_source_use(figure_
     tools, ctx, _, report = figure_draft
     agent = ResearchAgent(tools, ctx)
     method, = method_references("sampling-diversity")
-    report["process"] = [{
-        "text": "Each family has equal weight.", "basis": "source", "qualification": "",
-        "evidence_refs": [], "source_use": "method", "method_references": [method["url"]],
-    }]
+    report["blocks"][0]["claims"] += [
+        {
+            "text": "Each family has equal weight.",
+            "basis": "source",
+            "qualification": "",
+            "evidence_refs": [],
+            "source_use": "method",
+            "method_references": [method["url"]],
+        }
+    ]
 
     def invoke(**arguments):
         return agent.apply(Decision.model_validate({"step": {
@@ -551,28 +651,41 @@ def test_agent_edits_caption_citations_without_changing_prose_source_use(figure_
         return rid, saved_report.materials.narrative
 
     rid, before = saved(invoke(report=report))
-    path = "findings[0].artifacts[0]"
-    revised, after = saved(invoke(
-        report_id=rid,
-        text_edits=[{"before": "Original caption", "after": "Updated caption"}],
-        citation_edits=[
-            {"claim_path": path, "comparison_refs": []},
-            {"claim_path": "process[0]", "method_references": [method["url"]]},
-        ],
-    ))
-    assert after["findings"][0]["artifacts"][0]["caption"] == "Updated caption"
-    assert after["process"] == before["process"]
-    assert after["process"][0]["source_use"] == "method"
+    path = before["blocks"][3]["id"]
+    method_path = before["blocks"][0]["claims"][1]["id"]
+    revised, after = saved(
+        invoke(
+            report_id=rid,
+            text_edits=[{"before": "Original caption", "after": "Updated caption"}],
+            citation_edits=[
+                {"claim_path": path, "comparison_refs": []},
+                {"claim_path": method_path, "method_references": [method["url"]]},
+            ],
+        )
+    )
+    assert after["blocks"][3]["caption"] == "Updated caption"
+    assert after["blocks"][0]["claims"][1] == before["blocks"][0]["claims"][1]
+    assert after["blocks"][0]["claims"][1]["source_use"] == "method"
     invalid = invoke(
         report_id=revised, citation_edits=[{"claim_path": path, "source_use": "method"}]
     )
     assert invalid["error"]["code"] == "invalid_input"
-    _, cleared = saved(invoke(report_id=revised, citation_edits=[{
-        "claim_path": "process[0]", "source_use": None, "method_references": [],
-        "basis": "inference", "evidence_refs": report["answer"]["evidence_refs"],
-    }]))
-    assert not cleared["process"][0].get("source_use")
-    assert cleared["process"][0]["method_references"] == []
+    _, cleared = saved(
+        invoke(
+            report_id=revised,
+            citation_edits=[
+                {
+                    "claim_path": method_path,
+                    "source_use": None,
+                    "method_references": [],
+                    "basis": "inference",
+                    "evidence_refs": report["blocks"][0]["claims"][0]["evidence_refs"],
+                }
+            ],
+        )
+    )
+    assert not cleared["blocks"][0]["claims"][1].get("source_use")
+    assert cleared["blocks"][0]["claims"][1]["method_references"] == []
 
 
 def test_caption_only_patch_requires_previous_verifiable_body_read(clients, figure_draft):

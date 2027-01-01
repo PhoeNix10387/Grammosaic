@@ -155,7 +155,8 @@ function citesUse(cited: AnalysisReading, use: AnalysisReading) {
 // own citations. The full list remains available in the analysis dossier.
 function scopedEvidence(q: Branch, facts: Fact[], live: Fact[]) {
   const limited = (f: Fact) => position(f, q.id)?.scope_limit;
-  if (!q.clarification && !live.some(limited) && live.length === facts.length) return;
+  const argumentsHere = facts.length && position(facts[0], q.id)?.argument_roles?.length;
+  if (!argumentsHere && !q.clarification && !live.some(limited) && live.length === facts.length) return;
   const active = live.filter(f => !limited(f) && f.judgment_kind !== "hypothesis");
   const lead = facts[0];
   const cited = active.includes(lead) ? citationChain(lead, active) : [];
@@ -164,7 +165,11 @@ function scopedEvidence(q: Branch, facts: Fact[], live: Fact[]) {
   const matches = new Map<string, Usage>();
   for (const use of q.content.uses ?? []) {
     const { role, table } = use;
-    if (!sources.length) {
+    // A question-level purpose cannot identify the role of an individual
+    // selection in this judgment. Keep that purpose in the analysis dossier.
+    if (argumentsHere && (role === "support" || role === "challenge" || role === "limit")) {
+      other.add(use);
+    } else if (!sources.length) {
       if (role === "support" || role === "challenge") other.add(use);
     } else if (!table || !sources.some(source => citesUse(source, table))) {
       other.add(use);
@@ -187,6 +192,7 @@ export function analysisQuestions(overview: InquiryOverview, questions = branche
   const declared = new Set(questions.flatMap((q) => q.content.uses?.map((u) => u.analysis_id) ?? []));
   const owns = (q: Branch, facts: Fact[], id: string) =>
     !!relations(q, id).length ||
+    facts.some(f => position(f, q.id)?.argument_analysis_ids?.includes(id)) ||
     (!declared.has(id) && facts.some((f) => f.analysis_ids.length === 1 && f.analysis_ids[0] === id));
   return new Map(overview.analyses.map(({ id }) => [id, readings.filter(({ q, facts }) => owns(q, facts, id))]));
 }
@@ -313,6 +319,7 @@ export function graphPage(
     if (
       !q ||
       !live.includes(fact) ||
+      position(fact, q.id)?.argument_roles?.length ||
       fact.judgment_kind === "hypothesis" ||
       fact.judgment_kind === "interpretation"
     )
@@ -339,7 +346,8 @@ export function graphPage(
   );
   const scopes = groups.map(g => position(g.facts[0], g.q?.id));
   const common = shared && samePurpose && applications.every((s) => s?.reason === applications[0]?.reason) &&
-    scopes.every(use => use?.researcher_confirmed === scopes[0]?.researcher_confirmed &&
+    // Even identical role labels may refer to different observations.
+    scopes.every(use => !use?.argument_roles?.length && use?.researcher_confirmed === scopes[0]?.researcher_confirmed &&
       use?.scope_limit === scopes[0]?.scope_limit && use?.scope_basis === scopes[0]?.scope_basis);
   const displayed = (common ? groups.slice(0, 1) : groups).map((group, i) => {
     const use = applications[i];

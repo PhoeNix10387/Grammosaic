@@ -1,21 +1,7 @@
 """Saved uploaded literature remains a located user-provided report source."""
 
 from grammosaic.app.report_narrative import literature_sources, report_evidence, source_entry
-
-
-def receipt(page=3, purpose="literature"):
-    return {
-        "tool": "research.files", "status": "ok", "research_id": "study-a",
-        "data": {"value": {
-            "file": {"id": "upload-a", "filename": "paper.pdf", "sha256": "hash-a",
-                     "purpose": purpose},
-            "source": {"title": "paper.pdf", "upload_id": "upload-a", "sha256": "hash-a",
-                       "purpose": purpose,
-                       "url": "/api/researches/study-a/files/upload-a/download",
-                       "page_start": page, "page_end": page},
-            "format": "pdf", "page": page, "text": "Whole source body must not be duplicated",
-        }},
-    }
+from tests.fixtures.assistant.source_receipts import upload_receipt as receipt
 
 
 def test_selected_text_preserves_file_identity_without_copying_body():

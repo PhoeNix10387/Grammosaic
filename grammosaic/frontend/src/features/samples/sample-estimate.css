@@ -148,7 +148,7 @@
   padding: 8px 12px;
   gap: 6px 8px;
 }
-.estimate-actions .estimate-attach {
+.estimate-actions > .cite-selection {
   margin-inline-start: auto;
   color: var(--color-primary);
 }

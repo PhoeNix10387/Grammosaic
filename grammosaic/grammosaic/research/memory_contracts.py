@@ -16,24 +16,31 @@ from grammosaic.research.quantity_readings import CitedQuantity
 NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
+def record_retired(entry):
+    """Test the original record, independently of its uses as an answer."""
+    if isinstance(entry, dict):
+        return (
+            entry.get("status") == "superseded"
+            or entry.get("action") == "retire"
+            or bool(entry.get("superseded_by"))
+        )
+    return entry.status == "superseded" or entry.action == "retire" or bool(entry.superseded_by)
+
+
 def record_reading(entry, *, question_id=None):
     """Reading role derived from saved disposition, never from scientific prose.
 
     A current hypothesis is still a hypothesis. Closing a study does not revise
     its findings; explicit replacement/withdrawal remains the source of truth.
     """
+    if record_retired(entry):
+        return "history"
     if isinstance(entry, dict):
-        status, action = entry.get("status", "active"), entry.get("action")
+        status = entry.get("status", "active")
         record_type, closure = entry.get("record_type"), entry.get("closure_review")
     else:
-        status, action = entry.status, entry.action
+        status = entry.status
         record_type, closure = entry.record_type, entry.closure_review
-    if (
-        status == "superseded"
-        or action == "retire"
-        or (entry.get("superseded_by") if isinstance(entry, dict) else entry.superseded_by)
-    ):
-        return "history"
     if closure is not None:
         return "closure"
     uses = (

@@ -9,7 +9,7 @@ With the new study form empty, “先进入工作台” creates a study without 
 Use “查找与导入” in the top bar. Exit “专注画布” with “退出专注” to see the menu.
 
 - “查找变量” opens a work page. Use “按研究问题” and “请助手寻找” for a description, “补充寻找” to extend existing candidates, or “按名称或编号” for direct lookup. “加入研究” updates the list in place.
-- “上传文件” opens the file picker. Confirm the purpose to save a file or ZIP contents under “全部材料” → “文件”. To reference files in a message, select them via “附文件” in the composer. Uploading there also saves the originals in the study.
+- Use “添加材料” with the opening question, “上传文件” to save files in the study, or “附文件” to attach them in chat. An uploaded ZIP, TAR, TAR.GZ or TGZ archive is attached as one project revision. Its working directory, downloadable original and individually registered tables or papers serve different purposes. See `materials/uploads`.
 - “全部材料” starts on variables. “已收藏文献” and “研究笔记” go straight to the corresponding sections. Use “浏览文献目录” inside “已收藏文献” to search the library beyond the study’s saved works.
 
 ## Keep material choices distinct

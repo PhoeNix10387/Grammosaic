@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, request } from "../../shared/api/client";
-import { CompareEditions } from "./CompareEditions";
+import { CompareEditions, PairView } from "./CompareEditions";
 import { ContrastFigure, type Comparison } from "./ContrastFigure";
 import { EditionText, PersonalDetail, Readings } from "./Readings";
 import { EditionActions } from "./EditionActions";
@@ -288,6 +288,22 @@ it("offers the column selector without comparing every field with itself", async
   ]);
 });
 
+it("describes source coincidences without exposing digests or claiming independence", () => {
+  render(<PairView select={vi.fn()} data={{
+    left: edition("first", 1), right: edition("second", 1), alignment: "none",
+    unit_labels_equal: false, sources: { left: [], right: [], overlap: [
+      { by:"file", key:"internal-digest", left:[1], right:[2] },
+      { by:"native_row", key:["wals","release-id",42], left:[0], right:[0] },
+      { by:"physical_page", key:["internal-digest",146], left:[1], right:[2] },
+    ] },
+  }} />);
+  fireEvent.click(screen.getByText(/两处依据有交集/));
+  expect(screen.getByText(/同一文件的同一物理页.*第 146 页/)).toBeTruthy();
+  expect(screen.getByText(/同一版数据库的同一观察行/)).toBeTruthy();
+  expect(screen.getByText(/同一份文件/)).toBeTruthy();
+  expect(screen.queryByText(/internal-digest|release-id/)).toBeNull();
+});
+
 function data(): Comparison {
   const frame = (id: string) => ({
     title: "社会",
@@ -542,4 +558,42 @@ it("keeps one working review form when the same edition is marked, refreshed and
     expect(screen.getByRole("button", { name: "按问题采用" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "留给今后研究" })).toBeTruthy();
   }
+});
+
+it("leaves carrying source judgments into a revision up to the researcher", async () => {
+  const entry = edition("named", 2);
+  entry.sources.push({ ...entry.sources[0], key: "another" });
+  entry.relations = [{left: 0, right: 1, relation:"unresolved", basis:"未读到原句。"}];
+  render(<EditionActions entry={entry} research="r" select={vi.fn()} />);
+  fireEvent.click(screen.getByText("修订笔记"));
+  const carry = screen.getByLabelText(/新版沿用这 1 条出处关系/) as HTMLInputElement;
+  expect(carry.checked).toBe(false);
+  fireEvent.click(carry);
+  fetchItem.mockResolvedValueOnce({ id: "saved" });
+  fireEvent.click(screen.getByText("保存为新版"));
+  await waitFor(() => expect(fetchItem).toHaveBeenCalled());
+  expect(JSON.parse(String(fetchItem.mock.calls[0][1]?.body)).keep_relations).toBe(true);
+});
+
+it("attributes directional source judgments to this edition and keeps source positions distinct", () => {
+  const entry = edition("copy", 3);
+  entry.sources = ["上传原件", "馆藏本", "数据库引文"].map(label => ({...entry.sources[0], label}));
+  entry.relations = [
+    {left: 2, right: 0, relation: "transcription", basis: "转引原书第 52 页。"},
+    {left: 1, right: 0, relation: "includes", basis: "还包括附录。"},
+    {left: 1, right: 2, relation: "independent_readings", basis: "逐词释义不同。"},
+  ];
+  const view = render(<EditionText entry={entry} research="r" select={vi.fn()} />);
+  fireEvent.click(screen.getByText("记录与出处"));
+  const judgments = screen.getByLabelText("本版来源关系判读");
+  for (const phrase of ["第 3 版　助手", "出处 3 与出处 1 转录了同一条观察", "转引原书第 52 页。", "出处 2 的范围包含出处 1",
+    "出处 2 与出处 3 对同一材料各自判读"]) expect(judgments.textContent).toContain(phrase);
+  expect(screen.getByText("出处 3").parentElement?.textContent).toContain("数据库引文");
+  const images = entry.sources.map(s => ({ ...s, address: { type: "page_image" } }));
+  images[2].key = "crop";
+  view.rerender(<EditionText entry={{ ...entry, sources: images }} research="r" select={vi.fn()} />);
+  expect(judgments.textContent).toContain("出处 2 与出处 1 指向相同的书页区域");
+  expect(screen.getAllByText(/同一文件的同一页、同一区域/)).toHaveLength(1);
+  view.rerender(<EditionText entry={edition("old", 2)} research="r" select={vi.fn()} />);
+  expect(screen.queryByLabelText("本版来源关系判读")).toBeNull();
 });

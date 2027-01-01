@@ -88,12 +88,14 @@ export function SelectionQuestion({ trigger, mount, expand, close }: {
         position(panel.current!, event.clientX - drag.current.x, event.clientY - drag.current.y);
       }} onLostPointerCapture={() => { drag.current = null; }}>
         <Icon name="chat" size={16} /><strong>询问助手</strong>
+        {(!dialog || (dock && dialog.classList.contains("modal-with-assistant"))) && (
         <button type="button" className="text-button" onClick={() => {
           if (!dialog || !dock) return expand();
           close();
           dock.reveal();
           requestAnimationFrame(() => dialog.querySelector<HTMLTextAreaElement>(".modal-assistant textarea")?.focus({ preventScroll: true }));
         }}>展开讨论</button>
+        )}
         <button type="button" className="icon-button" aria-label="收起提问" title="收起提问，保留草稿" onClick={close}>
           <Icon name="close" size={16} />
         </button>

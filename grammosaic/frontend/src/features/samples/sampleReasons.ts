@@ -39,25 +39,48 @@ export function patternLabel(pattern: components["schemas"]["LossPattern"], name
 }
 
 type Audit = components["schemas"]["AuditPosition"];
+
+export const conditionNames: Record<NonNullable<Audit["condition_state"]>, string> = {
+  attested: "有观测",
+  supported: "间接支持",
+  not_applicable: "明确不适用",
+  contrary: "间接相反",
+  unknown: "条件未明",
+  conflict: "存在冲突",
+  outside_condition: "不满足该编码的必要条件",
+  prerequisite_met: "满足必要条件，尚无确定取值",
+  observed_negative: "已记录为否",
+  outside_construction: "有编码但缺少所比较的构式",
+  mixed_readings: "多条记录的含义不一",
+  no_target: "该测量无可确定的范围内对象",
+};
 export function auditCodes(filters: Audit["codes"], name: (key: string) => string) {
   return filters?.map(({ column_id: id, codes }) =>
     name(id) + (codes.length > 6 ? ` 的 ${codes.length} 个编码` : " 取 " + codes.join("、")),
   ).join("，");
 }
 
-// Only the code restrictions and the two contrast arms narrow the reference.
-// Grouping dimensions and the outcome don't filter it.
+// A frozen chart group can narrow the reference. The breakdown requested
+// in "by" and the outcome variable do not.
 export function auditBasis(
-  { base_codes, contrast }: Pick<Audit, "base_codes" | "contrast">,
+  { base_codes, contrast, base_scope: scope }: Pick<Audit, "base_codes" | "contrast" | "base_scope">,
   name: (key: string) => string,
   matching?: components["schemas"]["SampleMatchingBinding"],
 ) {
   const filters = auditCodes(base_codes, name);
+  const group = scope?.group;
+  const dimension = group?.dimension === "wals.languages.macroarea" ? "WALS 大区 " : "";
+  const scopeText = [
+    group && (group.key == null ? "未分组或有分歧" : dimension + group.key),
+    scope?.base === "any" && "至少一项可用",
+    scope?.base === "column" && scope.column_id && name(scope.column_id) + " 可用",
+  ].filter(Boolean).join("，");
   const reused = matching?.reused_from;
   return [
     matching && (reused?.scenario_ref
       ? "按这份样本沿用的改配方案计数。"
       : reused ? "按这份样本沿用的配对表计数。" : "按原配对表计数。"),
+    scopeText && "参照范围为 " + scopeText + "。",
     filters && "先限定 " + filters + "。",
     contrast && `对照只计入 ${name(contrast.column_id)} 的 ${contrast.codes[0]}（参照）和 ${contrast.codes[1]}（比较）。`,
   ].filter(Boolean).join("");
@@ -74,14 +97,7 @@ export function auditFocus(
     selection.lineage && branch(selection.lineage),
     selection.site_indices && "图中所选 " + selection.site_indices.length + " 条记录",
     selection.members && "所选 " + selection.members.length + " 条记录",
-    selection.condition_state && {
-      attested: "有观测",
-      supported: "间接支持",
-      not_applicable: "明确不适用",
-      contrary: "间接相反",
-      unknown: "条件未明",
-      conflict: "存在冲突",
-    }[selection.condition_state],
+    selection.condition_state && conditionNames[selection.condition_state],
     auditCodes(selection.codes, name),
   ].filter(Boolean).join("，");
 }

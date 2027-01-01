@@ -5,7 +5,7 @@ import sqlite3
 
 from research_literature.errors import InvalidQuotation
 from research_literature.reading.overview import overview
-from research_literature.reading.text import budget, digest
+from research_literature.reading.text import budget, digest, numbered_prefix
 
 
 def navigation_kind(unit) -> str | None:
@@ -37,6 +37,9 @@ def unit_source(source, unit, *, chapter_measurements=None):
     """
     if unit.get("document_id") and source.get("document_id") not in (None, unit["document_id"]):
         raise ValueError("Selected reading belongs to another document")
+    for key in ("work_id", "file_sha256", "reading_id", "representation_sha256"):
+        if source.get(key) and unit.get(key) and source[key] != unit[key]:
+            raise ValueError(f"Selected reading has a different {key}")
     result = dict(source)
     if navigation_kind(unit) == "work":
         result.pop("chapter", None)
@@ -60,6 +63,8 @@ def unit_source(source, unit, *, chapter_measurements=None):
 
 def located_block(block):
     """A native HTML chapter uses chapter and block anchors, even in a page-indexed shard."""
+    if str(block.get("id", "")).startswith("unit:") and (prefix := numbered_prefix(block)):
+        block = {**block, "numbered_prefix": prefix}
     if navigation := navigation_kind(block):
         block = {**block, "navigation": navigation}
     chapter = block.get("chapter")
@@ -181,6 +186,8 @@ class ChunkReader:
             "precision": "block",
             "limitations": unit["limitations"],
         }
+        if prefix := numbered_prefix(unit):
+            result["numbered_prefix"] = prefix
         if unit.get("chapter"):
             result["chapter"] = unit["chapter"]
         return located_block(result)

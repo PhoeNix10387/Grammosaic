@@ -68,3 +68,34 @@
 .database-observation dd {
   white-space: pre-wrap;
 }
+.database-observation[aria-label] {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.database-observation[aria-label] > header {
+  display: flex;
+  gap: 4px 16px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: baseline;
+  color: var(--color-primary);
+  padding-block-end: .25rem;
+}
+.database-observation[aria-label] > header:not(:first-child) {
+  margin-block-start: .55rem;
+  padding-block-start: .8rem;
+  border-block-start: 1px solid var(--color-border);
+}
+.database-observation[aria-label] .variable-definition-facts {
+  row-gap: .4rem;
+  column-gap: 1.35rem;
+}
+.database-observation[aria-label] dt,
+.database-observation[aria-label] small {
+  color: var(--color-text-secondary);
+}
+.database-observation[aria-label] summary {
+  color: var(--color-primary);
+  cursor: pointer;
+}

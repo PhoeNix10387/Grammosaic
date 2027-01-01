@@ -11,6 +11,13 @@ function drop(reference: object) {
       JSON.stringify({ researchId: "study", references: [reference] }),
   });
 }
+it("requires an exact version when attaching a research project", () => {
+  const ref = { kind:"project" as const, project_id:"p", revision:"a" };
+  expect(drop(ref)?.references).toEqual([ref]);
+  expect(drop({...ref, revision:""})).toBeNull();
+  expect(drop({...ref, project_id:""})).toBeNull();
+  expect(researchReferenceKey(ref)).not.toBe(researchReferenceKey({...ref, revision:"b"}));
+});
 it("accepts a research overview or one exact graph selection", () => {
   for (const ref of [
     { kind: "research_path" },

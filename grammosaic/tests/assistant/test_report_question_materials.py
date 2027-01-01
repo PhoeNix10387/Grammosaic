@@ -1,5 +1,6 @@
 """An archived reading stays shared when one question changes its adopted population."""
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -131,7 +132,7 @@ def test_different_original_observations_of_one_sample_reopen_in_graph_and_repor
         record = saved.data["value"]["id"]
         decide(client, root, "apply", question_id=question["id"], record_id=record)
         doc = draft(refs[0])
-        doc["answer"].update(
+        doc["blocks"][0]["claims"][0].update(
             evidence_refs=refs, judgment_uses=[dict(record_id=record, question_id=question["id"])]
         )
         rid = write(GENERATE, report=doc).data["value"]["report_id"]
@@ -264,20 +265,20 @@ def test_two_questions_one_shared_estimate_and_an_unchanged_report(foundation_ap
         def claim(question, record, text, use="current"):
             reference = shared.result_ref if record == identity else location + "estimate/estimate"
             return dict(
-                draft(reference)["answer"],
+                draft(reference)["blocks"][0]["claims"][0],
                 text=text,
                 judgment_uses=[dict(record_id=record, question_id=question["id"], use=use)],
             )
 
         doc = draft(shared.result_ref)
-        doc["answer"] = claim(left, identity, "重复计数问题采用语言等权的差值。")
-        doc["process"] = [
+        doc["blocks"][0]["claims"] = [
+            claim(left, identity, "重复计数问题采用语言等权的差值。"),
             claim(right, identity, "精确配对问题采用同一差值。"),
             claim(left, followup, "重复计数问题中，差值方向为正。"),
             claim(right, followup, "精确配对问题中，原范围的差值为正。"),
             claim(left, identity, "此前重复计数问题采用该解释。", "historical"),
             dict(
-                draft(location + "estimate/groups/1/weighted_numerator")["answer"],
+                draft(location + "estimate/groups/1/weighted_numerator")["blocks"][0]["claims"][0],
                 text="完整样本的事件、分母及 Shoshoni 的一条贡献。",
                 evidence_refs=[
                     location + p
@@ -308,7 +309,8 @@ def test_two_questions_one_shared_estimate_and_an_unchanged_report(foundation_ap
         updates = ok(client.get(root + f"/reports/{rid}/judgments"))
         assert preview["html"] == delivered.html
         assert preview.get("affected_passages", {}) == updates
-        assert set(updates) == ({"answer", "process[1]"} if affected else set())
+        claims = delivered.materials.narrative["blocks"][0]["claims"]
+        assert set(updates) == ({claims[0]["id"], claims[2]["id"]} if affected else set())
 
     def working_copy(codes):
         body = op(material_id=group, included_codes=codes)
@@ -415,19 +417,38 @@ def direct_sample(foundation_app):
         location = address()
         bound = address(design=dict(design_ref=plan["design_ref"], use="两组"))
         doc = draft(location)
-        doc["answer"].update(
+        doc["blocks"][0]["claims"][0].update(
             basis="program_fact", scope_basis="current", text="两组的加权比例不同。"
         )
+
+        def sample_report(*refs):
+            claim = dict(doc["blocks"][0]["claims"][0], evidence_refs=list(refs))
+            return dict(doc, blocks=[{"kind": "paragraph", "claims": [claim]}])
 
         def verify_rejected(*, code="EA076-7", **kw):
             failed = tools.call(ctx, GENERATE, kw)
             assert failed.status != "ok", failed.data
-            assert "answer" in str(failed.error) and code in str(failed.error), failed.error
+            assert re.search(r"p_[0-9a-f]{16}", str(failed.error)) and code in str(failed.error), (
+                failed.error
+            )
 
         yield SimpleNamespace(
-            client=client, service=service, root=root, owner=owner, study=study,
-            outcome=outcome, group=group, question=question, assign=assign, choose=choose,
-            write=write, location=location, bound=bound, doc=doc, verify_rejected=verify_rejected,
+            client=client,
+            service=service,
+            root=root,
+            owner=owner,
+            study=study,
+            outcome=outcome,
+            group=group,
+            question=question,
+            assign=assign,
+            choose=choose,
+            write=write,
+            location=location,
+            bound=bound,
+            doc=doc,
+            sample_report=sample_report,
+            verify_rejected=verify_rejected,
         )
     finally:
         tools.close()
@@ -439,23 +460,20 @@ def test_explicit_current_sample_excludes_a_group_at_draft_or_delivery(direct_sa
     f.write("workspace.report.read", report_id=rid, reading="body")
     restricted = f.choose(f.group, ["EA076-1"])
     f.verify_rejected(report=f.doc)
-    duplicated = dict(f.doc["answer"], evidence_refs=[f.location, f.location])
-    f.verify_rejected(report=dict(f.doc, answer=duplicated))
+    f.verify_rejected(report=f.sample_report(f.location, f.location))
     f.verify_rejected(report_id=rid, complete=True)
     assert read_report(f.service, f.owner, f.study, rid).publication == "draft"
 
     # A question can still use its own explicit adoption. Its current version matters.
-    scoped = dict(f.doc, answer=dict(f.doc["answer"], evidence_refs=[f.bound + "/estimate"]))
+    scoped = f.sample_report(f.bound + "/estimate")
     f.write(GENERATE, report=scoped)
     f.assign(restricted, f.question)
     f.verify_rejected(report=scoped)
 
     # A single group's event and an explicit comparison across scopes are not both groups.
     retained = f.location + "/groups/1/weighted_numerator"
-    f.write(GENERATE, report=dict(f.doc, answer=dict(f.doc["answer"], evidence_refs=[retained])))
-    f.write(GENERATE, report=dict(
-        f.doc, answer=dict(f.doc["answer"], evidence_refs=[retained, f.location])
-    ))
+    f.write(GENERATE, report=f.sample_report(retained))
+    f.write(GENERATE, report=f.sample_report(retained, f.location))
     f.choose(f.group, ["EA076-7", "EA076-1"])
     f.choose(f.outcome, ["GB043-0"])
     f.verify_rejected(report=f.doc, code="GB043-1")
@@ -465,38 +483,47 @@ def test_sample_scope_edit_keeps_the_original_reading(direct_sample):
     f = direct_sample
     rid = f.write(GENERATE, report=f.doc).data["value"]["report_id"]
     f.choose(f.group, ["EA076-1"])
+    path = read_report(f.service, f.owner, f.study, rid).materials.narrative["blocks"][0]["claims"][
+        0
+    ]["id"]
     revision = f.write(
         GENERATE,
         report_id=rid,
-        text_edits=[dict(claim_path="answer", before="两组", after="原样本中两组")],
-        citation_edits=[dict(claim_path="answer", scope_basis="frozen")],
+        text_edits=[dict(claim_path=path, before="两组", after="原样本中两组")],
+        citation_edits=[dict(claim_path=path, scope_basis="frozen")],
     ).data["value"]["report_id"]
     f.write("workspace.report.read", report_id=revision, reading="body")
     f.write(GENERATE, report_id=revision, complete=True)
     for report_id, scope in ((rid, "current"), (revision, "frozen")):
         report = read_report(f.service, f.owner, f.study, report_id)
-        claim = report.materials.narrative["answer"]
+        claim = report.materials.narrative["blocks"][0]["claims"][0]
         assert claim["scope_basis"] == scope and claim["evidence_refs"] == [f.location]
 
 
 def test_direct_scope_change_after_delivery_reopens_only_the_current_claim(direct_sample):
     f = direct_sample
-    doc = dict(f.doc, process=[dict(f.doc["answer"], scope_basis="frozen")])
+    doc = f.sample_report(f.location)
+    doc["blocks"][0]["claims"].append(dict(f.doc["blocks"][0]["claims"][0], scope_basis="frozen"))
     rid = f.write(GENERATE, report=doc).data["value"]["report_id"]
     f.write("workspace.report.read", report_id=rid, reading="body")
     f.write(GENERATE, report_id=rid, complete=True)
+    path = read_report(f.service, f.owner, f.study, rid).materials.narrative["blocks"][0]["claims"][
+        0
+    ]["id"]
     url = f.root + "/reports/" + rid
     before = ok(f.client.get(url))
     primary = dict(report_id=rid, expected=None, maintain=True)
     ok(f.client.put(f.root + "/reports/primary", json=primary))
     proposal = f.write(
-        GENERATE, report_id=rid, suggestion="明确两组的比例口径。",
-        text_edits=[dict(claim_path="answer", before="两组", after="这两组")],
+        GENERATE,
+        report_id=rid,
+        suggestion="明确两组的比例口径。",
+        text_edits=[dict(claim_path=path, before="两组", after="这两组")],
     ).data["value"]["report_id"]
     f.choose(f.group, ["EA076-1"])
     change = ok(f.client.get(url + "/judgments"))
-    assert set(change) == {"answer"} and change["answer"]["status"] == "review"
-    assert "EA076-7" in change["answer"]["evidence_changes"][0]["reason"]
+    assert set(change) == {path} and change[path]["status"] == "review"
+    assert "EA076-7" in change[path]["evidence_changes"][0]["reason"]
     preview = ok(f.client.get(url))
     assert preview["html"] == before["html"] and preview["affected_passages"] == change
     failed = f.client.post(url + "/decision", json=dict(report_id=proposal, decision="accept"))
@@ -511,7 +538,7 @@ def test_exploration_cell_carries_the_same_adopted_categories(direct_sample):
     cells = result.data["value"]["descriptive"]["pair"]["cells"]
     index = next(i for i, cell in enumerate(cells) if cell["row"] == "EA076-7" and cell["weight"])
     ref = result.result_ref + f"#/data/value/descriptive/pair/cells/{index}/row_proportion"
-    doc = dict(f.doc, answer=dict(f.doc["answer"], evidence_refs=[ref]))
+    doc = f.sample_report(ref)
     f.write(GENERATE, report=doc)
     f.choose(f.group, ["EA076-1"])
     f.verify_rejected(report=doc)
@@ -522,11 +549,14 @@ def test_missing_question_binding_only_affects_its_current_passage(direct_sample
     from grammosaic.research import comparison_binding
 
     f = direct_sample
-    doc = dict(f.doc, answer=dict(f.doc["answer"], evidence_refs=[f.bound]))
-    doc["process"] = [f.doc["answer"]]
+    doc = f.sample_report(f.bound)
+    doc["blocks"][0]["claims"].append(f.doc["blocks"][0]["claims"][0])
     rid = f.write(GENERATE, report=doc).data["value"]["report_id"]
     f.write("workspace.report.read", report_id=rid, reading="body")
     f.write(GENERATE, report_id=rid, complete=True)
+    path = read_report(f.service, f.owner, f.study, rid).materials.narrative["blocks"][0]["claims"][
+        0
+    ]["id"]
     url = f.root + "/reports/" + rid
     before = ok(f.client.get(url))
 
@@ -537,7 +567,7 @@ def test_missing_question_binding_only_affects_its_current_passage(direct_sample
     preview = ok(f.client.get(url))
     assert preview["html"] == before["html"]
     changes = preview["affected_passages"]
-    assert set(changes) == {"answer"} and changes["answer"]["status"] == "unresolved"
+    assert set(changes) == {path} and changes[path]["status"] == "unresolved"
     assert ok(f.client.get(url + "/judgments")) == changes
     ok(f.client.get(f.root + "/history/work"))
     f.verify_rejected(report=doc, code="暂时无法核对")

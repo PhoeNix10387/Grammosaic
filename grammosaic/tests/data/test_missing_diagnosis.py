@@ -4,11 +4,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.data.exploration.missing_diagnosis import diagnose_missing_pattern
+from grammosaic.data.exploration.missing_diagnosis import (
+    diagnose_missing_pattern,
+    pattern_comparison,
+)
 from grammosaic.data.exploration.reader import explore_data
 from grammosaic.data.exploration.types import DescriptiveSampleSite
 from grammosaic.data.sources.foundation import FoundationData
 from grammosaic.errors import InvalidInputError
+from grammosaic.research.objects import MissingScope
 
 
 def site(language, society, reasons, *, objects=None):
@@ -48,6 +52,35 @@ def observation(column, key, *, status="usable", family=None, area=None, detail=
         observation_id=None if status == "no_observation" else key,
         ordinal=None,
     )
+
+
+def test_outside_displayed_reference_keeps_members_without_treating_them_as_losses_in_it():
+    pattern = {"language": "unknown"}
+    sites = [site("L1", None, {}), site("L2", None, pattern)]
+    data = SimpleNamespace(
+        descriptive=SimpleNamespace(
+            sample_sites=sites, sample_column_ids=["language"], candidate_unit="original_language",
+            basis="language_equal",
+        ),
+        observations=[
+            observation("language", "L1", area="North"),
+            observation("language", "L2", status="unknown", area="South"),
+        ],
+        total=2, offset=0, has_more=False,
+    )
+    scope = MissingScope(base="column", column_id="language")
+    selected, base, comparison = pattern_comparison(data, scope, [sites[1]])
+    assert comparison["selected_in_group"] == 1 and comparison["selected_in_base"] == 0
+    diagnosis = diagnose_missing_pattern(data, pattern, sites=selected, displayed_base=base)
+    assert diagnosis["site_indices"] == [1]
+    areas = {r["key"]: r for r in diagnosis["distributions"] if r["dimension"] == "area"}
+    assert areas["South"]["selected_not_included"] == 1
+    assert areas["South"]["displayed_comparison"] == {
+        "denominator": 0, "joint_in_base": 0, "selected_in_base": 0,
+    }
+    assert areas["North"]["displayed_comparison"] == {
+        "denominator": 1, "joint_in_base": 1, "selected_in_base": 0,
+    }
 
 
 def test_exact_sites_and_eligible_endpoint_counts():

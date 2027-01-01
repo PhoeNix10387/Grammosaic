@@ -5,6 +5,7 @@ from collections import defaultdict
 from html import escape
 
 from grammosaic.research.code_results import SUFFIX, read_results
+from grammosaic.research.key_comparisons import comparison_tables, select_key_comparison
 from grammosaic.research.knowledge.report import freeze
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.report_content import (
@@ -12,6 +13,7 @@ from grammosaic.research.report_content import (
     ReportContentError,
     ReportedItem,
     ReportScience,
+    ReportWarning,
 )
 from grammosaic.research.source_locations import web_source
 
@@ -20,17 +22,34 @@ def _calculation(ctx, identity, cited):
     from grammosaic.research.code import read_run_fields
     from grammosaic.research.code_environment import describe
 
-    run = read_run_fields(*ctx, identity, "title", "language", "resolved_files", "artifacts")
+    input_fields = ("name", "sha256", "format", "kind", "rows")
+    run = read_run_fields(
+        *ctx, identity, "title", "language", array_fields={
+            "resolved_files": {key: key for key in input_fields},
+            "artifacts": {"name": "name", "sha256": "sha256"},
+        },
+    )
     execution = describe(*ctx, identity)
     invocation = execution["invocation"]
     inputs = [
-        {k: f[k] for k in ("name", "sha256", "format", "kind", "rows") if k in f}
+        {k: f[k] for k in input_fields if f.get(k) is not None}
         for f in run["resolved_files"]
     ]
     inputs.extend(
         {"name": name, "kind": "value", "sha256": digest}
         for name, digest in invocation["values"].items()
     )
+    # Command arguments may contain inline code or data. Keep their digest
+    # here and leave the full argv and file manifest in the private run.
+    project = invocation.get("project")
+    project_info = {}
+    if project:
+        project_info = {
+            "project_id": project["project_id"],
+            "revision": project["revision"],
+            "cwd": project["cwd"],
+            "file_count": sum(v is not None for v in invocation["project_members"].values()),
+        }
     return ReportCalculation(
         run_id=identity,
         title=run["title"],
@@ -39,6 +58,7 @@ def _calculation(ctx, identity, cited):
         scripts=invocation["helpers"],
         environment={
             "entry": invocation["entry"],
+            **({"project": project_info} if project else {}),
             "version": execution["runtime"]["version"],
             "runtime_sha256": execution["environment"]["runtime_sha256"],
             "invocation_sha256": execution["environment"]["invocation_sha256"],
@@ -48,10 +68,9 @@ def _calculation(ctx, identity, cited):
     )
 
 
-def collect(service, owner, study, draft, materials):
+def _locations(draft, materials):
     """No text matching. A reference to the whole run never selects all its estimates."""
 
-    ctx = service, owner, study
     evidence = {e.reference: e for e in materials.evidence}
     records = {r.id: r for r in materials.records}
     uses = defaultdict(lambda: defaultdict(list))
@@ -78,6 +97,10 @@ def collect(service, owner, study, draft, materials):
         for target in targets:
             if target.kind == "knowledge":
                 editions[target.id].append(path)
+            if target.kind == "input":
+                # The exact mount stays on the passage's workbench object. An
+                # output with the same filename does not become a cited result.
+                runs.setdefault(target.id, set())
             if target.kind != "code":
                 continue
             runs[target.id].add(target.artifact_name)
@@ -85,8 +108,33 @@ def collect(service, owner, study, draft, materials):
                 locations = uses[target.id, target.artifact_name][int(match[1])]
                 if path not in locations:
                     locations.append(path)
-        if getattr(part, "run_id", None):
+        if getattr(part, "kind", None) == "artifact":
             runs[part.run_id].add(part.name)
+        for ref in part.comparison_refs:
+            comparison = select_key_comparison(ref, records[ref.record_id])
+            for identity, name in comparison_tables([comparison]):
+                runs[identity].add(name)
+
+    # A selected figure may point to points computed in another execution.
+    for figure in materials.code_artifacts:
+        if figure.get("chart_source_sha256"):
+            source = figure["view_manifest"]["chart"]["source"]
+            runs[source["run_id"]].add(source["artifact_name"])
+    return uses, runs, editions
+
+
+def _result_sources(item, runs):
+    for source in [
+        item.source,
+        *item.relations,
+        *(d.source for d in item.diagnostics if d.source),
+    ]:
+        runs[source.run_id].add(source.artifact_name)
+
+
+def collect(service, owner, study, draft, materials):
+    ctx = service, owner, study
+    uses, runs, editions = _locations(draft, materials)
 
     results = []
     cautions = defaultdict(list)
@@ -101,13 +149,10 @@ def collect(service, owner, study, draft, materials):
                 )
             item = by_position[position]
             results.append(ReportedItem(manifest=name, run_id=run, item=item, uses=paths))
-            for source in [
-                item.source,
-                *item.relations,
-                *(d.source for d in item.diagnostics if d.source),
-            ]:
-                runs[source.run_id].add(source.artifact_name)
-        cautions[run].extend(reading.unassigned)
+            _result_sources(item, runs)
+        cautions[run].extend(
+            ReportWarning(manifest=name, **issue.model_dump()) for issue in reading.unassigned
+        )
 
     calculations = []
     for run, names in runs.items():
@@ -117,6 +162,56 @@ def collect(service, owner, study, draft, materials):
     return ReportScience(
         results=results, calculations=calculations, editions=freeze(*ctx, editions)
     )
+
+
+def project(draft, materials, original, suggestion, selected):
+    """Reindex two sealed readings. Never rerun the program or refresh an old source."""
+    uses, runs, editions = _locations(draft, materials)
+    quantities, books, calculations = {}, {}, defaultdict(list)
+    for snapshot, proposed in ((original, False), (suggestion, True)):
+        if not snapshot:
+            continue
+        for result in snapshot.results:
+            if any((path in selected) == proposed for path in result.uses):
+                key = result.run_id, result.manifest, result.item.position
+                quantities.setdefault(key, result.item)
+        for book in snapshot.editions:
+            for path in book.passages:
+                if (path in selected) == proposed:
+                    books[book.id, path] = book
+        for entry in snapshot.calculations:
+            calculations[entry.run_id].append(entry)
+
+    results = []
+    for (run, name), positions in uses.items():
+        for position, paths in positions.items():
+            item = quantities[run, name, position]
+            results.append(ReportedItem(manifest=name, run_id=run, item=item, uses=paths))
+            _result_sources(item, runs)
+    frozen = []
+    for run, names in runs.items():
+        entries = calculations[run]
+        artifacts = {k: v for entry in entries for k, v in entry.artifacts.items() if k in names}
+        # Unassigned warnings concern a results manifest. A different manifest
+        # from the same execution must not inherit those warnings.
+        manifests = {name for identity, name in uses if identity == run}
+        cautions = {
+            issue.model_dump_json(): issue for entry in entries
+            for issue in entry.unassigned if issue.manifest in manifests
+        }
+        frozen.append(entries[0].model_copy(update={
+            "artifacts": artifacts, "unassigned": list(cautions.values()),
+        }))
+    readings = {}
+    for identity, paths in editions.items():
+        for path in dict.fromkeys(paths):
+            book = books[identity, path]
+            # A table can be unchanged while its checks and uses have changed.
+            key = book.model_dump_json(exclude={"passages"})
+            if key not in readings:
+                readings[key] = book.model_copy(update={"passages": []})
+            readings[key].passages.append(path)
+    return ReportScience(results=results, calculations=frozen, editions=list(readings.values()))
 
 
 def _item(target):
@@ -290,20 +385,29 @@ def calculation_list(science, link):
     ]
     for run in science.calculations:
         target = RecordTarget(kind="code", id=run.run_id)
-        parts.append(f"<h3>{escape(run.title)}{link(target, '查看脚本和输入')}</h3>")
+        project = run.environment.get("project")
+        source = "项目命令" if project else "脚本"
+        parts.append(f"<h3>{escape(run.title)}{link(target, f'查看{source}和输入')}</h3>")
         for note in run.unassigned:
             parts.append(
                 f'<p class="qualification">尚未定位到单项的诊断　{escape(note.message)}</p>'
             )
-        entries = [
-            ("入口脚本", run.environment["entry"] or run.language, run.script_sha256),
+        if project:
+            entries = [
+                ("项目版本", project["project_id"], project["revision"]),
+                ("项目命令", f"目录 {project['cwd']}，可用文件 {project['file_count']} 份",
+                 run.script_sha256),
+            ]
+        else:
+            entries = [("入口脚本", run.environment["entry"] or run.language, run.script_sha256)]
+        entries.extend([
             ("执行环境", run.environment["version"], run.environment["runtime_sha256"]),
             ("运行记录", run.language, run.environment["invocation_sha256"]),
-        ]
+        ])
         entries.extend(("脚本版本", key, revision) for key, revision in run.scripts.items())
         entries.extend(("输入", item["name"], item["sha256"]) for item in run.inputs)
         entries.extend(("产出", key, sha) for key, sha in run.artifacts.items())
-        parts.append("<details><summary>核对脚本、输入及产出</summary><dl>")
+        parts.append(f"<details><summary>核对{source}、输入及产出</summary><dl>")
         for label, name, ref in entries:
             parts.append(f"<dt>{label}　{escape(name)}</dt><dd><code>{escape(ref)}</code></dd>")
         parts.append("</dl></details>")
@@ -317,7 +421,9 @@ def cited_values(claim, evidence, records, link, linked):
     notes = {}
     origins = set()
     readings = [
-        q for ref in claim.evidence_refs for q in getattr(evidence.get(ref), "quantities", ())
+        q
+        for ref in getattr(claim, "evidence_refs", ())
+        for q in getattr(evidence.get(ref), "quantities", ())
     ]
     readings.extend(
         q

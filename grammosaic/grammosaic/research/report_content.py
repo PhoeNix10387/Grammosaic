@@ -1,16 +1,18 @@
 """Report claims, cited readings and scientific results shared by drafts and saved editions."""
 
-from typing import Literal
+from typing import Annotated, Literal
+from uuid import uuid4
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, ValidationError, ValidationInfo, model_validator
 
+from grammosaic.errors import ConflictError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.claims import Claim
 from grammosaic.research.code_results import ReadingIssue, ScientificItem
 from grammosaic.research.judgment_state import JudgmentKind
 from grammosaic.research.key_comparisons import ComparisonRef
 from grammosaic.research.knowledge.models import EditionUse
-from grammosaic.research.objects import RecordTarget, VisualizationView
+from grammosaic.research.objects import RecordTarget, VisualizationReference, VisualizationView
 from grammosaic.research.quantity_readings import CitedQuantity
 
 
@@ -18,24 +20,28 @@ def part_field(part, field, default=None):
     return part.get(field, default) if isinstance(part, dict) else getattr(part, field, default)
 
 
-def located_claims(document):
-    """Use the same paths in a typed draft and the frozen narrative, without rebuilding it."""
-    yield "answer", part_field(document, "answer") or {}
-    for section in ("introduction", "process"):
-        for index, claim in enumerate(part_field(document, section, ())):
-            yield f"{section}[{index}]", claim
-    for index, finding in enumerate(part_field(document, "findings", ())):
-        yield f"findings[{index}].claim", part_field(finding, "claim") or {}
-    for index, claim in enumerate(part_field(document, "limitations", ())):
-        yield f"limitations[{index}]", claim
+def located_blocks(document):
+    """Positions in an edition, including headings and paragraph containers."""
+    for block in part_field(document, "blocks", ()):
+        yield part_field(block, "id"), block
 
 
 def located_parts(document):
-    yield from located_claims(document)
-    for index, finding in enumerate(part_field(document, "findings", ())):
-        for group in ("artifacts", "visualizations"):
-            for offset, figure in enumerate(part_field(finding, group, ())):
-                yield f"findings[{index}].{group}[{offset}]", figure
+    """Only citable pieces. One paragraph may use a finding for two different questions."""
+    for path, block in located_blocks(document):
+        kind = part_field(block, "kind")
+        if kind == "paragraph":
+            for claim in part_field(block, "claims"):
+                yield part_field(claim, "id"), claim
+        elif kind != "heading":
+            yield path, block
+
+
+def located_claims(document):
+    """Identical order and addresses for a typed draft and its frozen dictionary."""
+    for path, part in located_parts(document):
+        if part_field(part, "kind") not in {"artifact", "visualization"}:
+            yield path, part
 
 
 class ReportContentError(ValueError):
@@ -75,7 +81,24 @@ class ComparisonSelection(Model):
 SourceUse = Literal["lead", "bibliography", "method", "passage", "author_view", "empirical"]
 
 
-class ReportClaim(Claim, ComparisonSelection):
+class ReportPiece(Model):
+    id: str = Field(
+        default_factory=lambda: "p_" + uuid4().hex[:16],
+        pattern=r"^p_[a-f0-9]{16}$",
+        description="Omit for a new piece. Copy exactly from the base to keep its identity.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def saved_position(cls, value, info: ValidationInfo):
+        if info.context and info.context.get("saved_report") and part_field(value, "id") is None:
+            raise ValueError("A saved piece must have its original ID.")
+        return value
+
+
+class ReportClaim(Claim, ComparisonSelection, ReportPiece):
+    evidence_refs: list[str] = Field(default_factory=list)
+    qualification: str = Field(default="", description="Additional scope not clear in the text.")
     judgment_kind: JudgmentKind | None = Field(default=None, exclude_if=lambda v: v is None)
     source_use: SourceUse | None = Field(
         default=None,
@@ -83,7 +106,8 @@ class ReportClaim(Claim, ComparisonSelection):
         description="What this claim asks a citation to support. Use method for a method "
         "attribution alone, lead or bibliography for discovery and identification, passage "
         "for observed wording, author_view for an author's interpretation and empirical "
-        "for a reported study result. A source claim defaults to passage. Report this study's "
+        "for a reported study result. A source claim defaults to passage. For an example "
+        "from a data upload cite its actual text in evidence_refs. Report this study's "
         "own calculations as program_fact, even when citing a published method.",
     )
     method_references: list[str] = Field(
@@ -106,50 +130,141 @@ class ReportClaim(Claim, ComparisonSelection):
         )
 
 
-class ReportCodeArtifact(ComparisonSelection):
+class ReportCodeArtifact(ComparisonSelection, ReportPiece):
+    kind: Literal["artifact"] = "artifact"
     run_id: str = Field(min_length=1)
     name: str = Field(min_length=1)
     caption: str = ""
 
 
-class ReportVisualizationFigure(ComparisonSelection):
+class ReportVisualizationFigure(ComparisonSelection, ReportPiece):
+    kind: Literal["visualization"] = "visualization"
     visualization_id: str = Field(min_length=1)
     reading: "VisualizationView | None" = None
     object_keys: list[str] = Field(default_factory=list)
     caption: str = ""
 
+    def original(self):
+        return VisualizationReference(
+            visualization_id=self.visualization_id, reading=self.reading,
+            object_keys=self.object_keys or None,
+        )
+
     def saved_view_key(self):
         """Identify the rendered source view independently of its accompanying text."""
         return self.model_dump_json(
-            exclude={"caption", "comparison_refs", "judgment_uses", "result_refs"}
+            include={"visualization_id", "reading", "object_keys"}
         )
 
 
-class ReportFinding(Model):
+class ReportHeading(ReportPiece):
+    kind: Literal["heading"] = "heading"
     title: str = Field(min_length=1)
-    claim: ReportClaim
-    artifacts: list[ReportCodeArtifact] = Field(default_factory=list)
-    visualizations: list[ReportVisualizationFigure] = Field(default_factory=list)
+    level: Literal[1, 2, 3] = 1
+
+
+class ReportParagraph(ReportPiece):
+    kind: Literal["paragraph"] = "paragraph"
+    claims: list[ReportClaim] = Field(
+        min_length=1,
+        description="Continuous prose. Split only where evidence or application differs.",
+    )
+
+
+class ReportQuotation(ReportClaim):
+    kind: Literal["quotation"] = "quotation"
+    locator: str = Field(min_length=1, description="Page or original passage for verbatim text.")
+    translation: str = ""
+
+
+class GlossPair(Model):
+    form: str = Field(min_length=1)
+    gloss: str = Field(min_length=1)
+
+
+class ReportExample(ReportClaim):
+    kind: Literal["example"] = "example"
+    language: str = Field(min_length=1)
+    locator: str = Field(min_length=1, description="Original example number, page or record.")
+    glosses: list[GlossPair] = Field(
+        default_factory=list,
+        description="Aligned form and gloss pairs, in order. Preserve the original in text.",
+    )
+    translation: str = Field(min_length=1)
+    transcription_note: str = ""
+
+
+class ReportTable(ReportClaim):
+    kind: Literal["table"] = "table"
+    columns: list[str] = Field(min_length=1, description="Authored table. Put caption in text.")
+    rows: list[list[str]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def check_width(self):
+        if any(len(row) != len(self.columns) for row in self.rows):
+            raise ValueError("Each row must match the authored table's columns.")
+        return self
+
+
+ReportBlock = Annotated[
+    ReportHeading | ReportParagraph | ReportExample | ReportQuotation | ReportTable
+    | ReportCodeArtifact | ReportVisualizationFigure,
+    Field(discriminator="kind"),
+]
 
 
 class ReportDraft(Model):
     title: str = Field(min_length=1)
-    answer: ReportClaim = Field(
-        description="Give the linguistic answer and its supported scope; let the findings "
-        "carry the detailed numbers."
+    blocks: list[ReportBlock] = Field(
+        min_length=1,
+        description="Author order. Use heading levels for sections, methods or appendices. "
+        "Use artifact for saved calculations and visualization for a saved view.",
     )
-    introduction: list[ReportClaim] = Field(
-        default_factory=list,
-        description="Open the standalone report with the phenomenon, question and its motivation. "
-        "Cite original definitions and relevant prior work at the point of use.",
-    )
-    process: list[ReportClaim] = Field(
-        default_factory=list,
-        description="Explain the measurement, sample and decisions needed to understand "
-        "the comparison.",
-    )
-    findings: list[ReportFinding] = Field(default_factory=list)
-    limitations: list[ReportClaim] = Field(default_factory=list)
+
+    @classmethod
+    def from_saved(cls, document, *, citations=()):
+        """Open addressed prose without ever allocating replacement positions."""
+        message = (
+            "无法核对这版报告的正文或引用位置。请查看原版 HTML，"
+            "从正文完整的版本继续修订，或另起新稿。"
+        )
+        try:
+            draft = cls.model_validate(document, context={"saved_report": True})
+        except ValidationError as exc:
+            raise ConflictError(message) from exc
+        if citations:
+            paths = {path for path, _ in draft.located_parts()}
+            if any(part_field(cite, "claim_path") not in paths for cite in citations):
+                raise ConflictError(message)
+        return draft
+
+    def located_blocks(self):
+        return located_blocks(self)
+
+    def pieces(self):
+        for block in self.blocks:
+            yield block
+            if isinstance(block, ReportParagraph):
+                yield from block.claims
+
+    @model_validator(mode="after")
+    def distinct_positions(self):
+        ids = [piece.id for piece in self.pieces()]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Use each piece ID once. Omit the ID for a new occurrence.")
+        if all(isinstance(block, ReportHeading) for block in self.blocks):
+            raise ValueError("Provide report content in addition to headings.")
+        return self
+
+    def check_origin(self, previous):
+        """Only a piece read from this exact base may carry an existing identity."""
+        old = {} if previous is None else {part.id: type(part) for part in previous.pieces()}
+        for part in self.pieces():
+            if "id" in part.model_fields_set and old.get(part.id) is not type(part):
+                raise ReportContentError(
+                    f"{part.id} does not identify this kind of piece in the base edition. "
+                    "Use revision_of with the exact base. Omit IDs on new pieces."
+                )
 
     def claims(self):
         return [claim for _, claim in self.located_claims()]
@@ -194,6 +309,12 @@ class ReportedItem(Model):
     uses: list[str]
 
 
+class ReportWarning(ReadingIssue):
+    """An unassigned warning still has a definite source manifest."""
+
+    manifest: str
+
+
 class ReportCalculation(Model):
     run_id: str
     title: str
@@ -203,7 +324,7 @@ class ReportCalculation(Model):
     environment: dict[str, JsonValue]
     inputs: list[dict[str, JsonValue]]
     artifacts: dict[str, str]
-    unassigned: list[ReadingIssue] = Field(default_factory=list)
+    unassigned: list[ReportWarning] = Field(default_factory=list)
 
 
 class ReportScience(Model):

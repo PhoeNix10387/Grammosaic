@@ -118,6 +118,13 @@ def _from_receipt(saved, target, *, service):
         return sample_address(value, target.pointer, service=service)
     if (
         saved["tool"] == "data.connections" and isinstance(value, dict)
+        and value.get("kind") == "observation"
+    ):
+        from grammosaic.research.knowledge.scope import component_address
+
+        return component_address(value, target.pointer)
+    if (
+        saved["tool"] == "data.connections" and isinstance(value, dict)
         and value.get("kind") == "object_features"
     ):
         from grammosaic.research.knowledge.scope import feature_addresses
@@ -313,6 +320,12 @@ def _locate(ctx, choice, target, saved):
         address, words = web_passage(saved, target.pointer)
     elif saved and saved["tool"] == "evidence.find_passages":
         words = []  # A multi-hit lookup has no single selected wording.
+    elif saved and saved["tool"] == "data.connections" and meta.get("query_scope"):
+        # A verified empty lookup can qualify another source. Keep the original
+        # query address local and never quote its generated description as evidence.
+        if choice.quote is not None:
+            raise InvalidInputError("查询范围没有可引用的原文。")
+        choice = choice.model_copy(update={"role": "context"})
     elif trace.publication and words != []:
         address = {
             "type": "publication",
@@ -324,8 +337,14 @@ def _locate(ctx, choice, target, saved):
         address = _from_receipt(saved, target, service=ctx[0])
         if address and address["type"] == "public":
             excerpt = meta.get("value", meta.get("text"))
-    if address and address["type"] in {"web", "publication"}:
-        _, span = split_span(target.pointer)
+    if address and address["type"] in {"web", "publication", "upload"}:
+        _, span = split_span(target.pointer or "")
+        if saved and saved["tool"] == "literature.quote" and address["type"] == "publication":
+            unit = saved["data"]["value"]
+            if "start" in unit and "end" in unit:
+                # A slice inside a quotation is relative to the quoted span.
+                start = unit["start"]
+                span = (start, unit["end"]) if not span else (start + span[0], start + span[1])
         if span:
             address["text_range"] = list(span)
     if not address:

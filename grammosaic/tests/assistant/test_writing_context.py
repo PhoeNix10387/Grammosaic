@@ -22,16 +22,22 @@ def test_claim_qualification_retains_empty_and_substantive_string_contract():
     claim = dict(text="A saved conditional finding", basis="inference", evidence_refs=[])
     for qualification in ("", "Only under the recorded sampling design."):
         report = ReportDraft(
-            title="Saved finding", answer={**claim, "qualification": qualification}
+            title="Saved finding",
+            blocks=[{"kind": "paragraph", "claims": [{**claim, "qualification": qualification}]}],
         )
-        assert report.answer.qualification == qualification
-        common = report.answer.model_dump(include=set(Claim.model_fields))
+        assert report.blocks[0].claims[0].qualification == qualification
+        common = report.blocks[0].claims[0].model_dump(include=set(Claim.model_fields))
         assert Claim.model_validate(common).qualification == qualification
     schema = strict_schema(ReportDraft.model_json_schema())["$defs"]["ReportClaim"]
     assert "qualification" in schema["required"]
     assert schema["properties"]["qualification"]["type"] == "string"
     assert "minLength" not in schema["properties"]["qualification"]
-    assert "empty string" in schema["properties"]["qualification"]["description"]
+    optional = strict_schema(ReportDraft.model_json_schema(), require_all=False)
+    claim_schema = optional["$defs"]["ReportClaim"]
+    assert "qualification" not in claim_schema["required"]
+    assert claim_schema["properties"]["qualification"]["default"] == ""
+    unqualified = ReportDraft(title="Scope", blocks=[{"kind": "paragraph", "claims": [claim]}])
+    assert unqualified.blocks[0].claims[0].qualification == ""
 
 
 def test_superseded_directory_retains_original_object_and_detail_reader():

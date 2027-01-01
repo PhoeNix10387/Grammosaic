@@ -203,7 +203,7 @@ export function InquiryDossier({
               {!!other.length && (
                 <section className="graph-other-uses" aria-label="本题的其他用途">
                   <h4>本题的其他用途</h4>
-                  <p className="graph-note">{question?.clarification || "这些用途未列入图中判断的依据。"}</p>
+                  <p className="graph-note">{question?.clarification || "这里保留分析原先的用途。具体证据在本题中的作用见相应判断。"}</p>
                   <Purposes uses={other} work={work} visit={visit} />
                 </section>
               )}

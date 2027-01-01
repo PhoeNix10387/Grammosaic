@@ -17,6 +17,7 @@ from grammosaic.errors import NotFoundError
 
 from . import code
 from .assessment_views import write_assessment
+from .code_workspace import write_script
 from .sample_views import _json
 
 
@@ -85,8 +86,9 @@ def _anonymized(root, run, request, invoke, *, model=None):
         if run.workspace_snapshot:
             scripts = folder / "scripts"
             scripts.mkdir()
-            for helper in (root / "scripts").iterdir():
-                (scripts / helper.name).write_bytes(helper.read_bytes())
+            for name in run.workspace_snapshot.files:
+                source = code._safe_file(root / "scripts", name)
+                write_script(scripts, name, source.read_bytes())
             (work / "scripts").mkdir()
         for name in ["input.json", "files.json", "script"]:
             (work / name).touch()

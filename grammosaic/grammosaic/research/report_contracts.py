@@ -2,8 +2,9 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, JsonValue, PrivateAttr, field_validator
+from pydantic import BaseModel, Field, JsonValue, PrivateAttr, ValidationError, field_validator
 
+from grammosaic.errors import ConflictError
 from grammosaic.research.delegations import ResearchDelegation
 from grammosaic.research.judgment_state import ReviewCause
 from grammosaic.research.memory_contracts import MemoryEntry
@@ -78,6 +79,31 @@ class ProgressReport(_ReportWithEvidence):
     html: str
     materials: ReportMaterials
     _checked_caption_changes: dict | None = PrivateAttr(default=None)
+
+
+def editable_report(payload):
+    """Rebuild only editions whose frozen readings still have their original addresses."""
+    message = (
+        "无法核对这版报告的材料或读数位置。请查看原版 HTML，"
+        "选择材料完整的版本继续修订或导出。"
+    )
+    try:
+        report = ProgressReport.model_validate(payload)
+    except ValidationError as exc:
+        raise ConflictError(message) from exc
+    materials = report.materials
+    draft = ReportDraft.from_saved(
+        materials.narrative, citations=materials.judgment_citations
+    )
+    if science := materials.science:
+        paths = {path for path, _ in draft.located_parts()}
+        # Supplements select by these exact addresses. Losing even one use
+        # would silently change which passages a reading supports.
+        if any(not r.uses or not paths.issuperset(r.uses) for r in science.results) or any(
+            not e.passages or not paths.issuperset(e.passages) for e in science.editions
+        ):
+            raise ConflictError(message)
+    return report, draft
 
 
 class ReportPreview(ReportSummary):

@@ -6,7 +6,7 @@ from pydantic import Field
 
 from grammosaic.platform.contracts import Model
 from grammosaic.research.claims import ClaimBasis, ScopeBasis
-from grammosaic.research.judgment_state import JudgmentKind
+from grammosaic.research.judgment_state import ArgumentRole, JudgmentKind
 from grammosaic.research.memory_contracts import record_reading
 from grammosaic.research.objects import ChoiceOrigin, RecordTarget
 
@@ -38,6 +38,8 @@ class GraphPosition(Model):
     scope_basis: ScopeBasis = "unspecified"
     scope_limit: str | None = Field(default=None, exclude_if=lambda value: value is None)
     researcher_confirmed: bool = False
+    argument_roles: list[ArgumentRole] = Field(default_factory=list, exclude_if=lambda v: not v)
+    argument_analysis_ids: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
 class GraphFinding(Model):
@@ -55,6 +57,7 @@ class GraphFinding(Model):
     analysis_ids: list[str]
     cited_analysis_ids: list[str]
     cited_records: list[str]
+    challenges_record_ids: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     comparisons: list[GraphComparison] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
@@ -115,6 +118,8 @@ def graph_findings(analyses, entries, *, grouped):
                 scope_basis=use.scope_basis,
                 scope_limit=use.scope_limit,
                 researcher_confirmed=use.researcher_confirmed,
+                argument_roles=use.argument_roles,
+                argument_analysis_ids=sorted(linked(item.source for item in use.evidence_roles)),
             )
             for use in entry.question_uses
             if use.status != "history"
@@ -143,7 +148,7 @@ def graph_findings(analyses, entries, *, grouped):
             evidence_scope=entry.evidence_scope,
             readings=[
                 target for target in entry.evidence_objects
-                if target.kind in {"passage", "code"} or target.source_record or (
+                if target.kind in {"passage", "code", "observation"} or (
                     target.kind == "common_sample" and target.sample_reading
                     and target.sample_reading.axes and not target.sample_reading.cell
                     and target.sample_reading.member_index is None
@@ -155,10 +160,12 @@ def graph_findings(analyses, entries, *, grouped):
             cited_records=list(
                 dict.fromkeys(
                     [
-                        *(t.id for t in entry.evidence_objects if t.kind == "record"),
+                        *(t.id for t in entry.evidence_objects if t.kind == "record"
+                          and t.id not in entry.challenges_record_ids),
                         *entry.related_record_ids,
                     ]
                 )
             ),
+            challenges_record_ids=entry.challenges_record_ids,
             comparisons=[comparison_reading(i, c) for i, c in enumerate(entry.key_comparisons)],
         )

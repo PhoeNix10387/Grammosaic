@@ -214,24 +214,36 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
                 closure_record_id=artifact(f, final, "research.record.save")["data"]["value"]["id"],
                 report={
                     "title": "Discovered relationship report",
-                    "process": [
-                        claim("Discovered and explored the original materials before counting.")
-                    ],
-                    "findings": [
+                    "blocks": [
                         {
-                            "title": "Saved relationship",
-                            "claim": claim("The saved relationship is shown below."),
-                            "artifacts": [{"run_id": run.id, "name": "pairs.csv"}],
-                        }
+                            "kind": "paragraph",
+                            "claims": [
+                                {
+                                    **claim(
+                                        "The bounded question has a saved result; "
+                                        "further jobs are not justified."
+                                    ),
+                                    "basis": "researcher_decision",
+                                }
+                            ],
+                        },
+                        {
+                            "kind": "paragraph",
+                            "claims": [
+                                claim(
+                                    "Discovered and explored the original materials "
+                                    "before counting."
+                                )
+                            ],
+                        },
+                        {"kind": "heading", "title": "Saved relationship"},
+                        {
+                            "kind": "paragraph",
+                            "claims": [claim("The saved relationship is shown below.")],
+                        },
+                        {"kind": "artifact", "run_id": run.id, "name": "pairs.csv"},
+                        {"kind": "paragraph", "claims": [claim("The study data are synthetic.")]},
                     ],
-                    "limitations": [claim("The study data are synthetic.")],
-                    "answer": {
-                        **claim(
-                            "The bounded question has a saved result; "
-                            "further jobs are not justified."
-                        ),
-                        "basis": "researcher_decision",
-                    },
                 },
             ),
             lambda: step("workspace.report.read", report_id=draft_id(), reading="body"),
@@ -271,13 +283,13 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
     assert count > 0
     assert f"observed,{count}" in artifact(f, final, "code.artifact")["data"]["value"]["content"]
     assert "observed" in report["html"] and "Saved relationship" in report["html"]
-    assert report["materials"]["narrative"]["findings"][0]["artifacts"][0]["run_id"] == run.id
+    assert report["materials"]["narrative"]["blocks"][4]["run_id"] == run.id
     assert (
         report["materials"]["closure_record_id"]
         == artifact(f, final, "research.record.save")["data"]["value"]["id"]
     )
     assert "Measurement validity and causality remain unknown." in report["html"]
-    assert report["materials"]["narrative"]["findings"][0]["claim"]["evidence_refs"]
+    assert report["materials"]["narrative"]["blocks"][3]["claims"][0]["evidence_refs"]
     assert "Discovered and explored the original materials before counting." in report["html"]
     assert correction.json()["requirements"][0]["origin"]["actor"] == "user"
     assert submitted == [initial, final]

@@ -431,7 +431,16 @@ def recent_history(
             selected_attempt = or_(
                 EventRow.task_id != turn["task_id"], EventRow.generation == turn["generation"]
             )
-        branch = TaskRow.id.in_({task_id, *parents}) if branch_only else true()
+        # A stateless recovery can revisit either side of an explicit split. In that
+        # study the last few messages by time no longer describe a single dialogue.
+        # Evidence deliberately cited across discussions remains available.
+        scoped = branch_only or session.scalar(
+            select(TaskRow.id).where(
+                TaskRow.research_id == research_id,
+                TaskRow.payload["request"]["new_discussion"].as_boolean().is_(True),
+            ).limit(1)
+        ) is not None
+        branch = TaskRow.id.in_({task_id, *parents}) if scoped else true()
         branch = and_(branch, selected_attempt)
         starts = list(
             session.scalars(
@@ -502,6 +511,12 @@ def recent_history(
                     assistant_history(research_id),
                     EventRow.id < before,
                     or_(EventRow.id >= adjacent_start, TaskRow.id.in_(ancestors)),
+                    # Native web replay includes later messages in the same turn.
+                    # Review calls are private even when the parent searched first.
+                    or_(
+                        EventRow.payload["kind"].as_string() != "model_completed",
+                        EventRow.payload["data"]["review_id"].as_string().is_(None),
+                    ),
                     or_(
                         EventRow.payload["kind"].as_string().in_(VISIBLE | {"model_completed"}),
                         and_(

@@ -134,6 +134,7 @@ def preflight():
         "session_lifetime_hours": config.session_lifetime_hours,
         "browser_origins": sorted(config.extra_browser_origins),
         "web_provider": config.web_provider,
+        "public_software": config.public_software,
         "calculation_slots": config.calculation_slots,
         "numerical_threads": {
             name: os.environ.get(name) for name in

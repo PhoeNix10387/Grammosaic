@@ -10,6 +10,7 @@ from grammosaic.research.objects import ChoiceOrigin, Operation, RecordTarget
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 JudgmentKind = Literal["hypothesis", "observation", "interpretation"]
+ArgumentRole = Literal["support", "limit", "challenge"]
 Reading = Literal["current", "pending", "history"]
 ResearcherInstruction = Annotated[
     Text,
@@ -34,6 +35,37 @@ class QuestionAdoption(Model):
     )
 
 
+class EvidenceRole(Model):
+    """What one exact observation contributes to this claim in this question."""
+
+    source: RecordTarget = Field(
+        description="Original location, including the cited rows, marks or passage when known."
+    )
+    role: ArgumentRole
+    reason: Text = Field(description="How this observation bears on the claim.")
+    scope: Text | None = Field(default=None, exclude_if=lambda v: v is None)
+    impact: Text | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="Which part of the interpretation this changes or leaves intact.",
+    )
+    distinguish_by: Text | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="An observable difference that would discriminate the explanations.",
+    )
+
+
+class EvidencePosition(EvidenceRole):
+    decision_id: str
+    origin: ChoiceOrigin
+    instruction: str | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+def remaining_evidence(originals, roles):
+    """A classified position has one reader even if its original was already cited."""
+    located = {item.source.location_key() for item in roles}
+    return [item for item in originals if not located or item.location_key() not in located]
+
+
 class QuestionApplication(Model):
     kind: Literal["apply"]
     question_id: str
@@ -45,6 +77,7 @@ class QuestionApplication(Model):
         default=None,
         description="Question concepts used for interpretation. [] for a purely descriptive claim.",
     )
+    evidence_roles: list[EvidenceRole] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
 class QuestionAssessment(Model):
@@ -60,6 +93,10 @@ class QuestionAssessment(Model):
     addressed: list[str] = Field(
         default_factory=list,
         description="Only the specific outstanding changes examined in this assessment.",
+    )
+    evidence_roles: list[EvidenceRole] = Field(
+        default_factory=list, exclude_if=lambda v: not v,
+        description="New grounds for this challenge, retain or narrow decision only.",
     )
 
 
@@ -191,6 +228,20 @@ class QuestionUse(Model):
     causes: list[ReviewCause] = Field(default_factory=list)
     predecessor: str | None = None
     successor: str | None = None
+    evidence_roles: list[EvidencePosition] = Field(default_factory=list, exclude_if=lambda v: not v)
+
+    @property
+    def argument_roles(self):
+        return list(dict.fromkeys(item.role for item in self.evidence_roles))
+
+    @property
+    def citation_limit(self):
+        """Keep the precise boundary in force when a passage cites this use."""
+        notes = [self.scope_limit]
+        for item in self.evidence_roles:
+            if item.role == "limit":
+                notes.extend([item.scope, item.impact or item.reason])
+        return "\n".join(dict.fromkeys(filter(None, notes))) or None
 
     def explanation(self, *, first_cause_only=False):
         """A later review reason never takes the place of a restriction on use."""
@@ -199,6 +250,15 @@ class QuestionUse(Model):
         if self.scope_limit:
             reasons.append(self.scope_limit)
         return "\n".join(dict.fromkeys(reasons))
+
+
+class RecordObjection(Model):
+    """An open objection to a record or its predecessor, without a local decision."""
+
+    record_id: str
+    summary: str
+    origin: ChoiceOrigin | None = Field(default=None, exclude_if=lambda v: v is None)
+    challenges_record_ids: list[str]
 
 
 class QuestionAnswer(QuestionUse):
@@ -211,6 +271,9 @@ class QuestionAnswer(QuestionUse):
     statement: str
     qualification: str | None = None
     evidence: list[RecordTarget] = Field(default_factory=list)
+    record_objections: list[RecordObjection] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
 
 
 class JudgmentTransition(Model):
@@ -228,7 +291,7 @@ class JudgmentReading(Model):
     adoption: QuestionChange | None = None
     knowledge: list[QuestionChange] = Field(default_factory=list,exclude_if=lambda value:not value)
     answers: list[QuestionAnswer]
-    has_comparison: bool = False
+    has_judgment_changes: bool = False
     transitions: list[JudgmentTransition] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )

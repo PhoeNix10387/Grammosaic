@@ -121,15 +121,16 @@ print(len(values))
         narrative=ReportDraft.model_validate(
             {
                 "title": "Original file report",
-                "answer": claim,
-                "findings": [
+                "blocks": [
+                    {"kind": "paragraph", "claims": [claim]},
+                    {"kind": "heading", "title": "Total"},
+                    {"kind": "paragraph", "claims": [claim]},
                     {
-                        "title": "Total",
-                        "claim": claim,
-                        "artifacts": [
-                            {"run_id": run["id"], "name": "summary.csv", "caption": "Actual table"}
-                        ],
-                    }
+                        "kind": "artifact",
+                        "run_id": run["id"],
+                        "name": "summary.csv",
+                        "caption": "Actual table",
+                    },
                 ],
             }
         ),

@@ -61,6 +61,49 @@ function Evidence({ research, targets }: { research: string; targets?: Location[
   );
 }
 
+const roleNames = { support: "支持", limit: "限制", challenge: "质疑" };
+
+function proposer(origin: S["ChoiceOrigin"], instruction?: string | null) {
+  return instruction ? "助手按研究者指示记录" : origin.actor === "user" ? "研究者" : "助手";
+}
+
+function EvidenceRoles({ research, items, historical = false, expanded = false }: {
+  research: string;
+  items?: (S["EvidenceRole"] | S["EvidencePosition"])[];
+  historical?: boolean;
+  expanded?: boolean;
+}) {
+  if (!items?.length) return null;
+  const labels = new Set(items.map(item => roleNames[item.role]));
+  return (
+    <details className="judgment-roles" open={expanded}>
+      <summary>{historical ? "当时的依据" : "本题的依据"}　{[...labels].join("、")}</summary>
+      {items.map((item, i) => (
+        <div key={i} data-role={item.role}>
+          <div className="judgment-when">
+            <strong>{roleNames[item.role]}</strong>
+            {"origin" in item && <>
+              {proposer(item.origin, item.instruction)}
+              {item.origin.message_event_id && (
+                <TraceButton research={research}
+                  target={{ kind: "message", id: String(item.origin.message_event_id) }}
+                  label="研究原话" />
+              )}
+            </>}
+            <Evidence research={research} targets={[item.source]} />
+          </div>
+          <p>{item.reason}</p>
+          {item.scope && <p className="judgment-limit">适用范围　{item.scope}</p>}
+          {item.impact && <p className="judgment-limit">影响的推断　{item.impact}</p>}
+          {item.distinguish_by && <p className="judgment-limit">如何区分　{item.distinguish_by}</p>}
+          {"instruction" in item && item.instruction &&
+            <p className="judgment-limit">研究者原话　{item.instruction}</p>}
+        </div>
+      ))}
+    </details>
+  );
+}
+
 function Review({
   research,
   answer,
@@ -218,16 +261,21 @@ function Statement({ answer, historical = false }: { answer: Answer; historical?
 }
 
 function Current({
+  selected,
   research,
   answer,
   refresh,
 }: {
+  selected: boolean;
   research: string;
   answer: Answer;
   refresh: () => void;
 }) {
   const pending = answer.status === "pending";
   const scope = judgmentScope(answer);
+  // Compare the complete saved locator, including the exact rows, marks and version.
+  const explained = new Set(answer.evidence_roles?.map(item => JSON.stringify(item.source)));
+  const otherEvidence = answer.evidence?.filter(item => !explained.has(JSON.stringify(item)));
   return (
     <article className="judgment-statement" data-status={answer.status} data-finding={answer.record_id}>
       <div className="judgment-heading">
@@ -243,7 +291,7 @@ function Current({
       {answer.causes?.map((cause) => (
         <div key={cause.id} className="judgment-cause">
           {cause.reason}
-          {cause.source && cause.kind !== "condition" && (
+          {cause.source && cause.kind !== "condition" && !explained.has(JSON.stringify(cause.source)) && (
             <TraceButton research={research} target={cause.source} label="查看变动依据" />
           )}
         </div>
@@ -258,8 +306,25 @@ function Current({
       {answer.decision === "retain" && answer.reason !== answer.scope_limit && (
         <p className="judgment-limit">保留理由　{answer.reason}</p>
       )}
+      <EvidenceRoles research={research} items={answer.evidence_roles} expanded={selected} />
+      {!!answer.record_objections?.length && (
+        <details className="judgment-roles">
+          <summary>原判断中的未决异议（{answer.record_objections.length}）</summary>
+          {answer.record_objections.map(item => (
+            <div key={item.record_id} data-role="challenge">
+              <div className="judgment-when">
+                {item.origin && proposer(item.origin)}
+                {!item.challenges_record_ids.includes(answer.record_id) && "针对早期版本"}
+                <TraceButton research={research}
+                  target={{ kind: "record", id: item.record_id }} label="查看异议原文" />
+              </div>
+              <p>{item.summary}</p>
+            </div>
+          ))}
+        </details>
+      )}
       <footer>
-        <Evidence targets={answer.evidence} research={research} />
+        <Evidence targets={otherEvidence} research={research} />
         <Review key={answer.decision_id} research={research} answer={answer} refresh={refresh} />
       </footer>
     </article>
@@ -318,7 +383,7 @@ function History({
       <>
         <div className="judgment-when">
           <strong>{d.kind === "pairing" ? ({adopt:"采用配对方案",reject:"不采用配对方案",defer:"暂不决定配对",compare:"仅作配对比较",withdraw:"撤回采用的配对方案"})[d.disposition] : verbs[d.kind]}</strong>
-          {origin.actor === "user" ? "研究者" : "助手"}
+          {proposer(origin, change.instruction)}
           <time dateTime={change.created_at}>
             {new Date(change.created_at).toLocaleString("zh-CN", {
               month: "numeric",
@@ -351,6 +416,9 @@ function History({
           </p>
         )}
         <p className="judgment-reason">{change.reason}</p>
+        {change.instruction && <p className="judgment-limit">研究者原话　{change.instruction}</p>}
+        {"evidence_roles" in d &&
+          <EvidenceRoles research={research} items={d.evidence_roles} historical />}
         {comparison &&
           trigger?.map(
             (e) =>
@@ -421,6 +489,7 @@ function History({
               </div>
             ))}
           <Statement answer={a} />
+          <EvidenceRoles research={research} items={a.evidence_roles} />
           <Evidence research={research} targets={a.evidence} />
         </article>
       ))}
@@ -507,6 +576,7 @@ export function QuestionJudgments({
   const statement = (answer: Answer) => (
     <Current
       key={answer.record_id}
+      selected={answer === selected}
       research={research}
       answer={answer}
       refresh={onSaved ?? read.retry}
@@ -517,7 +587,7 @@ export function QuestionJudgments({
       <div className="judgment-tools">
         <nav aria-label="查看判断与变化">
           {(Object.keys(modes) as (keyof typeof modes)[])
-            .filter((key) => key !== "changes" || view?.has_comparison !== false)
+            .filter((key) => key !== "changes" || view?.has_judgment_changes !== false)
             .map((key) => (
               <button
                 type="button"

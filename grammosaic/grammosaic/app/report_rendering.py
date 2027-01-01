@@ -57,7 +57,7 @@ def _pending_notes(entry):
             yield "<p>" + text(reason) + "</p>"
 
 
-def render_records(records, *, summary_only=False, heading="研究记录与解释"):
+def render_records(records):
     embedded_checks = {
         check.record_id
         for entry in records
@@ -81,7 +81,7 @@ def render_records(records, *, summary_only=False, heading="研究记录与解�
             and not entry.limitations
         )
     ]
-    parts = ["<h2>" + text(heading) + "</h2>"]
+    parts = ["<h2>研究记录与解释</h2>"]
     for retired, heading in ((False, "已保存记录"), (True, "不再采用的解释与理由")):
         selected = [item for item in records if (item.action == "retire") == retired]
         if not selected:
@@ -98,17 +98,10 @@ def render_records(records, *, summary_only=False, heading="研究记录与解�
                 parts.append("<p>" + label + "</p>")
             if item.research_question:
                 parts.append("<p>研究问题：" + text(item.research_question) + "</p>")
-            parts.append(
-                render_prose(
-                    (item.summary or item.content or item.text)
-                    if summary_only
-                    else (item.content or item.text)
-                )
-            )
+            parts.append(render_prose(item.content or item.text))
             parts.extend(_pending_notes(item))
             if item.qualification:
-                label = "记录中的判断适用范围：" if summary_only else "限定："
-                parts.append("<p>" + label + text(item.qualification) + "</p>")
+                parts.append("<p>限定：" + text(item.qualification) + "</p>")
             if item.limitations:
                 parts.append("<p>原分析限制：" + text("；".join(item.limitations)) + "</p>")
             if item.reconsider_when:

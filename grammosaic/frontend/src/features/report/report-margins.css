@@ -128,11 +128,18 @@ body .reading-change[data-state=unresolved] {
 }
 
 /* Reader controls live outside the citation markers that refresh independently. */
+body .revision-notes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+  margin: .45rem 0 .8rem;
+}
 body small.revision-note,
 body button.revision-note {
   display: block;
   width: fit-content;
-  margin: .45rem 0 .8rem;
+  margin: 0;
   padding: .12rem .65rem;
   background: #f3f6ef;
   color: #1b675c;

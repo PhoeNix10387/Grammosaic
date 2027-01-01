@@ -31,12 +31,33 @@ from grammosaic.research.code_workspace import WorkspaceReplacement
 from grammosaic.research.evidence_readings import original_evidence_location, resolve
 from grammosaic.research.objects import CodeReference
 from grammosaic.research.operation_basis import OperationBasis
+from grammosaic.research.project_execution import ProjectCommand
 from grammosaic.research.shelf_delivery import ExistingShelfItem
 
 _STDOUT_DESCRIPTION = (
     f"Return full stdout if at most {INLINE_CODE_CHARACTERS:,} characters. "
     "For longer logs, detail_reads.stdout opens the original."
 )
+
+
+def _input_runs(receipt):
+    """Trace transfer restrictions independently of the scientific citation.
+
+    Submitted code, a log page or an environment comparison can be a valid
+    input even when it cannot be cited as a completed finding. Use only the
+    original receipt, never an ID embedded in the selected text.
+    """
+    if receipt.get("status") != "ok":
+        return []
+    tool = receipt.get("tool")
+    if tool == "code.execute":
+        value = (receipt.get("data") or {}).get("value")
+        run = value.get("id") if isinstance(value, dict) else None
+        return [run] if run else []
+    if tool == "code.read":
+        args = receipt.get("input") or {}
+        return sorted({args.get("run_id"), args.get("compare_run_id")} - {None})
+    return []
 
 
 def table_basis(run_id, name, row_indices=None):
@@ -126,6 +147,14 @@ class CodeWorkspaceSelection(Model):
 
 
 class CodeExecute(Model):
+    project: ProjectCommand | None = Field(
+        default=None,
+        description="Instead of inline code or a workspace script, run argv in a disposable "
+        "copy of this exact revision under /work/project. cwd and paths are root-relative. "
+        "Set language for the runtime. New or changed files are saved automatically "
+        "as project/<root-relative path>. Do not copy them to /work/outputs. "
+        "A command never edits the stored revision.",
+    )
     operation_basis: OperationBasis | None = CodeCommand.model_fields["operation_basis"]
     cases: list[code_cases.CalculationCase] = CodeCommand.model_fields["cases"]
     case_keys: list[code_cases.CaseKey] | None = CodeCommand.model_fields["case_keys"]
@@ -136,26 +165,27 @@ class CodeExecute(Model):
     )
     title: str = Field(min_length=1)
     language: Literal["python", "r"] | None = Field(
-        default=None, description="Required for inline code. A saved script's extension sets its language.",
+        default=None, description="Required for inline code or a project command. "
+        "A saved workspace script's extension sets its language.",
     )
     code: str | None = Field(
         default=None,
         min_length=1,
-        description="Run in /work. Files directly under /work/outputs/ (outputs/) are saved "
+        description="Inline code runs in /work. Files under /work/outputs/ (outputs/) are saved "
         "and reusable by run ID and filename. Other files are temporary. For named scientific "
         "readings, optionally index the originals in *.science.json (analysis/computation).",
     )
     workspace_entry: str | None = Field(
         default=None,
         min_length=1,
-        description="Run a working file (optional folder/name). Continue its bound run for the "
+        description="Run a working file by relative path. Continue its bound run for the "
         "chosen analysis with that run's helpers and inputs. Named overrides replace or add "
         "bindings.",
     )
     workspace_snapshot: CodeWorkspaceSelection | None = Field(
         default=None,
-        description="Use instead of inline code. Pin every source file by its name and revision "
-        "from code.workspace, including the entry file.",
+        description="Pin every source file by relative path and revision from code.workspace, "
+        "including the entry file.",
     )
     inherit_inputs_from_run_id: str | None = Field(
         default=None,
@@ -168,7 +198,7 @@ class CodeExecute(Model):
         default=None,
         min_length=1,
         description="Repeat the saved program, helpers, inputs, science_choices, assessment and "
-        "cases in the current runtime. Omit all of those fields, even when unchanged. "
+        "cases only if the recorded environment matches. Omit those fields. "
         "Optional case_keys select existing cases. Leaves the working copy unchanged.",
     )
     fresh_inputs: bool = Field(
@@ -221,7 +251,7 @@ class CodeWorkspace(Model):
     name: str | None = Field(
         default=None,
         min_length=1,
-        description="Python or R filename, optionally folder/name. Only the basename is mounted.",
+        description="Python or R path relative to /work/scripts. Subdirectories are preserved.",
     )
     revision: str | None = Field(default=None, min_length=1, description="Exact revision to read.")
     start_line: int | None = Field(default=None, ge=1, description="First line to read, one-based.")
@@ -236,14 +266,14 @@ class CodeWorkspace(Model):
     )
     from_name: str | None = Field(
         default=None, min_length=1,
-        description="Workspace filename of the source revision.",
+        description="Relative path of the source revision.",
     )
     from_revision: str | None = Field(default=None, min_length=1)
 
 
 class CodeEdit(Model):
     name: str = Field(
-        min_length=1, description="Filename of the working script.",
+        min_length=1, description="Relative path of the working script.",
     )
     base_revision: str | None = Field(
         default=None, min_length=1,
@@ -274,11 +304,12 @@ class CodeRunTextRead(Model):
 class CodeRunRead(CodeRead):
     environment: bool = Field(
         default=False,
-        description="Read the full frozen execution manifest, including package versions.",
+        description="Inspect the frozen command, inputs, reported settings, outputs and software.",
     )
     compare_run_id: str | None = Field(
         default=None,
-        description="Return changes in scripts, inputs, declarations and runtime relative to this saved run.",
+        description="Compare recorded commands, inputs, settings, runtime and output files. "
+        "For estimate membership or weights use the contributing rows or named results.",
     )
     text: CodeRunTextRead | None = Field(
         default=None,
@@ -490,7 +521,7 @@ class CodeTools:
             destination["execute"] = {
                 "tool": "code.execute",
                 "arguments": {
-                    "title": value["name"], "language": value["language"],
+                    "title": value["name"][:200], "language": value["language"],
                     "workspace_snapshot": {
                         "entry": snapshot.entry,
                         "files": [
@@ -533,6 +564,12 @@ class CodeTools:
                 original, lambda root: self.saved_result(ctx, root), ref
             )
             if upstream:
+                # Retain the exact issued reference and the verified originating
+                # tool. An unresolved reader alone cannot authorize a transfer.
+                if origin_tool := upstream.get("tool"):
+                    sources[-1]["tool"] = origin_tool
+                if runs := _input_runs(upstream):
+                    sources[-1]["source_runs"] = runs
                 grants = code_images.evidence_dependencies(
                     self.service, ctx.owner, ctx.research_id, upstream
                 )
@@ -613,7 +650,7 @@ class CodeTools:
         if language is None and entry:
             language = "python" if entry.endswith(".py") else "r"
         if language is None:
-            raise InvalidInputError("Specify python or r for inline code.")
+            raise InvalidInputError("Specify python or r for the execution environment.")
         try:
             command = CodeCommand(
                 operation_id=ctx.code_operation_id or str(uuid4()),
@@ -624,6 +661,7 @@ class CodeTools:
                 title=args.title,
                 language=language,
                 code=args.code,
+                project=args.project,
                 workspace_snapshot=workspace_snapshot,
                 inherit_inputs_from_run_id=input_origin,
                 inputs=inputs,
@@ -703,9 +741,13 @@ class CodeTools:
             return code_images.directory(*scope, pairing_directory(*scope), "run_id")
 
         replacements = artifact_replacements(*scope)
-        items = [
-            self._code_directory(v.model_dump(mode="json"), replacements) for v in list_runs(*scope)
-        ]
+        items = []
+        for run in list_runs(*scope):
+            item = self._code_directory(run.model_dump(mode="json"), replacements)
+            if (item.get("progress") or {}).get("preview"):
+                item["progress"]["preview"].pop("text")
+                item["preview_read"] = {"tool": "code.read", "arguments": {"run_id": run.id}}
+            items.append(item)
         return code_images.directory(*scope, items, "id")
 
     @staticmethod
@@ -760,7 +802,7 @@ class CodeTools:
             if args.compare_run_id:
                 result = code_environment.compare(*scope, args.compare_run_id)
             else:
-                result = code_environment.describe(*scope)
+                result = code_environment.reconstruction(*scope)
             return code_images.receipt({"value": result}, grants)
 
         if args.text is not None:
@@ -969,7 +1011,12 @@ class CodeTools:
     def code_stop(self, ctx, args):
         from grammosaic.research.code import stop
 
-        value = stop(self.service, ctx.owner, ctx.research_id, args.run_id)
+        if not ctx.task_id or ctx.task_generation is None:
+            raise ToolFailure("invalid_authorization", "An active research task is required")
+        value = stop(
+            self.service, ctx.owner, ctx.research_id, args.run_id,
+            task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
+        )
         grants = code_images.run_dependencies(value)
         try:
             code_images.check(self.service, ctx.owner, ctx.research_id, grants)

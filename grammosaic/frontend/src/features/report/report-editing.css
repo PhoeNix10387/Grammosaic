@@ -42,6 +42,38 @@ dialog.modal.report-revision { width: min(960px, 92vw); max-height: min(88vh, 10
 .revision-pair p { white-space: pre-line; margin: 0; }
 .revision-pair > div + div { border-inline-start: 1px solid var(--color-border); padding-inline-start: 1.25rem; }
 .revision-pair small { color: var(--color-text-secondary); }
-.revision-pair > div + div small { color: var(--color-primary); }
+.revision-scope,
+.edition-changes h3 label {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  width: fit-content;
+  cursor: pointer;
+}
+.revision-scope {
+  flex-wrap: wrap;
+  gap: .25rem 1rem;
+  margin-bottom: .75rem;
+  cursor: auto;
+}
+.revision-scope,
+.revision-manual,
+.revision-count { font-size: var(--text-control); }
+.revision-count { margin-inline-end: auto; }
+.edition-changes h3 input {
+  accent-color: var(--color-primary);
+  min-height: 0;
+  margin: 0;
+}
+.edition-changes section:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+.edition-changes .revision-manual, .edition-changes [role=alert] {
+  background: var(--color-emphasis-surface);
+  color: var(--color-text);
+  margin: 0 0 .5rem;
+  padding: .35rem .65rem;
+}
 .revision-references button { padding-inline: 0; text-align: start; overflow-wrap: anywhere; }
 @media (max-width: 720px) { .revision-pair { grid-template-columns: 1fr; gap: 1rem; } }

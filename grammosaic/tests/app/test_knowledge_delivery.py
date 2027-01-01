@@ -260,7 +260,7 @@ def test_study_contrast_to_report_even_on_reread(study):
     )
     reread = call("evidence.result", result_ref=item.result_ref + "#/data/value")
     report = draft(reread.result_ref)
-    report["answer"]["basis"] = "program_fact"
+    report["blocks"][0]["claims"][0]["basis"] = "program_fact"
     generated = call("workspace.report.generate", report=report)
     identity = generated.data["value"]["report_id"]
     before = read_report(f.service, f.owner, f.id, identity)

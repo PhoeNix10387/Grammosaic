@@ -100,7 +100,14 @@ def test_authored_report_excludes_invalid_judgments_but_preserves_record_snapsho
         ],
         narrative=ReportDraft(
             title="研究报告",
-            answer=dict(text="当前答复", basis="inference", qualification="", evidence_refs=[]),
+            blocks=[
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        dict(text="当前答复", basis="inference", qualification="", evidence_refs=[])
+                    ],
+                }
+            ],
         ),
     )
     before = materials.model_dump(mode="json")
@@ -169,19 +176,29 @@ def test_report_retains_current_scientific_uncertainties_without_repeating_closu
         closure_record_id="closure",
         narrative=ReportDraft(
             title="Current report",
-            answer=dict(
-                text="Authored answer",
-                basis="inference",
-                qualification="Original scope",
-                evidence_refs=[],
-            ),
-            limitations=[
-                dict(
-                    text="Authored limitation",
-                    basis="inference",
-                    qualification="",
-                    evidence_refs=[],
-                )
+            blocks=[
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        dict(
+                            text="Authored answer",
+                            basis="inference",
+                            qualification="Original scope",
+                            evidence_refs=[],
+                        )
+                    ],
+                },
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        dict(
+                            text="Authored limitation",
+                            basis="inference",
+                            qualification="",
+                            evidence_refs=[],
+                        )
+                    ],
+                },
             ],
         )
         if authored
@@ -237,9 +254,19 @@ def test_narrative_does_not_present_incomplete_or_invalid_closure_as_finished(st
         closure_record_id="closure",
         narrative=ReportDraft(
             title="Report",
-            answer=dict(
-                text="Authored answer", basis="inference", qualification="", evidence_refs=[]
-            ),
+            blocks=[
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        dict(
+                            text="Authored answer",
+                            basis="inference",
+                            qualification="",
+                            evidence_refs=[],
+                        )
+                    ],
+                }
+            ],
         ),
     )
     html = render_report(materials).html
@@ -291,15 +318,29 @@ def test_authored_report_does_not_append_current_or_pending_records():
         delegations=[],
         records=[
             MemoryEntry(
-                id="old", kind="evidence", record_type="finding",
-                text="Every family has the same relationship.", status="superseded",
+                id="old",
+                kind="evidence",
+                record_type="finding",
+                text="Every family has the same relationship.",
+                status="superseded",
             ),
             current,
         ],
         narrative=ReportDraft(
             title="Interim report",
-            answer=dict(text="Current limited answer", basis="inference", qualification="",
-                        evidence_refs=[]),
+            blocks=[
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        dict(
+                            text="Current limited answer",
+                            basis="inference",
+                            qualification="",
+                            evidence_refs=[],
+                        )
+                    ],
+                }
+            ],
         ),
     )
     before = materials.model_dump(mode="json")
@@ -366,8 +407,8 @@ def test_pending_causes_follow_the_cited_question_only():
     assert "「总体」待核实" not in html and "已撤回" not in html
     assert "工作材料已改变。" not in html and "private-" not in html
     citations = [
-        ReportCitation(claim_path=use.question, record_id=entry.id, question_id=use.question_id)
-        for use in entry.question_uses[:2]
+        ReportCitation(claim_path=f"p_{i:016x}", record_id=entry.id, question_id=use.question_id)
+        for i, use in enumerate(entry.question_uses[:2], start=1)
     ]
     updates = judgment_updates(citations, [entry])
     assert set(updates) == {citations[1].key}
@@ -393,7 +434,7 @@ def test_unassigned_judgment_combines_fact_and_other_pending_reasons_once():
             ),
         )],
     )
-    citation = ReportCitation(claim_path="answer", record_id=entry.id)
+    citation = ReportCitation(claim_path="p_0000000000000001", record_id=entry.id)
     update = judgment_updates([citation], [entry])[citation.key]
     for value in (render_records([entry]), update.reason):
         for reason in ("原件无法读取。", "原表已更正。", "依据已修订。", "仍需核对组内样本。"):
@@ -457,22 +498,30 @@ def test_report_hides_objection_only_when_all_challenged_findings_are_checked():
 
     def local_notes(identity):
         # Inspect the published use, excluding the report-wide discussion.
-        materials.judgment_citations = [ReportCitation(record_id=identity, claim_path="answer")]
         materials.evidence = []
         materials.narrative = ReportDraft(
             title="Two findings",
-            answer=dict(
-                text="The pooled comparison remains.",
-                basis="inference",
-                qualification="Pooled sample only.",
-                evidence_refs=["read#/data/value"],
-                judgment_uses=[{"record_id": identity}],
-            ),
+            blocks=[
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        dict(
+                            text="The pooled comparison remains.",
+                            basis="inference",
+                            qualification="Pooled sample only.",
+                            evidence_refs=["read#/data/value"],
+                            judgment_uses=[{"record_id": identity}],
+                        )
+                    ],
+                }
+            ],
         )
+        path = materials.narrative.blocks[0].claims[0].id
+        materials.judgment_citations = [ReportCitation(record_id=identity, claim_path=path)]
         doc = BeautifulSoup(render_narrative(materials, "today"), "html.parser")
-        answer = doc.select_one("#research-answer")
+        answer = doc.find(id=path)
         assert answer.select_one("[data-cited-judgment]")["data-cited-judgment"] == identity
-        return answer.get_text()
+        return doc.select_one(".report-article").get_text()
 
     assert concern["question"] not in local_notes("first")
     assert concern["question"] in local_notes("second")

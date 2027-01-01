@@ -5,13 +5,21 @@ import re
 from dataclasses import replace
 from uuid import NAMESPACE_URL, uuid5
 
-from grammosaic.assistant.tools.capability_routes import OBJECT_READERS, TABLE_BASIS
+from grammosaic.assistant.tools.capability_routes import (
+    OBJECT_READERS,
+    TABLE_BASIS,
+    WORKSPACE_OVERVIEW,
+)
 from grammosaic.assistant.tools.selection_bindings import (
     allow_selection,
     resolve_basis,
     resolve_selection,
 )
-from grammosaic.assistant.tools.types import CODE_WORKSPACE_READ_ACTIONS, CODE_WRITES
+from grammosaic.assistant.tools.types import (
+    CODE_WORKSPACE_READ_ACTIONS,
+    CODE_WRITES,
+    REPORT_SUGGESTION_FIELDS,
+)
 from grammosaic.assistant.workflows.advice import native_choice_schema
 from grammosaic.assistant.workflows.tabular_feedback import complete_upload_page
 
@@ -119,6 +127,15 @@ def computation_inputs(reading):
             file = reading.get("file") or reading.get("value") or reading
             if not _tabular_upload(file):
                 continue
+        elif kind == "project_file":
+            project = reading.get("project") or {}
+            if (
+                key != "complete_file" or not isinstance(reading.get("text"), str)
+                or not project.get("id") or project["id"] != mount.get("project_id")
+                or project.get("revision") != mount.get("revision")
+                or (reading.get("member") or {}).get("path") != mount.get("path")
+            ):
+                continue
         elif kind == "artifact" and mount.get("artifact_name"):
             if not mount["artifact_name"].lower().endswith((".csv", ".tsv", ".xlsx")):
                 continue
@@ -145,7 +162,11 @@ def computation_inputs(reading):
         and isinstance(run := reading.get("run_read"), dict) and run.get("tool") == "code.read"
         and isinstance(read := reading.get("read"), dict) and read.get("tool") == "code.artifact"
     ):
-        kinds.add("script")
+        project = reading.get("project_read")
+        if isinstance(project, dict) and project.get("tool") == "research.files":
+            kinds.add("project")
+        else:
+            kinds.add("script")
     if any(
         isinstance(item, dict) and (item.get("mount_again") or {}).get("kind") == "run_input"
         for item in reading.get("resolved_files") or ()
@@ -178,6 +199,7 @@ def receipt_inputs(receipt, *, defer_upload=False):
             return {"knowledge"}
         return set()
     if receipt.get("tool") not in {
+        "project.inspect", "project.edit", "code.execute",
         "workspace.reference", "code.artifact", "research.files", "code.read", "exploration.sample",
         "web.import_data",
     } or receipt.get("status") != "ok":
@@ -188,7 +210,14 @@ def receipt_inputs(receipt, *, defer_upload=False):
         and isinstance(value, dict) and complete_upload_page(value)
     ):
         return set()
+    if receipt["tool"] == "code.execute":
+        return {"project"} if isinstance(value, dict) and value.get("project") else set()
     kinds = computation_inputs(value)
+    if receipt["tool"] in {"project.inspect", "project.edit"} or (
+        receipt["tool"] in {"research.files", "code.read"} and isinstance(value, dict)
+        and value.get("project")
+    ):
+        kinds.add("project")
     if receipt.get("tool") == "code.read":
         if receipt.get("table_mounts"):
             kinds.add("artifact")
@@ -214,6 +243,7 @@ _VIEW_GROUPS = frozenset({
 })
 _ACTION_SLOTS = frozenset({
     "read", "read_match", "next_search", "workspace_import", "other_saved_runs",
+    "project_read", "diff_read",
     "all_matches", "outline", "expand", "public_source_directory",
     "designs", "runs", "report", "details",
 })
@@ -286,9 +316,51 @@ def _receipt_views(receipt):
         yield from _views(data.get("items"))
     if tool == "workspace.read" and isinstance(data.get("evidence"), dict):
         yield from _views(data["evidence"].get("original"))
+    if tool == "workspace.read" and isinstance(audit := data.get("audit"), dict):
+        yield from _views(audit.get("items"))
+    if tool == "workspace.report.read" and isinstance(body, dict):
+        reading = (receipt.get("input") or {}).get("reading")
+        yield from _views(body.get("recorded_disagreements"))
+        if reading == "audit":
+            yield from _views(body.get("items"))
+            yield from _views(body.get("current_request"))
+            yield from _views(body.get("commissions"))
+        elif reading == "trace":
+            for section in (
+                "evidence", "results", "comparisons", "editions", "unassigned_run_diagnostics",
+            ):
+                yield from _views(body.get(section))
+            for judgment in _views(body.get("judgments")):
+                yield judgment
+                yield from _views(judgment.get("update"))
+                for finding in _views(judgment.get("finding")):
+                    yield from _views(finding.get("original_reads"))
+                    yield from _views(finding.get("reads"))
     if tool == "workspace.read" and isinstance(judgments := data.get("judgments"), dict):
         yield judgments
-        yield from _views(judgments.get("answers"))
+        for answer in _views(judgments.get("answers")):
+            yield answer
+            yield from _views(answer.get("evidence_roles"))
+            yield from _views(answer.get("record_objections"))
+
+
+def _workspace_projection(requests):
+    """Keep every issued address callable, including mixed audit and table reads."""
+    group = WORKSPACE_OVERVIEW
+    for request in requests:
+        part = request.get("part", "overview")
+        if part in ("overview", "audit", "inquiry", "judgments") and not (
+            "target" in request or "member_offset" in request
+        ):
+            continue
+        target = request.get("target")
+        if (
+            part != "evidence" or not isinstance(target, dict) or target.get("kind") != "code"
+            or {"member_focus", "sample_reading", "source_record"}.intersection(target)
+        ):
+            return None
+        group = TABLE_BASIS
+    return group
 
 
 def direct_readers(permitted, *projections, selected=None):
@@ -368,23 +440,33 @@ def direct_readers(permitted, *projections, selected=None):
                     names.add("code.read")
                 if any(i.get("artifacts") or i.get("artifact_name") for i in _views(items)):
                     names.add("code.artifact")
-    if selected is not None and workspace_reads and "workspace.read" in allowed and all(
-        request.get("part") == "evidence"
-        and isinstance(target := request.get("target"), dict)
-        and target.get("kind") == "code"
-        and not {"member_focus", "sample_reading", "source_record"}.intersection(target)
-        for request in workspace_reads
+    if (
+        selected is not None
+        and workspace_reads
+        and "workspace.read" in allowed
+        and (group := _workspace_projection(workspace_reads))
     ):
-        selected.append(TABLE_BASIS)
+        selected.append(group)
     return sorted(names & allowed)
 
 
 class NativeBindings:
     """Domain bindings shared by schema publication and validated host invocation."""
 
+    operation_limits = frozenset()
+
     @property
     def workspace_read_only(self):
-        return self.requirements.background_delivery
+        return self.requirements.background_delivery or "edit" in self.operation_limits
+
+    @property
+    def no_calculations(self):
+        return self.requirements.background_delivery or "compute" in self.operation_limits
+
+    @property
+    def report_suggestions_only(self):
+        limits = self.operation_limits
+        return "report" in limits and "report_suggestion" not in limits
 
     @property
     def code_writes(self):
@@ -395,8 +477,27 @@ class NativeBindings:
     def model_tool(self, name):
         """Use the same permissions for the unopened index and the opened contract."""
         tool = self.tools.tools[name]
-        if not self.workspace_read_only:
+        if name == "workspace.report.generate" and self.report_suggestions_only:
+            return replace(
+                tool, discovery_summary="Propose local report changes for researcher review.",
+                description="Read the maintained primary report with reading=revision. "
+                "Send its report_id, a suggestion explaining the change, and text_edits or "
+                "citation_edits. Leave adoption to the researcher. No publication.",
+            )
+        if not (self.workspace_read_only if name == "code.workspace" else self.no_calculations):
             return tool
+        if name == "exploration.read":
+            return replace(
+                tool, discovery_summary="Reopen observations for the submitted selection.",
+                description="Use an exact attached read_query or the previous subject's supplied "
+                "query. Only offset and limit may change.",
+            )
+        if name == "exploration.sample":
+            return replace(
+                tool, discovery_summary="Read the original frozen sample and its observations.",
+                description="Reopen frozen members, levels, relationships and formation. "
+                "Use the saved evidence receipt for an earlier estimate or table.",
+            )
         if name == "exploration.form":
             return replace(
                 tool, discovery_summary="Reopen the original sample design.",
@@ -517,9 +618,25 @@ class NativeBindings:
             arguments["properties"]["action"]["enum"] = list(CODE_WORKSPACE_READ_ACTIONS)
             for field in ("text", "from_run_id"):
                 arguments["properties"].pop(field)
-        if name == "workspace.report.generate" and not self.current_delegation():
+        if name == "workspace.report.generate" and self.report_suggestions_only:
+            fields = arguments["properties"] = {
+                k: v for k, v in arguments["properties"].items() if k in REPORT_SUGGESTION_FIELDS
+            }
+            fields["report_id"] = {"type": "string", "minLength": 1}
+            fields["suggestion"] = {"type": "string", "minLength": 1}
+            fields["text_edits"]["description"] = "Propose wording changes to these passages."
+            fields["complete"] = {"type": "boolean", "enum": [False], "default": False}
+            arguments["required"] = ["report_id", "suggestion"]
+        elif name == "workspace.report.generate" and not self.current_delegation():
             arguments["properties"].pop("closure_record_id")
-        if self.workspace_read_only and name in {"exploration.form", "exploration.imputation"}:
+        if self.no_calculations and name == "research.review":
+            arguments["properties"].pop("allow_calculation")
+        if self.no_calculations and name == "exploration.sample":
+            fields = arguments["properties"]
+            fields.pop("estimate", None)
+            fields.pop("weighting", None)
+            fields["view"]["enum"].remove("table")
+        if self.no_calculations and name in {"exploration.form", "exploration.imputation"}:
             design = name == "exploration.form"
             keys = ("mode", "design_ref") if design else (
                 "mode", "sample_ref", "target_column", "predictor_columns"

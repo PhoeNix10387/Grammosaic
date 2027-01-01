@@ -13,11 +13,9 @@ from sqlalchemy.orm import defer
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError, StaleVersionError
 from grammosaic.platform.contracts import Model
 from grammosaic.platform.time import utc_now_iso
+from grammosaic.research.archives import project_path
 from grammosaic.storage.workspace import CodeFileRevisionRow, CodeRunRow, CodeWorkingRunRow
 
-_SCRIPT_NAME = re.compile(
-    r"(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63}/)?[A-Za-z0-9_][A-Za-z0-9_-]{0,95}\.(?:py|[Rr])"
-)
 _MAX_SCRIPT_LENGTH = 100_000
 
 
@@ -77,18 +75,38 @@ def read_revision(service, owner, research_id, revision, *, from_revision=None):
         return ScriptRevision(name=row.name, generation=row.generation, text=row.text)
 
 
-def _language(name):
-    if not _SCRIPT_NAME.fullmatch(name):
-        raise InvalidInputError(
-            "Use a Python (.py) or R (.R or .r) filename, optionally inside one named folder."
+def script_path(name):
+    """Only canonical relative script paths may serve as revision and mount keys."""
+    if (
+        project_path(name) != name
+        or not name.endswith((".py", ".R", ".r"))
+        or any(
+            not re.fullmatch(r"\w[\w. -]*", part) or part.endswith((" ", "."))
+            or len(part.encode()) > 255
+            for part in name.split("/")
         )
-    return "python" if name.endswith(".py") else "r"
+    ):
+        raise InvalidInputError("Use a relative Python (.py) or R (.R or .r) script path.")
+    return name
 
 
-def mounted_script(name):
-    """A logical folder scopes a working copy, never a path on the host."""
-    _language(name)
-    return PurePosixPath(name).name
+def _language(name):
+    return "python" if script_path(name).endswith(".py") else "r"
+
+
+def write_script(directory, name, content):
+    """Populate a fresh private tree without following an existing link or overwriting."""
+    if directory.is_symlink():
+        raise ConflictError("脚本根目录不能是符号链接。")
+    target = directory / script_path(name)
+    parent = directory
+    for part in PurePosixPath(name).parts[:-1]:
+        parent /= part
+        if parent.is_symlink():
+            raise ConflictError("脚本目录中含符号链接。")
+        parent.mkdir(exist_ok=True)
+    with target.open("xb") as stream:
+        stream.write(content)
 
 
 class WorkspaceSnapshot(Model):
@@ -99,13 +117,13 @@ class WorkspaceSnapshot(Model):
     def valid_scripts(self):
         if self.entry not in self.files:
             raise ValueError("The entry script must be included in the workspace snapshot.")
-        if len({PurePosixPath(name).name for name in self.files}) != len(self.files):
-            raise ValueError("Mount only one revision per script basename in /work/scripts.")
         for name, revision in self.files.items():
             try:
-                _language(name)
+                script_path(name)
             except InvalidInputError as error:
                 raise ValueError(str(error)) from error
+            if any(str(parent) in self.files for parent in PurePosixPath(name).parents):
+                raise ValueError("A script cannot also be a directory.")
             if not revision.strip():
                 raise ValueError("Each script must specify an immutable revision.")
         return self
@@ -134,7 +152,6 @@ def _metadata(row, bindings=None):
         "generation": row.generation,
         "language": _language(row.name),
         "source_run_id": row.source_run_id,
-        "mounted_name": mounted_script(row.name),
         "working_runs": [
             {"analysis_id": analysis, "run_id": run} for analysis, run in (bindings or {}).items()
         ],
@@ -312,11 +329,16 @@ def save_file(
                     CodeRunRow.payload["language"].as_string(),
                     CodeRunRow.payload["code"].as_string(),
                     CodeRunRow.payload["workspace_snapshot"],
+                    CodeRunRow.payload["project"],
                 ).where(CodeRunRow.id == from_run_id, CodeRunRow.research_id == research_id)
             ).one_or_none()
             if run is None:
                 raise NotFoundError("The source code run is unavailable in this study.")
-            run_language, text, imported_snapshot = run
+            run_language, text, imported_snapshot, project = run
+            if project:
+                raise InvalidInputError(
+                    "项目命令不是单份脚本，请从该次运行指定的项目版本读取并修改源文件。"
+                )
             if run_language != language:
                 raise InvalidInputError(
                     "The destination script extension must match the source language."

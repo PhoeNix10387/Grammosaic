@@ -398,6 +398,37 @@ write_trials(frame,[
     assert failed["diagnostics"][0]["evidence"]["read"]["arguments"]["row_indices"] == [2]
 
 
+def test_reopen_the_original_draw_without_treating_an_unresolved_check_as_absent(analysis):
+    _, execute, read, *_ = analysis
+    plan = execute("""
+from research_methods.sampling import draw_units
+from grammosaic.research.sample_views import write_review_draw
+rows = [dict(unit=f"{i:03d}", area=str(i//4)) for i in range(8)]
+draw = draw_units(rows, unit="unit", strata=["area"], quota=2, repeats=1, seed=17)
+write_review_draw(rows, draw, target="Uncoded entries", purpose="Check the cited examples")
+""")
+    assert read(plan.id, "review.json", pointer="/summary/accepted")["part"] == 1
+    followup = execute("""
+import csv, json
+from research_methods.diagnostics import recording_profile
+rows = list(csv.DictReader(open("files/review.csv")))
+assert len(rows)==8 and all(len(r["unit"])==3 and r["inclusion"]=="0.5" for r in rows)
+chosen = [r["unit"] for r in reversed(rows) if r["selected"]=="1"]
+assert len(chosen)==4
+# Two positive findings, one explicit negative, one inaccessible grammar.
+known = recording_profile(
+    [r["unit"] for r in rows], [], present=chosen[:2], absent=chosen[2:3]
+)
+json.dump(known, open("outputs/after.json","w"))
+""", files=[dict(
+        kind="artifact", name="review.csv", run_id=plan.id, artifact_name="review.units.csv",
+    )])
+    assert read(followup.id, "after.json", pointer="/frame/event_counts")["part"] == [2, 7]
+    assert read(followup.id, "after.json", pointer="/coverage")["part"] == 0
+    assert read(followup.id, "after.json", pointer="/frame/unresolved")["part"] == 5
+    assert read(plan.id, "review.json", pointer="/design/seed")["part"] == 17
+
+
 def test_frame_writers_agree_on_original_row_positions_and_missing_values(tmp_path):
     import csv
 

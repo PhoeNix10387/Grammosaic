@@ -98,9 +98,21 @@ def experiment(clients, tmp_path):
 
 
 def test_worker_surfaces_and_exact_repeat(experiment, clients):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    from grammosaic.research import code_handover
+
     ctx, execute = experiment
     run = execute()
     assert run.status == "succeeded", (run.error, run.stderr)
+    with ZipFile(BytesIO(code_handover.bundle(*ctx, run.id))) as z:
+        manifest = json.loads(z.read("manifest.json"))
+        assert "argv" not in manifest["command"]
+        assert "原研究" in manifest["missing"][0]["reason"]
+    assert code_environment.execution_record(*ctx, run.id).rebuild.assessment_seed == (
+        run.assessment.seed
+    )
     assert all(a.name != "prior" and not a.view_error for a in run.artifacts)
     item = code_results.read_results(*ctx, run.id, "assessment.science.json").items[0]
     assert item.values["point"] == 0.5 and item.values["supported"] == 8
@@ -129,10 +141,15 @@ def test_worker_surfaces_and_exact_repeat(experiment, clients):
         execute(inputs={"labels": ["all values"]})
 
 
-def test_progress_tracks_actual_folds_per_design_without_exposing_rows(experiment, monkeypatch):
+def test_progress_tracks_actual_folds_per_design_without_exposing_rows(
+    experiment, monkeypatch, tmp_path,
+):
+    import shutil
+    import subprocess
+
     from grammosaic.research import assessment, code_progress
 
-    _, execute = experiment
+    ctx, execute = experiment
     publish = assessment._progress
     seen = {}
     current = None
@@ -156,6 +173,17 @@ def test_progress_tracks_actual_folds_per_design_without_exposing_rows(experimen
     source = SCRIPT.replace(criterion + "==2", criterion + ">=1")
     run = execute(assessment=study(designs=designs), code=source)
     assert run.status == "succeeded", run.error
+    # The live coordinator has its own interpreter. Observe every transition
+    # in a separate copy rather than relying on polling between fast folds.
+    original = code._root(ctx[0], ctx[2], run.id)
+    assert code_progress.reported(original).completed == 2
+    replay = tmp_path / "progress-check"
+    shutil.copytree(original / "files", replay / "files")
+    shutil.copyfile(original / "script", replay / "script")
+    (replay / "work" / "outputs").mkdir(parents=True)
+    assessment.evaluate(
+        replay, run, lambda args: subprocess.run(args, env={}).returncode, order_seed="progress",
+    )
     assert seen == {1: [(0, 2), (1, 2), (2, 2)], 2: [(0, 2), (1, 2), (2, 2)]}
     assert run.timing.program_ms["validate"] > 0
     assert run.timing.processes == 8
@@ -374,3 +402,19 @@ def test_common_isolation_covers_alternative_links_without_moving_actual_evidenc
     assert rows[0]["source_works"] == ["source"]
     assert records[0]["linked_languages"] == ["a"]
     assert _partition_frame(records, SimpleNamespace(kind="upload"), design) is records
+
+
+def test_isolated_folds_keep_nested_script_paths(experiment):
+    from grammosaic.research.code_workspace import save_file
+
+    ctx, execute = experiment
+    scripts = {
+        "fit/main.py": "import helpers.main",
+        "helpers/main.py": SCRIPT,
+    }
+    files = {k: save_file(*ctx, k, text=v)["revision"] for k, v in scripts.items()}
+    run = execute(code=None, workspace_snapshot=dict(entry="fit/main.py", files=files))
+    assert run.status == "succeeded", (run.error, run.stderr)
+    assert code_results.read_results(*ctx, run.id, "assessment.science.json").items[0].values[
+        "supported"
+    ] == 8

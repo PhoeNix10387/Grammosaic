@@ -158,7 +158,7 @@ it("never saves an error response as a ZIP and allows retry in place", async () 
   expect((await screen.findByRole("alert")).textContent).toContain("与保存时不一致");
   expect(started).toEqual([]);
   fireEvent.click(action());
-  expect(await screen.findByText(/无法确认来源包/)).toBeTruthy();
+  expect(await screen.findByText(/无法确认压缩包/)).toBeTruthy();
   expect(started).toEqual([]);
   fireEvent.click(action());
   await waitFor(() => expect(started).toHaveLength(1));

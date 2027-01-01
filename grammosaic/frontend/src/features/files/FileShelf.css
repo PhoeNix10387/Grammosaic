@@ -288,3 +288,8 @@
 .file-upload-form .upload-privacy { color: inherit; }
 .file-shelf .bag-empty { font-size: .9rem; line-height: 1.65; }
 .file-entry > button { min-width: 0; }
+.file-shelf-list .file-project { font-size: var(--text-body); }
+.file-project :is(.file-shelf-icon, span:last-child) { color: var(--color-primary); }
+.file-project > span:last-child { display: inline-flex; align-items: center; font-size: var(--text-control); }
+.file-project + .file-batch-title { padding: 5px 6px 10px; font-size: var(--text-control); }
+.file-project + .file-batch-title span { display: flex; align-items: baseline; flex-wrap: wrap; }

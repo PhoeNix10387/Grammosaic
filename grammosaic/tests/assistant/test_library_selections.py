@@ -67,10 +67,24 @@ def test_catalogue_metadata_identifies_one_work_without_authorizing_a_passage():
         "First article", "出版页码：43–88", "10.1234/book",
     ]
     for use in ("lead", "bibliography", "empirical", "passage", "author_view"):
-        draft = ReportDraft(title="Identification", answer={
-            "text": "Source attribution.", "basis": "source", "source_use": use,
-            "evidence_refs": [ref], "source_refs": [ref], "qualification": "",
-        })
+        draft = ReportDraft(
+            title="Identification",
+            blocks=[
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        {
+                            "text": "Source attribution.",
+                            "basis": "source",
+                            "source_use": use,
+                            "evidence_refs": [ref],
+                            "source_refs": [ref],
+                            "qualification": "",
+                        }
+                    ],
+                }
+            ],
+        )
         issues = report_source_issues(draft, [evidence])
         assert bool(issues) == (use not in {"lead", "bibliography"})
     for pointer in (
@@ -195,7 +209,8 @@ def test_navigation_stays_openable_without_credit_for_neighboring_body(route, na
     ("path", "unit", "page", "text"),
     [
         ("related_units/0/text", "unit:2", 29, "Table with exceptions"),
-        ("adjacent_blocks/0/source_text", "chunk:2", 29, "Other lines"),
+        # A multi-page block has no verified single page. Keep both in its bibliography.
+        ("adjacent_blocks/0/source_text", "chunk:2", None, "Other lines"),
     ],
 )
 def test_explicit_neighbor_controls_history_reopen_character_ranges_and_report(

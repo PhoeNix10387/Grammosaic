@@ -120,6 +120,7 @@ def install_routes(app, runtime, user, config):
     ):
         values = store.events(current.id, research_id, task_id, after)
         for event in values:
+            step = event["data"].get("review_step")
             if event["kind"] == "model_started":
                 data = event["data"]
                 event["data"] = {"name": data.get("name")}
@@ -132,6 +133,11 @@ def install_routes(app, runtime, user, config):
                 event["data"] = {key: data[key] for key in ("state", "code") if key in data}
                 if data.get("state") == "responding" and data.get("writing") is True:
                     event["data"]["writing"] = True
+            elif event["kind"] == "tool_started" and event["data"].get("tool") == "research.review":
+                arguments = event["data"].get("arguments") or {}
+                event["data"]["arguments"] = {
+                    key: arguments[key] for key in ("mode", "allow_calculation") if key in arguments
+                }
             elif event["kind"] == "tool_started" and event["data"].get("tool") in {
                 "code.edit", "code.workspace",
             }:
@@ -165,6 +171,8 @@ def install_routes(app, runtime, user, config):
                     "name": decision.get("name"),
                     "validation_error": "feedback" in event["data"],
                 }
+            if step in ("initial", "after_calculation") and "model_" in event["kind"]:
+                event["data"]["review_step"] = step
         return values
 
     @app.get(

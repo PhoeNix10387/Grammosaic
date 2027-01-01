@@ -29,7 +29,10 @@ def _wording(unit):
 def _location(source, unit):
     position = {
         k: unit[k]
-        for k in ("unit_id", "anchor", "start", "end", "section_path")
+        for k in (
+            "unit_id", "anchor", "start", "end", "section_path", "numbered_prefix",
+            "representation_sha256", "text_sha256",
+        )
         if unit.get(k) is not None
     }
     identity = unit.get("id") or unit.get("unit_id") or unit.get("chunk_id")

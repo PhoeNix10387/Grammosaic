@@ -13,6 +13,7 @@ def test_software_upgrade_preserves_selected_assets_and_honors_explicit_change(
     release = root / "current-release"
     release.mkdir(parents=True)
     selected = {
+        "public_software": False,
         "research_data_root": tmp_path / "public",
         "variable_search_root": tmp_path / "index",
         "literature_root": tmp_path / "library",
@@ -30,6 +31,7 @@ def test_software_upgrade_preserves_selected_assets_and_honors_explicit_change(
 
     settings = inherited()
     assert {key: getattr(settings, key) for key in selected} == selected
+    assert inherited(public_software=True).public_software
 
     monkeypatch.setenv("GRAMMOSAIC_LITERATURE_ROOT", str(tmp_path / "new-library"))
     updated = inherited(variable_search_root=None, research_data_root=tmp_path / "new-public")

@@ -6,14 +6,18 @@
 .sample-audit header, .audit-insight { display:flex; align-items:center; flex-wrap: wrap; gap: .6rem 1rem; }
 .sample-audit header { justify-content: space-between; }
 .audit-head label { margin-right: auto; }
-.sample-audit .audit-head { position: sticky; top: 0; padding-block: .55rem; z-index: 2; background: var(--color-surface); border-bottom: 1px solid var(--color-border); }
+.sample-audit .audit-head { position: sticky; top: -20px; padding-block: .55rem; z-index: 2; background: var(--color-surface); border-bottom: 1px solid var(--color-border); }
 .sample-audit select { padding: .32rem .5rem; border:1px solid var(--color-border); border-radius:.4rem; color:inherit; background: var(--color-surface); }
-.audit-insight { gap: 2.5rem; padding: .75rem 1.35rem; background: var(--color-surface-soft); border-radius: .6rem; }
-.audit-insight strong { display: block; font-size: 1.8rem; line-height: 1.2; font-family: var(--font-serif,serif); }
-.audit-insight strong small { font-size: 1rem; font-family:inherit; font-weight: 500; }
+.audit-insight { gap: .6rem 2rem; padding: .75rem 1.35rem; background: var(--color-surface-soft); border-radius: .6rem; }
+.audit-insight > div:last-child { flex: 1 1 22rem; }
+.audit-affected {display:flex; flex-wrap:wrap; gap:.2rem 1.4rem; margin-top:.25rem; font-size:var(--text-small);}
+.audit-insight strong { display: block; font-size: 1.8rem; line-height: 1.2; font-family: var(--research-reading-title-font); }
+.audit-insight strong small { font-size: 1rem; font-family:var(--font-workbench); font-weight: 500; }
 .sample-audit small, .audit-legend,.audit-basis { font-size: var(--text-small); color:var(--color-text-secondary); }
 .audit-losses, .audit-atlas { display:grid; grid-template-columns:minmax(14rem, 2fr) minmax(21rem,3fr); gap:1.25rem; align-items:start; }
 .audit-losses h3, .audit-records h3 {font-size:1rem; margin-bottom:.4rem;}
+.audit-losses p { margin-block: .35rem; }
+.audit-losses small { display: block; margin-top: .25rem; }
 .audit-patterns { display:grid; max-height: 22rem; overflow:auto; gap:.12rem; }
 .audit-patterns button, .audit-lineages button { border:0; background:none; color:inherit; font-size:var(--text-small); cursor:pointer; }
 .audit-patterns button { display:grid; align-items:center; grid-template-columns:minmax(10rem,1.7fr) minmax(2rem,1fr) 3.2rem; gap: .5rem; text-align:left; padding:.32rem .52rem; border-radius:.4rem; }
@@ -23,6 +27,7 @@
 .audit-patterns i { display:block; background:var(--color-plot-grid); height: .42rem; border-radius:.25rem; overflow:hidden; }
 .audit-patterns i span {display:block; min-width:2px; height:100%;background:var(--color-data-primary);}
 .audit-legend summary,.audit-lineages summary { cursor: pointer; }
+.audit-conditions { display:flex; flex-wrap:wrap; gap:.35rem .7rem; padding-block:.3rem; }
 .audit-atlas { grid-template-columns: minmax(18rem, 1.65fr) minmax(14rem, 1fr); border-block:1px solid var(--color-border); padding-block:.9rem; }
 .audit-map svg { display:block; width:100%; max-height: clamp(10rem,25vh,20rem); margin-block: .4rem; }
 .audit-map .audit-muted {fill:var(--color-plot-reference); opacity:.32;}
@@ -38,7 +43,14 @@
 .audit-lineages li > div > button {position:absolute; top:0; right:0; padding:0 .35rem; color:var(--color-accent); font-variant-numeric:tabular-nums;}
 .audit-lineages summary, .audit-lineages li > div > span { padding-inline-end: 6.7rem; overflow-wrap:anywhere; }
 .audit-lineages li > div > span, .audit-records small {display:block;}
+.audit-records td .text-button { display:block; margin-block-start: .45rem; }
+.audit-records table {width:100%;border-collapse:collapse;}
 .audit-records th {text-align:start;}
+.audit-records :is(td,th) { padding:.55rem .45rem; border-bottom:1px solid var(--color-border); }
+.audit-records nav {display:flex;justify-content:center;gap:1rem;}
+.audit-records .formation-record {margin-block-end:.75rem;}
+.audit-records .formation-record :is(code,span) {font-size:var(--text-small);}
+.audit-records summary {margin-block-end:.3rem;}
 .audit-records :is(th,td) {vertical-align:top;}
 .audit-records thead th:last-child {width:48%;}
 .audit-records td, .audit-records small {text-align:start;}

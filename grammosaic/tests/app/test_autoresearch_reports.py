@@ -17,6 +17,18 @@ from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
 
 
+def partial_report():
+    claim = Claim(
+        text="No fitted relationship is available.",
+        basis="inference",
+        evidence_refs=[],
+        qualification="No calculation has completed.",
+    )
+    return ReportDraft(
+        title="Partial research answer", blocks=[{"kind": "paragraph", "claims": [claim]}]
+    )
+
+
 def generate(automatic, *, complete=True):
     f, service, value = automatic
     closure = None
@@ -64,15 +76,7 @@ def generate(automatic, *, complete=True):
         delegation_id=value["id"],
         complete=False,
         closure_record_id=closure.id if closure else None,
-        narrative=ReportDraft(
-            title="Partial research answer",
-            answer=Claim(
-                text="No fitted relationship is available.",
-                basis="inference",
-                evidence_refs=[],
-                qualification="No calculation has completed.",
-            ),
-        ),
+        narrative=partial_report(),
         task_context={"task_id": value["task_id"], "generation": 1},
     )
     if not complete:
@@ -290,7 +294,7 @@ def test_final_delivery_requires_saved_report_instead_of_new_prose(ordinary):
             f.research["id"],
             delegation_id=value["id"],
             complete=True,
-            narrative=ReportDraft.model_validate(draft.materials.narrative),
+            narrative=partial_report(),
             task_context={"task_id": value["task_id"], "generation": 1},
         )
     assert reports.read_report(service, f.owner, f.research["id"], draft.id) == draft

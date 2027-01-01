@@ -98,27 +98,36 @@ def test_owned_path_selection_matches_http_and_rejects_foreign_or_missing_identi
     from grammosaic.assistant.workflows.tool_feedback import compact
     from grammosaic.errors import NotFoundError
     from grammosaic.research.memory_contracts import MemoryEntry
+    from grammosaic.research.report_content import ReportClaim, ReportDraft, ReportParagraph
+    from grammosaic.research.report_judgments import bind_citations
     from grammosaic.storage.workspace import MemoryRow, ReportRow, ResearchRecord
 
     a, b, config = clients
     research = a.post("/api/researches", json=op(title="Study")).json()
     root = f"/api/researches/{research['id']}"
     service = a.app.state.research
+    finding = MemoryEntry(
+        id="saved-finding",
+        kind="researcher_note",
+        record_type="finding",
+        text="原判断",
+        content="原判断",
+        action="note",
+        basis="researcher_decision",
+    )
+    claim = ReportClaim(
+        text=finding.text, basis=finding.basis, judgment_uses=[{"record_id": finding.id}]
+    )
+    draft = ReportDraft(title="原报告", blocks=[ReportParagraph(claims=[claim])])
+    citations = bind_citations(draft, SimpleNamespace(records=[finding], evidence=[]))
     with service.database.session() as session:
         owner = session.get(ResearchRecord, research["id"]).owner_id
         session.add(
             MemoryRow(
-                id="saved-finding",
+                id=finding.id,
                 research_id=research["id"],
                 revision=1,
-                payload=MemoryEntry(
-                    id="saved-finding",
-                    kind="researcher_note",
-                    text="原判断",
-                    content="原判断",
-                    action="note",
-                    basis="researcher_decision",
-                ).model_dump(mode="json"),
+                payload=finding.model_dump(mode="json"),
             )
         )
         session.add(
@@ -126,11 +135,13 @@ def test_owned_path_selection_matches_http_and_rejects_foreign_or_missing_identi
                 id="saved-report",
                 research_id=research["id"],
                 payload={
-                    "title": "原报告",
+                    "title": draft.title,
                     "publication": "published",
                     "created_at": "2026-10-24",
                     "materials": {
-                        "records": [{"id": "saved-finding"}],
+                        "records": [finding.model_dump(mode="json")],
+                        "narrative": draft.model_dump(mode="json"),
+                        "judgment_citations": [c.model_dump(mode="json") for c in citations],
                     },
                 },
             )
@@ -139,7 +150,10 @@ def test_owned_path_selection_matches_http_and_rejects_foreign_or_missing_identi
     response = a.get(root + "/path")
     assert response.status_code == 200, response.text
     graph = response.json()
-    edge = graph["edges"][0]
+    [edge] = graph["edges"]
+    assert edge["source"] == "finding:saved-finding"
+    assert edge["target"] == "report:saved-report"
+    assert edge["kind"] == "basis" and edge["reason"] == claim.id
     request = ResearchPathReference(edge_id=edge["id"])
     frozen = freeze_reference(service, owner, research["id"], request)
     result = WorkspaceTools.workspace_path_read(
@@ -202,6 +216,7 @@ def test_owned_path_selection_matches_http_and_rejects_foreign_or_missing_identi
                 payload=MemoryEntry(
                     id="corrected-finding",
                     kind="researcher_note",
+                    record_type="finding",
                     text="后来更正的判断",
                     content="后来更正的判断",
                     action="correct",

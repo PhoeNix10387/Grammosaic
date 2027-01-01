@@ -183,6 +183,19 @@
 .knowledge-source {
   margin-block: 12px;
 }
+.knowledge-relations {
+  background: var(--color-surface-soft);
+  border-radius: var(--radius-control);
+  padding: 10px 14px;
+  margin: 10px 0;
+}
+.knowledge-text .knowledge-relations p {
+  margin: 8px 0 0;
+  line-height: 1.6;
+}
+.knowledge-relations strong {
+  font-weight: 600;
+}
 .knowledge-source blockquote {
   padding: 8px 12px;
   background: var(--color-surface-soft);

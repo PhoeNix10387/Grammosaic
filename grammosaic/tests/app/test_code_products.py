@@ -159,30 +159,42 @@ print(sum(v)/len(v))
     narrative = ReportDraft.model_validate(
         {
             "title": "Synthetic report",
-            "answer": {
-                "text": "The synthetic mean is 4.",
-                "basis": "inference",
-                "qualification": "Synthetic teaching data",
-                "evidence_refs": [content.result_ref],
-            },
-            "findings": [
+            "blocks": [
                 {
-                    "title": "Mean",
-                    "claim": {
-                        "text": "Three input values.",
-                        "basis": "inference",
-                        "qualification": "Synthetic",
-                        "evidence_refs": [content.result_ref],
-                    },
-                    "artifacts": [
+                    "kind": "paragraph",
+                    "claims": [
                         {
-                            "run_id": run["id"],
-                            "name": "summary.html",
-                            "caption": "Original computed summary",
-                        },
-                        {"run_id": run["id"], "name": "values.csv", "caption": "Original values"},
+                            "text": "The synthetic mean is 4.",
+                            "basis": "inference",
+                            "qualification": "Synthetic teaching data",
+                            "evidence_refs": [content.result_ref],
+                        }
                     ],
-                }
+                },
+                {"kind": "heading", "title": "Mean"},
+                {
+                    "kind": "paragraph",
+                    "claims": [
+                        {
+                            "text": "Three input values.",
+                            "basis": "inference",
+                            "qualification": "Synthetic",
+                            "evidence_refs": [content.result_ref],
+                        }
+                    ],
+                },
+                {
+                    "kind": "artifact",
+                    "run_id": run["id"],
+                    "name": "summary.html",
+                    "caption": "Original computed summary",
+                },
+                {
+                    "kind": "artifact",
+                    "run_id": run["id"],
+                    "name": "values.csv",
+                    "caption": "Original values",
+                },
             ],
         }
     )

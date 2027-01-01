@@ -47,12 +47,13 @@ def test_autoresearch_native_tools_distinguish_execution_from_report_writing(too
 def test_report_receipt_excludes_html_and_preserves_delegation(monkeypatch):
     monkeypatch.setattr("grammosaic.assistant.tasks.autoresearch.current", lambda *a: {"id": "d"})
     report = SimpleNamespace(
+        edition=None,
         materials=SimpleNamespace(evidence=[], closure_record_id=None),
         model_dump=lambda **kw: (
             {"id": "report"}
             if kw.get("exclude") == {"html", "materials"}
             else pytest.fail("Full report exposed")
-        )
+        ),
     )
     generate = Mock(return_value=report)
     monkeypatch.setattr("grammosaic.app.reports.generate_report", generate)
@@ -69,7 +70,9 @@ def test_report_receipt_excludes_html_and_preserves_delegation(monkeypatch):
         evidence_refs=["read#/data/value"],
         qualification="Partial delivery",
     )
-    narrative = ReportDraft(title="Research answer", answer=claim)
+    narrative = ReportDraft(
+        title="Research answer", blocks=[{"kind": "paragraph", "claims": [claim]}]
+    )
     ctx.results = {"read": {"status": "ok", "tool": "workspace.read", "data": {"value": "partial"}}}
     receipt = host.workspace_generate_report(ctx, ReportGenerate(complete=False, report=narrative))
     assert receipt == {

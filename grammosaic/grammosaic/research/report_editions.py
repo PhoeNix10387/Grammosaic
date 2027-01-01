@@ -34,6 +34,9 @@ class ReportEdition(ReportEditionRef):
     previous_id: str | None = None
     editor: Literal["assistant", "researcher"] = "assistant"
     changed_paths: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    # No automatic transposition from removed passages to new neighbours.
+    removed_paths: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    moved_paths: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     # Text, qualification and caption can be edited independently of citations.
     manual_fields: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
 

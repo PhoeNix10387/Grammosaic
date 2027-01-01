@@ -591,6 +591,13 @@ button.figure-operand:hover { background: transparent; }
   gap: 12px;
   margin: 8px 0;
 }
+.code-running-status {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.code-running-status > .calculation-preview {
+  flex-basis: 100%;
+}
 .code-running-status > [role="status"] {
   display: grid;
   flex: 1;
@@ -1203,6 +1210,39 @@ dialog.record-original { max-inline-size: min(680px, 90vw); }
 }
 .execution-changes ul { margin: 6px 0; padding-inline-start: 20px; }
 .execution-changes small { color: var(--ink-muted, #62594f); }
+
+.project-software {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.project-software summary {
+  cursor: pointer;
+  color: var(--color-primary);
+}
+.project-software small {
+  margin-inline-start: 1em;
+  font-size: var(--text-small);
+  color: var(--color-text-secondary);
+}
+.project-software small[data-failed] { color: var(--color-danger); }
+.project-software > div {
+  margin-block: 6px;
+  padding: 8px 14px;
+  font-size: var(--text-control);
+  background: var(--color-surface-soft);
+  border-radius: var(--radius-panel);
+}
+.project-software p { margin: 4px 0; color: var(--color-text-secondary); }
+.project-software strong { color: var(--color-text); }
+.project-software p + strong { display: block; margin-top: 10px; }
+.project-software ul {
+  list-style: none;
+  max-height: 16em;
+  overflow: auto;
+  margin: 4px 0 8px;
+  padding: 0;
+}
+.project-software li { padding-block: 2px; }
 
 .calculation-choices {
   display: block;

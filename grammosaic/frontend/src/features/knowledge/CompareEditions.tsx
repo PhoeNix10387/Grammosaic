@@ -44,8 +44,8 @@ export type Paired = {
   unit_labels_equal: boolean;
   sources: {
     overlap: {
-      by: "location" | "work" | "identified_observation";
-      key: string;
+      by: "location" | "work" | "identified_observation" | "native_row" | "file" | "physical_page";
+      key: string | [string, number] | [string, string, number];
       left: number[];
       right: number[];
     }[];
@@ -61,6 +61,9 @@ export type Paired = {
 };
 const explanation = {
   location: "同一位置",
+  native_row: "同一版数据库的同一观察行",
+  file: "同一份文件",
+  physical_page: "同一文件的同一物理页",
   work: "共同引用",
   identified_observation: "同一观察标识",
 };
@@ -109,7 +112,7 @@ export function PairView({
                 {i ? "后者" : "前者"}　{s.title}
               </b>
               <small>
-                第 {s.revision} 版 ·{" "}
+                第 {s.revision} 版　
                 {s.collection === "study" ? "本研究" : "个人笔记"}
               </small>
               <p>{s.statement}</p>
@@ -146,6 +149,7 @@ export function PairView({
           {sources.overlap.map((x, i) => (
             <p key={i}>
               {explanation[x.by]}　
+              {x.by === "physical_page" && Array.isArray(x.key) && `第 ${x.key[1]} 页，`}
               {(x.by === "work" || x.by === "identified_observation") &&
                 x.key + "，"}
               前者出处 {x.left.map((n) => n + 1).join("、")}，后者出处{" "}

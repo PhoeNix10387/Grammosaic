@@ -9,6 +9,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FileReader, FileShelf } from "./FileShelf";
 import type { Study } from "../../shared/study";
+import type { ProjectSummary } from "../../shared/api/projects";
 import { RESEARCH_ATTACHMENT_EVENT } from "../../shared/ResearchElement";
 import {
   filesApi,
@@ -61,9 +62,9 @@ const content = (value: Omit<FilePreview, "file">): FilePreview => ({
   file: saved,
   ...value,
 });
-const setup = (files: ResearchFile[] = []) => {
+const setup = (files: ResearchFile[] = [], projects: ProjectSummary[] = []) => {
   const study = {
-    server: { id: "r", files },
+    server: { id: "r", files, projects },
     flush: vi.fn(async () => {}),
     refresh: vi.fn(async () => {}),
   } as unknown as Study;
@@ -414,10 +415,13 @@ it("imports a ZIP once, explains skipped files and distinguishes repeated names"
     { ...saved, archive },
     { ...saved, id: "f2", archive: { ...archive, path: "复访/田野记录.csv" } },
   ];
-  const study = setup(members);
+  const project = {id:"p", filename:archive.filename, revision:"v1",generation:1,file_count:3,
+    archive_id:archive.id,created_at:"now",size:12,sha256:archive.sha256};
+  const study = setup(members, [project]);
   vi.mocked(filesApi.uploadArchive).mockResolvedValueOnce({
+    project,
     files: members,
-    skipped: [{ path: "图片.jpeg", reason: "不支持的格式" }],
+    skipped: [{ path: "run.R", reason: "未单独登记为表格或文献" }],
   });
   const zip = new File(["zip"], "资料.ZIP");
   fireEvent.change(screen.getByLabelText("选择上传文件"), {
@@ -425,10 +429,12 @@ it("imports a ZIP once, explains skipped files and distinguishes repeated names"
   });
   expect(screen.getByLabelText("文件用途")).toHaveProperty("value", "auto");
   fireEvent.click(screen.getByRole("button", { name: "导入压缩包" }));
-  expect(await screen.findByText(/图片.jpeg（不支持的格式）/)).toBeTruthy();
+  expect(await screen.findByText(/run.R（未单独登记为表格或文献）/)).toBeTruthy();
+  expect(screen.queryByText(/未保留原始 ZIP/)).toBeNull();
+  expect(screen.getByRole("button", {name:/资料.ZIP.*3 个文件.*打开项目/})).toBeTruthy();
   expect(
     screen
-      .getByRole("button", { name: /^资料\.ZIP ?已导入 2 份$/ })
+      .getByRole("button", { name: /单独查看原件.*已导入 2 份/ })
       .getAttribute("aria-expanded"),
   ).toBe("false");
   expect(screen.queryByText("田野记录.csv")).toBeNull();
@@ -441,6 +447,10 @@ it("imports a ZIP once, explains skipped files and distinguishes repeated names"
   );
   expect(filesApi.upload).not.toHaveBeenCalled();
   expect(study.refresh).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText("查找上传文件"), {
+    target: { value: "资料.ZIP" },
+  });
+  expect(screen.queryByText("田野记录.csv")).toBeNull();
   fireEvent.change(screen.getByLabelText("查找上传文件"), {
     target: { value: "复访" },
   });
@@ -470,6 +480,7 @@ it("distinguishes the original public archive, its source, and a member download
   });
   setup([file]);
   const zip = screen.getByRole("link", { name: "下载原始 ZIP（含未导入文件）" });
+  expect(screen.queryByText(/未保留原始 ZIP/)).toBeNull();
   expect(zip.getAttribute("href")).toBe("/r/zip-original/download");
   expect(zip.getAttribute("download")).toBe("observations.zip");
   fireEvent.click(screen.getByRole("button", { name: /observations.zip/ }));
@@ -504,6 +515,9 @@ it("keeps separate imports, retrieves skipped paths only on demand, and puts unr
     },
   ]);
   expect(screen.getByRole("button", { name: /第 2 次/ })).toBeTruthy();
+  expect(screen.getAllByText(/未保留原始 ZIP/)).toHaveLength(2);
+  expect(screen.queryByRole("link", {name:/原始 ZIP/})).toBeNull();
+  expect(screen.queryByRole("button", {name:/打开项目/})).toBeNull();
   fireEvent.click(
     screen.getByRole("button", { name: /第 1 次.*1 份无法预览/ }),
   );

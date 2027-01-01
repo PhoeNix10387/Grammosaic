@@ -9,13 +9,12 @@ import type { components } from "../../shared/api/generated";
 import { researchActionsApi } from "../../shared/api/researchActions";
 
 import type { ResearchObjectReference } from "../../shared/api/workspace";
-import { activeTask } from "./taskState";
+import { activeTask, workingTask } from "./taskState";
 import type { Event, Task } from "./taskState";
 import { readingKey } from "./DraftReading";
 
 type StartTask = components["schemas"]["StartTask"];
 type Submission = { path: string; body: StartTask; destinationKey: string };
-const working = (task: Task) => activeTask(task) && task.status !== "waiting_for_input";
 
 export function useAssistant(
   study: Study,
@@ -51,7 +50,7 @@ export function useAssistant(
   const [pollTag, setPollTag] = useState<string>();
   const wakePolling = useRef<((delay?: number) => void) | undefined>(undefined);
   const productSettled = useCallback(() => wakePolling.current?.(0), []);
-  const running = tasks.some(working);
+  const running = tasks.some(workingTask);
   const requests = useRef(0);
   // Once the server has retired a visible task, a delayed POST cannot reinsert it.
   const listed = useRef(new Set<string>());
@@ -166,7 +165,7 @@ export function useAssistant(
       const delegations = latestStudy.current.server.delegations ?? [];
       const needsSync = tag
         ? tag !== synchronizedTasks.current
-        : state !== synchronizedTasks.current || values.some(working) ||
+        : state !== synchronizedTasks.current || values.some(workingTask) ||
           delegations.some(({ status }) => ["waiting", "delivering"].includes(status));
       if (needsSync && (values.length || delegations.length || pollSnapshot.current)) {
         if (synchronizing.current?.id !== id || synchronizing.current.state !== state) {
@@ -255,7 +254,7 @@ export function useAssistant(
       let runningTasks = false;
       try {
         const values = await refresh(true);
-        runningTasks = values.some(working);
+        runningTasks = values.some(workingTask);
         failures = 0;
       } catch (e) {
         failures++;
@@ -265,7 +264,7 @@ export function useAssistant(
           setConnectionError(
             e instanceof ApiError && e.status === 401
               ? "正在重新确认助手进度。"
-              : "暂时无法读取工作台进度，正在重连。当前输入已保留。",
+              : "正在重连助手。当前输入已保留。",
           );
         }
       }
@@ -424,19 +423,20 @@ export function useAssistant(
       references = [],
       parentTaskId = null,
       parentEventId,
+      new_discussion,
       inquiry_id,
       recommendationIndex,
       requested_output,
       viewing,
       reading_cleared,
-    }: Partial<Pick<StartTask, "references" | "viewing" | "requested_output" | "inquiry_id" | "reading_cleared">> & {
+    }: Partial<Pick<StartTask, "references" | "viewing" | "requested_output" | "inquiry_id" | "reading_cleared" | "new_discussion">> & {
       parentTaskId?: string | null;
       parentEventId?: number;
       recommendationIndex?: number;
     } = {},
   ) =>
     perform(async () => {
-      const destinationKey = readingKey({ parentTaskId, parentEventId, inquiry_id: inquiry_id ?? undefined, viewing: viewing ?? undefined, reading_cleared });
+      const destinationKey = readingKey({ parentTaskId, parentEventId, new_discussion, inquiry_id: inquiry_id ?? undefined, viewing: viewing ?? undefined, reading_cleared });
       if (
         pending.current &&
         (pending.current.body.question !== question ||
@@ -465,6 +465,7 @@ export function useAssistant(
             kind: "assistant",
             origin: "user",
             parent_id: parentTaskId,
+            ...(new_discussion && { new_discussion: true }),
             ...(parentEventId != null && { parent_message_event_id: parentEventId }),
             ...(inquiry_id ? { inquiry_id } : {}),
             recommendation_index: recommendationIndex,

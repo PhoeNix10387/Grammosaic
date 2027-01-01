@@ -175,3 +175,27 @@ def test_quote_requires_source_characters_and_integer_offsets(tmp_path):
                 reader.quote(unit["id"], start, end, unit["text_sha256"])
     finally:
         reader.close()
+
+
+def test_quote_uses_number_from_whole_unit_even_when_quote_starts_at_another(tmp_path):
+    from research_literature.reading.chunks import located_block, unit_source
+
+    unit, other = sample([("text", "(7a) ŋa cf. (8) text"), ("text", "See (7a) ŋa")])
+    path = tmp_path / "examples.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute("create table units(id text primary key,payload text)")
+        db.execute("insert into units values (?,?)", (unit["id"], json.dumps(unit)))
+    reader = ChunkReader(path)
+    try:
+        start = unit["text"].index("(8)")
+        quote = reader.quote(unit["id"], start, len(unit["text"]), unit["text_sha256"])
+    finally:
+        reader.close()
+    assert quote["text"] == "(8) text"
+    assert quote["numbered_prefix"] == located_block(unit)["numbered_prefix"] == "(7a)"
+    assert "numbered_prefix" not in located_block(other)
+    assert quote["page"] == 1 and quote["anchor"] == "p1:b0"
+    for key in ("representation_sha256", "file_sha256"):
+        assert quote[key] == unit[key]
+        with pytest.raises(ValueError, match=key):
+            unit_source({**unit, key: "c" * 64}, quote)

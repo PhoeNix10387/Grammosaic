@@ -132,6 +132,8 @@ def test_measurement_format_examples_parse_with_the_current_declaration_contract
     "package, part, methods",
     [
         ("materials", "sample-sensitivity", ("bootstrap", "cluster-variance")),
+        ("materials", "missingness", ("stratified-design", "partial-identification")),
+        ("analysis", "inclusion", ("missing-mechanism", "selection-bias")),
         ("materials", "prediction-checks", ("blocked-validation", "prediction-leakage")),
         ("materials", "assessment-code", ("ranked-probability", "nested-selection")),
         ("analysis", "regression", ("phylogenetic-bm", "spde")),

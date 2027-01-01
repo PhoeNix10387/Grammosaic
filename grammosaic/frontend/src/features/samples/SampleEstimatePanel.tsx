@@ -3,7 +3,7 @@ import { request } from "../../shared/api/client";
 import { sourceNumber } from "../../shared/materials";
 import { useReaderControls } from "../../shared/readerPlace";
 import { ReadFeedback } from "../../shared/ReadFeedback";
-import { requestResearchAttachment } from "../../shared/ResearchElement";
+import { CiteSelection } from "../../shared/ResearchElement";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { TraceButton } from "../evidence/EvidenceReader";
 import type { Sample } from "./CommonSampleFormation";
@@ -37,7 +37,6 @@ type Props = {
   initial?: SampleReading | null;
   designRef?: string;
   back: () => void;
-  close: () => void;
 };
 
 const exactSuffix = "/exact_glottocode";
@@ -226,7 +225,6 @@ function Comparison({
   parent,
   plan,
   designRef,
-  close,
 }: Props & { parent: string; plan?: Plan }) {
   const initiallyFiltered = !!sample.match_filter || sample.sample_ref.endsWith(exactSuffix);
   const position = initial?.estimate;
@@ -335,9 +333,10 @@ function Comparison({
   );
   const result = summary.value?.estimate;
   const active = part ? members.value : summary.value;
-  useSampleDetail(active?.sample_reading ? {
-    kind: "common_sample", sample_ref: active.sample_ref, sample_reading: active.sample_reading,
-  } : undefined, part ? offset : 0);
+  const reference = active?.sample_reading && {
+    kind: "common_sample" as const, sample_ref: active.sample_ref, sample_reading: active.sample_reading,
+  };
+  useSampleDetail(reference ?? undefined, part ? offset : 0);
   const weights = weighting !== "members";
   const noun = paired ? "对" : "条";
   return (
@@ -604,20 +603,10 @@ function Comparison({
                 其他组 {result.other_group} {noun}
               </button>
             )}
-            {active?.sample_reading && (
-              <button
-                className="text-button estimate-attach"
-                onClick={() => {
-                  close();
-                  requestResearchAttachment(research, {
-                    kind: "common_sample",
-                    sample_ref: active.sample_ref,
-                    sample_reading: active.sample_reading,
-                  });
-                }}
-              >
-                用{part ? "所选记录" : "这项比较"}继续讨论 →
-              </button>
+            {reference && (
+              <CiteSelection researchId={research}
+                reference={reference}
+                label={part ? "用所选记录继续讨论" : "用这项比较继续讨论"} />
             )}
           </div>
           {part && (

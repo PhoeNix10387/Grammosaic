@@ -1,3 +1,4 @@
+import { headingAt } from "./reportNotes";
 import type { ProgressReport } from "../../shared/api/report";
 
 type Passage = NonNullable<ProgressReport["affected_passages"]>[string];
@@ -111,6 +112,8 @@ export function passageStart(marker: HTMLElement) {
   const caption = marker.closest("figcaption") ?? marker.closest(".figure-reading")
     ?.closest(".report-figure")?.querySelector("figcaption");
   if (caption) return caption;
+  const part = marker.closest(".report-claim, .attachment-block");
+  if (part) return part;
   for (let el=marker.previousElementSibling; el; el=el.previousElementSibling) {
     if (el.matches(".report-claim,p,figcaption,h2,h3,figure")) {
       const heading = el.previousElementSibling;
@@ -124,8 +127,7 @@ export function passageStart(marker: HTMLElement) {
 function labelAt(marker: HTMLElement) {
   const figure = marker.closest("figure, .report-figure");
   const title = figure?.querySelector("figcaption")?.textContent ||
-    marker.closest("article.finding")?.querySelector("h3")?.textContent ||
-    marker.closest("section")?.querySelector("h2")?.textContent;
+    headingAt(marker);
   return title?.trim() || "正文";
 }
 

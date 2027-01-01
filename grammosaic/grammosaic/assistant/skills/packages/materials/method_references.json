@@ -34,6 +34,7 @@
   ],
   "missingness": [
     "missing-mechanism",
+    "stratified-design",
     "partial-identification",
     "fractional-optimization",
     "value-of-information"

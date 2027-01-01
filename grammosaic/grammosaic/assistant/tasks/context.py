@@ -1,5 +1,6 @@
 """Model input projections of current shared state and actual task inputs."""
 
+from grammosaic.assistant.project_readings import project_location
 from grammosaic.assistant.tools.types import CODE_WRITES
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.research.discussion_contracts import evidence_references, is_quotation
@@ -37,6 +38,8 @@ def research_content(research):
 
     result["literature"] = [work_summary(work) for work in research.get("literature", [])]
     result["files"] = research.get("files", [])
+    if projects := research.get("projects"):
+        result["projects"] = projects
     return result
 
 
@@ -49,11 +52,12 @@ def backend_research(research):
     return result
 
 
-def _upload_directory(files, research_id):
+def _upload_directory(files, research_id, projects=()):
     """Show one reader per import. Only an actual member can be bound as a file."""
     from grammosaic.research.files import download_link
 
     entries, imports = [], {}
+    originals = {p["archive_id"]: p for p in projects if p.get("archive_id") and p.get("sha256")}
     for item in files:
         origin = item.get("archive")
         if not origin:
@@ -63,14 +67,18 @@ def _upload_directory(files, research_id):
         if key not in imports:
             imports[key] = {
                 "id": key, "kind": "zip_import", "filename": origin["filename"],
-                "count": 0, "read": {"tool": "research.files", "archive_id": key},
+                "count": 0, "read": {"tool": "research.files", "arguments": {"archive_id": key}},
             }
             if source := item.get("public_source"):
                 imports[key]["source_url"] = source["url"]
                 imports[key]["download_url"] = download_link(research_id, source["archive_file_id"])
+            elif key in originals:
+                imports[key]["project_id"] = originals[key]["id"]
+            else:
+                imports[key]["original_archive_available"] = False
             entries.append(imports[key])
         imports[key]["count"] += 1
-        if item.get("declared_tables"):
+        if item.get("declared_tables") and key not in originals:
             imports[key].setdefault("manifests", []).append({
                 "file_id": item["id"], "path": origin["path"],
                 "declared_tables": item["declared_tables"],
@@ -83,11 +91,14 @@ def model_research_state(service, owner, research_id, research, *, include_repor
     from grammosaic.research.measurement_interpretations import adopted_context
     from grammosaic.research.reading import research_overview
 
+    projects = research.get("projects") or []
     overview = {
         **research_overview(service, owner, research_id, research),
-        "files": _upload_directory(research.get("files", []), research_id),
+        "files": _upload_directory(research.get("files", []), research_id, projects),
         "updated_at": research.get("updated_at"),
     }
+    if projects:
+        overview["projects"] = [project_location(project) for project in projects]
     from grammosaic.research.report_editions import selected_reading
 
     if include_report and (reading := selected_reading(service, owner, research_id)):
@@ -399,6 +410,7 @@ def turn_context(
                     "measurement_readings",
                     "literature",
                     "files",
+                    *(("projects",) if current_content.get("projects") else ()),
                     "products",
                     "reductions",
                     "exclusions",

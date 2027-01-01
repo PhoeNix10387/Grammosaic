@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from dataclasses import replace
 from math import fsum
 from typing import Literal
 
@@ -10,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.dialects.sqlite import insert
 
 from grammosaic.data.exploration.formation import FORMATION_VERSION
+from grammosaic.data.exploration.list_membership import restrict_to_list
 from grammosaic.data.exploration.measurement_reading import display_codes
 from grammosaic.data.exploration.sampling import contribution_weights, select_population_sample
 from grammosaic.data.exploration.types import MatchingLanguageSource, PairingReference
@@ -17,7 +19,12 @@ from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import AssetChangedError, ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.common_samples import prepared_sample, sample_exclusions, save_sample
+from grammosaic.research.common_samples import (
+    list_alignment,
+    prepared_sample,
+    sample_exclusions,
+    save_sample,
+)
 from grammosaic.research.comparison_binding import current_question
 from grammosaic.research.comparison_target import (
     CountingUnit,
@@ -102,6 +109,13 @@ class SampleDesign(Model):
         default=None,
         min_length=1,
         description="Intended population in words, separate from observed coverage.",
+    )
+    member_list_ref: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None,
+        description=(
+            "Pin original list entries independently in every use and the joint sample. "
+            "A matched entry still needs usable measurements. Omit to form new rosters."
+        ),
     )
     question_id: str | None = Field(
         default=None, min_length=1, description="Optional study question for all these uses."
@@ -347,6 +361,7 @@ def form_sample(service, owner, research_id, request: SampleDesign, *, task_cont
         query = ResearchExplorationQuery(
             variables=list(joint),
             input_materials=versions,
+            member_list_ref=request.member_list_ref,
             pairing_from=request.pairing_from,
             matching_language_source=request.matching_language_source,
             society_collection_id=request.society_collection_id,
@@ -356,11 +371,13 @@ def form_sample(service, owner, research_id, request: SampleDesign, *, task_cont
     freeze = request.mode == "freeze"
     try:
         assets = service.exploration_assets()
+        # Match a list after defining each use. Matching it on the largest set first
+        # could silently remove originals from another measurement's own denominator.
         population = read_material_population(
             assets,
             service.evidence,
             query,
-            inputs,
+            replace(inputs, member_list=None),
             products,
             include_formation_sources=freeze,
             joint_design=True,
@@ -387,9 +404,12 @@ def form_sample(service, owner, research_id, request: SampleDesign, *, task_cont
         ]
         # Mixed questions share membership, never an implied common estimator.
         joint_rule = rules[0] if len(set(rules)) == 1 else "members"
-        samples, pending = {}, {}
+        samples, pending, alignments = {}, {}, {}
         for columns in dict.fromkeys([joint, *groups]):
             frame = _scope(population, columns)
+            if inputs.member_list:
+                frame = restrict_to_list(assets, frame, *inputs.member_list)
+                alignments[columns] = list_alignment(frame.member_list)
             sample = select_population_sample(assets, frame, frame.observations, list(columns))
             samples[columns] = sample
             if freeze:
@@ -399,7 +419,10 @@ def form_sample(service, owner, research_id, request: SampleDesign, *, task_cont
 
         def describe(columns, rule):
             weights = _weights(samples[columns], rule)
-            return _describe(samples[columns], weights, rule, pending.get(columns)), weights
+            item = _describe(samples[columns], weights, rule, pending.get(columns))
+            if columns in alignments:
+                item["list_alignment"] = alignments[columns]
+            return item, weights
 
         shared, _ = describe(joint, joint_rule)
         uses = []
@@ -434,6 +457,7 @@ def form_sample(service, owner, research_id, request: SampleDesign, *, task_cont
         "preview_id": preview_id,
         "formation_version": FORMATION_VERSION,
         "target_population": request.target_population,
+        **({"member_list_ref": request.member_list_ref} if inputs.member_list else {}),
         "society_collection_id": population.query.society_collection_id,
         "society_collection_basis": (
             "specified"

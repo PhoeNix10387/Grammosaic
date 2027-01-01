@@ -54,7 +54,9 @@ def test_code_svg_fallback_never_breaks_the_original(monkeypatch):
         PLOT.replace(b"</text>", b""),
         PLOT.replace(b"</text>", b"\xff</text>"),
         PLOT.replace(b"<svg ", b'<svg data-compare="a > b" '),
-        b"<?xml version='1.0'?>" + PLOT,
+        b"<?xml version='1.0' encoding='iso-8859-1'?>" + PLOT,
+        b"<?xml version='1.0'?><!DOCTYPE svg>" + PLOT,
+        b"<?xml version='1.0'?><?xml-stylesheet href='other.css'?>" + PLOT,
     ):
         assert report_fonts.with_artifact_font(svg) == svg
 
@@ -65,11 +67,16 @@ def test_code_svg_fallback_never_breaks_the_original(monkeypatch):
     assert report_fonts.with_artifact_font(PLOT) == PLOT
 
 
-def test_code_svg_preview_and_report_share_a_display_copy_only(study):
+@pytest.mark.parametrize("prefix", [
+    b"",
+    b"<?xml version='1.0'?>",
+    b"\xef\xbb\xbf<?xml version='1.0' encoding='utf-8'?>\r\n",
+])
+def test_code_svg_preview_and_report_share_a_display_copy_only(study, prefix):
     assets = report_fonts.PROJECT_ROOT / "frontend" / report_fonts.FRONTEND_FONT
     if not (assets / report_fonts.FONT_FILE).exists():
         pytest.skip("Install the frontend packages to verify fonts")
-    svg = (
+    svg = prefix + (
         '<svg xmlns="http://www.w3.org/2000/svg">'
         '<style>text{font-family:system-ui,sans-serif;fill:red}</style>'
         '<text x="20">语序 81A</text><text style="font-family:monospace">ABC</text>'
@@ -81,6 +88,7 @@ def test_code_svg_preview_and_report_share_a_display_copy_only(study):
     assert study.b.get(preview_url).status_code == 404
     display = study.a.get(preview_url)
     assert display.status_code == 200
+    assert display.content.startswith(prefix + b"<svg ")
     assert display.headers["etag"] == f'"{hashlib.sha256(display.content).hexdigest()}"'
     assert "sandbox; default-src 'none'" in display.headers["content-security-policy"]
     assert "font-src data:" in display.headers["content-security-policy"]

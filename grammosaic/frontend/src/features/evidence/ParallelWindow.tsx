@@ -2,13 +2,14 @@ import {
   createContext,
   useContext,
   useLayoutEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import type { components } from "../../shared/api/generated";
 import { researchReferenceKey } from "../../shared/ResearchElement";
-import { Modal } from "../../shared/Modal";
+import { Modal, type ModalDockPlace } from "../../shared/Modal";
 import { Icon } from "../../shared/Icon";
 
 export type SampleReference = Extract<
@@ -81,6 +82,8 @@ export function ParallelWindow({
   table?: { target?: Original; title?: string; pending: boolean };
   closeLabel?: string;
 }) {
+  // Leave room for the names and denominators in a comparison table when opened.
+  const sampleDock = useRef<ModalDockPlace>({ collapsed: true, width: 460 });
   const comparison = useContext(ParallelSampleContext);
   const pair = comparison?.research === research ? comparison : undefined;
   const [detail, select] = useState<SampleDetail>();
@@ -154,6 +157,7 @@ export function ParallelWindow({
       closeLabel={closeLabel}
       headingContent={controls}
       layout="reading"
+      dockPlace={table ? undefined : sampleDock.current}
       className={
         (table
           ? "evidence-reader"

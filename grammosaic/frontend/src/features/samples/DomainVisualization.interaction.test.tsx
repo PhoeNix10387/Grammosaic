@@ -397,6 +397,14 @@ it("keeps the missing combination exact while restoring joint coverage in spatia
   );
 });
 
+it("keeps paired matrix rows against actual pairs without discarding unpaired endpoints", () => {
+  const { data } = fixture();
+  expect(selectedSampleReading(data, {missing_pattern: {Z: "null_value"}}).audit.base).toBe("corresponding");
+  expect(selectedSampleReading(data, {missing_pattern: {}}).audit.base).toBe("corresponding");
+  expect(selectedSampleReading(data, {missing_pattern: {__link__: "unpaired"}}).audit.base).toBe("candidates");
+  expect(selectedSampleReading(data, {object_keys: ["L"]}).audit.base).toBe("candidates");
+});
+
 it("restores members and joint coloring from a missing-pattern selector alone", () => {
   const onReference = vi.fn();
   render(

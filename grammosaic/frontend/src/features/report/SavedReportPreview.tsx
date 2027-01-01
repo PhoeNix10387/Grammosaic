@@ -21,7 +21,8 @@ import titleFonts from "@fontsource/noto-serif-sc/600.css?url";
 import "./report.css";
 
 const verbatimContent =
-  "a, h1, blockquote, q, cite, code, pre, kbd, samp, time, script, style, textarea, iframe, .report-meta, .reading-change, .result-reading, .comparison-reading, .chart-data-table, #calculation-sources";
+  "a, h1, blockquote, q, cite, code, pre, kbd, samp, time, script, style, textarea, iframe, " +
+  ".verbatim, .report-meta, .reading-change, .result-reading, .comparison-reading, .chart-data-table, #calculation-sources";
 
 /** Portable editions keep references and findings, never owner-only navigation tokens. */
 export function standaloneReportHtml(report: ProgressReport): string {
@@ -337,7 +338,7 @@ export function SavedReportPreview({
 }: {
   report: ProgressReport;
   summary?: ReportSummary;
-  onReview?: (path: string) => void;
+  onReview?: (pending: boolean, path: string) => void;
   active?: boolean;
   checking?: boolean;
   positions?: ReportPositions;

@@ -66,6 +66,7 @@ def program(ctx, run, output):
         "language",
         "environment",
         "code",
+        "project",
         "workspace_snapshot",
         "resolved_files",
         "inputs",
@@ -76,6 +77,10 @@ def program(ctx, run, output):
     )
     if info["status"] != "succeeded":
         raise InvalidInputError("请选择已完整运行的脚本，或将待核对的结果单独保存为表。")
+    if info["project"]:
+        raise InvalidInputError(
+            "这次计算需要项目目录和启动命令。请从运行记录下载本次复算包，或单独保留结果表。"
+        )
     frozen = info["workspace_snapshot"]
     if frozen:
         snap = WorkspaceSnapshot.model_validate(frozen)

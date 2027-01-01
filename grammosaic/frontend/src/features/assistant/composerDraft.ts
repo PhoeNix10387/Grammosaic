@@ -11,7 +11,6 @@ export type LocalComposer = {
   labels: [string, string][];
   recommendation?: RecommendationDraft | null;
   reading?: DraftReading;
-  newDiscussion?: boolean;
   revision?: QuestionDraft & { event_id: number };
   replies: Record<string, QuestionDraft>;
 };

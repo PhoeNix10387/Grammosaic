@@ -186,31 +186,43 @@ def _file_origin(study, file):
     return {}
 
 
-def _row_links(ctx, run, output, file, use):
-    """The index stores positions in the original artifact, including after a remount."""
+def _row_links(ctx, run, output, file, uses):
+    """Merge all references from one output row to the same mounted input."""
     selected = (file["provenance"].get("selection") or {}).get("row_indices")
-    if field := use.get("source_rows_column"):
-        key = (run["id"], output, use["name"], field)
-        with ctx[0].database.session() as session:
-            saved = session.get(CodeRecordLinks, key)
-            if not saved:
-                yield dict(relation="unresolved")
-                return
-            positions = saved.positions
-        by_original = {original: i for i, original in enumerate(selected or ())}
-        for i, rows in enumerate(positions):
-            if not rows:
-                yield dict(relation="empty", output_row_index=i)
-            for row in rows:
-                yield dict(
-                    relation="output_row",
-                    output_row_index=i,
-                    source_row_index=row,
-                    input_row_index=by_original[row] if selected else row,
-                )
-    elif use.get("row_indices") or selected:
-        for i in use.get("row_indices") or range(len(selected)):
-            yield dict(input_row_index=i, source_row_index=selected[i] if selected else i)
+    fields = {}
+    declared = False
+    for use in uses:
+        if field := use.get("source_rows_column"):
+            fields[field] = None
+        else:
+            declared = True
+            if use.get("row_indices") or selected:
+                for i in use.get("row_indices") or range(len(selected)):
+                    yield dict(input_row_index=i, source_row_index=selected[i] if selected else i)
+    if not fields:
+        return
+    columns = []
+    with ctx[0].database.session() as session:
+        for field in fields:
+            key = (run["id"], output, file["name"], field)
+            if saved := session.get(CodeRecordLinks, key):
+                columns.append(saved.positions)
+    unresolved = len(columns) != len(fields)
+    if unresolved:
+        yield dict(relation="unresolved")
+    # The index addresses the original artifact, even after a reordered remount.
+    by_original = {original: i for i, original in enumerate(selected or ())}
+    for i, groups in enumerate(zip(*columns, strict=True)):
+        rows = dict.fromkeys(row for group in groups for row in group)
+        if not rows and not unresolved and not declared:
+            yield dict(relation="empty", output_row_index=i)
+        for row in rows:
+            yield dict(
+                relation="output_row",
+                output_row_index=i,
+                source_row_index=row,
+                input_row_index=by_original[row] if selected else row,
+            )
 
 
 def _run(ctx, identity):
@@ -234,16 +246,19 @@ def _member_edges(ctx, run, output):
     runs = {run["id"]: run}
     seen = set()
     samples = {}
+    declared = set()
     with ctx[0].database.session() as session:
         while queue:
             identity, table, selected = queue.popleft()
             if identity not in runs:
                 runs[identity] = _run(ctx, identity)
-            for item, use in code_basis.bound_inputs(runs[identity]):
-                if use["output"] != table or not (column := use.get("source_rows_column")):
-                    continue
+            for item, use in code_basis.bound_inputs(runs[identity], table):
                 member = item["kind"] == "common_sample"
                 if not member and item["kind"] != "artifact":
+                    continue
+                if not (column := use.get("source_rows_column")):
+                    if member:
+                        declared.add((identity, item["name"]))
                     continue
                 key = identity, table, use["name"], column
                 saved = session.get(CodeRecordLinks, key)
@@ -280,6 +295,9 @@ def _member_edges(ctx, run, output):
                                 upstream[index][final] = None
                 if upstream:
                     queue.append((*parent, upstream))
+    for key in declared & samples.keys():
+        # The mount also informed the output in a way that has no row map.
+        samples[key][1].setdefault((None, None), "declared")
     return samples
 
 
@@ -291,7 +309,12 @@ def _member_rows(ctx, samples):
         if selected:
             for row in _native_rows(ctx, run_id, item, selected):
                 native[row["input_row_index"]].append(row)
+        # Different detail rows may contribute different samples to a single
+        # contrast. One empty path never cancels a member from another path.
+        contributed = {row for row, i in links if i is not None}
         for (output_row, i), relation in links.items():
+            if relation == "empty" and (output_row in contributed or (None, None) in links):
+                continue
             for row in native[i] if i is not None else [{}]:
                 yield dict(
                     input_name=name,
@@ -341,10 +364,9 @@ def _file_rows(ctx, run, output, samples):
                     found = True
                     yield {**base, **row}
         else:
-            for use in bindings.get(name, ()):
-                for link in _row_links(ctx, run, output, file, use):
-                    found = True
-                    yield {**base, **link}
+            for link in _row_links(ctx, run, output, file, bindings.get(name, ())):
+                found = True
+                yield {**base, **link}
         if not found:
             yield base
 
@@ -524,6 +546,7 @@ equal_language 默认在全样本内平分每个语言条目的一份权重。�
 sources.csv 为 UTF-8（带 BOM）。请按文本读取，保留前导零。数据格开头的单引号为
 电子表格防护前缀，按原文读取时去掉第一个单引号。原表不作这种处理。
 relation 中 output_row 为明确记录的逐行来源，empty 为该行明确没有此输入的成员。
+同一结果行在多列指向同一输入记录时合并引用。分子和分母的区别须以原表的列为准。
 declared 为计算声明使用的输入，available 仅表示运行时可用，不证明用于某一行。
 按对象读取的测量如含多条观察，逐条列出来源位置，缺少可核实的记录时不推算位置。
 unresolved 表示无法核定对应关系。空白格不代表数值零，不能用同名键或对话别名补齐。

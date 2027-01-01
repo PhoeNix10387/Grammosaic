@@ -5,7 +5,7 @@ from pydantic import ValidationError
 
 from grammosaic.assistant.tools.handlers.workspace import ReportGenerate
 from grammosaic.research.claims import Claim
-from grammosaic.research.report_content import ReportDraft, ReportFinding
+from grammosaic.research.report_content import ReportDraft
 
 
 def claim(text):
@@ -23,42 +23,40 @@ def test_claims_include_every_scientific_narrative_section_in_order():
     )
     draft = ReportDraft(
         title="Question answer",
-        answer=answer,
-        introduction=[introduction],
-        process=[process],
-        findings=[ReportFinding(title="Main finding", claim=finding)],
-        limitations=[limit],
+        blocks=[
+            {"kind": "paragraph", "claims": [answer]},
+            {"kind": "paragraph", "claims": [introduction]},
+            {"kind": "paragraph", "claims": [process]},
+            {"kind": "heading", "title": "Main finding"},
+            {"kind": "paragraph", "claims": [finding]},
+            {"kind": "paragraph", "claims": [limit]},
+        ],
     )
     assert [item.model_dump(include=set(Claim.model_fields)) for item in draft.claims()] == [
         item.model_dump() for item in (answer, introduction, process, finding, limit)
     ]
-    assert draft.findings[0].artifacts == []
+    assert not any(block.kind == "artifact" for block in draft.blocks)
 
 
 @pytest.mark.parametrize(
-    "markdown,last_block",
+    "markdown,expected",
     [
-        ("First paragraph.\n\nLast <unsafe> paragraph.", "paragraph"),
-        ("- First item\n- Last item", "</ul>"),
-        ("| Column |\n| --- |\n| Value |", "</table>"),
+        ("First paragraph.\n\nLast <unsafe> paragraph.", "Last &lt;unsafe&gt; paragraph."),
+        ("- First item\n- Last item", "Last item"),
+        ("| Column |\n| --- |\n| Value |", "Value"),
     ],
 )
-def test_claim_result_citations_share_the_last_paragraph_and_preserve_other_blocks(
-    markdown,
-    last_block,
-):
+def test_claim_citations_follow_inline_text_without_inserting_nested_blocks(markdown, expected):
     from grammosaic.app.report_narrative import claim_html
 
     html = claim_html(claim(markdown), {"read#/data/value": ("report-result-1", "分析 1")})
     assert '<a href="#report-result-1"' in html
     assert ">分析 1</a>" in html
-    if last_block == "paragraph":
-        assert '<p>Last &lt;unsafe&gt; paragraph. <span class="evidence-links">' in html
-        assert "</a></span></p>" in html
-        assert '<p class="evidence-links">' not in html
-    else:
-        assert last_block + '\n<p class="evidence-links">' in html
-    assert '<p class="qualification">Synthetic evidence boundary.</p>' in html
+    assert "<p" not in html and "<table" not in html and "<ul" not in html
+    assert "</p>" not in html and "</table>" not in html and "</ul>" not in html
+    assert html.index(expected) < html.index('<span class="evidence-links">')
+    assert "</a></span>" in html
+    assert '<span class="qualification">Synthetic evidence boundary.</span>' in html
 
 
 def test_new_report_requires_prose_while_finalization_accepts_saved_identity(monkeypatch):
@@ -78,7 +76,7 @@ def test_native_delivery_rejects_retired_findings_and_incomplete_prose():
     with pytest.raises(ValidationError):
         ReportGenerate(findings=[claim("Retired flat finding")])
     with pytest.raises(ValidationError):
-        ReportGenerate(report={"title": "Missing answer"})
+        ReportGenerate(report={"title": "Missing blocks"})
 
 
 def test_report_links_distinguish_saved_analyses_and_same_named_charts_by_run():
@@ -98,8 +96,13 @@ def test_report_links_distinguish_saved_analyses_and_same_named_charts_by_run():
         ],
     )
     draft = ReportDraft(
-        title="Title", answer=claim("Answer"), process=[claim("Methods")],
-        findings=[ReportFinding(title="Finding", claim=claim("Result"))],
+        title="Title",
+        blocks=[
+            {"kind": "paragraph", "claims": [claim("Answer")]},
+            {"kind": "paragraph", "claims": [claim("Methods")]},
+            {"kind": "heading", "title": "Finding"},
+            {"kind": "paragraph", "claims": [claim("Result")]},
+        ],
     )
     saved = [
         dict(run_id="one", name="plot.view.json", execution={"title": "整体比较"},
@@ -123,10 +126,13 @@ def test_reader_background_and_methods_precede_findings_and_technical_readings()
 
     draft = ReportDraft(
         title="Study",
-        answer=claim("Short answer"),
-        introduction=[claim("Research background")],
-        process=[claim("Material definition")],
-        findings=[ReportFinding(title="Result", claim=claim("Main finding"))],
+        blocks=[
+            {"kind": "paragraph", "claims": [claim("Research background")]},
+            {"kind": "paragraph", "claims": [claim("Material definition")]},
+            {"kind": "heading", "title": "Result"},
+            {"kind": "paragraph", "claims": [claim("Main finding")]},
+            {"kind": "paragraph", "claims": [claim("Short answer")]},
+        ],
     )
     html = render_narrative(
         SimpleNamespace(narrative=draft, evidence=[], code_artifacts=[]),
@@ -135,6 +141,8 @@ def test_reader_background_and_methods_precede_findings_and_technical_readings()
     assert html.index("Main finding") < html.index("Short answer")
     assert html.index("Research background") < html.index("Material definition")
     assert html.index("Material definition") < html.index("Main finding")
+
+
 @pytest.mark.parametrize("with_narrative", [False, True])
 def test_narrative_uses_current_answer_without_repeating_request_or_old_records(with_narrative):
     from grammosaic.app.report_rendering import render_report
@@ -161,7 +169,11 @@ def test_narrative_uses_current_answer_without_repeating_request_or_old_records(
         ],
         delegations=[],
         narrative=(
-            ReportDraft(title="Scientific question", answer=answer) if with_narrative else None
+            ReportDraft(
+                title="Scientific question", blocks=[{"kind": "paragraph", "claims": [answer]}]
+            )
+            if with_narrative
+            else None
         ),
     )
     before = materials.model_dump(mode="json")
@@ -247,7 +259,12 @@ def test_literature_links_map_each_receipt_to_its_actual_distinct_works():
     process = claim("Search context").model_copy(update={"evidence_refs": ["search"]})
     materials = SimpleNamespace(
         narrative=ReportDraft(
-            title="Study", answer=answer, introduction=[introduction], process=[process]
+            title="Study",
+            blocks=[
+                {"kind": "paragraph", "claims": [introduction]},
+                {"kind": "paragraph", "claims": [process]},
+                {"kind": "paragraph", "claims": [answer]},
+            ],
         ),
         evidence=[
             ReportEvidence(
@@ -276,9 +293,14 @@ def test_literature_links_map_each_receipt_to_its_actual_distinct_works():
     assert html.count('data-report-target="report-source-2"') == 1
     assert html.count("First paper") == 1
     assert html.count("Second paper") == 1
-    first_claim = re.search(r"<p>First passage .*?</p>", html)[0]
-    second_claim = re.search(r"<p>Second passage .*?</p>", html)[0]
-    search_claim = re.search(r"<p>Search context .*?</p>", html)[0]
+    from bs4 import BeautifulSoup
+
+    doc = BeautifulSoup(html, "html.parser")
+    second_claim, search_claim, first_claim = [
+        doc.find(id=path).get_text() for path, _ in materials.narrative.located_claims()
+    ]
+    assert "First passage" in first_claim and "Second passage" in second_claim
+    assert "Search context" in search_claim
     assert "文献 1（文件页：17）" in first_claim and "文件页：23" not in first_claim
     assert "文献 1（文件页：23）" in second_claim and "文件页：17" not in second_claim
     assert "文件页：" not in search_claim
@@ -355,7 +377,13 @@ def test_weight_labels_are_compact_but_distinct_downloads_keep_each_original_cel
             "comparison_refs": [{"record_id": "finding", "comparison_index": index}],
         }
 
-    draft = ReportDraft(title="研究", introduction=[mention(0)], answer=mention(1))
+    draft = ReportDraft(
+        title="研究",
+        blocks=[
+            {"kind": "paragraph", "claims": [mention(0)]},
+            {"kind": "paragraph", "claims": [mention(1)]},
+        ],
+    )
     materials = SimpleNamespace(narrative=draft, evidence=[], code_artifacts=[], records=[record])
     doc = BeautifulSoup(render_narrative(materials, "today"), "html.parser")
     exports = doc.select("a[download]")
@@ -407,10 +435,17 @@ def test_frozen_comparisons_resolve_by_record_and_index_at_the_point_of_use():
     )
     draft = ReportDraft(
         title="研究",
-        answer={
-            **claim("两组的差异需要结合样本解释。").model_dump(),
-            "comparison_refs": [{"record_id": "finding", "comparison_index": 1}],
-        },
+        blocks=[
+            {
+                "kind": "paragraph",
+                "claims": [
+                    {
+                        **claim("两组的差异需要结合样本解释。").model_dump(),
+                        "comparison_refs": [{"record_id": "finding", "comparison_index": 1}],
+                    }
+                ],
+            }
+        ],
     )
     materials = SimpleNamespace(narrative=draft, evidence=[], code_artifacts=[], records=[record])
     assert draft.judgment_record_ids() == {"finding"}
@@ -441,13 +476,21 @@ def test_only_equivalent_local_comparison_replaces_a_plot_formula():
         chart_comparisons=[{**comparison.model_dump(), "caption": "A different rendering."}],
     )
     draft = ReportDraft(
-        title="两组的比较", answer=claim("Answer"),
-        findings=[ReportFinding(
-            title="Main finding",
-            claim={**claim("Result").model_dump(),
-                   "comparison_refs": [{"record_id": "finding", "comparison_index": 0}]},
-            artifacts=[dict(run_id="plot", name="f.view.json", caption="读图")],
-        )],
+        title="两组的比较",
+        blocks=[
+            {"kind": "paragraph", "claims": [claim("Answer")]},
+            {"kind": "heading", "title": "Main finding"},
+            {
+                "kind": "paragraph",
+                "claims": [
+                    {
+                        **claim("Result").model_dump(),
+                        "comparison_refs": [{"record_id": "finding", "comparison_index": 0}],
+                    }
+                ],
+            },
+            dict(kind="artifact", run_id="plot", name="f.view.json", caption="读图"),
+        ],
     )
     materials = SimpleNamespace(narrative=draft, evidence=[], code_artifacts=[fig], records=[record])
     html = render_narrative(materials, "today")
@@ -473,7 +516,7 @@ def test_only_equivalent_local_comparison_replaces_a_plot_formula():
     for group in (second.focal, second.reference):
         group.numerator[0].column = "other"
     record.key_comparisons.append(second)
-    refs = draft.findings[0].claim.comparison_refs
+    refs = draft.blocks[2].claims[0].comparison_refs
     refs.append(refs[0].model_copy(update={"comparison_index": 1}))
     fig["chart_comparisons"] = [comparison.model_dump()]
     html = render_narrative(materials, "today")
@@ -510,18 +553,20 @@ def test_shared_comparison_used_as_history_in_a_caption_and_current_in_the_answe
 
     from grammosaic.app.report_narrative import render_narrative
     from grammosaic.errors import InvalidInputError
+    from grammosaic.research.judgment_state import QuestionUse
     from grammosaic.research.report_judgments import bind_citations, check_current, judgment_updates
 
     def position(key, state):
-        return SimpleNamespace(
+        return QuestionUse(
             question_id=key,
             question=key,
+            record_id="finding",
             status=state,
-            scope_limit=None,
+            scope_basis="frozen",
             decision_id="event-" + key,
-            reason="撤回的是组内解释。",
-            successor=None,
-            causes=[],
+            decision="withdraw" if state == "history" else "apply",
+            origin={"actor": "user"},
+            reason="撤回的是组内解释。" if state == "history" else "采用总体比较。",
         )
 
     finding = SimpleNamespace(
@@ -542,25 +587,27 @@ def test_shared_comparison_used_as_history_in_a_caption_and_current_in_the_answe
     original = dict(record_id="finding", comparison_index=0)
     draft = ReportDraft(
         title="两种比较",
-        answer={
-            **claim("总体有差异。").model_dump(),
-            "comparison_refs": [original],
-            "judgment_uses": [dict(record_id="finding", question_id="pooled")],
-        },
-        findings=[
-            dict(
-                title="组内解释",
-                claim=claim("组内资料有限。").model_dump(),
-                artifacts=[
-                    dict(
-                        run_id="run",
-                        name="display.svg",
-                        caption="早期的解释",
-                        comparison_refs=[original],
-                        judgment_uses=[dict(record_id="finding", question_id="within")],
-                    )
+        blocks=[
+            {
+                "kind": "paragraph",
+                "claims": [
+                    {
+                        **claim("总体有差异。").model_dump(),
+                        "comparison_refs": [original],
+                        "judgment_uses": [dict(record_id="finding", question_id="pooled")],
+                    }
                 ],
-            )
+            },
+            {"kind": "heading", "title": "组内解释"},
+            {"kind": "paragraph", "claims": [claim("组内资料有限。").model_dump()]},
+            dict(
+                kind="artifact",
+                run_id="run",
+                name="display.svg",
+                caption="早期的解释",
+                comparison_refs=[original],
+                judgment_uses=[dict(record_id="finding", question_id="within")],
+            ),
         ],
     )
     materials = SimpleNamespace(
@@ -576,20 +623,20 @@ def test_shared_comparison_used_as_history_in_a_caption_and_current_in_the_answe
             )
         ],
     )
-    with pytest.raises(InvalidInputError, match=r"findings\[0\]\.artifacts\[0\].*withdrawn"):
+    with pytest.raises(InvalidInputError, match=rf"{draft.blocks[3].id}.*withdrawn"):
         check_current(bind_citations(draft, materials), [finding])
-    draft.findings[0].artifacts[0].judgment_uses[0].use = "historical"
+    draft.blocks[3].judgment_uses[0].use = "historical"
     materials.judgment_citations = bind_citations(draft, materials)
     check_current(materials.judgment_citations, [finding])
     (note,) = judgment_updates(materials.judgment_citations, [finding]).values()
-    assert note.retired and note.historical and note.claim_path == "findings[0].artifacts[0]"
+    assert note.retired and note.historical and note.claim_path == draft.blocks[3].id
     html = render_narrative(materials, "today")
     assert html.count("回顾当时的判断") == 1
     assert html.count("查看比较依据（全部配对）") == 2
     assert html.count("只比较有共同记录的语言。") == 2
     assert html.count('class="comparison-reading"') == 2
-    assert 'data-citation-key="findings[0].artifacts[0]:finding"' in html
-    assert 'data-citation-key="answer:finding"' in html
+    assert f'data-citation-key="{draft.blocks[3].id}:finding"' in html
+    assert f'data-citation-key="{draft.blocks[0].claims[0].id}:finding"' in html
     assert "research-limitations" not in html and "research-process" not in html
     assert html.index("回顾当时的判断") < html.index("早期的解释")
     from grammosaic.assistant.workflows.report_reading import report_figures
@@ -616,18 +663,22 @@ def test_shared_conditions_return_to_every_use_and_follow_figure_reading():
     scope = "Only island languages."
     draft = ReportDraft(
         title="A question",
-        findings=[ReportFinding(
-            title="First comparison", claim=claim("First result."),
-            artifacts=[dict(run_id="plot", name="plot.svg", caption="Island observations.")],
-        )],
-        answer=claim("Interpretation."),
+        blocks=[
+            {"kind": "paragraph", "claims": [claim("Interpretation.")]},
+            {"kind": "heading", "title": "First comparison"},
+            {"kind": "paragraph", "claims": [claim("First result.")]},
+            dict(kind="artifact", run_id="plot", name="plot.svg", caption="Island observations."),
+        ],
     )
     uses = [
         ReportCitation(
-            claim_path=path, record_id=record.id, question_id="q",
-            decision_id="d1", scope_limit=scope,
+            claim_path=path,
+            record_id=record.id,
+            question_id="q",
+            decision_id="d1",
+            scope_limit=scope,
         )
-        for path in ("answer", "findings[0].claim", "findings[0].artifacts[0]")
+        for path, _ in draft.located_parts()
     ]
     materials = SimpleNamespace(
         narrative=draft, records=[record], evidence=[], judgment_citations=uses,
@@ -642,8 +693,8 @@ def test_shared_conditions_return_to_every_use_and_follow_figure_reading():
     doc = BeautifulSoup(html, "html.parser")
     assert len(doc.select(".judgment-basis")) == 1
     assert len(doc.select("[data-cited-judgment]")) == 3
-    assert doc.select_one("article .judgment-basis")
-    assert doc.select_one("#research-answer .basis-links")
+    assert doc.select_one(".report-article .judgment-basis")
+    assert doc.select_one(f"#report-reading-{draft.blocks[2].claims[0].id} .basis-links")
     assert html.count(record.qualification) == html.count(record.limitations[0]) == 1
     assert html.count(scope) == html.count("待复核　Check identifier changes.") == 3
     assert html.count("Synthetic evidence boundary.") == 2
@@ -665,7 +716,12 @@ def test_shared_conditions_return_to_every_use_and_follow_figure_reading():
         materials.records = [record, SimpleNamespace(**{**vars(record), "id": "other"})]
         changed = render_narrative(materials, "today")
         assert changed.count(record.qualification) == 2
-        assert "参见" not in changed.split('id="research-answer"')[1]
+        assert (
+            "参见"
+            not in BeautifulSoup(changed, "html.parser")
+            .find(id=f"report-reading-{uses[0].claim_path}")
+            .get_text()
+        )
     record.qualification = record.fact_checks[0].reason
     assert render_narrative(materials, "today").count("待复核　Check identifier changes.") == 3
 

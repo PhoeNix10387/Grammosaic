@@ -250,9 +250,8 @@ def select_key_comparison(reference, record):
     return record.key_comparisons[reference.comparison_index]
 
 
-def resolve_key_comparisons(comparisons, read_table):
-    """Read each table once. A None row selection requests all original records."""
-    comparisons = list(comparisons)
+def comparison_tables(comparisons):
+    """Group the actual numerator, denominator and membership sources by table."""
     requests = {}
     for comparison in comparisons:
         if source := comparison.member_source:
@@ -267,6 +266,13 @@ def resolve_key_comparisons(comparisons, read_table):
                         indices = requests.setdefault((cell.run_id, cell.artifact_name), set())
                         if indices is not None:
                             indices.add(cell.row_index)
+    return requests
+
+
+def resolve_key_comparisons(comparisons, read_table):
+    """Read each table once. A None row selection requests all original records."""
+    comparisons = list(comparisons)
+    requests = comparison_tables(comparisons)
     tables = {}
     for (run_id, name), indices in requests.items():
         selection = read_table(run_id, name, sorted(indices) if indices is not None else None)

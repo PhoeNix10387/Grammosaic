@@ -8,6 +8,7 @@ from xml.etree import ElementTree
 
 import research_methods
 
+from grammosaic.assistant.project_readings import project_reader
 from grammosaic.assistant.tools.types import CODE_WRITES, INLINE_CODE_CHARACTERS
 from grammosaic.research.chart_records import table_fields
 from grammosaic.research.cited_objects import original_reader
@@ -45,9 +46,9 @@ _INSTALLED_ROOTS = (
     (str(Path(sys.base_prefix).resolve()) + "/", "<runtime>/"),
 )
 _WORKSPACE_LOCATION = re.compile(
-    r'^[ \t]*File "(?:/work/)?scripts/(?P<python>[^"/\n]+)", line (?P<py_line>[1-9][0-9]{0,8})\b'
+    r'^[ \t]*File "(?:/work/)?scripts/(?P<python>[^"\n]+)", line (?P<py_line>[1-9][0-9]{0,8})\b'
     r'|^[ \t]*(?:Error[^\n]*?:[ \t]+)?(?:/work/)?scripts/'
-    r'(?P<r>[^:/\n]+):(?P<r_line>[1-9][0-9]{0,8}):',
+    r'(?P<r>[^:\n]+):(?P<r_line>[1-9][0-9]{0,8}):',
     re.MULTILINE,
 )
 
@@ -120,7 +121,6 @@ def workspace_failure(value, snapshot, code_writes):
     entry_lines = (value.get("code") or "").splitlines()
     for match in _WORKSPACE_LOCATION.finditer(stderr):
         name = match["python"] or match["r"]
-        name = next((key for key in snapshot["files"] if key.rsplit("/", 1)[-1] == name), name)
         if name in snapshot["files"]:
             line = int(match["py_line"] or match["r_line"])
             source_window = {
@@ -339,6 +339,56 @@ def log_reader(run_id, field):
     }
 
 
+def _rebuild_feedback(view, details, base):
+    def detail(field):
+        details[field] = evidence_read(base + "/" + field)
+
+    if comparison := view.get("comparison"):
+        # Digests and dependency inventories are addresses, not numerical comparisons.
+        for field in list(view):
+            if field.endswith("_changes") and view.get(field):
+                detail(field)
+                view[field] = list(view[field])[:12]
+        if any(isinstance(v, list) and len(v) > 12 for v in comparison.values()):
+            detail("comparison")
+            view["comparison"] = {
+                k: {"count": len(v), "first": v[:12]} if isinstance(v, list) and len(v) > 12 else v
+                for k, v in comparison.items()
+            }
+    if not (facts := view.get("rebuild")):
+        return
+    detail("rebuild")
+    run = view["run_id"]
+    scope = dict(facts)
+    products = scope.pop("outputs")
+    scope["output_count"] = len(products)
+    scope["output_names"] = list(products)[:12]
+    scope["indexed_results"] = [
+        {"tool": "code.artifact", "arguments": {"run_id": run, "name": file}}
+        for file in facts["indexed_results"][:6]
+    ]
+    if len(facts["case_seeds"]) > 12:
+        scope["case_seeds"] = {"recorded": len(facts["case_seeds"])}
+    if len(facts["recovery_inputs"]) > 12:
+        scope["recovery_inputs"] = {"count": len(facts["recovery_inputs"])}
+    view["rebuild"] = scope
+    view["evidence_scope"] = (
+        "The host records what was available and passed, including supplied seeds. "
+        "Actual members, weights and seed use are unknown without output-level evidence. "
+        "Read named results or the relevant detail table."
+    )
+    if project := view["invocation"].get("project"):
+        view["project_read"] = project_reader(project["project_id"], project["revision"])
+        view["cwd"] = project["cwd"]
+        if sum(map(len, project["argv"])) <= 400:
+            view["argv"] = project["argv"]
+        else:
+            details["argv"] = evidence_read(base + "/invocation/project/argv")
+    for field in ("science_choices", "workspace_snapshot"):
+        if view.pop(field, None):
+            detail(field)
+
+
 def code_run_feedback(result, name, data, value, *, code_writes=CODE_WRITES):
     # Execution is a receipt, not another copy of the files supplied to code.
     # Preserve errors immediately; stdout can contain entire printed datasets.
@@ -349,28 +399,82 @@ def code_run_feedback(result, name, data, value, *, code_writes=CODE_WRITES):
     ]
     csv_files = [name for name in tables if name.lower().endswith(".csv")]
     details = {}
+    if command := value.get("project"):
+        view["project_read"] = project_reader(command["project_id"], command["revision"])
+        if (command.get("paths") or command.get("software")
+                or sum(map(len, command.get("argv", ()))) > 400):
+            view["project"] = {
+                k: command[k] for k in ("project_id", "revision", "cwd") if k in command
+            }
+            details["project"] = evidence_read(result["result_ref"] + "#/data/value/project")
+        members = view.pop("project_members", None)
+        if members is not None:
+            view["project_file_count"] = sum(digest is not None for digest in members.values())
+            details["project_members"] = evidence_read(
+                result["result_ref"] + "#/data/value/project_members"
+            )
+    else:
+        view.pop("project", None)
     logs = (value.get("environment") or {}).get("log_files") or {}
     if environment := view.get("environment"):
-        identity = {"executable", "runtime_sha256", "invocation_sha256"}
+        identity = {"executable", "runtime_sha256", "invocation_sha256", "software_sha256"}
         if identity.intersection(environment):
             view["environment"] = {k: v for k, v in environment.items() if k not in identity}
             details["environment"] = evidence_read(
                 result["result_ref"] + "#/data/value/environment"
+            )
+        if software := environment.get("software"):
+            brief = dict(software)
+            brief["packages"] = [
+                {k: p[k] for k in ("language", "name", "version", "source")}
+                for p in software["packages"]
+            ]
+            if software.get("failure") and value.get("error"):
+                brief["failure"] = {"stage": software["failure"]["stage"]}
+            view["environment"] = {**view["environment"], "software": brief}
+    base = result["result_ref"] + "#/data/value"
+    if name == "code.read":
+        _rebuild_feedback(view, details, base)
+    if name == "code.read" and value.get("runtime"):
+        # Supply the installation and mismatch record first. A real inventory can
+        # contain hundreds of unrelated packages and the entire project manifest.
+        for key in ("software", "runtime", "invocation"):
+            if key in view:
+                view.pop(key)
+                details[key] = evidence_read(result["result_ref"] + "#/data/value/" + key)
+        if value.get("software"):
+            view["software_scope"] = (
+                "Requested packages and first differences only. Read software for all findings, "
+                "runtime for both complete inventories and invocation for exact inputs."
             )
     for field in ("timing", "cases"):
         if view.pop(field, None):
             details[field] = evidence_read(result["result_ref"] + "#/data/value/" + field)
     if not view.get("case_keys"):
         view.pop("case_keys", None)
+    if (view.get("progress") or {}).get("preview"):
+        view["preview_scope"] = (
+            "Interim text explicitly shared by the running program. Check final products "
+            "before treating it as a completed result."
+        )
     if files := view.pop("recovery_files", None):
         limit = (value.get("environment") or {}).get("file_limit_bytes")
-        view["recovery"] = {
-            "state": "unverified_failed_output",
-            "use": (
+        checkpoint = value.get("recovery_state") == "checkpoint"
+        if checkpoint:
+            guidance = (
+                "The program stopped. Inspect its saved state before explicitly resuming "
+                "in a new execution. Verify the frozen inputs, settings and completed steps. "
+                "A checkpoint is not a result or a request to repeat the calculation."
+            )
+        else:
+            guidance = (
                 "Inspect saved files before repeating work. Mount explicitly in code.execute "
                 "and validate completeness, dimensions, settings and diagnostics. "
                 "These files are not research results."
-            ) if "code.execute" in code_writes else "Unverified files from a failed run.",
+            ) if "code.execute" in code_writes else "Unverified files from a failed run."
+        view["recovery"] = {
+            "state": "checkpoint" if checkpoint else "unverified_failed_output",
+            "use": guidance,
             "files": [
                 {
                     "bytes": item["size"],
@@ -408,6 +512,7 @@ def code_run_feedback(result, name, data, value, *, code_writes=CODE_WRITES):
         if name == "code.execute"
         or value.get("status") == "succeeded"
         or value.get("workspace_snapshot")
+        or value.get("project")
         else ("inputs", "input_manifest", "stdout", "resolved_operation_basis")
     )
     if assessment := view.pop("assessment", None):
@@ -461,7 +566,7 @@ def code_run_feedback(result, name, data, value, *, code_writes=CODE_WRITES):
             ]
             if value.get("status") in {"failed", "timed_out"}:
                 view["failure"] = workspace_failure(value, snapshot, code_writes)
-        if not snapshot or name == "code.read":
+        if not value.get("project") and (not snapshot or name == "code.read"):
             view.update(workspace_import(run_id, code_writes))
     # A solver can emit a long diagnostic stream even after a successful retry.
     # Keep the initial diagnostic and the final state visible across all entry paths.
@@ -491,12 +596,24 @@ def code_run_feedback(result, name, data, value, *, code_writes=CODE_WRITES):
                 "overview": "tail_only",
                 "inline": False,
             }
-    base = result["result_ref"] + "#/data/value"
+    if value.get("id") and value.get("status") in {"failed", "stopped", "timed_out"}:
+        view["execution_evidence"] = {
+            "scope": "Cite these for execution and diagnostics only. A failure gives no estimate.",
+            "refs": {
+                field: base + "/" + field for field in ("status", "error", "exit_code", "stderr")
+                if value.get(field) not in (None, "")
+            },
+        }
     if value.get("id") and name == "code.read":
         if (value.get("environment") or {}).get("runtime_sha256"):
             view["environment_read"] = {
                 "tool": "code.read", "arguments": {"run_id": value["id"], "environment": True},
             }
+            if previous := value.get("inherit_inputs_from_run_id"):
+                view["compare_read"] = {
+                    "tool": "code.read",
+                    "arguments": {"run_id": value["id"], "compare_run_id": previous},
+                }
         view["other_saved_runs"] = {"tool": "code.list", "arguments": {"view": "runs"}}
         view["text_reads"] = {
             field: {
@@ -560,6 +677,9 @@ def code_run_feedback(result, name, data, value, *, code_writes=CODE_WRITES):
                 )} if value.get("id") and item.get("kind") == "matching" else {}),
                 **({"original": upload_location(item["provenance"]["upload"])}
                    if (item.get("provenance") or {}).get("upload") else {}),
+                **({"project_read": project_reader(
+                    source["project_id"], source["revision"], path=source["path"],
+                )} if (source := (item.get("provenance") or {}).get("project_file")) else {}),
                 "file_read": evidence_read(base + f"/resolved_files/{i}"),
                 "detail_refs": {
                     field: f"{base}/resolved_files/{i}/{field}"
@@ -630,6 +750,8 @@ def code_run_feedback(result, name, data, value, *, code_writes=CODE_WRITES):
             "detail_reads open originals. input_refs reuse saved data. "
             + ("For tail_only logs follow next_read for further pages. " if logs else "")
             + "Science choices are declarations."
+            + (" Project files are available inputs. Actual use is unverified."
+               if value.get("project_members") else "")
             + (" " + _FILE_READ_NOTE if view.get("resolved_files") else "")
         ),
     }
@@ -803,7 +925,7 @@ def trace_selection(receipt, *, code_writes=CODE_WRITES):
         original.update(
             artifact_access(
                 target["id"], target["artifact_name"], target["row_indices"],
-                code_writes=code_writes,
+                code_writes=code_writes, project=original.get("project"),
             )
         )
         if (table := original.get("table")) and not compact_table(table["rows"]):

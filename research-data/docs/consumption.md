@@ -13,6 +13,22 @@
 
 这条路线是独立功能的组合示例，消费者可以只使用其中一部分。
 
+## 回读一条观察
+
+需要核查原码、条件或引文时，向 [snapshot_observation](../research_data/observation_context.py) 传入保存的来源版本（`snapshot_commit`）、观察 ID 和原表行号。版本、ID 或行号对不上时返回 `None`。没有保存行号时可省略 `ordinal`。批量统计仍使用长表。
+
+```python
+from research_data.observation_context import snapshot_observation
+
+detail = snapshot_observation(root, "wals", version, "39A-abi", ordinal=104)
+```
+
+`observation`、`variable`、`code` 和 `language` 或 `society` 保留原字段及各表自己的 `_source_row`。缺少代码记录时仍可核对 `observation.value_raw`。Grambank 的 `coders` 给出编码人，`variable.description` 保留编码步骤。D-PLACE 的 `dataset` 给出测量出处，具体观察的子群和年份见 `observation.sub_case`、`observation.year`。
+
+WALS 的 `chapter` 给出编者及章节引文。变量说明留空时，可用同版读取器的 `reader.chapter(detail["chapter"]["chapter_id"])` 查阅整章定义。`examples` 按观察引用顺序列出数据库例句。上例的两个例句是 `igt-3399` 和 `igt-3400`，该观察的 `source_citations` 记为 `Najlis-1966[53-56]`。仅凭这条引文无法把每个例句定位到原书某一页。书目键、页码与例号均按来源记录理解，是否查到原文及观察是否独立需另行核实。
+
+同一套 CLDF 书目中，检查训练组与留出组是否共用著作时，可用 `research_data.citations.cited_works(cell)` 读取原始 `Source` 单元格或已拆开的引文列表。`work[12];work[45]` 只计一本 `work`，仍可用 `citation_strings(cell)` 保留两处页码。空表明出处未知。跨书目先核实两边的键是否指向同一著作，同一本书也可能记录多份独立调查。
+
 ## 连接身份
 
 | 资料 | 来源读取中的身份 | 关联资源中的对象 ID |

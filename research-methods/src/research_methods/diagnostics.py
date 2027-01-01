@@ -4,7 +4,8 @@ from collections import defaultdict
 
 import numpy as np
 
-from .measurement_values import _check_key_collisions, _cluster_key
+from .measurement_values import _check_key_collisions, _cluster_key, _native
+from .method_references import method_references
 from .posterior import (
     _ordered_levels,
     bernoulli_probability,
@@ -22,6 +23,77 @@ def inclusion_outcomes(eligible_keys, included_keys):
     if len(keys) != len(set(keys)) or not keys or not selected.issubset(map(_cluster_key, keys)):
         raise ValueError("Supply distinct eligible units and a subset that participated")
     return {key: int(_cluster_key(key) in selected) for key in keys}
+
+
+def recording_profile(eligible_keys, recorded_keys, *, present, absent, assumed_total=None):
+    """Cross original recording with current evidence for one binary event.
+
+    One equally weighted, eligible unit per key. A recorded but ambiguous case
+    can still be unresolved, and a later check never changes who was recorded.
+    Positions refer to eligible_keys. An optional whole-frame event count is a
+    hypothesis, never a value assigned to a unit.
+    """
+    recorded = inclusion_outcomes(eligible_keys, recorded_keys)
+    yes = inclusion_outcomes(recorded, present)
+    no = inclusion_outcomes(recorded, absent)
+    if any(yes[k] and no[k] for k in recorded):
+        raise ValueError("Present and absent must be disjoint. Leave disputed units unresolved.")
+
+    def summarize(rows):
+        n = len(rows)
+        low = sum(yes[k] for k in rows)
+        high = n - sum(no[k] for k in rows)
+        return dict(
+            units=n,
+            present=low,
+            absent=n - high,
+            unresolved=high - low,
+            event_counts=(low, high),
+            event_rates=(low / n, high / n) if n else None,
+        )
+
+    frame = summarize(recorded)
+    inside = summarize([k for k in recorded if recorded[k]])
+    outside = summarize([k for k in recorded if not recorded[k]])
+    low, high = frame["event_counts"]
+    result = dict(
+        frame=frame,
+        recorded=inside,
+        unrecorded=outside,
+        unresolved_rows=[i for i, k in enumerate(recorded) if not yes[k] and not no[k]],
+        coverage=inside["units"] / frame["units"],
+        conditional=None,
+        references=method_references("partial-identification", "missing-mechanism"),
+    )
+    if assumed_total is None and low != high:
+        return result
+    total = low if assumed_total is None else _native(assumed_total)
+    if type(total) is not int or not low <= total <= high:
+        raise ValueError(f"Use a whole-frame event count between {low} and {high}")
+
+    # Both margins must hold at once. The recording rates in each endpoint
+    # belong together, so a reader cannot combine incompatible extremes.
+    a, b = inside["event_counts"]
+    c, d = outside["event_counts"]
+    minimum = max(a, total - d)
+    maximum = min(b, total - c)
+    negatives = frame["units"] - total
+    result["conditional"] = dict(
+        basis="complete" if low == high else "hypothetical",
+        event_total=total,
+        endpoints=[
+            dict(
+                recorded_present=x,
+                unrecorded_present=total - x,
+                recorded_absent=inside["units"] - x,
+                unrecorded_absent=outside["units"] - (total - x),
+                recorded_if_present=x / total if total else None,
+                recorded_if_absent=(inside["units"] - x) / negatives if negatives else None,
+            )
+            for x in sorted({minimum, maximum})
+        ],
+    )
+    return result
 
 
 def replicate(eta, *, family, seed, sigma=None, thresholds=None, levels=None):

@@ -100,14 +100,16 @@ def artifact(o, row, name):
     )
 
 
-def run_script(o, row, decisions, *, purpose="choose_next_step", skills=None):
+def run_script(o, row, decisions, *, scope=None):
     """Full production worker with checkable synthetic decisions, not a real model test."""
 
     class Client:
         client = None
 
         async def respond(self, **args):
-            value = response(decisions.pop(0)())
+            nonlocal scope
+            value = response(decisions.pop(0)(), scope=scope)
+            scope = None
             return value, {"source": "synthetic_strict_response"}
 
         async def close(self):
@@ -121,26 +123,6 @@ def run_script(o, row, decisions, *, purpose="choose_next_step", skills=None):
 
 def step(name, /, **args):
     return {"step": {"kind": "tool", "name": name, "arguments": args}}
-
-
-def ask_step(action, target):
-    return step(
-        "research.ask",
-        **op(
-            question="What should we do next?",
-            options=[
-                {
-                    "id": "next",
-                    "label": action,
-                    "reason": "Inspect the saved material",
-                    "gaps": ["Substantive support requires review"],
-                    "consequence": "Only the named action",
-                    "action": action,
-                    "target": target,
-                }
-            ],
-        ),
-    )
 
 
 def choose(o, row, *, outcome="select", text=""):

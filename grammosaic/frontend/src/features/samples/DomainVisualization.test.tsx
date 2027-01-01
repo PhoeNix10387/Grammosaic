@@ -8,6 +8,18 @@ import {
   readResearchElementsDrop,
   RESEARCH_ELEMENT_MIME,
 } from "../../shared/ResearchElement";
+vi.mock("./CommonSampleDialog", () => ({
+  CommonSampleDialog: ({ sampleRef, startWithFormation, focus, close }: {
+    sampleRef: string;
+    startWithFormation: boolean;
+    focus?: { audit: { site_indices?: number[] } };
+    close: () => void;
+  }) => (
+    <button onClick={close}>
+      {sampleRef} {startWithFormation ? "formation" : "audit"} {JSON.stringify(focus?.audit.site_indices ?? [])}
+    </button>
+  ),
+}));
 vi.mock("./FrozenRecordMap", () => ({
   worldViewport: () => ({ x: 0, y: 0, k: 1 }),
   FrozenRecordMap: ({
@@ -173,6 +185,20 @@ it("uses authoritative missing reasons and restores original reading and members
     reading: "linked",
     observation_material_id: "__common__",
   });
+});
+
+it("separates the full sample formation from the same view's selected records", () => {
+  const chart = { ...value, data: { ...value.data,
+    descriptive: { ...value.data.descriptive, sample_ref: "frozen" },
+  }};
+  render(
+    <DomainVisualization value={chart}
+      opening={{kind:"visualization",visualization_id:value.id,reading:"missing",object_keys:["S1"]}} />,
+  );
+  fireEvent.click(screen.getByText("查看样本形成"));
+  fireEvent.click(screen.getByText("frozen formation []"));
+  fireEvent.click(screen.getByText("核查所选记录"));
+  expect(screen.getByText("frozen audit [0]")).toBeTruthy();
 });
 
 it("resolves overlap-list viewing to original objects before discussion", () => {

@@ -9,7 +9,7 @@ from grammosaic.assistant.workflows.runner import Decision
 from grammosaic.assistant.workflows.tool_feedback import compact
 from tests.fixtures.assistant.advice import driver
 from tests.fixtures.assistant.report_author import writing_task
-from tests.fixtures.assistant.source_receipts import keep
+from tests.fixtures.assistant.source_receipts import keep, source
 from tests.fixtures.knowledge import make_run, ok, study, upload  # noqa: F401
 from tests.fixtures.workspace import op
 
@@ -81,6 +81,32 @@ def test_directory_permission_request_and_empty_search_issue_no_reading_targets(
     assert sample["observation_targets"][0]["target"]["id"] == (
         "E3#/data/value/observation_evidence/observations/0"
     )
+
+
+def test_native_row_and_linked_example_offer_distinct_note_targets():
+    agent = driver()
+    agent.requirements.discoverable_tools = list(agent.tools.tools)
+    receipt = _features()
+    receipt["data"]["value"] = {
+        "kind": "observation",
+        "observation": {"observation_id": "81A-hix", "_source_row": 17},
+        "examples": [None, {"example_id": "igt-1033", "_source_row": 92}],
+    }
+    agent.handles.register(receipt)
+    feedback = agent.handles.encode_receipt(compact(receipt))
+    agent.offer_source_note(feedback)
+    (row,) = feedback["observation_targets"]
+    (example,) = feedback["example_targets"]
+    assert row["target"]["id"].endswith("#/data/value/observation")
+    assert example["example_id"] == "igt-1033"
+    assert agent.handles.decode_inputs(example)["target"] == dict(
+        kind="observation", id=receipt["result_ref"], pointer="/data/value/examples/1"
+    )
+    schema = _menu(agent)["knowledge__save"]["$defs"]
+    assert "relations" in schema["ReadingDraft"]["properties"]
+    assert set(schema["SourceRelation"]["properties"]["relation"]["enum"]) == {
+        "transcription", "independent_readings", "includes", "conflict", "unresolved"
+    }
 
 
 def _turn(f, file):
@@ -207,3 +233,70 @@ def test_source_and_selected_calculation_keep_distinct_roles_in_one_reading(stud
     assert comparison.address["rows"] == [0, 1]
     claim["evidence_refs"] = ["table"]
     assert prepare(ctx, {"claims": [claim]}, loc) == ({}, True)
+
+
+def test_checked_empty_lookups_qualify_a_reading_without_becoming_originals(study):  # noqa: F811
+    from grammosaic.research.evidence_trace import read_original, read_trace
+    from grammosaic.research.knowledge.answer import prepare
+    from grammosaic.research.objects import RecordTarget
+
+    f = study
+    ctx, store, ref = _turn(f, upload(f, "language,construction\na,other\nb,polar\n"))
+    empty = dict(
+        kind="objects", total=0, items=[], offset=0, next_offset=None,
+        summary={"filters": {"source": "wals", "glottocode": "agut1237"}},
+    )
+    ids = ["wals:90A", "wals:90B"]
+    features = dict(
+        kind="object_features", total=len(ids), offset=0, next_offset=None,
+        summary={"object": {"object_id": "wals:aab"}},
+        items=[dict(object_id="wals:aab", measurement_id=k, observations=[]) for k in ids],
+    )
+    query = source(ctx, store, "data.connections", empty)
+    by_language = source(ctx, store, "data.connections", features, input={"measurement_ids": ids})
+    path = "#/data/value/items"
+    claim = dict(_finding(ref), reading_title="Scope of the catalogue check")
+    claim["evidence_refs"].extend([query + path, by_language + path])
+    assert store.write(ctx.task_id, ctx.task_generation, "result",
+                       dict(text="Answer", claims=[claim]), status="succeeded")
+    (note,) = ok(f.a.post(f.base + "/find", json={}))["items"]
+    full = ok(f.a.get(f.base + "/editions/" + note["id"]))
+    original, *scopes = full["sources"]
+    assert original["role"] == "original" and len(scopes) == 2
+    owned = (f.service, f.owner, f.id)
+    answer = read_trace(*owned, RecordTarget(kind="task", id=ctx.task_id))
+    names = {link.target.id: link.detail for link in answer.inputs if link.role == "cited"}
+    assert names[query] == "WALS　Glottocode agut1237　未找到对应条目"
+    assert names[by_language] == "wals:aab　WALS 90A、90B 无观察记录"
+    assert names[note["id"]] == "Scope of the catalogue check（第 1 版）"
+    locations = {}
+    expected = [(query, ["agut1237"]), (by_language, ["wals:aab", *ids])]
+    for scope, (key, words) in zip(scopes, expected, strict=True):
+        target = RecordTarget.model_validate(scope["target"])
+        assert target.id == key and target.pointer == path[1:]
+        assert scope["role"] == "context" and not scope.get("excerpt")
+        lookup = read_original(*owned, target)
+        assert lookup.original["query_scope"] and "value" not in lookup.original
+        assert all(w in lookup.original["text"] for w in words)
+        locations[key + path] = [scope["target"]]
+    claim["evidence_refs"] = list(locations)
+    assert prepare(owned, {"claims": [claim]}, locations) == ({}, True)
+
+
+def test_only_a_complete_successful_empty_lookup_describes_query_scope():
+    from grammosaic.research.evidence_trace import _empty_lookup_scope
+
+    path = "/data/value/items"
+    ok_query = {"status": "ok", "input": {"measurement_ids": ["m"]}}
+    item = dict(object_id="a", measurement_id="m", observations=[])
+    data = dict(kind="object_features", offset=0, total=1, next_offset=None,
+                items=[item], summary={"object": {"object_id": "a"}})
+    assert _empty_lookup_scope(ok_query, path, data)
+    for item_change in ({"object_id": "b"}, {"measurement_id": "n"}, {"observations": [{}]}):
+        changed = dict(data, items=[dict(item, **item_change)])
+        assert not _empty_lookup_scope(ok_query, path, changed)
+    for partial in ({"total": 2}, {"offset": 1}, {"next_offset": 1}, {"items": []}):
+        assert not _empty_lookup_scope(ok_query, path, dict(data, **partial))
+    for failure in ("error", "no_matches"):
+        assert not _empty_lookup_scope(dict(ok_query, status=failure), path, data)
+    assert not _empty_lookup_scope(ok_query, path + "/0/observations", data)

@@ -6,6 +6,8 @@ import {
   type ResearchFile,
 } from "../../shared/api/files";
 import type { Study } from "../../shared/study";
+import type { ProjectSummary } from "../../shared/api/projects";
+import { ProjectReader } from "./ProjectReader";
 import { DisclosureIcon, Icon } from "../../shared/Icon";
 import { CodeArtifactPreview } from "../code/CodeArtifactPreview";
 import { LARGE_TABLE_BYTES } from "../code/readCodeTable";
@@ -30,56 +32,68 @@ const preparedPdf = (file: ResearchFile) =>
 type Group = {
   files: ResearchFile[];
   origin?: ResearchFile["archive"];
+  project?: ProjectSummary;
   ordinal?: number;
 };
 
-function groupImports(files: ResearchFile[], needle: string) {
+function groupImports(files: ResearchFile[], projects: ProjectSummary[], needle: string) {
   const groups = new Map<string, Group>();
-  const batches = new Map<string, number>();
+  for (const project of projects) {
+    const key = project.archive_id ? "zip:" + project.archive_id : "project:" + project.id;
+    groups.set(key, { files: [], project });
+  }
   for (const file of files) {
     const key = file.archive ? `zip:${file.archive.id}` : `file:${file.id}`;
     let group = groups.get(key);
     if (!group) {
-      group = { files: [], origin: file.archive };
-      if (file.archive) {
-        const name = file.archive.filename;
-        group.ordinal = (batches.get(name) ?? 0) + 1;
-        batches.set(name, group.ordinal);
-      }
+      group = { files: [] };
       groups.set(key, group);
     }
+    group.origin ??= file.archive;
     group.files.push(file);
   }
-  return Array.from(groups.entries())
-    .reverse()
-    .flatMap(([key, group]) => {
-      const matched = needle
-        ? group.files.filter((file) =>
-            sourceName(file).toLocaleLowerCase().includes(needle),
-          )
+  const created = (group: Group) => (group.project ?? group.files[0]).created_at ?? "";
+  const ordered = Array.from(groups.entries()).sort(([, a], [, b]) =>
+    created(a).localeCompare(created(b)),
+  );
+  const batches = new Map<string, number>();
+  for (const [, group] of ordered) {
+    const name = group.project?.filename ?? group.origin?.filename;
+    if (!name) continue;
+    group.ordinal = (batches.get(name) ?? 0) + 1;
+    batches.set(name, group.ordinal);
+  }
+  return ordered.reverse().flatMap(([key, group]) => {
+    const projectMatch = group.project?.filename.toLocaleLowerCase().includes(needle);
+    const matched =
+      needle && !projectMatch
+        ? group.files.filter((file) => sourceName(file).toLocaleLowerCase().includes(needle))
         : undefined;
-      const repeated = group.origin && batches.get(group.origin.filename)! > 1;
-      return matched?.length === 0
-        ? []
-        : [
-            {
-              key,
-              ...group,
-              matched,
-              ordinal: repeated ? group.ordinal : undefined,
-            },
-          ];
-    });
+    const name = group.project?.filename ?? group.origin?.filename;
+    const repeated = name && batches.get(name)! > 1;
+    return matched?.length === 0
+      ? []
+      : [
+          {
+            key,
+            ...group,
+            matched,
+            ordinal: repeated ? group.ordinal : undefined,
+          },
+        ];
+  });
 }
 
 function SkippedMembers({
   research,
   archive,
   known,
+  retained,
 }: {
   research: string;
   archive: NonNullable<ResearchFile["archive"]>;
   known?: ArchiveImport["skipped"];
+  retained?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const read = useObjectRead(
@@ -90,38 +104,26 @@ function SkippedMembers({
   );
   const items = known ?? read.value;
   return (
-    <details
-      className="file-upload-skipped"
-      onToggle={(e) => setOpen(e.currentTarget.open)}
-    >
-      <summary>有 {archive.skipped_count} 份文件未导入，查看原因</summary>
+    <details className="file-upload-skipped" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        有 {archive.skipped_count} 份文件{retained ? "仅随项目保留" : "未导入"}，查看原因
+      </summary>
       {items ? (
         <SkippedList skipped={items} />
       ) : (
-        open && <ReadFeedback label="未导入的文件" {...read} />
+        open && <ReadFeedback label={retained ? "仅随项目保留的文件" : "未导入的文件"} {...read} />
       )}
     </details>
   );
 }
 
-const fileKind = (file: ResearchFile) =>
-  file.purpose === "literature" ? "参考文献" : "研究数据";
+const fileKind = (file: ResearchFile) => (file.purpose === "literature" ? "参考文献" : "研究数据");
 
-function FileEntry({
-  file,
-  open,
-}: {
-  file: ResearchFile;
-  open: (file: ResearchFile) => void;
-}) {
+function FileEntry({ file, open }: { file: ResearchFile; open: (file: ResearchFile) => void }) {
   const folder = file.archive?.path.split("/").slice(0, -1).join(" / ");
   return (
     <li className="file-entry">
-      <button
-        type="button"
-        aria-label={sourceName(file)}
-        onClick={() => open(file)}
-      >
+      <button type="button" aria-label={sourceName(file)} onClick={() => open(file)}>
         <span className="file-shelf-icon">
           <Icon name={file.purpose === "literature" ? "book" : "table"} />
         </span>
@@ -132,9 +134,7 @@ function FileEntry({
             {fileKind(file)}
             {file.public_source && !file.archive && "　来自公开网站"}
           </small>
-          {!file.readable && (
-            <small className="file-attention">导入时无法预览，可下载原件</small>
-          )}
+          {!file.readable && <small className="file-attention">导入时无法预览，可下载原件</small>}
         </span>
         <Icon name="chevron-right" size={14} />
       </button>
@@ -151,6 +151,7 @@ function ArchiveGroup({
   research,
   receipt,
   open,
+  retained,
 }: {
   origin: NonNullable<ResearchFile["archive"]>;
   files: ResearchFile[];
@@ -160,41 +161,33 @@ function ArchiveGroup({
   research: string;
   receipt?: ArchiveImport;
   open: (file: ResearchFile) => void;
+  retained?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const latest = receipt?.files[0]?.archive?.id === origin.id;
-  const zipFile = files[0]?.public_source?.archive_file_id;
+  const zipFile = !retained && files[0]?.public_source?.archive_file_id;
   const unreadable = files.filter((file) => !file.readable);
-  const items = matched ?? [
-    ...unreadable,
-    ...files.filter((file) => file.readable),
-  ];
+  const items = matched ?? [...unreadable, ...files.filter((file) => file.readable)];
   // A match opens the batch without overwriting the reader's earlier expansion.
   const [closedSearch, setClosedSearch] = useState("");
   const shown = matched ? closedSearch !== search : expanded;
   return (
-    <li className="file-batch">
+    <>
       <button
         className="file-batch-title"
         aria-expanded={shown}
-        onClick={() =>
-          matched ? setClosedSearch(shown ? search : "") : setExpanded(!shown)
-        }
+        onClick={() => (matched ? setClosedSearch(shown ? search : "") : setExpanded(!shown))}
       >
         <DisclosureIcon expanded={shown} size={16} />
         <span>
           <strong>
-            {origin.filename}
+            {retained ? "单独查看原件" : origin.filename}
             {ordinal && `（第 ${ordinal} 次）`}
           </strong>
           <small>
-            {matched
-              ? `匹配 ${matched.length} / ${files.length} 份`
-              : `已导入 ${files.length} 份`}
+            {matched ? `匹配 ${matched.length} / ${files.length} 份` : `已导入 ${files.length} 份`}
             {unreadable.length > 0 && (
-              <span className="file-attention">
-                　{unreadable.length} 份无法预览
-              </span>
+              <span className="file-attention">　{unreadable.length} 份无法预览</span>
             )}
           </small>
         </span>
@@ -208,11 +201,15 @@ function ArchiveGroup({
           下载原始 ZIP{origin.skipped_count ? "（含未导入文件）" : ""}
         </a>
       )}
+      {!zipFile && !retained && (
+        <small className="file-batch-download">这次导入未保留原始 ZIP，只能查看已登记的文件。</small>
+      )}
       {!!origin.skipped_count && (
         <SkippedMembers
           archive={origin}
           research={research}
           known={latest ? receipt.skipped : undefined}
+          retained={retained}
         />
       )}
       {shown && (
@@ -222,18 +219,20 @@ function ArchiveGroup({
           ))}
         </ul>
       )}
-    </li>
+    </>
   );
 }
 
 export function FileShelf({ study }: { study: Study }) {
   const files = study.server.files ?? [];
+  const projects = study.server.projects ?? [];
   const selection = useContext(MaterialUpload);
   const shelf = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [receipt, setReceipt] = useState<ArchiveImport>();
   const needle = query.trim().toLocaleLowerCase();
-  const groups = groupImports(files, needle);
+  const groups = groupImports(files, projects, needle);
+  const [inspected, setInspected] = useState<ProjectSummary>();
   const [reading, setReading] = useState<ResearchFile | null>(null);
   const open = setReading;
   const handlers = { study, onArchive: setReceipt, onUploaded: () => setQuery("") };
@@ -243,47 +242,78 @@ export function FileShelf({ study }: { study: Study }) {
     const node = shelf.current;
     if (!node || (!chosenFile && !rejected)) return;
     node.scrollTop = 0;
-    node.querySelector<HTMLElement>(rejected ? ".file-shelf-upload" : ".file-upload-form select")
+    node
+      .querySelector<HTMLElement>(rejected ? ".file-shelf-upload" : ".file-upload-form select")
       ?.focus({ preventScroll: true });
   }, [chosenFile, rejected]);
   return (
     <div className="file-shelf" ref={shelf}>
-      {selection
-        ? <FileUploadForm selection={selection} {...handlers} />
-        : <FileUpload {...handlers} />}
-      {!files.length && !chosenFile && !rejected && (
+      {selection ? <FileUploadForm selection={selection} {...handlers} /> : <FileUpload {...handlers} />}
+      {!files.length && !projects.length && !chosenFile && !rejected && (
         <p className="bag-empty">上传文件仅用于本研究，不加入公共文献库。</p>
       )}
-      {(files.length > 5 || files.some((file) => file.archive)) && (
+      {(files.length + projects.length > 5 || files.some((file) => file.archive)) && (
         <input
           type="search"
           className="file-shelf-search"
           aria-label="查找上传文件"
           value={query}
-          placeholder="查找文件名或压缩包内路径"
+          placeholder="查找项目或原件名称"
           onChange={(event) => setQuery(event.target.value)}
         />
       )}
-      {files.length > 0 && !groups.length && <p>没有找到匹配的文件。</p>}
+      {files.length + projects.length > 0 && !groups.length && <p>没有找到匹配的文件。</p>}
       <ul className="file-shelf-list" aria-label="本研究上传的文件">
-        {groups.map(({ key, origin, files: batch, matched, ordinal }) =>
-          origin ? (
-            <ArchiveGroup
-              key={key}
-              origin={origin}
-              files={batch}
-              matched={matched}
-              search={needle}
-              ordinal={ordinal}
-              research={study.server.id}
-              receipt={receipt}
-              open={open}
-            />
+        {groups.map(({ key, origin, project, files: batch, matched, ordinal }) =>
+          origin || project ? (
+            <li className="file-batch" key={key}>
+              {project && (
+                <button type="button" className="file-project" onClick={() => setInspected(project)}>
+                  <span className="file-shelf-icon">
+                    <Icon name="folder" />
+                  </span>
+                  <span className="file-shelf-text">
+                    <strong>
+                      {project.filename}
+                      {ordinal && `（第 ${ordinal} 次）`}
+                    </strong>
+                    <small>
+                      项目副本　第 {project.generation} 版　{project.file_count} 个文件
+                    </small>
+                  </span>
+                  <span>
+                    打开项目 <Icon name="chevron-right" size={14} />
+                  </span>
+                </button>
+              )}
+              {origin && (
+                <ArchiveGroup
+                  retained={!!project}
+                  origin={origin}
+                  files={batch}
+                  matched={matched}
+                  search={needle}
+                  ordinal={project ? undefined : ordinal}
+                  research={study.server.id}
+                  receipt={receipt}
+                  open={open}
+                />
+              )}
+            </li>
           ) : (
             <FileEntry key={key} file={batch[0]} open={open} />
           ),
         )}
       </ul>
+      {inspected && (
+        <ProjectReader
+          research={study.server.id}
+          project={inspected}
+          study={study}
+          onOriginal={open}
+          close={() => setInspected(undefined)}
+        />
+      )}
       {reading && (
         <FileReader
           key={reading.id}

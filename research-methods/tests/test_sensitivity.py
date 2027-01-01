@@ -263,3 +263,43 @@ def test_whitespace_cannot_create_a_shared_identity(field):
     a = row("a", 0)
     with pytest.raises(ValueError, match="nonempty"):
         compare_sensitivity([dict(a, **{field: "   "})], {"alt": [a]}, target_key="mean")
+
+
+def test_calculation_retains_only_actual_weighted_point_members_and_used_seed():
+    from research_methods.results import Calculation
+
+    rows = [
+        row("neg", "N", 3, group="ref"),
+        row("pos", "Y", group="ref"),
+        row("zero", "Y", 0, group="ref"),
+        row("missing", None, group="cmp"),
+        row("outside", "Y", group="other"),
+        row("cmp1", "Y", group="cmp"),
+        row("cmp2", "N", group="cmp"),
+    ]
+    options = dict(
+        target_key="event",
+        statistic="proportion",
+        category="Y",
+        contrast=("ref", "cmp"),
+        fixed_reference=True,
+        bootstrap_replicates=80,
+        seed=12,
+    )
+    result = compare_sensitivity(rows, {"a": rows}, keep_calculation=True, **options)
+    endpoint = result["alternatives"]["a"]
+    evidence = Calculation.model_validate(json.loads(json.dumps(endpoint["calculation"])))
+    assert evidence.statistic["direction"] == "comparison_minus_reference"
+    assert evidence.statistic["category"] == "Y"
+    assert evidence.interval["reference_mode"] == "fixed"
+    assert evidence.randomness == dict(generator="NumPy PCG64", seed=12, repeats=80)
+    assert {r.unit_key: r.weight for r in evidence.members} == dict(neg=3, pos=1, cmp1=1, cmp2=1)
+    assert endpoint["estimate"] == pytest.approx(0.5 - 0.25)
+    assert result["baseline"]["calculation"]["members"] == endpoint["calculation"]["members"]
+    assert "randomness" not in result["baseline"]["calculation"]
+    plain = compare_sensitivity(rows, {"a": rows}, **options)["alternatives"]["a"]
+    assert plain == {k: v for k, v in endpoint.items() if k != "calculation"}
+
+    rows[-1]["language_id"] = None
+    blocked = compare_sensitivity(rows, {"a": rows}, keep_calculation=True, **options)
+    assert "randomness" not in blocked["alternatives"]["a"]["calculation"]

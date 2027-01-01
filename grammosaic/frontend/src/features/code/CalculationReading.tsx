@@ -3,6 +3,7 @@ import type { components } from "../../shared/api/generated";
 import type { CodeRun } from "../../shared/api/code";
 import { TraceButton } from "../evidence/EvidenceReader";
 import { CommonSampleDialog } from "../samples/CommonSampleDialog";
+import { ProjectReader } from "../files/ProjectReader";
 
 const inputKinds: Record<
   components["schemas"]["ResolvedCodeFile"]["kind"],
@@ -11,6 +12,7 @@ const inputKinds: Record<
   materials: "已保存材料",
   knowledge: "本研究保留的编码或复算输入",
   upload: "用户上传文件",
+  project_file: "项目文件",
   observations: "公开测量的原观察",
   source_table: "公开数据库原表与目录",
   attributes: "原对象属性",
@@ -26,12 +28,22 @@ const inputKinds: Record<
   recovery_file: "从未完成的计算中取回，使用前需核验",
 };
 
+function projectOrigin(file: components["schemas"]["ResolvedCodeFile"]) {
+  const source = file.provenance?.project_file;
+  if (file.kind !== "project_file" || !source || typeof source !== "object") return;
+  const { project_id, revision, path, sha256 } = source as Record<string, unknown>;
+  if (typeof project_id === "string" && typeof revision === "string" &&
+      typeof path === "string" && sha256 === file.sha256)
+    return {project: {id:project_id, revision}, initialFile: {path, sha256}};
+}
+
 export function CalculationInputs({
   run,
 }: {
   run: Pick<CodeRun, "id" | "research_id" | "resolved_files">;
 }) {
   const files = run.resolved_files;
+  const [project, setProject] = useState<ReturnType<typeof projectOrigin>>();
   const [originalSample, setOriginalSample] = useState<{
     ref: string;
     paired: boolean;
@@ -40,8 +52,9 @@ export function CalculationInputs({
   if (!files?.length) return null;
   return (
     <>
-      <ul aria-label="执行使用的文件输入">
+      <ul aria-label="可供程序读取的文件">
         {files.map((file) => {
+          const origin = projectOrigin(file);
           const materials = file.provenance?.materials;
           const names = Array.isArray(materials)
             ? materials.flatMap((material) =>
@@ -53,8 +66,9 @@ export function CalculationInputs({
               )
             : [];
           const prediction = file.kind === "prediction_frame" ? file.provenance : null;
+          const checkpoint = file.kind === "recovery_file" && file.provenance?.checkpoint;
           const artifact = file.kind === "recovery_file"
-            ? file.provenance?.failed_output
+            ? checkpoint ?? file.provenance?.failed_output
             : file.provenance?.artifact;
           const artifactName =
             artifact &&
@@ -92,12 +106,20 @@ export function CalculationInputs({
                       })
                     }
                   >
-                    查看本次使用的共同样本
+                    查看提供给程序的共同样本
                   </button>
+                ) : checkpoint ? (
+                  "来自中断计算的检查点，使用前需核验"
                 ) : (
                   file.kind === "upload" && file.provenance?.reading === "public_download"
                     ? "从公开网站导入的文件"
                     : inputKinds[file.kind]
+                )}
+                {origin && (
+                  <button type="button" className="text-button" onClick={() => setProject(origin)}
+                    title="查看计算时使用的项目版本">
+                    {origin.initialFile.path}
+                  </button>
                 )}
                 {prediction && (
                   <>
@@ -116,6 +138,9 @@ export function CalculationInputs({
           );
         })}
       </ul>
+      {project && (
+        <ProjectReader research={run.research_id} {...project} close={() => setProject(undefined)} />
+      )}
       {originalSample && (
         <CommonSampleDialog
           research={run.research_id}

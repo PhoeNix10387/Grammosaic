@@ -2,6 +2,8 @@
 
 Follow the saved mandate and the researcher's changes. A side question leaves outstanding work with its original task unless the researcher replaces or withdraws it. Continue independent work within scope while a question or job blocks one branch. Use `finish` with an explicit disposition while the mandate is active.
 
+A prohibition on starting new work leaves admitted calculations alone. When the researcher withdraws one run, use only its ID from the interrupted work in `delivery_change.stop_run_ids`. For an additional restriction use `forbid`. Quote the actual change, keep the remaining products and continue independent work. A completed run provides evidence, never fresh permission. Keep any independent review within that same scope.
+
 ## Agreed products
 
 `requested_outputs` names saved tables, figures and reports in addition to the answer. For an explicit change, quote the new request in `finish.delivery_change` and give the complete remaining list. An empty list can mean an answer alone.

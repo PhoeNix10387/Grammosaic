@@ -116,6 +116,12 @@ function Edit({ entry }: { entry: Edition }) {
         未确定之处
         <input name="unresolved" defaultValue={entry.unresolved ?? ""} />
       </label>
+      {!!entry.relations?.length && (
+        <label>
+          <input name="keep_relations" type="checkbox" />
+          新版沿用这 {entry.relations.length} 条出处关系及理由
+        </label>
+      )}
       <small>另存一个新版本。原来的研究和引用仍指向原版。</small>
     </>
   );
@@ -295,6 +301,7 @@ export function EditionActions(props: Props) {
               statement: val("statement"),
               scope: val("scope"),
               unresolved: val("unresolved"),
+              ...(entry.relations?.length ? { keep_relations: f.has("keep_relations") } : {}),
             }
           : { id: entry.id };
     setBusy(true);

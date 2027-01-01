@@ -170,6 +170,10 @@ def test_replacement_cancels_host_continuation_and_hides_its_reply(action_lab):
     store = lab.runtime.store
     research_id = lab.research["id"]
     source = start(lab, "old request")
+    assert store.write(source["id"], 1, "progress", {}, status="running")
+    assert store.write(source["id"], 1, "request_scope", {
+        "mode": "research", "target": "old request", "products": [], "forbid": [],
+    })
     with store.database.session() as session:
         row = session.get(TaskRow, source["id"])
         row.status = "succeeded"

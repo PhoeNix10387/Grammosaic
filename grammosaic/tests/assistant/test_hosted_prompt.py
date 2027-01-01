@@ -290,6 +290,35 @@ def test_compaction_reissues_the_current_selected_rows_and_decision_not_the_old_
     assert render(prompt, state) == []
 
 
+def test_role_update_on_a_persistent_thread_does_not_replay_the_study_or_lose_corrections():
+    from grammosaic.assistant.workflows.research_guidance import research_instructions
+
+    state = {
+        "research_state": {
+            "question": "Distribution of word orders",
+            "requirements": [{"id": "unit", "text": "Retain dialect entries separately"}],
+        },
+        "recent_conversation": [{"text": "superseded question"}],
+    }
+    prompt = HostedPrompt({}, [], None, {}, EvidenceHandles())
+    render(prompt, state)
+    guide = research_instructions()
+
+    def step():
+        return prompt.render(dict(state), guide, "First question", None)
+
+    assert step() == [{"role": "system", "content": guide}]
+    assert step() == []
+    prompt.state["compacted"] = True
+    restored = step()
+    assert [item["role"] for item in restored] == ["system", "developer"]
+    assert restored[0]["content"] == guide
+    assert "Distribution of word orders" in str(restored[1])
+    assert "Retain dialect entries separately" in str(restored[1])
+    assert "superseded question" not in str(restored)
+    assert step() == []
+
+
 def test_hosted_web_directory_defers_unread_links_but_keeps_assigned_sources():
     prompt = HostedPrompt({}, [], SkillRegistry(), {}, EvidenceHandles())
     hit = {
@@ -604,9 +633,13 @@ def test_hosted_section_menu_comes_from_the_readers_visible_registry():
     menu = skill["parameters"]["properties"]["part"]["description"]
     assert "worker" not in menu
     for item in agent.skills.catalogue():
+        guide = f"{item['id']} ({item['part_summaries']['entry']})"
         sections = item["parts"][1:]
         if sections:
-            assert menu.count(item["id"] + ": " + ", ".join(sections)) == 1
+            guide += ": " + ", ".join(sections)
+        assert menu.count(guide) == 1
+        assert not any(item["part_summaries"][part] in menu for part in sections)
+    assert not agent.skills.loaded
 
 
 def test_plain_delivery_keeps_suggestions_and_opens_only_the_selected_record():
@@ -813,6 +846,49 @@ def test_issued_table_location_expands_an_overview_and_keeps_the_exact_rows_call
     assert offer(artifact) == table
     agent.apply(Decision(step={"kind": "tools", "names": ["workspace__read"]}))
     assert _hosted_menu(agent)["workspace__read"] == both
+
+
+def test_audit_and_table_readers_keep_both_addresses_without_unrelated_target_types():
+    from jsonschema import Draft202012Validator
+
+    from grammosaic.assistant.tools.handlers.code import table_basis
+    from grammosaic.assistant.tools.native_bindings import direct_readers
+
+    directory = {
+        "tool": "workspace.read", "arguments": {"part": "audit", "audit_kind": "revisions"}
+    }
+    audit = {
+        "tool": "workspace.report.read", "input": {"reading": "audit"},
+        "data": {"value": {"revision_directory_read": directory}},
+    }
+    basis = table_basis("saved", "data.csv", [0, 4])
+    artifact = {"tool": "code.artifact", "data": {"value": {"basis_read": basis}}}
+
+    def offer(agent, *receipts):
+        groups = []
+        names = direct_readers(agent.permitted_routes(), *receipts, selected=groups)
+        agent.open_tools(names, groups=groups)
+        return _hosted_menu(agent)["workspace__read"]
+
+    agent = driver()
+    overview = offer(agent, audit)
+    assert "target" not in overview["properties"]
+    table = offer(agent, artifact)
+    assert table["$defs"]["RecordTarget"]["properties"]["kind"]["const"] == "code"
+    assert "SampleReading" not in table["$defs"]
+    for schema in (overview, table):
+        validator = Draft202012Validator(schema)
+        validator.validate(directory["arguments"])
+        validator.validate({
+            **directory["arguments"], "audit_revision": {"subject_id": "q", "version": 2},
+        })
+    Draft202012Validator(table).validate(basis["arguments"])
+    reverse = driver()
+    assert offer(reverse, artifact) == table
+    assert offer(reverse, audit) == table
+    assert offer(driver(), audit, artifact) == table
+    agent.apply(Decision(step={"kind": "tools", "names": ["workspace.read"]}))
+    assert "SampleReading" in offer(agent, audit)["$defs"]
 
 
 def test_reading_documentation_cannot_accept_an_unused_object_query():

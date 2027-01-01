@@ -1604,6 +1604,177 @@
         }
       }
     },
+    "/api/researches/{research_id}/reports/{report_id}/handover": {
+      "get": {
+        "summary": "Report Handover",
+        "operationId": "report_handover_api_researches__research_id__reports__report_id__handover_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Report Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportHandover"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Report Export",
+        "operationId": "report_export_api_researches__research_id__reports__report_id__handover_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Report Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportExport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/reports/{report_id}/handover/{key}": {
+      "get": {
+        "summary": "Review File",
+        "operationId": "review_file_api_researches__research_id__reports__report_id__handover__key__get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Report Id"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          },
+          {
+            "name": "fingerprint",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Fingerprint"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/reports/{report_id}/judgments": {
       "get": {
         "summary": "Judgment Updates",
@@ -2114,6 +2285,9 @@
                     "$ref": "#/components/schemas/UploadReference"
                   },
                   {
+                    "$ref": "#/components/schemas/ProjectReference"
+                  },
+                  {
                     "$ref": "#/components/schemas/ReportReference"
                   },
                   {
@@ -2147,6 +2321,7 @@
                     "visualization": "#/components/schemas/VisualizationReference",
                     "code": "#/components/schemas/CodeReference",
                     "upload": "#/components/schemas/UploadReference",
+                    "project": "#/components/schemas/ProjectReference",
                     "report": "#/components/schemas/ReportReference",
                     "reduction": "#/components/schemas/ReductionReference",
                     "transform": "#/components/schemas/TransformReference",
@@ -2188,6 +2363,9 @@
                       "$ref": "#/components/schemas/UploadSnapshot"
                     },
                     {
+                      "$ref": "#/components/schemas/ProjectSnapshot"
+                    },
+                    {
                       "$ref": "#/components/schemas/ReportSnapshot"
                     },
                     {
@@ -2221,6 +2399,7 @@
                       "visualization": "#/components/schemas/VisualizationSnapshot",
                       "code": "#/components/schemas/CodeSnapshot",
                       "upload": "#/components/schemas/UploadSnapshot",
+                      "project": "#/components/schemas/ProjectSnapshot",
                       "report": "#/components/schemas/ReportSnapshot",
                       "reduction": "#/components/schemas/ReductionSnapshot",
                       "transform": "#/components/schemas/TransformSnapshot",
@@ -3042,6 +3221,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExecutionRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/code-runs/{run_id}/rebuild": {
+      "get": {
+        "summary": "Rebuild",
+        "operationId": "rebuild_api_researches__research_id__code_runs__run_id__rebuild_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
@@ -3986,6 +4214,331 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/projects/{project_id}": {
+      "get": {
+        "summary": "Project Tree",
+        "operationId": "project_tree_api_researches__research_id__projects__project_id__get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectTree"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Change Project",
+        "operationId": "change_project_api_researches__research_id__projects__project_id__post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/projects/{project_id}/content": {
+      "get": {
+        "summary": "Project Content",
+        "operationId": "project_content_api_researches__research_id__projects__project_id__content_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Revision"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20000,
+              "minimum": 1,
+              "default": 4000,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectContent"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/projects/{project_id}/download": {
+      "get": {
+        "summary": "Project Download",
+        "operationId": "project_download_api_researches__research_id__projects__project_id__download_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Revision"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/projects": {
+      "post": {
+        "summary": "Copy Project File",
+        "operationId": "copy_project_file_api_researches__research_id__projects_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectCopy"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectSummary"
+                }
               }
             }
           },
@@ -7181,6 +7734,16 @@
             "schema": {
               "type": "string",
               "title": "Subject Id"
+            }
+          },
+          {
+            "name": "delivery",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Delivery"
             }
           }
         ],
@@ -10877,15 +11440,22 @@
             "title": "Target"
           },
           "indicator": {
-            "type": "string",
-            "title": "Indicator"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Indicator",
+            "description": "Another column, if checking scope."
           },
           "supporting_codes": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "minItems": 1,
             "title": "Supporting Codes"
           },
           "contrary_codes": {
@@ -10895,23 +11465,48 @@
             "type": "array",
             "title": "Contrary Codes"
           },
+          "relation": {
+            "type": "string",
+            "enum": [
+              "proxy",
+              "prerequisite"
+            ],
+            "title": "Relation",
+            "description": "A prerequisite is necessary, not sufficient. Leave unlisted codes open.",
+            "default": "proxy"
+          },
+          "negative_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Negative Codes",
+            "description": "Substantive target codes explicitly recording absence, per the cited basis."
+          },
+          "outside_construction_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Outside Construction Codes",
+            "description": "Recorded target categories lacking the construction for this comparison."
+          },
           "basis": {
             "type": "string",
             "minLength": 1,
+            "pattern": "\\S",
             "title": "Basis",
-            "description": "Why the indicator may bear on the target condition."
+            "description": "Source or reasoning for these code meanings."
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "target",
-          "indicator",
-          "supporting_codes",
           "basis"
         ],
         "title": "ApplicabilityProbe",
-        "description": "An independently coded proxy for a construction condition, never an automatic exclusion."
+        "description": "Question-specific reading of recorded codes. Never changes sample eligibility."
       },
       "ArchiveImport": {
         "properties": {
@@ -10928,13 +11523,17 @@
             },
             "type": "array",
             "title": "Skipped"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ProjectSummary"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "files",
-          "skipped"
+          "skipped",
+          "project"
         ],
         "title": "ArchiveImport"
       },
@@ -11124,6 +11723,17 @@
             "title": "Base",
             "default": "candidates"
           },
+          "base_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MissingScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Retain a single-domain missing chart's group and availability denominator."
+          },
           "base_codes": {
             "items": {
               "$ref": "#/components/schemas/ColumnCodes"
@@ -11152,7 +11762,9 @@
                 "wals_family",
                 "wals_macroarea",
                 "wals_genus",
-                "wals_parent_id"
+                "wals_parent_id",
+                "dplace_xd_id",
+                "dplace_focal_year"
               ]
             },
             "type": "array",
@@ -11246,7 +11858,13 @@
                   "not_applicable",
                   "contrary",
                   "unknown",
-                  "conflict"
+                  "conflict",
+                  "outside_condition",
+                  "prerequisite_met",
+                  "observed_negative",
+                  "outside_construction",
+                  "mixed_readings",
+                  "no_target"
                 ]
               },
               {
@@ -11790,6 +12408,48 @@
         ],
         "title": "CandidateDraft"
       },
+      "CandidateFacts": {
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          },
+          "columns": {
+            "type": "integer",
+            "title": "Columns"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "not_estimated": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Estimated"
+          },
+          "examples": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Examples"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "rows",
+          "columns",
+          "sha256"
+        ],
+        "title": "CandidateFacts"
+      },
       "CandidateGroup": {
         "properties": {
           "branch": {
@@ -11835,6 +12495,62 @@
           "status"
         ],
         "title": "CandidateGroup"
+      },
+      "CandidateTable": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Artifact Name",
+            "description": "Original CSV, one row per candidate."
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Unit",
+            "description": "What counts as one attempt in this table."
+          },
+          "selected_rows": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Rows",
+            "description": "Highlight initial choices by original zero-based row, if applicable."
+          },
+          "not_estimated": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Unestimated"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "artifact_name",
+          "unit"
+        ],
+        "title": "CandidateTable"
       },
       "CaseOutcome": {
         "properties": {
@@ -12933,6 +13649,9 @@
                   "$ref": "#/components/schemas/UploadSnapshot"
                 },
                 {
+                  "$ref": "#/components/schemas/ProjectSnapshot"
+                },
+                {
                   "$ref": "#/components/schemas/ReportSnapshot"
                 },
                 {
@@ -12967,6 +13686,7 @@
                   "literature": "#/components/schemas/LiteratureSnapshot",
                   "material": "#/components/schemas/MaterialSnapshot",
                   "processing_draft": "#/components/schemas/ProcessingDraftSnapshot",
+                  "project": "#/components/schemas/ProjectSnapshot",
                   "reduction": "#/components/schemas/ReductionSnapshot",
                   "report": "#/components/schemas/ReportSnapshot",
                   "research_path": "#/components/schemas/ResearchPathSnapshot",
@@ -13619,6 +14339,16 @@
               }
             ]
           },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectCommand"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "inherit_inputs_from_run_id": {
             "anyOf": [
               {
@@ -13699,6 +14429,9 @@
                   "$ref": "#/components/schemas/KnowledgeInput"
                 },
                 {
+                  "$ref": "#/components/schemas/ProjectFileInput"
+                },
+                {
                   "$ref": "#/components/schemas/UploadInput"
                 }
               ],
@@ -13717,6 +14450,7 @@
                   "pairing_scenario": "#/components/schemas/PairingScenarioInput",
                   "phylogeny": "#/components/schemas/PhylogenyInput",
                   "prediction_frame": "#/components/schemas/PredictionFrameInput",
+                  "project_file": "#/components/schemas/ProjectFileInput",
                   "recovery_file": "#/components/schemas/RecoveryFileInput",
                   "run_input": "#/components/schemas/FrozenRunInput",
                   "sample": "#/components/schemas/MaterialsInput",
@@ -14699,6 +15433,16 @@
               }
             ]
           },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectCommand"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "inherit_inputs_from_run_id": {
             "anyOf": [
               {
@@ -14779,6 +15523,9 @@
                   "$ref": "#/components/schemas/KnowledgeInput"
                 },
                 {
+                  "$ref": "#/components/schemas/ProjectFileInput"
+                },
+                {
                   "$ref": "#/components/schemas/UploadInput"
                 }
               ],
@@ -14797,6 +15544,7 @@
                   "pairing_scenario": "#/components/schemas/PairingScenarioInput",
                   "phylogeny": "#/components/schemas/PhylogenyInput",
                   "prediction_frame": "#/components/schemas/PredictionFrameInput",
+                  "project_file": "#/components/schemas/ProjectFileInput",
                   "recovery_file": "#/components/schemas/RecoveryFileInput",
                   "run_input": "#/components/schemas/FrozenRunInput",
                   "sample": "#/components/schemas/MaterialsInput",
@@ -14880,6 +15628,20 @@
               }
             ],
             "title": "Timeout Seconds"
+          },
+          "project_members": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Project Members"
           },
           "timing": {
             "$ref": "#/components/schemas/ExecutionTiming"
@@ -15012,6 +15774,23 @@
             ],
             "title": "Interrupted At"
           },
+          "recovery_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "reconnected",
+                  "completed_offline",
+                  "checkpoint",
+                  "rerun_required"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery State"
+          },
           "stdout": {
             "type": "string",
             "title": "Stdout",
@@ -15133,6 +15912,72 @@
               "timed_out"
             ],
             "title": "Status"
+          },
+          "background": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Background"
+          },
+          "auto_background": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Background"
+          },
+          "interrupted_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "preparation",
+                  "queued",
+                  "running"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interrupted At"
+          },
+          "recovery_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "reconnected",
+                  "completed_offline",
+                  "checkpoint",
+                  "rerun_required"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery State"
+          },
+          "recovery_file_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery File Count"
           },
           "created_at": {
             "type": "string",
@@ -16324,7 +17169,7 @@
               }
             ],
             "title": "Object Key",
-            "description": "For observations, one original endpoint including those outside joint support. For relationships, inspect one original endpoint within joint support."
+            "description": "For observations, one original endpoint, its column eligibility, candidate positions and contributions, including objects outside joint support. For relationships, inspect one original endpoint within joint support."
           },
           "stage": {
             "anyOf": [
@@ -16395,6 +17240,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/SampleReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_record": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRecord"
               },
               {
                 "type": "null"
@@ -17955,6 +18810,7 @@
               "candidates",
               "objects",
               "object_features",
+              "observation",
               "classification",
               "edge_matches",
               "phylogeny",
@@ -18032,6 +18888,43 @@
               }
             ],
             "title": "Source Id"
+          },
+          "observation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Id",
+            "description": "With kind=observation and source, open one native record and its provenance."
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "ordinal": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ordinal"
           },
           "name": {
             "anyOf": [
@@ -19314,6 +20207,55 @@
         ],
         "title": "DeletedResearch"
       },
+      "DeliveredExtent": {
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "title": "Rows",
+            "default": 0
+          },
+          "complete_rows": {
+            "type": "integer",
+            "title": "Complete Rows",
+            "default": 0
+          },
+          "selected_rows": {
+            "type": "integer",
+            "title": "Selected Rows",
+            "default": 0
+          },
+          "common_columns": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Common Columns",
+            "description": "Number of columns delivered for every row counted here."
+          },
+          "summary": {
+            "type": "boolean",
+            "title": "Summary",
+            "default": false
+          },
+          "other_reading": {
+            "type": "boolean",
+            "title": "Other Reading",
+            "default": false
+          },
+          "uncertain": {
+            "type": "boolean",
+            "title": "Uncertain",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DeliveredExtent"
+      },
       "Delivery": {
         "properties": {
           "status": {
@@ -19403,6 +20345,30 @@
             "minLength": 1,
             "title": "Excerpt",
             "description": "Quote the current researcher's explicit change to the agreed deliverables."
+          },
+          "forbid": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "compute",
+                "edit",
+                "adopt",
+                "report",
+                "delegate",
+                "external"
+              ]
+            },
+            "type": "array",
+            "title": "Forbid",
+            "description": "Additional actions explicitly forbidden on the original work. Prohibiting new computations does not withdraw any existing run."
+          },
+          "stop_run_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stop Run Ids",
+            "description": "Only the linked background runs the researcher explicitly withdraws, including undelivered results. Leave unrelated calculations running."
           },
           "requested_outputs": {
             "items": {
@@ -20685,6 +21651,11 @@
               }
             ],
             "title": "Unresolved"
+          },
+          "keep_relations": {
+            "type": "boolean",
+            "title": "Keep Relations",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -20761,7 +21732,10 @@
               "title",
               "text",
               "qualification",
-              "caption"
+              "caption",
+              "translation",
+              "locator",
+              "transcription_note"
             ],
             "title": "Field"
           },
@@ -20811,6 +21785,9 @@
                   "$ref": "#/components/schemas/UploadReference"
                 },
                 {
+                  "$ref": "#/components/schemas/ProjectReference"
+                },
+                {
                   "$ref": "#/components/schemas/ReportReference"
                 },
                 {
@@ -20845,6 +21822,7 @@
                   "literature": "#/components/schemas/LiteratureReference",
                   "material": "#/components/schemas/MaterialReference",
                   "processing_draft": "#/components/schemas/ProcessingDraftReference-Output",
+                  "project": "#/components/schemas/ProjectReference",
                   "reduction": "#/components/schemas/ReductionReference",
                   "report": "#/components/schemas/ReportReference",
                   "research_path": "#/components/schemas/ResearchPathReference",
@@ -21183,9 +22161,44 @@
               "bound",
               "cited",
               "discusses",
-              "unknown"
+              "unknown",
+              "support",
+              "limit",
+              "challenge"
             ],
             "title": "Role"
+          },
+          "question_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Id"
+          },
+          "decision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Id"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "label": {
             "type": "string",
@@ -21220,6 +22233,165 @@
           "label"
         ],
         "title": "EvidenceLink"
+      },
+      "EvidencePosition": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/RecordTarget",
+            "description": "Original location, including the cited rows, marks or passage when known."
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "support",
+              "limit",
+              "challenge"
+            ],
+            "title": "Role"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Reason",
+            "description": "How this observation bears on the claim."
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "impact": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Impact",
+            "description": "Which part of the interpretation this changes or leaves intact."
+          },
+          "distinguish_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distinguish By",
+            "description": "An observable difference that would discriminate the explanations."
+          },
+          "decision_id": {
+            "type": "string",
+            "title": "Decision Id"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ChoiceOrigin"
+          },
+          "instruction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "role",
+          "reason",
+          "decision_id",
+          "origin"
+        ],
+        "title": "EvidencePosition"
+      },
+      "EvidenceRole": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/RecordTarget",
+            "description": "Original location, including the cited rows, marks or passage when known."
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "support",
+              "limit",
+              "challenge"
+            ],
+            "title": "Role"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Reason",
+            "description": "How this observation bears on the claim."
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "impact": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Impact",
+            "description": "Which part of the interpretation this changes or leaves intact."
+          },
+          "distinguish_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distinguish By",
+            "description": "An observable difference that would discriminate the explanations."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "role",
+          "reason"
+        ],
+        "title": "EvidenceRole",
+        "description": "What one exact observation contributes to this claim in this question."
       },
       "EvidenceTrace": {
         "properties": {
@@ -21436,40 +22608,6 @@
       },
       "ExecutionRecord": {
         "properties": {
-          "interpreter": {
-            "type": "string",
-            "title": "Interpreter"
-          },
-          "version": {
-            "type": "string",
-            "title": "Version"
-          },
-          "packages": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "title": "Packages"
-          },
-          "runtime_sha256": {
-            "type": "string",
-            "title": "Runtime Sha256"
-          },
-          "invocation_sha256": {
-            "type": "string",
-            "title": "Invocation Sha256"
-          },
-          "previous_title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Previous Title"
-          },
           "entry_changed": {
             "anyOf": [
               {
@@ -21516,18 +22654,98 @@
               }
             ],
             "title": "Source References Changed"
+          },
+          "same_outputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Same Outputs"
+          },
+          "changed_outputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changed Outputs"
+          },
+          "previous_only": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Previous Only"
+          },
+          "current_only": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Current Only"
+          },
+          "software": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectSoftwareRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "interpreter": {
+            "type": "string",
+            "title": "Interpreter"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "packages": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Packages"
+          },
+          "runtime_sha256": {
+            "type": "string",
+            "title": "Runtime Sha256"
+          },
+          "invocation_sha256": {
+            "type": "string",
+            "title": "Invocation Sha256"
+          },
+          "previous_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Title"
+          },
+          "rebuild": {
+            "$ref": "#/components/schemas/RebuildFacts"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "changed_inputs",
+          "changed_helpers",
+          "same_outputs",
+          "changed_outputs",
+          "previous_only",
+          "current_only",
           "interpreter",
           "version",
           "packages",
           "runtime_sha256",
           "invocation_sha256",
-          "changed_inputs",
-          "changed_helpers"
+          "rebuild"
         ],
         "title": "ExecutionRecord"
       },
@@ -21692,6 +22910,52 @@
         "type": "object",
         "title": "ExecutionTiming",
         "description": "Durations nest inside the wall-clock intervals, notably for assessment folds."
+      },
+      "ExplorationChoice": {
+        "properties": {
+          "focus": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Focus",
+            "description": "Feature, grouping, threshold or explanation chosen."
+          },
+          "screens": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateTable"
+            },
+            "type": "array",
+            "title": "Screens"
+          },
+          "unselected": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unselected",
+            "description": "Important alternatives, adverse findings or attempts without an estimate."
+          },
+          "prediction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TestPrediction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "focus"
+        ],
+        "title": "ExplorationChoice"
       },
       "ExplorationClassificationTopology": {
         "properties": {
@@ -24079,6 +25343,13 @@
             "type": "array",
             "title": "Cited Records"
           },
+          "challenges_record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Challenges Record Ids"
+          },
           "comparisons": {
             "items": {
               "$ref": "#/components/schemas/GraphComparison"
@@ -24157,6 +25428,25 @@
             "type": "boolean",
             "title": "Researcher Confirmed",
             "default": false
+          },
+          "argument_roles": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "support",
+                "limit",
+                "challenge"
+              ]
+            },
+            "type": "array",
+            "title": "Argument Roles"
+          },
+          "argument_analysis_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Argument Analysis Ids"
           }
         },
         "additionalProperties": false,
@@ -24344,6 +25634,121 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HandoverItem": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "step": {
+            "type": "string",
+            "title": "Step"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "selectable": {
+            "type": "boolean",
+            "title": "Selectable"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "preview": {
+            "type": "string",
+            "title": "Preview"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "step",
+          "role",
+          "label",
+          "size",
+          "sha256",
+          "available",
+          "selectable",
+          "reason",
+          "preview"
+        ],
+        "title": "HandoverItem"
+      },
+      "HandoverRun": {
+        "properties": {
+          "step": {
+            "type": "string",
+            "title": "Step"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "language": {
+            "type": "string",
+            "title": "Language"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step",
+          "title",
+          "language",
+          "status",
+          "limitations"
+        ],
+        "title": "HandoverRun"
+      },
+      "HandoverSection": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "rows"
+        ],
+        "title": "HandoverSection"
       },
       "HistoryOriginal": {
         "properties": {
@@ -25140,6 +26545,26 @@
             ],
             "title": "Compared Question Version"
           },
+          "selection_snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prior_delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriorDelivery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "clarification": {
             "anyOf": [
               {
@@ -25401,6 +26826,35 @@
           "id"
         ],
         "title": "InspectRecipe"
+      },
+      "InterimPreview": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "size",
+          "sha256",
+          "text"
+        ],
+        "title": "InterimPreview"
       },
       "Interpretation": {
         "properties": {
@@ -25697,9 +27151,9 @@
             "type": "array",
             "title": "Answers"
           },
-          "has_comparison": {
+          "has_judgment_changes": {
             "type": "boolean",
-            "title": "Has Comparison",
+            "title": "Has Judgment Changes",
             "default": false
           },
           "transitions": {
@@ -29172,6 +30626,9 @@
                   "$ref": "#/components/schemas/UploadReference"
                 },
                 {
+                  "$ref": "#/components/schemas/ProjectReference"
+                },
+                {
                   "$ref": "#/components/schemas/ReportReference"
                 },
                 {
@@ -29206,6 +30663,7 @@
                   "literature": "#/components/schemas/LiteratureReference",
                   "material": "#/components/schemas/MaterialReference",
                   "processing_draft": "#/components/schemas/ProcessingDraftReference-Output",
+                  "project": "#/components/schemas/ProjectReference",
                   "reduction": "#/components/schemas/ReductionReference",
                   "report": "#/components/schemas/ReportReference",
                   "research_path": "#/components/schemas/ResearchPathReference",
@@ -29252,6 +30710,40 @@
           "function"
         ],
         "title": "NumericMethod"
+      },
+      "ObjectCounts": {
+        "properties": {
+          "with_record": {
+            "type": "integer",
+            "title": "With Record",
+            "description": "At least one row, including blank values."
+          },
+          "with_value": {
+            "type": "integer",
+            "title": "With Value",
+            "description": "At least one interpretable value before selection."
+          },
+          "eligible": {
+            "type": "integer",
+            "title": "Eligible",
+            "description": "A unique usable value under this column's selection."
+          },
+          "contributing": {
+            "type": "integer",
+            "title": "Contributing",
+            "description": "Represented in the joint sample before any estimator."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "with_record",
+          "with_value",
+          "eligible",
+          "contributing"
+        ],
+        "title": "ObjectCounts",
+        "description": "Distinct original objects in one measurement's enumerated population."
       },
       "ObservationContext": {
         "properties": {
@@ -29730,6 +31222,71 @@
           "evidence"
         ],
         "title": "OverviewFinding"
+      },
+      "PackageSource": {
+        "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "python",
+              "r"
+            ],
+            "title": "Language"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Version"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "PyPI",
+              "CRAN",
+              "installed"
+            ],
+            "title": "Source"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "language",
+          "name",
+          "version",
+          "source"
+        ],
+        "title": "PackageSource"
       },
       "PageAccess": {
         "properties": {
@@ -30343,6 +31900,21 @@
             "type": "string",
             "title": "Path"
           },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "title",
+                  "caption"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
           "before": {
             "type": "string",
             "title": "Before"
@@ -30355,12 +31927,45 @@
             "type": "boolean",
             "title": "Citations Changed"
           },
+          "moved": {
+            "type": "boolean",
+            "title": "Moved",
+            "default": false
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "added",
+              "removed",
+              "retained"
+            ],
+            "title": "Disposition",
+            "default": "retained"
+          },
           "links": {
             "items": {
               "$ref": "#/components/schemas/RevisionLink"
             },
             "type": "array",
             "title": "Links"
+          },
+          "manual_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Manual Fields"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           }
         },
         "additionalProperties": false,
@@ -31291,6 +32896,38 @@
         ],
         "title": "PreviewPage"
       },
+      "PriorDelivery": {
+        "properties": {
+          "incomplete": {
+            "type": "boolean",
+            "title": "Incomplete"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveredExtent"
+            },
+            "type": "array",
+            "title": "Tables"
+          },
+          "prediction_file": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveredExtent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "incomplete",
+          "tables"
+        ],
+        "title": "PriorDelivery"
+      },
       "ProcessingCategoryGroup": {
         "properties": {
           "id": {
@@ -31809,6 +33446,549 @@
         ],
         "title": "ProgramProgress"
       },
+      "ProjectChange": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "base_revision": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Base Revision"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "rename",
+              "edit",
+              "restore"
+            ],
+            "title": "Action"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "new_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Path"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1048576
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "restore_revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restore Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "base_revision",
+          "action"
+        ],
+        "title": "ProjectChange"
+      },
+      "ProjectCommand": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Revision"
+          },
+          "cwd": {
+            "type": "string",
+            "title": "Cwd",
+            "description": "Directory relative to the pinned project root.",
+            "default": "."
+          },
+          "argv": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 1024,
+            "minItems": 1,
+            "title": "Argv",
+            "description": "Program and literal arguments, e.g. ['python', 'main.py']. Use ['sh', '-c', '...'] only for explicit shell syntax."
+          },
+          "paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 2000,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paths",
+            "description": "Expose only these root-relative files or recursive directories. Null selects the whole revision. R data (.rda, .RData, .rds) can be read in the isolated project. Exclude images, PDFs and unrecognized binaries."
+          },
+          "software": {
+            "items": {
+              "$ref": "#/components/schemas/SoftwarePin"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Software",
+            "description": "Exact, explicitly requested packages for this command only. Use installed versions or prepare missing pins from PyPI wheels / CRAN sources before execution."
+          },
+          "alternative": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 600,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alternative",
+            "description": "For a substitute implementation, state the change and its scientific limits."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "revision",
+          "argv"
+        ],
+        "title": "ProjectCommand"
+      },
+      "ProjectContent": {
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/ProjectSummary"
+          },
+          "member": {
+            "$ref": "#/components/schemas/ProjectMember"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project",
+          "member",
+          "text",
+          "offset",
+          "next_offset"
+        ],
+        "title": "ProjectContent"
+      },
+      "ProjectCopy": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "source_research_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source Research Id"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Revision"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "source_research_id",
+          "project_id",
+          "revision",
+          "path"
+        ],
+        "title": "ProjectCopy"
+      },
+      "ProjectFileInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "const": "project_file",
+            "title": "Kind"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Revision"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "project_id",
+          "revision",
+          "path"
+        ],
+        "title": "ProjectFileInput",
+        "description": "One text file at the exact project revision supplied by research.files."
+      },
+      "ProjectMember": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "directory"
+            ],
+            "title": "Kind"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id"
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notice"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "kind",
+          "size",
+          "sha256",
+          "file_id",
+          "notice"
+        ],
+        "title": "ProjectMember"
+      },
+      "ProjectReference": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "project",
+            "title": "Kind",
+            "default": "project"
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "revision"
+        ],
+        "title": "ProjectReference"
+      },
+      "ProjectSnapshot": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "project",
+            "title": "Kind",
+            "default": "project"
+          },
+          "request": {
+            "$ref": "#/components/schemas/ProjectReference"
+          },
+          "value": {
+            "$ref": "#/components/schemas/ProjectSummary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request",
+          "value"
+        ],
+        "title": "ProjectSnapshot"
+      },
+      "ProjectSoftwareRecord": {
+        "properties": {
+          "runtimes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Runtimes"
+          },
+          "packages": {
+            "items": {
+              "$ref": "#/components/schemas/PackageSource"
+            },
+            "type": "array",
+            "title": "Packages"
+          },
+          "package_count": {
+            "type": "integer",
+            "title": "Package Count"
+          },
+          "differences": {
+            "items": {
+              "$ref": "#/components/schemas/SoftwareDifference"
+            },
+            "type": "array",
+            "title": "Differences"
+          },
+          "difference_count": {
+            "type": "integer",
+            "title": "Difference Count"
+          },
+          "issue_count": {
+            "type": "integer",
+            "title": "Issue Count"
+          },
+          "alternative": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alternative"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SoftwareFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "runtimes",
+          "packages",
+          "package_count",
+          "differences",
+          "difference_count",
+          "issue_count"
+        ],
+        "title": "ProjectSoftwareRecord"
+      },
+      "ProjectSummary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "archive_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Id"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "generation": {
+            "type": "integer",
+            "title": "Generation"
+          },
+          "file_count": {
+            "type": "integer",
+            "title": "File Count"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "filename",
+          "archive_id",
+          "sha256",
+          "size",
+          "revision",
+          "generation",
+          "file_count",
+          "created_at"
+        ],
+        "title": "ProjectSummary",
+        "description": "Archive identity never changes. Revision identifies the working directory."
+      },
       "ProjectTable": {
         "properties": {
           "sha256": {
@@ -31849,6 +34029,71 @@
           "columns"
         ],
         "title": "ProjectTable"
+      },
+      "ProjectTree": {
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/ProjectSummary"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectMember"
+            },
+            "type": "array",
+            "title": "Members"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectVersion"
+            },
+            "type": "array",
+            "title": "Versions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project",
+          "members",
+          "versions"
+        ],
+        "title": "ProjectTree"
+      },
+      "ProjectVersion": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "generation": {
+            "type": "integer",
+            "title": "Generation"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "import",
+              "rename",
+              "edit",
+              "restore",
+              "copy"
+            ],
+            "title": "Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "generation",
+          "created_at",
+          "action"
+        ],
+        "title": "ProjectVersion"
       },
       "ProposalOut": {
         "properties": {
@@ -32526,6 +34771,13 @@
             ],
             "title": "Successor"
           },
+          "evidence_roles": {
+            "items": {
+              "$ref": "#/components/schemas/EvidencePosition"
+            },
+            "type": "array",
+            "title": "Evidence Roles"
+          },
           "title": {
             "type": "string",
             "title": "Title"
@@ -32613,6 +34865,13 @@
             },
             "type": "array",
             "title": "Evidence"
+          },
+          "record_objections": {
+            "items": {
+              "$ref": "#/components/schemas/RecordObjection"
+            },
+            "type": "array",
+            "title": "Record Objections"
           }
         },
         "additionalProperties": false,
@@ -32676,6 +34935,13 @@
             ],
             "title": "Concept Ids",
             "description": "Question concepts used for interpretation. [] for a purely descriptive claim."
+          },
+          "evidence_roles": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRole"
+            },
+            "type": "array",
+            "title": "Evidence Roles"
           }
         },
         "additionalProperties": false,
@@ -32733,6 +34999,14 @@
             "type": "array",
             "title": "Addressed",
             "description": "Only the specific outstanding changes examined in this assessment."
+          },
+          "evidence_roles": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRole"
+            },
+            "type": "array",
+            "title": "Evidence Roles",
+            "description": "New grounds for this challenge, retain or narrow decision only."
           }
         },
         "additionalProperties": false,
@@ -33262,6 +35536,13 @@
               }
             ],
             "title": "Successor"
+          },
+          "evidence_roles": {
+            "items": {
+              "$ref": "#/components/schemas/EvidencePosition"
+            },
+            "type": "array",
+            "title": "Evidence Roles"
           }
         },
         "additionalProperties": false,
@@ -33661,6 +35942,13 @@
             "type": "array",
             "title": "Sources"
           },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/SourceRelation"
+            },
+            "type": "array",
+            "title": "Relations"
+          },
           "recorded_by": {
             "type": "string",
             "enum": [
@@ -33826,6 +36114,13 @@
             },
             "type": "array",
             "title": "Sources"
+          },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/SourceRelation"
+            },
+            "type": "array",
+            "title": "Relations"
           },
           "revises": {
             "anyOf": [
@@ -34007,6 +36302,107 @@
         ],
         "title": "ReapplyMemberList"
       },
+      "RebuildFacts": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "started": {
+            "type": "boolean",
+            "title": "Started"
+          },
+          "program": {
+            "type": "string",
+            "title": "Program"
+          },
+          "mounted_files": {
+            "type": "integer",
+            "title": "Mounted Files"
+          },
+          "project_files": {
+            "type": "integer",
+            "title": "Project Files"
+          },
+          "supplied_values": {
+            "type": "integer",
+            "title": "Supplied Values"
+          },
+          "declared_uses": {
+            "type": "integer",
+            "title": "Declared Uses"
+          },
+          "case_seeds": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Case Seeds"
+          },
+          "assessment_seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assessment Seed"
+          },
+          "stated_randomness": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stated Randomness"
+          },
+          "outputs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Outputs"
+          },
+          "indexed_results": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Indexed Results"
+          },
+          "recovery_inputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Recovery Inputs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "started",
+          "program",
+          "mounted_files",
+          "project_files",
+          "supplied_values",
+          "declared_uses",
+          "case_seeds",
+          "assessment_seed",
+          "stated_randomness",
+          "outputs",
+          "indexed_results",
+          "recovery_inputs"
+        ],
+        "title": "RebuildFacts",
+        "description": "Execution scope is distinct from statements about particular estimates."
+      },
       "Recipe": {
         "properties": {
           "language": {
@@ -34079,6 +36475,44 @@
           "inputs"
         ],
         "title": "Recipe"
+      },
+      "RecordObjection": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChoiceOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "challenges_record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Challenges Record Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "record_id",
+          "summary",
+          "challenges_record_ids"
+        ],
+        "title": "RecordObjection",
+        "description": "An open objection to a record or its predecessor, without a local decision."
       },
       "RecordTarget": {
         "properties": {
@@ -34253,6 +36687,11 @@
           "sha256": {
             "type": "string",
             "title": "Sha256"
+          },
+          "checkpoint": {
+            "type": "boolean",
+            "title": "Checkpoint",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -34263,7 +36702,7 @@
           "sha256"
         ],
         "title": "RecoveryFile",
-        "description": "An exact file from a failed program, with no artifact URL or scientific identity."
+        "description": "A verified recovery input, with no artifact URL or scientific identity."
       },
       "RecoveryFileInput": {
         "properties": {
@@ -34297,7 +36736,7 @@
           "filename"
         ],
         "title": "RecoveryFileInput",
-        "description": "Explicitly inspect a file left by a failed calculation in this study.\n\nCopy the mount supplied by code.read. File integrity does not imply a correct or complete\nfit. Check inputs, shape, chain count, settings and diagnostics before using the data."
+        "description": "Inspect an interrupted job's checkpoint or a file from a failed calculation.\n\nCopy the mount supplied by code.read. File integrity does not imply a correct or complete\nfit. Check inputs, shape, chain count, settings and diagnostics before using the data."
       },
       "RecoveryTarget": {
         "properties": {
@@ -34967,7 +37406,10 @@
               "title",
               "text",
               "qualification",
-              "caption"
+              "caption",
+              "translation",
+              "locator",
+              "transcription_note"
             ],
             "title": "Field"
           },
@@ -35039,6 +37481,9 @@
                   "$ref": "#/components/schemas/UploadReference"
                 },
                 {
+                  "$ref": "#/components/schemas/ProjectReference"
+                },
+                {
                   "$ref": "#/components/schemas/ReportReference"
                 },
                 {
@@ -35073,6 +37518,7 @@
                   "literature": "#/components/schemas/LiteratureReference",
                   "material": "#/components/schemas/MaterialReference",
                   "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
+                  "project": "#/components/schemas/ProjectReference",
                   "reduction": "#/components/schemas/ReductionReference",
                   "report": "#/components/schemas/ReportReference",
                   "research_path": "#/components/schemas/ResearchPathReference",
@@ -35276,6 +37722,12 @@
               }
             ],
             "title": "Decision Id"
+          },
+          "snapshot": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Snapshot",
+            "default": 0
           },
           "scope_limit": {
             "anyOf": [
@@ -35635,6 +38087,20 @@
             "type": "array",
             "title": "Changed Paths"
           },
+          "removed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Removed Paths"
+          },
+          "moved_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Moved Paths"
+          },
           "manual_fields": {
             "additionalProperties": {
               "items": {
@@ -35684,6 +38150,94 @@
           "number"
         ],
         "title": "ReportEditionRef"
+      },
+      "ReportExport": {
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Fingerprint"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "supplement",
+              "project"
+            ],
+            "title": "Kind"
+          },
+          "selected": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selected"
+          },
+          "confirmation": {
+            "type": "boolean",
+            "title": "Confirmation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fingerprint",
+          "kind",
+          "selected",
+          "confirmation"
+        ],
+        "title": "ReportExport"
+      },
+      "ReportHandover": {
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
+          },
+          "edition_sha256": {
+            "type": "string",
+            "title": "Edition Sha256"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/HandoverSection"
+            },
+            "type": "array",
+            "title": "Sections"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/HandoverRun"
+            },
+            "type": "array",
+            "title": "Runs"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HandoverItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fingerprint",
+          "edition_sha256",
+          "sections",
+          "runs",
+          "items",
+          "limitations"
+        ],
+        "title": "ReportHandover"
       },
       "ReportJudgmentUpdate": {
         "properties": {
@@ -36423,6 +38977,17 @@
             "type": "string",
             "minLength": 1,
             "title": "Reason"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExplorationChoice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a consequential discovery or prediction only. Explain why in reason."
           },
           "target": {
             "type": "string",
@@ -37303,6 +39868,13 @@
             "type": "array",
             "title": "Files"
           },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectSummary"
+            },
+            "type": "array",
+            "title": "Projects"
+          },
           "bag": {
             "items": {
               "type": "string"
@@ -37871,6 +40443,7 @@
               "recovery_file",
               "chart_members",
               "knowledge",
+              "project_file",
               "upload"
             ],
             "title": "Kind"
@@ -38996,6 +41569,11 @@
             },
             "type": "array",
             "title": "Changes"
+          },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -39022,6 +41600,21 @@
               "decline"
             ],
             "title": "Decision"
+          },
+          "paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paths"
           }
         },
         "additionalProperties": false,
@@ -39040,9 +41633,13 @@
                 "$ref": "#/components/schemas/RecordTarget"
               },
               {
+                "$ref": "#/components/schemas/VisualizationReference"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Target"
           },
           "url": {
             "anyOf": [
@@ -39223,6 +41820,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ProgramProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InterimPreview"
               },
               {
                 "type": "null"
@@ -39743,6 +42350,19 @@
             "title": "Target Population",
             "description": "Intended population in words, separate from observed coverage."
           },
+          "member_list_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member List Ref",
+            "description": "Pin original list entries independently in every use and the joint sample. A matched entry still needs usable measurements. Omit to form new rosters."
+          },
           "question_id": {
             "anyOf": [
               {
@@ -40184,6 +42804,16 @@
             },
             "type": "object",
             "title": "Applicability Counts"
+          },
+          "object_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObjectCounts"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -40309,6 +42939,13 @@
                 "type": "null"
               }
             ]
+          },
+          "origins": {
+            "items": {
+              "$ref": "#/components/schemas/SampleMount"
+            },
+            "type": "array",
+            "title": "Origins"
           },
           "selected_rows": {
             "anyOf": [
@@ -40593,6 +43230,26 @@
           "object_keys"
         ],
         "title": "SampleMemberIdentity"
+      },
+      "SampleMount": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "name"
+        ],
+        "title": "SampleMount",
+        "description": "Original named input, not a claim that a later script reused its weights."
       },
       "SampleOutput": {
         "properties": {
@@ -42247,6 +44904,17 @@
       },
       "ScientificItem": {
         "properties": {
+          "calculation_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calculation Count"
+          },
           "position": {
             "type": "integer",
             "title": "Position"
@@ -42981,6 +45649,16 @@
             },
             "type": "array",
             "title": "Artifacts"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -43137,6 +45815,39 @@
           "variables"
         ],
         "title": "SelectionScope"
+      },
+      "SelectionSnapshot": {
+        "properties": {
+          "through_event_id": {
+            "type": "integer",
+            "title": "Through Event Id"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateFacts"
+            },
+            "type": "array",
+            "title": "Tables"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TestFile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "through_event_id",
+          "tables"
+        ],
+        "title": "SelectionSnapshot",
+        "description": "Host facts, never accepted in an inquiry command. Original data stay in place."
       },
       "SelectionStatistics": {
         "properties": {
@@ -43366,6 +46077,122 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SocietyMaterialScope"
+      },
+      "SoftwareDifference": {
+        "properties": {
+          "language": {
+            "type": "string",
+            "title": "Language"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "constraint": {
+            "type": "string",
+            "title": "Constraint"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "actual": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "language",
+          "name",
+          "constraint",
+          "path",
+          "kind",
+          "actual"
+        ],
+        "title": "SoftwareDifference"
+      },
+      "SoftwareFailure": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "resolve",
+              "fetch",
+              "build",
+              "verify"
+            ],
+            "title": "Stage"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage",
+          "message"
+        ],
+        "title": "SoftwareFailure"
+      },
+      "SoftwarePin": {
+        "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "python",
+              "r"
+            ],
+            "title": "Language"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Version"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "language",
+          "name",
+          "version"
+        ],
+        "title": "SoftwarePin",
+        "description": "Explicit distribution name and exact version. Never a URL, source tree or install option."
       },
       "SourceBinding": {
         "properties": {
@@ -43956,6 +46783,39 @@
             "type": "string",
             "title": "File Sha256"
           },
+          "reading_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reading Id"
+          },
+          "representation_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Representation Sha256"
+          },
+          "numbered_prefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numbered Prefix"
+          },
           "title": {
             "anyOf": [
               {
@@ -44058,6 +46918,50 @@
           "file_sha256"
         ],
         "title": "SourceReference"
+      },
+      "SourceRelation": {
+        "properties": {
+          "left": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Left",
+            "description": "Zero-based source position in this reading."
+          },
+          "right": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Right",
+            "description": "Another source position. For includes, left covers right."
+          },
+          "relation": {
+            "type": "string",
+            "enum": [
+              "transcription",
+              "independent_readings",
+              "includes",
+              "conflict",
+              "unresolved"
+            ],
+            "title": "Relation",
+            "description": "Transcription means the same observation, without assuming who copied whom. Use includes for a broader scope, not identical copies. Independent readings of shared material do not add observations."
+          },
+          "basis": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Basis",
+            "description": "Why this relation applies here, or what remains unknown."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "left",
+          "right",
+          "relation",
+          "basis"
+        ],
+        "title": "SourceRelation",
+        "description": "A scoped judgment on the attached sources. Never a property of a whole book."
       },
       "SourceTableInput": {
         "properties": {
@@ -44256,6 +47160,9 @@
                     "$ref": "#/components/schemas/UploadReference"
                   },
                   {
+                    "$ref": "#/components/schemas/ProjectReference"
+                  },
+                  {
                     "$ref": "#/components/schemas/ReportReference"
                   },
                   {
@@ -44290,6 +47197,7 @@
                     "literature": "#/components/schemas/LiteratureReference",
                     "material": "#/components/schemas/MaterialReference",
                     "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
+                    "project": "#/components/schemas/ProjectReference",
                     "reduction": "#/components/schemas/ReductionReference",
                     "report": "#/components/schemas/ReportReference",
                     "research_path": "#/components/schemas/ResearchPathReference",
@@ -44334,6 +47242,9 @@
                   "$ref": "#/components/schemas/UploadReference"
                 },
                 {
+                  "$ref": "#/components/schemas/ProjectReference"
+                },
+                {
                   "$ref": "#/components/schemas/ReportReference"
                 },
                 {
@@ -44368,6 +47279,7 @@
                   "literature": "#/components/schemas/LiteratureReference",
                   "material": "#/components/schemas/MaterialReference",
                   "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
+                  "project": "#/components/schemas/ProjectReference",
                   "reduction": "#/components/schemas/ReductionReference",
                   "report": "#/components/schemas/ReportReference",
                   "research_path": "#/components/schemas/ResearchPathReference",
@@ -44408,6 +47320,11 @@
               }
             ],
             "title": "Parent Id"
+          },
+          "new_discussion": {
+            "type": "boolean",
+            "title": "New Discussion",
+            "description": "Start an independent discussion in this study. Keep selected evidence and shared research facts without continuing a conversation or interrupting active work."
           },
           "parent_message_event_id": {
             "anyOf": [
@@ -44975,6 +47892,9 @@
                     "$ref": "#/components/schemas/UploadReference"
                   },
                   {
+                    "$ref": "#/components/schemas/ProjectReference"
+                  },
+                  {
                     "$ref": "#/components/schemas/ReportReference"
                   },
                   {
@@ -45009,6 +47929,7 @@
                     "literature": "#/components/schemas/LiteratureReference",
                     "material": "#/components/schemas/MaterialReference",
                     "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
+                    "project": "#/components/schemas/ProjectReference",
                     "reduction": "#/components/schemas/ReductionReference",
                     "report": "#/components/schemas/ReportReference",
                     "research_path": "#/components/schemas/ResearchPathReference",
@@ -45049,6 +47970,9 @@
                       "$ref": "#/components/schemas/UploadReference"
                     },
                     {
+                      "$ref": "#/components/schemas/ProjectReference"
+                    },
+                    {
                       "$ref": "#/components/schemas/ReportReference"
                     },
                     {
@@ -45083,6 +48007,7 @@
                       "literature": "#/components/schemas/LiteratureReference",
                       "material": "#/components/schemas/MaterialReference",
                       "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
+                      "project": "#/components/schemas/ProjectReference",
                       "reduction": "#/components/schemas/ReductionReference",
                       "report": "#/components/schemas/ReportReference",
                       "research_path": "#/components/schemas/ResearchPathReference",
@@ -45203,6 +48128,9 @@
                     "$ref": "#/components/schemas/UploadReference"
                   },
                   {
+                    "$ref": "#/components/schemas/ProjectReference"
+                  },
+                  {
                     "$ref": "#/components/schemas/ReportReference"
                   },
                   {
@@ -45237,6 +48165,7 @@
                     "literature": "#/components/schemas/LiteratureReference",
                     "material": "#/components/schemas/MaterialReference",
                     "processing_draft": "#/components/schemas/ProcessingDraftReference-Output",
+                    "project": "#/components/schemas/ProjectReference",
                     "reduction": "#/components/schemas/ReductionReference",
                     "report": "#/components/schemas/ReportReference",
                     "research_path": "#/components/schemas/ResearchPathReference",
@@ -45490,6 +48419,9 @@
                   "$ref": "#/components/schemas/UploadSnapshot"
                 },
                 {
+                  "$ref": "#/components/schemas/ProjectSnapshot"
+                },
+                {
                   "$ref": "#/components/schemas/ReportSnapshot"
                 },
                 {
@@ -45524,6 +48456,7 @@
                   "literature": "#/components/schemas/LiteratureSnapshot",
                   "material": "#/components/schemas/MaterialSnapshot",
                   "processing_draft": "#/components/schemas/ProcessingDraftSnapshot",
+                  "project": "#/components/schemas/ProjectSnapshot",
                   "reduction": "#/components/schemas/ReductionSnapshot",
                   "report": "#/components/schemas/ReportSnapshot",
                   "research_path": "#/components/schemas/ResearchPathSnapshot",
@@ -45612,6 +48545,9 @@
                 "$ref": "#/components/schemas/UploadReference"
               },
               {
+                "$ref": "#/components/schemas/ProjectReference"
+              },
+              {
                 "$ref": "#/components/schemas/ReportReference"
               },
               {
@@ -45647,6 +48583,7 @@
                 "literature": "#/components/schemas/LiteratureReference",
                 "material": "#/components/schemas/MaterialReference",
                 "processing_draft": "#/components/schemas/ProcessingDraftReference-Output",
+                "project": "#/components/schemas/ProjectReference",
                 "reduction": "#/components/schemas/ReductionReference",
                 "report": "#/components/schemas/ReportReference",
                 "research_path": "#/components/schemas/ResearchPathReference",
@@ -45951,6 +48888,9 @@
                     "$ref": "#/components/schemas/UploadReference"
                   },
                   {
+                    "$ref": "#/components/schemas/ProjectReference"
+                  },
+                  {
                     "$ref": "#/components/schemas/ReportReference"
                   },
                   {
@@ -45985,6 +48925,7 @@
                     "literature": "#/components/schemas/LiteratureReference",
                     "material": "#/components/schemas/MaterialReference",
                     "processing_draft": "#/components/schemas/ProcessingDraftReference-Output",
+                    "project": "#/components/schemas/ProjectReference",
                     "reduction": "#/components/schemas/ReductionReference",
                     "report": "#/components/schemas/ReportReference",
                     "research_path": "#/components/schemas/ResearchPathReference",
@@ -46276,6 +49217,61 @@
           "references"
         ],
         "title": "TaskSummary"
+      },
+      "TestFile": {
+        "properties": {
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "filename",
+          "sha256"
+        ],
+        "title": "TestFile"
+      },
+      "TestPrediction": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Scope",
+            "description": "Proposed test material, separation from discovery and limits."
+          },
+          "criterion": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Criterion",
+            "description": "Which outcome would distinguish the explanations?"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id",
+            "description": "Optional existing upload to check for prior delivery. No need to read it."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "criterion"
+        ],
+        "title": "TestPrediction"
       },
       "ToolError": {
         "properties": {
@@ -47642,6 +50638,31 @@
         ],
         "title": "TurnScope"
       },
+      "Unestimated": {
+        "properties": {
+          "column": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Column"
+          },
+          "values": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "column",
+          "values"
+        ],
+        "title": "Unestimated",
+        "description": "Exact raw status values in a column, including the empty string if intended."
+      },
       "UnitChange": {
         "properties": {
           "keys": {
@@ -48168,6 +51189,9 @@
                       "$ref": "#/components/schemas/UploadReference"
                     },
                     {
+                      "$ref": "#/components/schemas/ProjectReference"
+                    },
+                    {
                       "$ref": "#/components/schemas/ReportReference"
                     },
                     {
@@ -48202,6 +51226,7 @@
                       "literature": "#/components/schemas/LiteratureReference",
                       "material": "#/components/schemas/MaterialReference",
                       "processing_draft": "#/components/schemas/ProcessingDraftReference-Input",
+                      "project": "#/components/schemas/ProjectReference",
                       "reduction": "#/components/schemas/ReductionReference",
                       "report": "#/components/schemas/ReportReference",
                       "research_path": "#/components/schemas/ResearchPathReference",
@@ -48307,6 +51332,9 @@
                   "$ref": "#/components/schemas/UploadSnapshot"
                 },
                 {
+                  "$ref": "#/components/schemas/ProjectSnapshot"
+                },
+                {
                   "$ref": "#/components/schemas/ReportSnapshot"
                 },
                 {
@@ -48341,6 +51369,7 @@
                   "literature": "#/components/schemas/LiteratureSnapshot",
                   "material": "#/components/schemas/MaterialSnapshot",
                   "processing_draft": "#/components/schemas/ProcessingDraftSnapshot",
+                  "project": "#/components/schemas/ProjectSnapshot",
                   "reduction": "#/components/schemas/ReductionSnapshot",
                   "report": "#/components/schemas/ReportSnapshot",
                   "research_path": "#/components/schemas/ResearchPathSnapshot",

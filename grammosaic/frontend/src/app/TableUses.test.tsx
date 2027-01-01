@@ -218,6 +218,52 @@ it("separates shared input, exact subset, mount-only and attachment with no run"
   expect(current.apply).not.toHaveBeenCalled();
 });
 
+it("reopens each original reading without assigning either weight to the later run", async () => {
+  const cell: S["SampleReading"] = {
+    weighting: "equal_language",
+    axes: ["col", "group"],
+    cell: ["GB043-1", "EA076-1"],
+    metric: "column_proportion",
+  };
+  const pairs: S["SampleReading"] = { ...cell, weighting: "members" };
+  const links: S["SampleLinks"] = {
+    runs: [
+      run("原始计算", [
+        { ...base, sample_reading: pairs },
+        { ...base, name: "weighted", weighting: cell.weighting, sample_reading: cell },
+      ], { run_id: "first" }),
+      run("再次筛选", [{
+        sample_ref: ref,
+        kind: "artifact",
+        name: "merged",
+        source: table,
+        outputs: [{ name: "stdout" }],
+        origins: [
+          { run_id: "first", name: "pairs" },
+          { run_id: "first", name: "weighted" },
+        ],
+      }]),
+    ],
+  };
+  vi.spyOn(client, "request").mockResolvedValue(links);
+  const current = actions();
+  render(<TableUses sample={sample} actions={current} />);
+  toggle();
+  const runHeader = await screen.findByText("再次筛选");
+  expect(runHeader.textContent).toBe("再次筛选经中间表");
+  fireEvent.click(runHeader);
+  const section = within(runHeader.closest("details")!);
+  fireEvent.click(section.getByText("回查原输入（2）"));
+  fireEvent.click(section.getByRole("button", { name: /GB043-1 × EA076-1.*每对等权/ }));
+  expect(current.browse).toHaveBeenLastCalledWith({ kind: "sample", id: ref, reading: pairs });
+  fireEvent.click(section.getByRole("button", { name: /按语言条目等权.*GB043-1 × EA076-1/ }));
+  expect(current.browse).toHaveBeenLastCalledWith({ kind: "sample", id: ref, reading: cell });
+  fireEvent.click(section.getByRole("button", { name: "detail.csv" }));
+  expect(current.browse).toHaveBeenLastCalledWith({
+    kind: "run", id: "first", artifact: "detail.csv",
+  });
+});
+
 it("keeps materialized ranges, declared subsets, audited filters and upstream files separate", async () => {
   const links: S["SampleLinks"] = {
     runs: [

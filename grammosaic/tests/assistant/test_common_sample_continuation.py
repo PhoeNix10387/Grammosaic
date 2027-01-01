@@ -78,7 +78,11 @@ def test_followup_reads_identified_population_from_its_actual_opening(tools):
                     args = {"kind": "coverage", "measurement_ids": measurements}
                 self.lookups.append(name)
                 step = {"kind": "tool", "name": name, "arguments": args}
-            return response({"step": step}), {}
+            scope = (
+                dict(mode="research", target=question, products=["table"], forbid=[])
+                if followup and not read else None
+            )
+            return response({"step": step}, scope=scope), {}
 
         async def close(self):
             pass
@@ -323,10 +327,15 @@ def test_selected_cell_reaches_save_receipt_with_json_coordinates(tools):
                     assert target["sample_reading"]["metric"] == metric
                     calls.append("done")
                     return response({"step": {"kind": "answer", "text": "已记录该格。"}}), {}
+            scope = None if receipts else dict(
+                mode="research", target="计算并记录所选格的比例", products=[], forbid=[],
+            )
             if name.replace(".", "__") not in {t["name"] for t in call["tools"]}:
-                return response({"step": {"kind": "tools", "names": [name]}}), {}
+                return response({"step": {"kind": "tools", "names": [name]}}, scope=scope), {}
             calls.append(name)
-            return response({"step": {"kind": "tool", "name": name, "arguments": args}}), {}
+            return response(
+                {"step": {"kind": "tool", "name": name, "arguments": args}}, scope=scope,
+            ), {}
 
         async def close(self):
             pass

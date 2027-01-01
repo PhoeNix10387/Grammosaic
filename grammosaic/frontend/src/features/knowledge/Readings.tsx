@@ -85,6 +85,9 @@ function Source({
   entry: Edition;
 } & ViewProps) {
   const ctx = s.context;
+  const copy = s.address.type === "page_image"
+    ? entry.sources.findIndex((item, i) => i < index && item.key === s.key)
+    : -1;
   const role = (
     { counterexample: "反例", reported: "转引", context: "背景" } as Record<
       string,
@@ -93,7 +96,10 @@ function Source({
   )[s.role ?? "original"];
   return (
     <div className="knowledge-source">
+      {!!entry.relations?.length && <small>出处 {index + 1}　</small>}
       <strong>{s.citation ?? s.label}</strong>
+      {copy >= 0 && <small>与{entry.relations?.length
+        ? `出处 ${copy + 1}` : entry.sources[copy].label}定位到同一文件的同一页、同一区域</small>}
       {s.described_by && <span>　{s.described_by}</span>}
       {role && <small>　{role}</small>}
       {ctx && (
@@ -184,6 +190,25 @@ export function EditionText({
       {entry.sources.length > 0 && (
         <details>
           <summary>记录与出处</summary>
+          {!!entry.relations?.length && (
+            <section className="knowledge-relations" aria-label="本版来源关系判读">
+              <small>第 {entry.revision} 版　{entry.recorded_by === "assistant" ? "助手" : "研究者"}对出处关系的判读</small>
+              {entry.relations.map(({ left, right, relation, basis }, i) => {
+                const a = `出处 ${left + 1}`;
+                const b = `出处 ${right + 1}`;
+                const source = entry.sources[left];
+                const samePage = source.address.type === "page_image" && source.key === entry.sources[right].key;
+                const label = {
+                  transcription: `${a} 与${b} 转录了同一条观察`,
+                  independent_readings: `${a} 与${b} 对同一材料各自判读，不能据此多算一条观察`,
+                  includes: samePage ? `${a} 与${b} 指向相同的书页区域` : `${a} 的范围包含${b}`,
+                  conflict: `${a} 与${b} 的记载冲突`,
+                  unresolved: `${a} 与${b} 的关系未明`,
+                }[relation];
+                return <p key={i}><strong>{label}</strong><br />{basis}</p>;
+              })}
+            </section>
+          )}
           {entry.sources.map((s, i) => (
             <Source
               key={JSON.stringify([props.research, entry.id, i])}

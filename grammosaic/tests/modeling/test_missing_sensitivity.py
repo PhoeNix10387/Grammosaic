@@ -9,6 +9,7 @@ from research_methods.missing import (
 from scipy.stats import t
 
 from grammosaic.assistant.tools.dispatcher import ResearchTools
+from tests.fixtures.analysis_runs import wait_for_code
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import create
 
@@ -54,14 +55,21 @@ for _ in range(12):
 pooled = pool_scalar_estimates(estimates, variances, estimand='Mean x over the eligible units')
 print(json.dumps([coverage, len(held), mae, baseline, pooled['between_variance']]))
 """
-    result = tools.call(ctx, "code.execute", {
-        "title": "Synthetic imputation check", "language": "python", "code": script,
-        "inputs": [{"name": "rows", "value_json": json.dumps(rows)}],
-    })
-    assert result.status == "ok", result.error
-    run = result.data["value"]
-    assert run["status"] == "succeeded", (run["error"], run["stderr"])
-    coverage, n_masked, mae, baseline, between = json.loads(run["stdout"])
+    try:
+        result = tools.call(ctx, "code.execute", {
+            "title": "Synthetic imputation check", "language": "python", "code": script,
+            "inputs": [{"name": "rows", "value_json": json.dumps(rows)}],
+        })
+        assert result.status == "ok", result.error
+        # On a cold installation importing the statistical stack may outlast the foreground.
+        run = wait_for_code(
+            (client.app.state.research, owner, study["id"]),
+            result.data["value"]["id"], timeout=90,
+        )
+    finally:
+        tools.close()
+    assert run.status == "succeeded", (run.error, run.stderr)
+    coverage, n_masked, mae, baseline, between = json.loads(run.stdout)
     assert coverage["by_auxiliary"]["z"] == {"with_observed_target": 96, "with_missing_target": 24}
     assert n_masked == 12 and mae < baseline
     assert between > 0

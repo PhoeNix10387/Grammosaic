@@ -52,7 +52,7 @@ def _reapply(previous, edited, base):
     if isinstance(previous, dict) and isinstance(edited, dict) and isinstance(base, dict):
         if ("run_id" in edited and "artifact_name" in edited) or (
             "kind" in edited and "id" in edited
-        ):
+        ) or "focus" in edited or "through_event_id" in edited:
             # A location is indivisible. Ordered row/mark arrays cannot be merged
             # as a list of independent links from different revisions.
             return edited
@@ -81,8 +81,7 @@ def _check_comparison(content, version, retired, removed, artifacts):
         or (comparison.design and comparison.design.design_ref in removed)
         or any(
             _lost_original(source.model_dump(exclude_none=True), removed, artifacts)
-            for case in comparison.cases
-            for source in case.sources
+            for source, _ in comparison.sources()
         )
     ):
         raise ConflictError(
@@ -96,6 +95,14 @@ def _replay_revision(previous, edited, base):
         return edited
     result = _reapply(previous, edited, base)
     if edited["content"]["kind"] == "comparison":
+        # A choice and its evidence cutoff belong to one actual revision.
+        # Replaying an unrelated later edit must not redate a restored choice.
+        chosen = result["content"].get("selection")
+        if chosen:
+            original = edited if chosen == edited["content"].get("selection") else base
+            result["selection_snapshot"] = original["selection_snapshot"]
+        else:
+            result.pop("selection_snapshot", None)
         # bind_comparison freezes these together. Two different questions
         # can have the same version number, which a field diff would skip.
         keys = ("question_id", "design")
@@ -162,7 +169,9 @@ def _restore_revisions(session, rid, removed, artifacts):
         for item in chain:
             payload = item.payload
             original = {
-                k: payload[k] for k in ("content", "compared_question_version") if k in payload
+                k: payload[k]
+                for k in ("content", "compared_question_version", "selection_snapshot")
+                if k in payload
             }
             withdrawn = item.id in removed or key in removed
             if not withdrawn:
@@ -266,6 +275,7 @@ def restore_links(session, rid, removed, artifacts):
             or payload.get("adoption_id") in removed
             or removed.intersection(decision.get("addressed", ()))
             or any(lost(cause.get("source")) for cause in payload.get("reviewed", ()))
+            or any(lost(e["source"]) for e in decision.get("evidence_roles", ()))
             or any(lost(decision.get(k)) for k in ("source", "basis", "replacement"))
         ):
             removed.add(item.id)

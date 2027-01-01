@@ -438,16 +438,37 @@ def test_code_roles_require_real_saved_outcomes_not_titles_references_or_file_su
                         "records": [],
                         "evidence": [{"reference": "result:read", "value": {}}],
                         "narrative": {
-                            "findings": [
+                            "title": "Saved research report",
+                            "blocks": [
                                 {
+                                    "kind": "heading",
+                                    "id": "p_0000000000000001",
                                     "title": "Research finding",
-                                    "claim": {"text": "Actual declared outcome"},
-                                    "artifacts": [
-                                        {"run_id": "adopted", "name": "table.csv"},
-                                        {"run_id": "not-adopted", "name": "missing.csv"},
+                                },
+                                {
+                                    "kind": "paragraph",
+                                    "id": "p_0000000000000002",
+                                    "claims": [
+                                        {
+                                            "id": "p_0000000000000003",
+                                            "text": "Actual declared outcome",
+                                            "basis": "inference",
+                                        }
                                     ],
-                                }
-                            ]
+                                },
+                                {
+                                    "kind": "artifact",
+                                    "id": "p_0000000000000004",
+                                    "run_id": "adopted",
+                                    "name": "table.csv",
+                                },
+                                {
+                                    "kind": "artifact",
+                                    "id": "p_0000000000000005",
+                                    "run_id": "not-adopted",
+                                    "name": "missing.csv",
+                                },
+                            ],
                         },
                     },
                 },
@@ -538,6 +559,40 @@ def test_full_json_paths_preserve_values_without_serializing_intermediate_materi
     assert len(statements) == 1
     assert all("JSON_EXTRACT(JSON_QUOTE(" not in sql.upper() for sql in statements)
     assert "NOT_GRAPH_CONTENT" not in graph.model_dump_json()
+
+
+def test_report_path_uses_the_delivering_task_only_for_original_editions(path_lab):
+    from grammosaic.research.path import _report_rows
+
+    study = path_lab.research["id"]
+    with path_lab.service.database.session() as session:
+        for identity, fields in [
+            ("original", {}),
+            ("null-proposal", {"proposal": None}),
+            ("no-state", {"proposal": {}}),
+            ("null-state", {"proposal": {"state": None}}),
+            ("accepted", {"proposal": {"state": "accepted"}}),
+            ("pending", {"publication": "draft", "proposal": {"state": "pending"}}),
+        ]:
+            session.add(ReportRow(
+                id=identity,
+                research_id=study,
+                payload={
+                    "title": identity, "publication": "published",
+                    "source_task_id": "task", "source_task_generation": 1,
+                    **fields,
+                },
+            ))
+        session.flush()
+        assert {r["id"]: r["task_id"] for r in _report_rows(session, study)} == {
+            "original": "task",
+            "null-proposal": "task",
+            "no-state": "task",
+            "null-state": "task",
+            "accepted": None,
+        }
+
+
 def test_record_artifact_directory_reads_original_leaf_identities_directly(path_lab):
     from sqlalchemy import event
 

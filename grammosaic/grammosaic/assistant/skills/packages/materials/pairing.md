@@ -2,6 +2,8 @@
 
 A recorded decision, a correspondence in scope and a pair with all required values have different denominators. Count source objects at their published levels (`language_object_levels`). A stable total can hide a language leaving and a dialect entering.
 
+For multiple links ask what repeats. Joint environments may call for a justified exposure summary. Competing assignments call for alternative links and a sensitivity comparison. Within-language heterogeneity requires local evidence for the varieties and periods compared. Keep plausible readings open when records cannot distinguish them. Splitting a language's weight limits repetition but cannot supply independent local outcomes. Check social collections separately. In diagnostic groups `dplace_xd_id` is a cross-reference, not proof of identity. Compare `dplace_focal_year` with the measured value's `observation_time` before claiming contemporaneity.
+
 ## Inspect the frozen assignment
 
 Use `exploration.pairing` with the full paired `sample_ref`.

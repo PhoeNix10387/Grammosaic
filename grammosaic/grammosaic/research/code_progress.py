@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StrictInt, model_validator
 
 from grammosaic.platform.contracts import Model
+from grammosaic.research import code_milestones
 
 Stage = Literal[
     "prepare",
@@ -50,6 +51,9 @@ class RunProgress(Model):
     elapsed_seconds: int | None = None
     waiting_for: list[str] = Field(default_factory=list)
     program: ProgramProgress | None = None
+    preview: code_milestones.InterimPreview | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     case_number: int | None = None
     cases: int | None = None
     failed_cases: Count | None = None
@@ -57,16 +61,7 @@ class RunProgress(Model):
 
 def _small_file(root, name):
     """The program controls work/. Never follow a link or block opening a pipe."""
-    try:
-        fd = os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as f:
-            if stat.S_ISREG(os.fstat(fd).st_mode):
-                data = f.read(8193)
-                if len(data) <= 8192:
-                    return data
-    except (ValueError, OSError):
-        pass
-    return None
+    return code_milestones.read_regular(root, name, 8192)
 
 
 def reported(root):
@@ -93,6 +88,7 @@ def update(service, run, *, sealed=False):
         root = _root(service, run.research_id, run.id)
         progress.phase = "running"
         progress.program = reported(root)
+        progress.preview = code_milestones.preview(root)
         if raw := _small_file(root / "work", ".current-case.json"):
             try:
                 # Prediction designs only report position. A batch worker also

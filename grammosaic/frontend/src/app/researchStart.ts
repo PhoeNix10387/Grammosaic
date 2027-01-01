@@ -3,10 +3,11 @@ import type { components } from "../shared/api/generated";
 import type { UploadPurpose } from "../shared/api/files";
 import {
   fileReference,
+  projectReference,
   selectedFile,
-  type UploadReference,
+  type FileAttachment,
 } from "../features/files/discussionFiles";
-import { uploadOriginal, uploadPurpose } from "../features/files/uploadOriginal";
+import { archiveType, uploadOriginal, uploadPurpose } from "../features/files/uploadOriginal";
 
 export type StagedFile = {
   operation: string;
@@ -14,8 +15,7 @@ export type StagedFile = {
   size: number;
   purpose: UploadPurpose;
   file?: File;
-  saved?: UploadReference[];
-  skipped?: number;
+  saved?: FileAttachment[];
   error?: string;
 };
 
@@ -54,6 +54,13 @@ export function startRequest(question: string, web: boolean, files: StagedFile[]
   };
 }
 
+export function firstUpload(study: Research, plan: ResearchStart) {
+  const first = plan.files.find(file => file.file || file.saved?.length);
+  const project = study.projects?.[0]?.id;
+  const file = study.files?.[0]?.id;
+  return first && archiveType(first.name) ? project ?? file : file ?? project;
+}
+
 /** Each write keeps its original operation and body until its receipt is confirmed.
  * A file-only visit ends at the saved material. Retrying never recreates the study. */
 export async function beginResearch(
@@ -90,22 +97,21 @@ export async function beginResearch(
     throw new Error("研究已变化，问题尚未发送。请核对当前设置和材料后再提问。");
   };
   if (!plan.submission) {
-    let skipped = 0;
     for (const [i, file] of plan.files.entries()) {
       if (file.saved || !file.file) continue;
       status("正在上传 " + file.name);
       let next: StagedFile;
       try {
         const receipt = await uploadOriginal(plan.id!, file.file, file.purpose, file.operation);
-        if (!receipt.files.length) throw new Error("没有可登记的文件。");
-        const count = receipt.archive?.skipped?.length ?? 0;
-        skipped += count;
         next = {
           ...file,
           file: undefined,
           error: undefined,
-          saved: receipt.files.map((f) => fileReference(f)),
-          skipped: count,
+          // The immutable project covers scripts, empty files and directories
+          // too. Independently indexed tables are not additional attachments.
+          saved: receipt.archive
+            ? [projectReference(receipt.archive.project)]
+            : receipt.files.map((f) => fileReference(f)),
         };
       } catch (cause) {
         next = { ...file, error: (cause as Error).message || "上传没有得到确认。" };
@@ -121,13 +127,13 @@ export async function beginResearch(
       throw new Error(
         "研究已创建。请重试或移除未确认的文件。" + (question ? "问题还没有发送。" : ""),
       );
-    if (skipped && question)
-      throw new Error("压缩包中有文件未能导入。请确认是否仅用已登记的材料提问。");
     status("正在确认已登记的材料");
     const study = await request<Research>(root);
     session?.throwIfAborted();
     const refs = plan.files.flatMap((f) => f.saved ?? []);
-    if (refs.some((ref) => !selectedFile(ref, study.files ?? [])))
+    if (refs.some((ref) => ref.kind === "project"
+      ? !study.projects?.some((project) => project.id === ref.project_id)
+      : !selectedFile(ref, study.files ?? [])))
       throw new Error("这项研究的文件已变化，未发送问题。请在“全部材料”的“文件”中核对原件。");
     if (!question) return study;
     if ((plan.retry && plan.retry.version !== study.version) ||

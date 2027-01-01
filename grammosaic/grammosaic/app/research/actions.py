@@ -457,6 +457,8 @@ class ResearchActionService:
                 **({"inquiry_id": inquiry_id} if inquiry_id else {}),
                 **({"background_from": background_from} if background_from else {}),
                 **({"resumed_from": resumed} if resumed and background_from else {}),
+                **({"mandate_changes": source.payload["mandate_changes"]}
+                   if source and source.payload.get("mandate_changes") else {}),
                 "delegated_request": source.payload.get("delegated_request")
                 if source is not None
                 else None,

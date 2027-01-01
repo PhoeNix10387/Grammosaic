@@ -82,25 +82,33 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
         )
         session.commit()
 
-    draft = ReportDraft(
+    document = dict(
         title="Diagnostics",
-        answer={
-            "text": "Read the saved estimate.",
-            "basis": "program_fact",
-            "evidence_refs": [],
-            "qualification": "",
-        },
-        findings=[
+        blocks=[
             {
-                "title": "Diagnostics",
-                "claim": {
-                    "text": "The archived estimate.",
-                    "basis": "program_fact",
-                    "evidence_refs": [],
-                    "qualification": "",
-                },
-                "artifacts": [{"run_id": "archive", "name": name}],
-            }
+                "kind": "paragraph",
+                "claims": [
+                    {
+                        "text": "Read the saved estimate.",
+                        "basis": "program_fact",
+                        "evidence_refs": [],
+                        "qualification": "",
+                    }
+                ],
+            },
+            {"kind": "heading", "title": "Diagnostics"},
+            {
+                "kind": "paragraph",
+                "claims": [
+                    {
+                        "text": "The archived estimate.",
+                        "basis": "program_fact",
+                        "evidence_refs": [],
+                        "qualification": "",
+                    }
+                ],
+            },
+            {"kind": "artifact", "run_id": "archive", "name": name},
         ],
     )
     task_context = {"task_id": ctx.task_id, "generation": ctx.task_generation}
@@ -108,7 +116,7 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
         service,
         ctx.owner,
         research_id,
-        narrative=draft,
+        narrative=ReportDraft.model_validate(document),
         task_context=task_context,
     )
 
@@ -171,11 +179,12 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
         publish_saved_report(
             service, ctx.owner, research_id, historical.id, task_context=task_context
         )
+    draft = ReportDraft.model_validate(document)
     with pytest.raises(ReportContentError, match=f"run_id=adopted、name={name}"):
         generate_report(service, ctx.owner, research_id, narrative=draft)
-    draft.findings[0].artifacts[0].run_id = "adopted"
+    draft.blocks[3].run_id = "adopted"
     evidence = report_evidence("result:archive", {"tool": "code.artifact", "data": old}, None)
-    draft.answer.evidence_refs = [evidence.reference]
+    draft.blocks[0].claims[0].evidence_refs = [evidence.reference]
     with pytest.raises(ReportContentError, match="run_id=adopted"):
         generate_report(
             service,
@@ -185,7 +194,7 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
             evidence=[evidence],
         )
     evidence = report_evidence("result:adopted", {"tool": "code.artifact", "data": new}, None)
-    draft.answer.evidence_refs = [evidence.reference]
+    draft.blocks[0].claims[0].evidence_refs = [evidence.reference]
     report = generate_report(
         service, ctx.owner, research_id, narrative=draft, evidence=[evidence]
     )

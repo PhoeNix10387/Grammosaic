@@ -1016,7 +1016,10 @@ class ResearchService:
         ):
             raise StaleVersionError("助手任务已停止，不能继续修改研究。")
         if not existing_run:
+            from grammosaic.research.mandates import check_operation
             from grammosaic.research.task_admission import yield_if_queued
+
+            check_operation(session, task)
 
             # Preparation may have taken time after tool_started. Decide the
             # write against the question queue inside the actual transaction.

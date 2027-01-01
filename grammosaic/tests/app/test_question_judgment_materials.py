@@ -146,7 +146,9 @@ def test_independent_check_survives_working_scope_change_for_pinned_question(lab
     apply(lab, q, subject)
     objection = record(lab, challenges_record_ids=[subject.id])
     check = pending_check(lab, subject, objection, "尚未核实语系内的对应。")
-    citation = ReportCitation(claim_path="p", question_id=q["id"], record_id=subject.id)
+    citation = ReportCitation(
+        claim_path="p_0000000000000001", question_id=q["id"], record_id=subject.id
+    )
     before = answers(lab.client, lab.root, q["id"])[subject.id]
     assert before["status"] == "pending"
     change_scope(lab)
@@ -199,7 +201,9 @@ def test_each_unassigned_support_check_survives_a_previous_local_retention(lab):
     child = record(lab, record_type="finding", related_record_ids=[parent.id])
     q = question(lab)
     apply(lab, q, child)
-    citation = ReportCitation(claim_path="p", record_id=child.id, question_id=q["id"])
+    citation = ReportCitation(
+        claim_path="p_0000000000000001", record_id=child.id, question_id=q["id"]
+    )
 
     def answer():
         return answers(lab.client, lab.root, q["id"])[child.id]
@@ -282,7 +286,7 @@ def test_local_review_stops_at_the_reviewed_branch_even_across_an_unassigned_lin
     assert [c["id"] for c in after[mixed.id]["causes"]] == [material]
     citations = [
         ReportCitation(claim_path=key, record_id=child.id, question_id=item["id"])
-        for key, item in (("overall", left), ("within", right))
+        for key, item in (("p_0000000000000001", left), ("p_0000000000000002", right))
     ]
     with lab.service.database.session() as session:
         study = lab.service.owned(session, lab.owner, lab.research_id)

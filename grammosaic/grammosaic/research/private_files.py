@@ -1,6 +1,7 @@
 """Filesystem boundaries for locally owned research data."""
 
 import fcntl
+import hashlib
 import os
 import stat
 from contextlib import ExitStack, contextmanager
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from sqlalchemy import select, text
 
-from grammosaic.errors import NotFoundError
+from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.directories import remove_directory
 
 CLI_SCOPES = ("production", "development", "test")
@@ -40,6 +41,42 @@ def private_directory(root, area, research_id):
     if path.is_symlink():
         raise OSError("Research directory must not be redirected")
     return path
+
+
+def store_original(root, identity, data, targets):
+    """Only server-generated identifiers enter the filesystem, never archive names."""
+    target = root / identity
+    target.mkdir()
+    targets.append(target)
+    (target / "original").write_bytes(data)
+    (target / "original").chmod(0o444)
+
+
+def original_path(root, research_id, identity):
+    try:
+        if not identity or identity in {".", ".."} or Path(identity).name != identity:
+            raise ConflictError("原上传文件标识无效。")
+        folder = private_directory(root, "uploads", research_id) / identity
+        path = folder / "original"
+        if (
+            folder.is_symlink() or path.is_symlink()
+            or not path.is_file() or path.stat().st_nlink != 1
+        ):
+            raise ConflictError("原上传文件暂时无法读取。")
+        return path
+    except OSError as error:
+        raise ConflictError("原上传文件暂时无法读取。") from error
+
+
+def verified_bytes(path, item):
+    try:
+        with path.open("rb") as original:
+            data = original.read(item["size"] + 1)
+    except OSError as error:
+        raise ConflictError("原上传文件暂时无法读取。") from error
+    if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
+        raise ConflictError("原上传文件与登记内容不一致，无法确认来源。")
+    return data
 
 
 @contextmanager

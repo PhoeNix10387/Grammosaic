@@ -16,6 +16,7 @@ export type Event = components["schemas"]["TaskEvent"];
 export type Source = components["schemas"]["SourceReference"];
 export const activeTask = (t: Task) =>
   ["queued", "running", "waiting_for_input", "stopping"].includes(t.status);
+export const workingTask = (task: Task) => activeTask(task) && task.status !== "waiting_for_input";
 export const labels: Record<Task["status"], string> = {
   queued: "排队中",
   running: "正在处理当前讨论",

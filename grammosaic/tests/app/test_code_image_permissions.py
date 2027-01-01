@@ -6,43 +6,17 @@ from io import BytesIO
 from uuid import uuid4
 
 import openpyxl
-import pymupdf
 import pytest
 
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.errors import InvalidInputError
-from grammosaic.research import code, code_images, code_inputs, page_images
+from grammosaic.research import code, code_images, code_inputs
 from tests.fixtures.analysis_runs import wait_for_code
+from tests.fixtures.code_images import mount, original, permit
 from tests.fixtures.knowledge import coding, ok, read, run, save, upload
 from tests.fixtures.knowledge import study as study
 from tests.fixtures.research_archives import packed, send
 from tests.fixtures.workspace import op
-
-
-def original(fmt):
-    with pymupdf.open() as doc:
-        page = doc.new_page(width=160, height=100)
-        page.insert_text((10, 25), "gloss DEM")
-        return doc.tobytes() if fmt == "pdf" else page.get_pixmap().tobytes(fmt)
-
-
-def permit(f, item, scope, revision):
-    return page_images.permit(
-        f.service,
-        f.owner,
-        f.id,
-        page_images.SetPagePermission(
-            source={"kind": "upload", "id": item["id"]},
-            version=item["sha256"],
-            revision=revision,
-            scope=scope,
-            regions=[{"page": 1, "region": [0.0, 0.0, 1.0, 1.0]}] if scope == "regions" else [],
-        ),
-    )
-
-
-def mount(item, name="raw"):
-    return {"name": name, "kind": "upload", "file_id": item["id"]}
 
 
 def resolve(f, directory, item):

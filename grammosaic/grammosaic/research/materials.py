@@ -65,12 +65,6 @@ def same_material(left, right):
     )
 
 
-def same_materials(left, right):
-    return len(left) == len(right) and all(
-        same_material(a, b) for a, b in zip(left, right, strict=True)
-    )
-
-
 def excluded(exclusion, material):
     return exclusion["id"] == (
         material["id"] if exclusion["kind"] == "material" else material["measurement"]["id"]

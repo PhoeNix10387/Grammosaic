@@ -8,11 +8,13 @@ from .contrast_support import concentration, observed_sides
 from .contributions import _allocated_rows, _member_key
 from .measurement_values import _category, _cluster_key, _identifier, _native
 from .method_references import method_references
+from .results import Calculation
 from .sampling import _estimated_series, _frame_binding, draw_units, resampling_interval
 
 
 @dataclass(frozen=True)
 class _Row:
+    unit_key: str | tuple
     value: float | None
     weight: float
     group: tuple
@@ -80,6 +82,7 @@ def _index_rows(rows, statistic, category, empty_string_is_category):
             else:
                 value = float(_outcome_code(observed_value, empty_string_is_category) == event)
         indexed[key] = _Row(
+            key,
             value,
             weight,
             _category(group),
@@ -120,7 +123,9 @@ def _finite_sum(values):
     return total if isfinite(total) else None
 
 
-def _estimate(rows, contrast, multiplicities=None, *, proportion=False, fixed_reference=False):
+def _estimate(
+    rows, contrast, multiplicities=None, *, proportion=False, fixed_reference=False, members=None
+):
     groups = (_category(None),) if contrast is None else tuple(map(_identifier, contrast))
     weights = {group: [] for group in groups}
     observed = Counter()
@@ -141,6 +146,18 @@ def _estimate(rows, contrast, multiplicities=None, *, proportion=False, fixed_re
         )
         if count:
             weights[group].append((row.value, row.weight, count))
+            if members is not None:
+                members.append(
+                    dict(
+                        unit_key=row.unit_key,
+                        weight=row.weight,
+                        value=row.observed_value[1],
+                        group=group[1],
+                        language_id=row.language_id,
+                        assignment_key=row.assignment_key,
+                        observation=row.observation,
+                    )
+                )
 
     estimates = []
     origin = min((v for members in weights.values() for v, _, _ in members), key=abs, default=0)
@@ -457,6 +474,7 @@ def _clustered_bootstrap(
     *,
     fixed_reference,
     keep_draws,
+    calculation,
 ):
     left, a = _endpoint(before, contrast, fixed_reference)
     right, b = _endpoint(after, contrast, fixed_reference)
@@ -514,6 +532,10 @@ def _clustered_bootstrap(
             replacement=True,
             generator="PCG64",
         )
+        if calculation is not None:
+            calculation["randomness"] = {
+                key: plan.design[key] for key in ("generator", "seed", "repeats")
+            }
         # The cluster bootstrap samples the union of languages with replacement.
         # It has no stratum allocation. Weight construction belongs to the caller.
         plan.design["references"] = result["references"]
@@ -598,6 +620,7 @@ def compare_sensitivity(
     confidence_level=0.95,
     fixed_reference=False,
     keep_draws=False,
+    keep_calculation=False,
 ):
     """Compare fixed-target means or fixed-code proportions across scenarios.
 
@@ -612,6 +635,8 @@ def compare_sensitivity(
     only and do not establish how the caller originally allocated the weights.
     With keep_draws=True, bootstrap.trace retains the aligned frame and three
     SamplingSeries objects for inspection or export. See docs/sensitivity.md.
+    keep_calculation=True retains point contributions for each endpoint.
+    Each alternative also records its paired bootstrap settings if sampled.
     """
     if not isinstance(target_key, str) or not target_key:
         raise ValueError("Sensitivity requires a fixed target key")
@@ -623,6 +648,8 @@ def compare_sensitivity(
         raise ValueError("A fixed reference requires an explicit two-arm contrast")
     if type(keep_draws) is not bool or (keep_draws and not bootstrap_replicates):
         raise ValueError("Retaining draws requires a positive bootstrap replicate count")
+    if type(keep_calculation) is not bool:
+        raise ValueError("Use a boolean to request calculation evidence")
     if type(bootstrap_replicates) is not int or bootstrap_replicates < 0:
         raise ValueError("Bootstrap replicates must be a nonnegative integer")
     if type(seed) is not int or seed < 0:
@@ -639,10 +666,31 @@ def compare_sensitivity(
     }
     _check_selected_types((before, *indexed.values()), category, contrast)
     proportion = statistic == "proportion"
-    baseline_result = _estimate(before.values(), contrast, proportion=proportion)
+
+    def endpoint(rows):
+        members = [] if keep_calculation else None
+        result = _estimate(rows.values(), contrast, proportion=proportion, members=members)
+        if keep_calculation:
+            definition = dict(target_key=target_key, name=statistic, weighting="scenario_supplied")
+            if proportion:
+                definition.update(
+                    category=category, empty_string_is_category=empty_string_is_category
+                )
+            if contrast:
+                definition.update(
+                    reference=contrast[0],
+                    comparison=contrast[1],
+                    direction="comparison_minus_reference",
+                )
+            result["calculation"] = Calculation(statistic=definition, members=members).model_dump(
+                mode="json", exclude_none=True
+            )
+        return result
+
+    baseline_result = endpoint(before)
     comparisons = {}
     for scenario_id, after in indexed.items():
-        alternative = _estimate(after.values(), contrast, proportion=proportion)
+        alternative = endpoint(after)
         support, decomposition = _decompose(
             before,
             after,
@@ -665,10 +713,15 @@ def compare_sensitivity(
                 confidence_level,
                 fixed_reference=fixed_reference,
                 keep_draws=keep_draws,
+                calculation=alternative.get("calculation"),
             )
             if bootstrap_replicates
             else None,
         )
+        if keep_calculation and (boot := comparisons[scenario_id]["bootstrap"]):
+            alternative["calculation"]["interval"] = {
+                key: boot[key] for key in ("method", "reference_mode", "confidence_level")
+            }
         if keep_draws and (trace := comparisons[scenario_id]["bootstrap"].get("trace")):
             item = comparisons[scenario_id]
             boot = item["bootstrap"]

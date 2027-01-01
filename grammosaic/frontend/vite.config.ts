@@ -7,6 +7,8 @@ export default defineConfig(({ mode }) => {
     "^/(api(?:/|$)|openapi\\.json$|docs(?:/|$)|redoc$)": { target, changeOrigin: false },
   };
   return {
+    // Standalone reports inline these styles. Exercise the real text in export tests.
+    test: { css: { include: [/\.css\?raw$/] } },
     build: {
       rollupOptions: {
         output: {

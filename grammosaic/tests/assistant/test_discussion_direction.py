@@ -52,6 +52,7 @@ def study(tools):
     ):
         frames = []
         task = start(message, **kwargs)
+        scope = dict(mode="research", target=message, products=[], forbid=[]) if update else None
 
         class Client:
             requested = False
@@ -62,7 +63,7 @@ def study(tools):
                     return response({"step": {
                         "kind": "tool", "name": "workspace.read",
                         "arguments": {"part": "judgments", "question_id": read_judgments},
-                    }}), {}
+                    }}, scope=scope), {}
                 if read_judgments:
                     reading = list(tool_receipts(values["input"]))[-1]["data"]["judgments"]
                     assert reading["question_id"] == read_judgments
@@ -91,7 +92,8 @@ def study(tools):
                             "next_steps": list(steps),
                             "report": {"claims": list(claims)} if claims else None,
                         }
-                    }
+                    },
+                    scope=None if self.requested else scope,
                 ), {}
 
             async def close(self):

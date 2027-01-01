@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ApiError, operationId } from "../../shared/api/client";
-import { reportApi, type EditableText, type ReportSummary } from "../../shared/api/report";
+import { reportApi, type EditableText, type ReportPreference, type ReportSummary } from "../../shared/api/report";
 import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
 import { ModalAssistantContext } from "../../shared/ModalAssistant";
@@ -16,23 +16,37 @@ type Props = {
   superseded?: boolean;
 };
 
-export function passageLabel(path: string, field?: EditableText["field"]) {
-  const [scope, index] = path.split(/[.\[\]]/);
-  const section: Record<string, string> = {
-    answer: "结论", findings: "发现", process: "材料与方法", introduction: "背景", limitations: "解释范围",
-  };
-  if (scope === "title") return "报告标题";
-  const kind = field ?? (path.endsWith(".title") ? "title"
-    : /\.(artifacts|visualizations)\[/.test(path) ? "caption" : "text");
-  const label = { caption: "图注", qualification: "限定", title: "小标题", text: "正文" }[kind];
-  return [section[scope], index && String(Number(index) + 1), label].filter(Boolean).join(" ");
+const fieldLabels: Record<string, string> = { caption: "图注", qualification: "限定", title: "小标题", text: "正文",
+    translation: "译文", locator: "原文位置", transcription_note: "转写说明" };
+
+export function passageLabel(path: string, field = "text") {
+  return path === "title" ? "报告标题" : fieldLabels[field] ?? "文字";
 }
 
-function Editor({ item, reports, onSaved, close }: Props & { close: () => void }) {
+function positionLabels(texts: EditableText[]) {
+  const count = new Map<string, number>();
+  const entries = texts.map(({ path, field, before }) => {
+    const label = passageLabel(path, field);
+    const preview = before.replace(/\s+/g, " ").trim().slice(0, 54);
+    const key = label + "　" + preview;
+    const occurrence = (count.get(key) ?? 0) + 1;
+    count.set(key, occurrence);
+    return { key, label, preview, occurrence };
+  });
+  return entries.map(({ key, label, preview, occurrence }) =>
+    count.get(key)! > 1 ? `${label}（第 ${occurrence} 处）　${preview}` : key);
+}
+
+function Editor({ item, reports, onSaved, preference, onPreference, close }: Props & {
+  preference: ReportPreference | null;
+  onPreference: (value: ReportPreference | null) => void;
+  close: () => void;
+}) {
   const { id, research_id: research } = item;
   const [mode, setMode] = useState<"text" | "reading">("text");
   const [active, setActive] = useState(0);
   const [texts, setTexts] = useState<EditableText[]>([]);
+  const labels = useMemo(() => positionLabels(texts), [texts]);
   const [after, setAfter] = useState("");
   const [switching, setSwitching] = useState<number>();
   const [busy, setBusy] = useState(false);
@@ -40,14 +54,26 @@ function Editor({ item, reports, onSaved, close }: Props & { close: () => void }
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState<{ latest?: ReportSummary; text?: string }>();
-  const [primary] = useState(() => reports.find(r => r.primary));
-  const [chosen, setChosen] = useState(!!item.primary);
-  const [maintain, setMaintain] = useState(!!item.primary?.maintain);
+  // Follow incoming preferences until the first local edit. An unrelated
+  // refresh must not replace the expected value of a pending write.
+  const [settings, setSettings] = useState<{
+    expected: ReportPreference | null; chosen: boolean; maintain: boolean;
+  }>();
+  const expected = settings ? settings.expected : preference;
+  const primary = expected && reports.find(r => r.edition?.work_id === expected.work_id);
+  const wasChosen = !!expected && expected.work_id === item.edition?.work_id;
+  const wasMaintained = wasChosen && expected.maintain;
+  const chosen = settings?.chosen ?? wasChosen;
+  const maintain = settings?.maintain ?? wasMaintained;
+  function changeSettings(chosen: boolean, maintain: boolean) {
+    setSettings(chosen === wasChosen && maintain === wasMaintained
+      ? undefined : { expected, chosen, maintain });
+  }
   const retry = useRef<{ request: string; op: string } | null>(null);
   const [blocked, setBlocked] = useState(false);
   const selected = texts[active];
   const edited = !!selected && after !== selected.before;
-  const changed = chosen !== !!item.primary || maintain !== !!item.primary?.maintain;
+  const changed = !!settings;
   const disabled = busy || blocked ||
     (mode === "text" ? !edited || !after.trim() : !changed);
   useEffect(() => {
@@ -71,9 +97,10 @@ function Editor({ item, reports, onSaved, close }: Props & { close: () => void }
     setError("");
     try {
       if (mode === "reading") {
-        await reportApi.primary(research, {
-          expected: primary?.primary ?? null, report_id: chosen ? id : null, maintain,
+        const saved = await reportApi.primary(research, {
+          expected, report_id: chosen ? id : null, maintain,
         });
+        onPreference(saved);
         onSaved(id);
       } else {
         const request = JSON.stringify([active, after]);
@@ -135,8 +162,8 @@ function Editor({ item, reports, onSaved, close }: Props & { close: () => void }
               setAfter(texts[next].before);
               setError("");
             }}>
-              {texts.map((part, index) =>
-                <option key={index} value={index}>{passageLabel(part.path, part.field)}　{part.before.slice(0, 54)}</option>)}
+              {labels.map((label, index) =>
+                <option key={index} value={index}>{label}</option>)}
             </select>
           </label>
           {switching != null && <div role="alert">
@@ -150,6 +177,7 @@ function Editor({ item, reports, onSaved, close }: Props & { close: () => void }
             <textarea rows={selected.field === "title" ? 2 : 6} value={after}
               readOnly={busy || blocked} onChange={e => setAfter(e.target.value)} />
           </label>
+          {item.suggestion && edited && <p>保存为新版后，基于原版的待定修订建议将无法再采用。</p>}
           {conflict ? <div role="alert">
             报告已有变动，本次修改没有写入。请先保留你的文字。
             <p>原稿　{selected.before}</p>
@@ -160,12 +188,12 @@ function Editor({ item, reports, onSaved, close }: Props & { close: () => void }
           }}>重试</button></p> : <p role="status">正在读取报告文字…</p>)}
         {mode === "reading" && <>
           <label><input type="checkbox" checked={chosen} disabled={busy || blocked}
-            onChange={e => { setChosen(e.target.checked); if (!e.target.checked) setMaintain(false); }} />
+            onChange={e => changeSettings(e.target.checked, false)} />
             设为主要报告</label>
           <p>打开报告时优先阅读这份作品的当前版。原有链接仍指向当时的版本。</p>
-          {primary && !item.primary && <p>当前主要报告为《{primary.title}》。更换后，原报告停止自动拟稿。</p>}
+          {primary && !wasChosen && <p>当前主要报告为《{primary.title}》。更换后，原报告停止自动拟稿。</p>}
           <label><input type="checkbox" checked={maintain} disabled={!chosen || busy || blocked}
-            onChange={e => setMaintain(e.target.checked)} />允许助手随研究进展拟改这份报告</label>
+            onChange={e => changeSettings(chosen, e.target.checked)} />允许助手随研究进展拟改这份报告</label>
           <p>若本轮发现改变了重要判断，助手可以提出修订。未经同意，建议稿不会替换已交付的版本。</p>
         </>}
         {error && <p role="alert">{error}</p>}
@@ -176,6 +204,10 @@ function Editor({ item, reports, onSaved, close }: Props & { close: () => void }
 
 export function ReportEditing(props: Props) {
   const [open, setOpen] = useState(false);
+  // Reopening can precede the list refresh triggered by a successful save.
+  const [receipt, setReceipt] = useState<{ reports: ReportSummary[]; value: ReportPreference | null }>();
+  const preference = receipt?.reports === props.reports ? receipt.value
+    : props.item.primary ?? props.reports.find(report => report.primary)?.primary ?? null;
   // A live publication may retire the base while the reader is typing. Keep
   // that dialog mounted so the addressed save can show the version conflict.
   if (props.superseded && !open) return null;
@@ -186,7 +218,9 @@ export function ReportEditing(props: Props) {
     </button>
     {open && createPortal(
       <ModalAssistantContext.Provider value={null}>
-        <Editor {...props} close={() => setOpen(false)} />
+        <Editor {...props} preference={preference}
+          onPreference={value => setReceipt({ reports: props.reports, value })}
+          close={() => setOpen(false)} />
       </ModalAssistantContext.Provider>, document.body,
     )}
   </>;

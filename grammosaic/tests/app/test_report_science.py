@@ -18,7 +18,7 @@ from tests.fixtures.workspace import clients, create  # noqa: F401
 @pytest.mark.parametrize("use", [None, "empirical", "author_view", "method"])
 def test_method_reference_does_not_attest_an_article_even_without_other_evidence(use):
     report = draft("discarded")
-    report["answer"].update(
+    report["blocks"][0]["claims"][0].update(
         basis="source",
         evidence_refs=[],
         source_use=use,
@@ -27,7 +27,9 @@ def test_method_reference_does_not_attest_an_article_even_without_other_evidence
     parsed = ReportDraft.model_validate(report)
     issues = report_source_issues(parsed, cited_method_evidence(parsed), annotate=True)
     assert bool(issues) == (use != "method")
-    assert parsed.answer.citation_status == ("resolved" if use == "method" else "unresolved")
+    assert parsed.blocks[0].claims[0].citation_status == (
+        "resolved" if use == "method" else "unresolved"
+    )
 
 
 @pytest.mark.parametrize(
@@ -46,11 +48,13 @@ def test_original_wording_and_discovery_are_different_uses(scope, body):
         receipt["data"]["value"]["content"] = {"text": body}
     selected = report_evidence(ref, receipt, receipt["data"]["value"])
     report = draft(ref)
-    report["answer"].update(basis="source", source_refs=[ref], source_use="empirical")
+    report["blocks"][0]["claims"][0].update(
+        basis="source", source_refs=[ref], source_use="empirical"
+    )
     parsed = ReportDraft.model_validate(report)
     issues = report_source_issues(parsed, [selected])
     assert bool(issues) == (body is None)
-    parsed.answer.source_use = "bibliography"
+    parsed.blocks[0].claims[0].source_use = "bibliography"
     assert not report_source_issues(parsed, [selected])
 
 
@@ -92,33 +96,38 @@ save_results("outputs/quantities.science.json",title="Two directions",
     assert item.data["value"]["results"]["items"][0]["record_target"]["pointer"] == "/items/1"
     reread = call("evidence.result", result_ref=ref)
     brief = draft(reread.result_ref)
-    brief["answer"]["basis"] = "program_fact"
-    brief["findings"] = [
-        dict(
-            title="Explanation",
-            claim=dict(
-                brief["answer"],
-                text="A possible mechanism.",
-                evidence_refs=[],
-                basis="inference",
-                judgment_kind="hypothesis",
+    brief["blocks"][0]["claims"][0]["basis"] = "program_fact"
+    brief["blocks"].extend(
+        [
+            {"kind": "heading", "title": "Explanation"},
+            {
+                "kind": "paragraph",
+                "claims": [
+                    dict(
+                        brief["blocks"][0]["claims"][0],
+                        text="A possible mechanism.",
+                        evidence_refs=[],
+                        basis="inference",
+                        judgment_kind="hypothesis",
+                    )
+                ],
+            },
+            dict(
+                kind="artifact",
+                run_id=run["id"],
+                name="view.svg",
+                caption="One direction",
+                result_refs=[item.result_ref],
             ),
-            artifacts=[
-                dict(
-                    run_id=run["id"],
-                    name="view.svg",
-                    caption="One direction",
-                    result_refs=[item.result_ref],
-                )
-            ],
-        )
-    ]
+        ]
+    )
     generated = call("workspace.report.generate", report=brief)
     report = read_report(
         tools.service, ctx.owner, ctx.research_id, generated.data["value"]["report_id"]
     )
     (result,) = report.materials.science.results
-    assert result.uses == ["answer", "findings[0].artifacts[0]"]
+    blocks = report.materials.narrative["blocks"]
+    assert result.uses == [blocks[0]["claims"][0]["id"], blocks[3]["id"]]
     assert result.item.position == 1
     assert result.item.source.row_indices == [1]
     assert report.html.count("0.21641791044776118") == 2
@@ -140,3 +149,32 @@ save_results("outputs/quantities.science.json",title="Two directions",
     assert "查看估计与诊断" in report.html and "查看计算原件" in report.html
     entry = call("workspace.report.read", report_id=report.id)
     assert "0.21641791044776118" in str(entry.data["value"]["body"])
+
+
+def test_project_report_freezes_command_digest_and_scope_without_argv(clients):  # noqa: F811
+    from grammosaic.app.report_science import _calculation, calculation_list
+    from grammosaic.research import code
+    from grammosaic.research.report_content import ReportScience
+    from tests.fixtures.research_archives import packed, send
+    from tests.fixtures.workspace import op
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    ctx = (client.app.state.research, client.get("/api/auth/me").json()["id"], rid)
+    project = send(client, rid, packed(("src/a.py", b"print(42)"))).json()["project"]
+    request = op(
+        title="Replication", language="python",
+        project=dict(
+            project_id=project["id"], revision=project["revision"], cwd="src",
+            argv=["python", "a.py", "private argument"],
+        ),
+    )
+    run = code.execute(*ctx, request)
+    assert run.status == "succeeded", (run.error, run.stderr)
+    item = _calculation(ctx, run.id, set())
+    science = ReportScience(results=[], calculations=[item])
+    html = calculation_list(science, lambda target, label: label)
+    assert "核对项目命令" in html and "入口脚本" not in html
+    assert "目录 src，可用文件 1 份" in html
+    assert project["revision"] in html and item.script_sha256 in html
+    assert "private argument" not in science.model_dump_json() + html

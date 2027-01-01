@@ -22,6 +22,7 @@ def support_ids(entry):
     cited = (
         ref.id for ref in entry.evidence_objects
         if ref.kind == "record" and not ref.pointer and ref.id != entry.supersedes
+        and ref.id not in entry.challenges_record_ids
     )
     return tuple(dict.fromkeys([*entry.related_record_ids, *cited]))
 
@@ -67,6 +68,38 @@ def _reference(value):
     if not isinstance(value, dict) or not value.get("id") or not value.get("digest"):
         return None
     return value["id"], value["digest"]
+
+
+def record_impacts(records, dependency_id, technical):
+    """Changes to an explicit supporting record, regardless of where the link was made."""
+    dependency = records.get(dependency_id)
+
+    def impact(trigger, reason):
+        return JudgmentImpact(
+            trigger_record_id=trigger,
+            kind="supporting_record",
+            dependency_record_id=dependency_id,
+            reason=reason,
+        )
+
+    if not dependency:
+        yield impact(dependency_id, "原判断明确依赖的记录无法读取。")
+        return
+    seen = {dependency_id}
+    successor = dependency.superseded_by
+    while successor and successor not in seen:
+        seen.add(successor)
+        yield impact(successor, "原判断依赖的记录已修订或撤回。")
+        successor = records[successor].superseded_by if successor in records else None
+    if dependency.action == "retire" or dependency.status == "superseded":
+        if not dependency.superseded_by:
+            yield impact(dependency_id, "原判断依赖的记录已撤回。")
+        return
+    for check in dependency.judgment_checks:
+        if check.judgment_review.outcome == "pending":
+            yield impact(check.record_id, check.judgment_review.reason)
+    if dependency_id in technical:
+        yield impact(dependency_id, "原判断依赖的记录仍需复核。")
 
 
 def project_impacts(entries, dispositions, *, reads=None, live_only=None):
@@ -160,51 +193,8 @@ def project_impacts(entries, dispositions, *, reads=None, live_only=None):
             continue
         impacts[entry.id] = material_changes(entry.material_dependencies)
         for dependency_id in supports[entry.id]:
-            dependency = by_id.get(dependency_id)
-            if dependency is None:
-                impacts[entry.id][dependency_id] = JudgmentImpact(
-                    trigger_record_id=dependency_id,
-                    kind="supporting_record",
-                    dependency_record_id=dependency_id,
-                    reason="原判断明确依赖的记录无法读取。",
-                )
-                continue
-            seen = {dependency.id}
-            successor = by_id.get(dependency.superseded_by)
-            while successor and successor.id not in seen:
-                seen.add(successor.id)
-                impacts[entry.id][successor.id] = JudgmentImpact(
-                    trigger_record_id=successor.id,
-                    kind="supporting_record",
-                    dependency_record_id=dependency_id,
-                    reason="原判断依赖的记录已修订或撤回。",
-                )
-                successor = by_id.get(successor.superseded_by)
-            if dependency.action == "retire":
-                impacts[entry.id][dependency.id] = JudgmentImpact(
-                    trigger_record_id=dependency.id,
-                    kind="supporting_record",
-                    dependency_record_id=dependency_id,
-                    reason="原判断依赖的记录已撤回。",
-                )
-            elif dependency.status != "superseded":
-                # Two independent reviews of the same support are two distinct
-                # causes, even if that support has no use in this question.
-                for check in dependency.judgment_checks:
-                    if check.judgment_review.outcome == "pending":
-                        impacts[entry.id][check.record_id] = JudgmentImpact(
-                            trigger_record_id=check.record_id,
-                            kind="supporting_record",
-                            dependency_record_id=dependency_id,
-                            reason=check.judgment_review.reason,
-                        )
-                if dependency_id in technical:
-                    impacts[entry.id][dependency_id] = JudgmentImpact(
-                        trigger_record_id=dependency_id,
-                        kind="supporting_record",
-                        dependency_record_id=dependency_id,
-                        reason="原判断依赖的记录仍需复核。",
-                    )
+            for impact in record_impacts(by_id, dependency_id, technical):
+                impacts[entry.id][impact.trigger_record_id] = impact
     for identity, current in impacts.items():
         checked = dispositions.get(identity, {})
         for trigger in list(current):

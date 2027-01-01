@@ -8,18 +8,39 @@ from grammosaic.platform.contracts import Model
 
 
 class ApplicabilityProbe(Model):
-    """An independently coded proxy for a construction condition, never an automatic exclusion."""
+    """Question-specific reading of recorded codes. Never changes sample eligibility."""
 
     target: str
-    indicator: str
-    supporting_codes: list[str] = Field(min_length=1)
+    indicator: str | None = Field(default=None, description="Another column, if checking scope.")
+    supporting_codes: list[str] = Field(default_factory=list)
     contrary_codes: list[str] = Field(default_factory=list)
+    relation: Literal["proxy", "prerequisite"] = Field(
+        default="proxy",
+        description="A prerequisite is necessary, not sufficient. Leave unlisted codes open.",
+    )
+    negative_codes: list[str] = Field(
+        default_factory=list,
+        description="Substantive target codes explicitly recording absence, per the cited basis.",
+    )
+    outside_construction_codes: list[str] = Field(
+        default_factory=list,
+        description="Recorded target categories lacking the construction for this comparison.",
+    )
     basis: str = Field(
-        min_length=1, description="Why the indicator may bear on the target condition."
+        min_length=1, pattern=r"\S", description="Source or reasoning for these code meanings."
     )
 
     @model_validator(mode="after")
     def distinct(self):
+        if set(self.negative_codes) & set(self.outside_construction_codes):
+            raise ValueError("Separate observed negatives from absence of the construction.")
+        if self.indicator is None:
+            if self.supporting_codes or self.contrary_codes or self.relation != "proxy":
+                raise ValueError("Name the indicator for a coding condition.")
+            if not (self.negative_codes or self.outside_construction_codes):
+                raise ValueError("Supply an indicator or explicit target code meanings.")
+        elif not self.supporting_codes and not self.contrary_codes:
+            raise ValueError("Name the indicator codes to check.")
         if self.target == self.indicator or set(self.supporting_codes) & set(self.contrary_codes):
             raise ValueError("Use distinct columns and disjoint sets of codes.")
         return self
@@ -49,6 +70,8 @@ Grouping = Literal[
     "wals_macroarea",
     "wals_genus",
     "wals_parent_id",
+    "dplace_xd_id",
+    "dplace_focal_year",
 ]
 
 
@@ -73,8 +96,28 @@ class ColumnCodes(Model):
     codes: list[str] = Field(min_length=1)
 
 
+class MissingGroup(Model):
+    dimension: str = Field(
+        description="Saved family, area or a qualified published grouping field."
+    )
+    key: str | None = Field(description="Null is the unclassified group.")
+
+
+class MissingScope(Model):
+    """A reading of a combination, distinct from the inclusion rules of the sample."""
+
+    base: Literal["all", "any", "column"]
+    column_id: str | None = None
+    group: MissingGroup | None = None
+
+
 class AuditPosition(Model):
     base: Literal["candidates", "corresponding", "joint"] = "candidates"
+    base_scope: MissingScope | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Retain a single-domain missing chart's group and availability denominator.",
+    )
     base_codes: list[ColumnCodes] = Field(
         default_factory=list,
         description="Restrict the reference to these source codes by frozen column.",
@@ -108,6 +151,12 @@ class AuditPosition(Model):
             "contrary",
             "unknown",
             "conflict",
+            "outside_condition",
+            "prerequisite_met",
+            "observed_negative",
+            "outside_construction",
+            "mixed_readings",
+            "no_target",
         ]
         | None
     ) = None
@@ -122,6 +171,11 @@ class AuditPosition(Model):
 
     @model_validator(mode="after")
     def axes(self):
+        if self.base_scope:
+            if self.base != "candidates":
+                raise ValueError("Use the chart denominator only with the candidate frame.")
+            if (self.base_scope.base == "column") != bool(self.base_scope.column_id):
+                raise ValueError("Specify one column only for a column availability denominator.")
         for filters in (self.base_codes, self.codes):
             if len({f.column_id for f in filters}) != len(filters):
                 raise ValueError("List all included codes for a column together.")

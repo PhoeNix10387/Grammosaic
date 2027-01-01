@@ -65,6 +65,7 @@ _PARENT_READS = (
         "code.read",
         "code.execute",
         "research.files",
+        "research.review",
         "code.artifact",
         "workspace.transform.read",
         "literature.catalogue",
@@ -167,17 +168,36 @@ def _judgment_feedback(receipt):
     answers = []
     for index, answer in enumerate(view["answers"]):
         targets = answer.get("evidence")
-        if not targets:
+        objections = answer.get("record_objections")
+        if not targets and not answer.get("evidence_roles") and not objections:
             answers.append(answer)
             continue
         shown = {k: v for k, v in answer.items() if k != "evidence"}
-        base = f"{receipt['result_ref']}#/data/judgments/answers/{index}/evidence"
+        root = f"{receipt['result_ref']}#/data/judgments/answers/{index}"
         # Reopen a long selection at its exact position in this immutable receipt.
         # Dropping the rows from an artifact reader would change the comparison.
-        shown["evidence_reads"] = [
-            evidence_read(f"{base}/{i}") if large_table_position(t) else original_reader(t)
-            for i, t in enumerate(targets)
-        ]
+        if targets:
+            shown["evidence_reads"] = [
+                evidence_read(f"{root}/evidence/{i}") if large_table_position(t)
+                else original_reader(t)
+                for i, t in enumerate(targets)
+            ]
+        if objections:
+            shown["record_objections"] = [
+                {**item, "read": {
+                    "tool": "research.record.read", "arguments": {"record_id": item["record_id"]}
+                }}
+                for item in objections
+            ]
+        if roles := answer.get("evidence_roles"):
+            shown["evidence_roles"] = [
+                {
+                    **{k: v for k, v in item.items() if k != "source"},
+                    "read": evidence_read(f"{root}/evidence_roles/{i}/source")
+                    if large_table_position(item["source"]) else original_reader(item["source"]),
+                }
+                for i, item in enumerate(roles)
+            ]
         answers.append(shown)
     return {**receipt, "data": {**data, "judgments": {**view, "answers": answers}}}
 
@@ -588,8 +608,35 @@ def _selected_table_feedback(result, table):
     return {**result, "data": {**result["data"], "value": table}}
 
 
+def _review_feedback(result):
+    """Keep dissent and its anchors together. Reopen the separate computation on demand."""
+    value = result["data"]["value"]
+    root = result["result_ref"]
+    view = fields(value, "mode", "scope", "assessment")
+    view["sources"] = [
+        fields(source, "id", "result_ref", "scope", "truncated", "same_original_bytes_as")
+        for source in value["sources"]
+    ]
+    if run := value.get("calculation"):
+        view["calculation"] = {
+            **fields(
+                run, "language", "status", "returncode", "stdout_truncated", "stderr_truncated"
+            ),
+            "read": evidence_read(root + "#/data/value/calculation"),
+        }
+    return {
+        **{k: v for k, v in result.items() if k != "input"},
+        "data": {**result["data"], "value": view},
+        "input_read": evidence_read(root + "#/input"),
+    }
+
+
 def compact(result, *, candidate_read=False, result_lookup=None, code_writes=CODE_WRITES):
     name, data = result["tool"], result["data"]
+    if name in {"project.edit", "project.inspect"} and result.get("status") == "ok":
+        # A patch or a search term may itself contain a long program. Reopen its
+        # saved input on demand, never echo it beside the new revision or matches.
+        return {key: value for key, value in result.items() if key != "input"}
     if name in {"code.workspace", "code.edit"}:
         if "code.execute" not in code_writes and (value := (data or {}).get("value")):
             def without_execution(item):
@@ -603,6 +650,8 @@ def compact(result, *, candidate_read=False, result_lookup=None, code_writes=COD
     # Rejected reads carry public issues rather than the successful reader shape.
     if result.get("status") == "error" or data is None:
         return result
+    if name == "research.review" and result.get("result_ref") and data.get("value"):
+        return _review_feedback(result)
     if name == "workspace.read" and data.get("evidence") and result.get("result_ref"):
         return trace_selection(result, code_writes=code_writes)
     if name == "workspace.read" and data.get("judgments") and result.get("result_ref"):
@@ -658,6 +707,13 @@ def compact(result, *, candidate_read=False, result_lookup=None, code_writes=COD
                 run_id=value.get("run_id"), artifact_name=value.get("name"),
             )
         }}}
+    if name == "research.files" and (page := data.get("value")) and page.get("project"):
+        from grammosaic.assistant.project_readings import directory_page
+
+        view = directory_page(page) if "members" in page else page
+        if "code.execute" not in code_writes:
+            view = {key: value for key, value in view.items() if key != "complete_file"}
+        return {**{k: v for k, v in result.items() if k != "input"}, "data": {"value": view}}
     if name in {"literature.contents", "literature.read", "research.files", "literature.web"}:
         directory = document_directory(result)
         if directory:
@@ -860,6 +916,15 @@ def compact(result, *, candidate_read=False, result_lookup=None, code_writes=COD
     if name == "code.read" and (
         value.get("matching_file") or value.get("input_file") or value.get("text_field")
     ):
+        if (
+            value.get("text_field") in {"stdout", "stderr"} and value.get("text")
+            and value.get("run_status") in {"failed", "timed_out", "stopped"}
+        ):
+            return {
+                **result,
+                "diagnostic_ref": result["result_ref"] + "#/data/value/text",
+                "reading_note": "Cite this page for the diagnostic only, never for an estimate.",
+            }
         return result
     if name in {"code.execute", "code.read"}:
         return code_run_feedback(result, name, data, value, code_writes=code_writes)
@@ -894,6 +959,11 @@ def compact(result, *, candidate_read=False, result_lookup=None, code_writes=COD
                 },
             },
         }
+    if name == "workspace.reference" and value.get("kind") == "project":
+        from grammosaic.assistant.project_readings import project_location
+
+        view = {"kind": "project", **project_location(value["value"])}
+        return {**{k: v for k, v in result.items() if k != "input"}, "data": {"value": view}}
     if name == "workspace.reference" and value.get("kind") == "upload":
         from .object_facts import upload_access
 
@@ -914,7 +984,7 @@ def compact(result, *, candidate_read=False, result_lookup=None, code_writes=COD
     if name == "workspace.reference" and value.get("kind") == "common_sample":
         from .object_facts import cell_actions, common_sample_locator
 
-        located = common_sample_locator("exploration.sample", value["value"])
+        located = common_sample_locator("exploration.sample", value["value"], include_source=True)
         focus = (value.get("request") or {}).get("sample_reading")
         if located and focus:
             located["sample_reading"] = focus
@@ -982,7 +1052,7 @@ def compact(result, *, candidate_read=False, result_lookup=None, code_writes=COD
 
                 access = artifact_access(
                     value["request"]["run_id"], name_selected, value["request"].get("row_indices"),
-                    code_writes=code_writes,
+                    code_writes=code_writes, project=run.get("project"),
                 )
         return {
             **result,

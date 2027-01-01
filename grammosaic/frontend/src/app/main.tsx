@@ -1,4 +1,4 @@
-import { beginResearch, startRequest, type ResearchStart, type StagedFile } from "./researchStart";
+import { beginResearch, firstUpload, startRequest, type ResearchStart, type StagedFile } from "./researchStart";
 import { BrowserDrafts, DraftContext, sessionValue } from "../shared/browserDrafts";
 import { Modal } from "../shared/Modal";
 import { LocalAccount } from "../shared/ActionHint";
@@ -353,7 +353,7 @@ export function App() {
         throw new Error("前一次创建结果尚未确认，请用原问题重试后再编辑。");
       const plan = createPending ?? startRequest(question, allowWeb, files);
       const r = await beginResearch(plan, rememberStart, setStartStatus, drafts?.untilLogout);
-      enterCreated(r, !question.trim() ? r.files?.[0]?.id : undefined);
+      enterCreated(r, !question.trim() ? firstUpload(r, plan) : undefined);
     } catch (e) {
       if (drafts?.signedOut) return;
       if (e instanceof ApiError && e.code === "research_deleted") {
@@ -514,7 +514,7 @@ export function App() {
             const study = await request<Research>("/researches/" + createPending.id, { signal });
             if (signal.aborted || drafts?.signedOut) return;
             setError("");
-            enterCreated(study, study.files?.[0]?.id);
+            enterCreated(study, firstUpload(study, createPending));
           }}
           webSearchAvailable={user.web_search_available}
           close={research ? () => setPicker(null) : undefined}

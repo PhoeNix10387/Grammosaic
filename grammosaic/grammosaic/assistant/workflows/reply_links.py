@@ -10,9 +10,16 @@ from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import NotFoundError
 from grammosaic.platform.prose import reply_citations
 from grammosaic.research.cited_objects import cited_objects
+from grammosaic.research.delivery import visualization_delivery
 from grammosaic.research.evidence_readings import citation_location, resolve
+from grammosaic.research.objects import RecordTarget
 from grammosaic.research.path import PathTarget
-from grammosaic.storage.workspace import CommonSampleRow, PairingScenarioRow, SampleDesignRow
+from grammosaic.storage.workspace import (
+    CommonSampleRow,
+    PairingScenarioRow,
+    SampleDesignRow,
+    StudyKnowledgeRow,
+)
 
 _PARSER = MarkdownIt()
 
@@ -86,6 +93,38 @@ def _scenario_links(session, study, aliases):
     }
 
 
+def _saved_note(value, pointer):
+    """A batch has no single destination unless the reply selects an entry."""
+    if not isinstance(value, dict) or not isinstance(items := value.get("items"), list):
+        return None
+    if pointer in {"", "/data", "/data/value", "/data/value/items"} and len(items) == 1:
+        item = items[0]
+    elif hit := re.fullmatch(r"/data/value/items/(\d+)(?:/id|/title|/target(?:/id)?)?", pointer):
+        item = items[int(hit[1])]
+    else:
+        return None
+    if not isinstance(item, dict) or item.get("collection") != "study":
+        return None
+    identity = item.get("id")
+    if isinstance(identity, str) and item.get("target") == {"kind": "knowledge", "id": identity}:
+        return identity
+    return None
+
+
+def _note_links(session, study, aliases):
+    """A stale receipt must not restore a removed edition or select a later revision."""
+    row = StudyKnowledgeRow
+    available = set(session.scalars(
+        select(row.id).where(row.research_id == study, row.id.in_(set(aliases.values())))
+    ))
+    return {
+        href: {
+            "kind": "evidence", "id": identity, "location": {"kind": "knowledge", "id": identity}
+        }
+        for href, identity in aliases.items() if identity in available
+    }
+
+
 def _whole_scenario(value, pointer):
     if pointer not in {"", "/data", "/data/value"} or not isinstance(value, dict):
         return None
@@ -103,6 +142,47 @@ def _whole_scenario(value, pointer):
     ):
         return ref
     return None
+
+
+def _artifact_links(original, pointer):
+    """A field or mark lookup can be cited without handing over its entire file."""
+    value = original["data"]["value"]
+    if not isinstance(value, dict):
+        return []
+    whole = pointer in {"", "/data", "/data/value"}
+    fields = value.get("fields")
+    marks = value.get("marks")
+    if not isinstance(fields, dict) and not isinstance(marks, dict):
+        return cited_objects(original, pointer)
+    if not cited_objects(original):
+        return []
+    if isinstance(fields, dict):
+        if value["name"].lower().endswith(".json"):
+            if not whole and pointer != "/data/value/fields":
+                return cited_objects(original, pointer)
+            if len(fields) == 1 and not value.get("missing_fields"):
+                key = next(iter(fields)).replace("~", "~0").replace("/", "~1")
+                return cited_objects(original, f"/data/value/fields/{key}")
+        elif not whole and not pointer.startswith("/data/value/fields"):
+            return []
+    else:
+        if match := re.fullmatch(r"/data/value/marks/items/(\d+)(?:/id|/label)?", pointer):
+            items = [marks["items"][int(match[1])]]
+        elif whole or pointer in {"/data/value/marks", "/data/value/marks/items"}:
+            items = marks["items"]
+        elif pointer.startswith("/data/value/marks/"):
+            items = []
+        else:
+            return []
+        if len(items) == 1:
+            return [RecordTarget(
+                kind="code", id=value["run_id"], artifact_name=value["name"],
+                selection_ids=[items[0]["id"]],
+            )]
+    # Several fields or no matches describe the saved lookup, not a unique file position.
+    return [RecordTarget(
+        kind="observation", id=original["result_ref"], pointer="/data/value" if whole else pointer,
+    )]
 
 
 def evidence_links(study, text, handles, lookup, *, issued=None, service=None):
@@ -137,6 +217,7 @@ def evidence_links(study, text, handles, lookup, *, issued=None, service=None):
                     break
     targets = {}
     scenarios = {}
+    notes = {}
     for href in citations:
         alias = href.partition("#")[0] in handles.locations
         ref = handles.decode(href) if alias else editions.get(href)
@@ -151,6 +232,12 @@ def evidence_links(study, text, handles, lookup, *, issued=None, service=None):
                 continue
             resolve({root: original}, address)
             tool = original.get("tool")
+            if tool in {"workspace.visualize", "workspace.visualization.read"} and pointer in {
+                "", "/data", "/data/value",
+            }:
+                if view := visualization_delivery(original, inline=True):
+                    targets[href] = view["target"]
+                continue
             if tool in {"code.workspace", "code.edit"}:
                 if original.get("status") == "ok" and (
                     target := _script_link(original["data"]["value"], pointer)
@@ -164,6 +251,10 @@ def evidence_links(study, text, handles, lookup, *, issued=None, service=None):
                 } and (identity := _published_edition(original, study)):
                     targets[href] = {"kind": "report", "id": identity}
                 continue
+            if tool == "knowledge.save":
+                if identity := _saved_note(original["data"]["value"], pointer):
+                    notes[href] = identity
+                continue
             if tool in {"knowledge.find", "knowledge.read", "knowledge.rows", "knowledge.retain"}:
                 # Persist only an opaque link. Opening it performs a fresh
                 # account check; it is never a study basis for a report.
@@ -175,7 +266,10 @@ def evidence_links(study, text, handles, lookup, *, issued=None, service=None):
                 if item.get("collection") == "personal":
                     targets[href] = {"kind": "personal_note", "id": item["id"]}
                     continue
-            locations = cited_objects(original, pointer)
+            locations = (
+                _artifact_links(original, pointer) if tool == "code.artifact"
+                else cited_objects(original, pointer)
+            )
             if tool == "code.artifact" and len(locations) > 1 and pointer in {
                 "", "/data", "/data/value", "/data/value/results", "/data/value/results/items",
             }:
@@ -216,9 +310,11 @@ def evidence_links(study, text, handles, lookup, *, issued=None, service=None):
             targets[href] = PathTarget(
                 kind="evidence", id=location.id, location=location
             ).model_dump(mode="json", exclude_none=True)
-    if scenarios and service is not None:
+    if (scenarios or notes) and service is not None:
         with service.database.session() as session:
             targets.update(_scenario_links(session, study, scenarios))
+            if notes:
+                targets.update(_note_links(session, study, notes))
     return targets
 
 

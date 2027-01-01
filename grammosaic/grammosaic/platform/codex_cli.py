@@ -7,11 +7,11 @@ import shutil
 import signal
 import tempfile
 from copy import deepcopy
-from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
 
 from grammosaic.config import ResourceConfig
+from grammosaic.platform import codex_catalog
 from grammosaic.platform.codex_session import (
     MODEL,
     REASONING_EFFORT,
@@ -19,8 +19,12 @@ from grammosaic.platform.codex_session import (
     cli_permissions,
     codex_failure_code,
 )
+from grammosaic.platform.codex_usage import CODEX_FIELDS
 from grammosaic.platform.codex_web import WebPermissionRevoked, WebSearch
 from grammosaic.platform.model_requests import ImageLoader, ModelInput, ModelResponseError
+from grammosaic.platform.request_scope import SCOPE_SCHEMA
+
+REVIEW_SCHEMA_TITLE = "GrammosaicReview"
 
 _REPLY_SCHEMA = {
     "type": "object",
@@ -48,11 +52,14 @@ ACTION_SCHEMA = {
     "properties": {
         **_REPLY_SCHEMA["properties"],
         "work_intent": {"type": ["string", "null"]},
+        "request_scope": {"anyOf": [SCOPE_SCHEMA, {"type": "null"}]},
     },
-    "required": [*_REPLY_SCHEMA["required"], "work_intent"],
+    "required": [*_REPLY_SCHEMA["required"], "work_intent", "request_scope"],
 }
 
 TERMINAL_SCHEMA = deepcopy(_REPLY_SCHEMA)
+TERMINAL_SCHEMA["properties"]["request_scope"] = ACTION_SCHEMA["properties"]["request_scope"]
+TERMINAL_SCHEMA["required"].append("request_scope")
 TERMINAL_SCHEMA["properties"]["calls"]["items"]["properties"]["name"]["enum"] = ["finish"]
 TERMINAL_SCHEMA["properties"]["calls"]["maxItems"] = 1
 
@@ -85,8 +92,20 @@ _WEB_REVOKED = (
     "Use local sources and saved readings only."
 )
 _OPENING_INSTRUCTIONS = (
-    "With the first operation use work_intent for one plain sentence in the researcher's language "
-    "about what they will see or decide. No internal steps, assumed findings or optional extras. "
+    "With the first operation give request_scope from the whole current researcher message, "
+    "including negations. Mode read for explanation or lookup, trial for a separate test, "
+    "research for substantive work or edits, report for writing from existing results only, "
+    "delegate only for explicit autonomous work through delivery. Name the target briefly, "
+    "list requested saved products, and use forbid only for whole classes of prohibited actions. "
+    "Keep object-specific limits in target and respect them when using separate work. "
+    "Use report for drafting, revising or publishing a manuscript. For local changes to a "
+    "maintained report that the researcher will decide, choose report_suggestion. It permits "
+    "workspace.report.generate only with report_id, suggestion, local edits and complete=false. "
+    "Include report only if also requested. Listing report in forbid blocks both. "
+    "A chat-only rewrite needs neither. "
+    "These limits hold across later steps. For an instant reply take no extra step. "
+    "Use work_intent for one plain sentence in the researcher's language "
+    "about what they will see and why that check matters. No internal steps or assumed findings. "
     "On later operations use it only if new evidence changes the next check, to explain how "
     "it affects the answer."
 )
@@ -107,35 +126,6 @@ _CATALOG_INSTRUCTIONS = (
     "only a pending file, bind the producer's run and filename. If a definition, sample choice "
     "or diagnostic could change the next action, read the evidence before choosing it."
 )
-
-
-def _tool_fingerprints(tools):
-    return {
-        tool["name"]: sha256(json.dumps(
-            tool, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode()).hexdigest()
-        for tool in tools or ()
-        if tool.get("type") == "function"
-    }
-
-
-def _fields(tool):
-    return sorted(tool.get("parameters", {}).get("properties", {}))
-
-
-def _profiles(catalog, tools, fingerprints):
-    """Index only unambiguous menus the model actually received on this thread."""
-    profiles = dict((catalog or {}).get("profiles", {}))
-    for tool in tools or ():
-        if tool.get("type") != "function" or not (fields := _fields(tool)):
-            continue
-        name = tool["name"]
-        key = json.dumps([name, fields], separators=(",", ":"))
-        # A changed definition with the same field names cannot be identified by
-        # its fields. Never ask the model to choose between those two versions.
-        if profiles.setdefault(key, fingerprints[name]) != fingerprints[name]:
-            profiles[key] = None
-    return profiles
 
 
 def cli_environment(codex_home=None):
@@ -237,6 +227,8 @@ class CodexClient:
             web_hint = " " + _WEB_INSTRUCTIONS
         elif revoked:
             web_hint = _WEB_REVOKED
+        if native is not None or isinstance(request_tools, dict) and request_tools.get("revise"):
+            instructions += " " + codex_catalog.REVISION_INSTRUCTION
         if isinstance(request_tools, dict) and (restore := request_tools.get("restore")):
             instructions += " Restore re-enables the named tools with their earlier definitions."
             if any(isinstance(item, dict) for item in restore):
@@ -247,8 +239,9 @@ class CodexClient:
         if opening:
             instructions += " " + _OPENING_INSTRUCTIONS
             instructions += (
-                " Otherwise omit work_intent, including on finish." if native is not None else
-                " Otherwise use null, including on plain replies and finish."
+                " Omit request_scope on later callbacks. Use null in the terminal response "
+                "after a callback." if native is not None else
+                " Afterwards or on plain replies use null for unused fields."
             )
         content = "\n\nGrammosaic request:\n" + request.content
         output_schema = schema
@@ -316,6 +309,8 @@ class CodexClient:
             # The CLI has already consumed these sources in its own thread. They
             # belong to the workbench journal, not to the next prompt's output.
             response["web_calls"] = sources
+        if opening and (native is None or getattr(native, "callback_id", None) is None):
+            response["request_scope"] = body.get("request_scope")
         if tool_step and isinstance(intent := body.get("work_intent"), str) and intent.strip():
             response["work_intent"] = intent.strip()
         if draft_title and isinstance(title := body.get("research_title"), str) and title.strip():
@@ -392,6 +387,11 @@ class CodexClient:
                 if isinstance(exc, (ValueError, KeyError, TypeError, AttributeError, OSError)):
                     raise ModelResponseError("Invalid Codex step response") from exc
                 raise
+        if (
+            isinstance(schema, dict) and schema.get("title") == REVIEW_SCHEMA_TITLE
+            and schema.get("required") == ["review"]
+        ):
+            return _read_review_turn(stdout, stderr, process.returncode)
         body, actual_thread, usage = _read_turn(stdout, stderr, process.returncode, None)
         return body, {
             "codex_thread_id": actual_thread, "codex_resumed": False,
@@ -427,7 +427,79 @@ async def _read_exec(process, prompt, web):
     return stdout, stderr
 
 
-def _read_turn(stdout, stderr, returncode, expected_thread):
+def review_json(text):
+    """Never use last-key-wins decoding for a review, including nested objects."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("Duplicate review key")
+        return obj
+
+    return json.loads(text, object_pairs_hook=unique)
+
+
+def _read_review_turn(stdout, stderr, returncode):
+    """Check the ephemeral CLI wire before projection can discard conflicting answers."""
+    events = []
+    malformed = False
+    for line in stdout.splitlines():
+        try:
+            event = review_json(line)
+            if not isinstance(event, dict):
+                raise ValueError("Expected a CLI event")
+            events.append(event)
+        except (ValueError, RecursionError):
+            # Still collect a later terminal usage receipt for this dispatch.
+            malformed = True
+
+    starts = [e for e in events if e.get("type") == "thread.started"]
+    ends = [e for e in events if e.get("type") == "turn.completed"]
+    metrics = {"codex_resumed": False, "codex_usage_incomplete": True}
+    try:
+        if len(starts) == 1:
+            metrics["codex_thread_id"] = str(UUID(starts[0]["thread_id"]))
+        if len(ends) == 1 and isinstance(usage := ends[0].get("usage"), dict):
+            metrics["codex_thread_usage"] = usage
+            if (
+                "codex_thread_id" in metrics
+                and all(type(usage.get(k)) is int and usage[k] >= 0 for k in CODEX_FIELDS)
+                and usage["cached_input_tokens"] <= usage["input_tokens"]
+            ):
+                metrics.pop("codex_usage_incomplete")
+
+        body, _, _ = _read_turn(events, stderr, returncode, None, decode_message=review_json)
+        if (
+            malformed or len(starts) != 1 or len(ends) != 1
+            or ends[0].get("status", "completed") != "completed"
+            or any(e["type"] == "turn.failed" for e in events)
+        ):
+            raise ValueError("Ambiguous review turn")
+        (answer,) = (
+            e for e in events
+            if e["type"] == "item.completed" and e["item"]["type"] == "agent_message"
+            and e["item"].get("phase") != "commentary"
+        )
+        final = answer["item"]
+        if (
+            not events.index(starts[0]) < events.index(answer) < events.index(ends[0])
+            or final.get("phase") not in (None, "final_answer")
+            or final.get("role", "assistant") != "assistant"
+            or final.get("status", "completed") != "completed"
+            or set(final) - {"type", "id", "phase", "role", "status", "text"}
+        ):
+            raise ValueError("Invalid final message")
+        return body, metrics
+    except (
+        ModelResponseError, ValueError, KeyError, TypeError, AttributeError, RecursionError
+    ) as exc:
+        # LoggedClient routes the raw bytes to the private failure archive only.
+        code = exc.code if isinstance(exc, ModelResponseError) else "provider_schema_violation"
+        raise ModelResponseError(
+            "Invalid Codex review receipt", code=code, metrics=metrics, response_body=stdout,
+        ) from None
+
+
+def _read_turn(stdout, stderr, returncode, expected_thread, *, decode_message=json.loads):
     thread_id = None
     message = None
     completed = False
@@ -457,7 +529,7 @@ def _read_turn(stdout, stderr, returncode, expected_thread):
             raise ModelResponseError("Codex CLI did not complete the step", code=code)
         if not thread_id or (expected_thread and thread_id != expected_thread):
             raise ModelResponseError("Codex returned an unexpected thread identity", code="provider_error")
-        body = json.loads(message)
+        body = decode_message(message)
         if not isinstance(body, dict):
             raise ValueError("expected a structured reply")
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -514,12 +586,14 @@ class ContinuousCodexClient(CodexClient):
             self.binding.save(receipt["codex_thread_id"], tool_catalog={}, prompt_state=state)
             self.thread_id = receipt["codex_thread_id"]
             self.tool_catalog = {}
+            self._active_definitions = {}
             self.prompt_state = state
 
     def failure_metrics(self):
         return {**getattr(self.session, "receipt", {"codex_usage_incomplete": True}), **self.web.metrics()}
 
     def bind_research_thread(self, binding):
+        self._active_definitions = {}
         self.binding = binding
         self.claimed = False
         self.thread_id = None
@@ -550,6 +624,7 @@ class ContinuousCodexClient(CodexClient):
         self.binding.lending(True)
 
     def refresh_after_interjection(self):
+        self._active_definitions = {}
         cursor = self.binding.lending(False)
         if cursor is None:
             # The worker no longer owns the lent cursor. It cannot assume the
@@ -569,6 +644,7 @@ class ContinuousCodexClient(CodexClient):
         self.thread_id = None
         self.prompt_state = {}
         self.tool_catalog = None
+        self._active_definitions = {}
         return True
 
     def save_prompt_state(self, state: dict) -> None:
@@ -583,30 +659,7 @@ class ContinuousCodexClient(CodexClient):
             return None
         if not self.tool_catalog:
             return list(tools or ())
-        current = _tool_fingerprints(tools)
-        known = self.tool_catalog["definitions"]
-        available = set(self.tool_catalog["available"])
-        restore = sorted(
-            name for name in current.keys() - available if known.get(name) == current[name]
-        )
-        profiles = self.tool_catalog.get("profiles", {})
-        upsert = []
-        for tool in tools or ():
-            if tool.get("type") != "function":
-                continue
-            name = tool["name"]
-            if known.get(name) == current[name]:
-                continue
-            fields = _fields(tool)
-            key = json.dumps([name, fields], separators=(",", ":"))
-            if fields and profiles.get(key) == current[name]:
-                restore.append({"name": name, "fields": fields})
-            else:
-                upsert.append(tool)
-        remove = sorted(available - current.keys())
-        if upsert or restore or remove:
-            return {"upsert": upsert, "remove": remove, **({"restore": restore} if restore else {})}
-        return None
+        return codex_catalog.delta(self.tool_catalog, self._active_definitions, tools)
 
     def _instructions(self, schema):
         if schema is None:
@@ -625,16 +678,23 @@ class ContinuousCodexClient(CodexClient):
             # The CLI summary need not retain any previously supplied definition.
             catalog = {}
         elif schema is None:
-            active = _tool_fingerprints(tools)
+            active = codex_catalog.fingerprints(tools)
             known = (catalog or {}).get("definitions", {})
             catalog = {
                 "definitions": {**known, **active}, "available": sorted(active),
-                "profiles": _profiles(catalog, tools, active),
+                "profiles": codex_catalog.profiles(catalog, tools, active),
             }
         if thread_id != self.thread_id or catalog != self.tool_catalog:
             self.binding.save(thread_id, tool_catalog=catalog)
             self.thread_id = thread_id
             self.tool_catalog = catalog
+        if not catalog:
+            self._active_definitions = {}
+        elif schema is None:
+            # Never persist a second copy of the tool definitions in the thread cursor.
+            self._active_definitions = {
+                t["name"]: t for t in tools or () if t.get("type") == "function"
+            }
 
     def checkpoint_tools(self, transport, tools):
         """A native callback confirms the previous catalog reached this CLI thread."""

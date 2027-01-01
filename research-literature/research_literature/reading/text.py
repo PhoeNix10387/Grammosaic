@@ -8,6 +8,15 @@ import re
 from html.parser import HTMLParser
 
 
+def numbered_prefix(unit):
+    """A literal opening label, which might mark an example or a list item."""
+    if unit.get("kind") in {"table", "code", "text"}:
+        match = re.match(r"^(\(\d+[a-z]?\)|Example \d+)\s+", unit.get("text", "").strip(), re.I)
+        if match:
+            return match[1]
+    return None
+
+
 def digest(value):
     data = (
         value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False)

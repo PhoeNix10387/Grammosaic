@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from grammosaic.assistant.retrieval_metrics import measure
 from grammosaic.assistant.tools.dispatcher import ResearchTools, ToolFailure
-from grammosaic.assistant.tools.types import IssuedObservation, background_operation, tool_effect
+from grammosaic.assistant.tools.types import IssuedObservation, operation_effects, tool_effect
 from grammosaic.research.evidence_readings import reading_target
 
 
@@ -53,6 +53,7 @@ def web_allowed(database, owner, research_id, row):
 
 class DurableTools(ResearchTools):
     workspace_reads_only = False
+    limits = frozenset()
 
     def __init__(self, runtime, row, generation, emit, *, allow_web=True):
         super().__init__(
@@ -62,6 +63,12 @@ class DurableTools(ResearchTools):
             allow_web=allow_web,
         )
         self.runtime, self.row, self.generation, self.emit = runtime, row, generation, emit
+        self.review_attempts = set()
+
+    def independent_review(self, ctx, args):
+        from grammosaic.assistant.tasks.review import review
+
+        return review(self, ctx, args)
 
     def check(self, ctx):
         if not ctx.cancelled.is_set() and not self.runtime.store.live(
@@ -71,36 +78,75 @@ class DurableTools(ResearchTools):
         if ctx.cancelled.is_set():
             raise ToolFailure("cancelled", "Task stopped; late output discarded")
 
+    def refresh_scope(self, ctx):
+        """Refresh after a real amendment, including when the CLI thread survives it."""
+        from grammosaic.research.mandates import operating_scope
+
+        with self.service.database.session() as session:
+            task = self.runtime.store.owned(session, ctx.owner, ctx.research_id, ctx.task_id)
+            scope = operating_scope(session, task)
+        self.limits = frozenset(scope.get("unavailable", ()))
+        self.workspace_reads_only = "edit" in self.limits
+        return scope
+
+    def bind_scope(self, ctx, interpretation):
+        from pydantic import ValidationError
+
+        from grammosaic.platform.request_scope import RequestScope
+
+        try:
+            scope = RequestScope.model_validate(interpretation, strict=True)
+        except ValidationError:
+            # An absent or malformed first reading cannot confer write authority.
+            scope = RequestScope(mode="read", target="", products=[], forbid=[])
+        if not self.emit("request_scope", scope.model_dump()):
+            raise ToolFailure("cancelled", "Request was replaced before its first operation")
+        return self.refresh_scope(ctx)
+
     def call(self, ctx, name, arguments):
+        from grammosaic.errors import InvalidAuthorizationError
+        from grammosaic.research.mandates import check_operation, performing
+        from grammosaic.storage.workspace import TaskRow
+
         tool = self.tools.get(name)
         if tool is None:
             return super().call(ctx, name, arguments)
-        effect = tool_effect(tool, arguments)
-        if (
-            name in {"code.workspace", "code.edit"}
-            and self.workspace_reads_only
-            and effect != "read"
-        ):
+        effects = operation_effects(tool, arguments, ctx)
+        if (name in {"code.workspace", "code.edit", "project.edit"}
+                and self.workspace_reads_only and effects):
             raise ToolFailure("invalid_authorization", "This task may only inspect script files")
-        if (
-            self.row.get("background_delivery")
-            and not getattr(self, "research_delegation", False)
-            and not background_operation(tool, arguments)
-        ):
-            from grammosaic.assistant.tasks.autoresearch import background_report_request
+        if self.row.get("background_delivery") and not getattr(self, "research_delegation", False):
+            from grammosaic.assistant.tools.types import background_operation
 
-            if not (
-                name == "workspace.report.generate"
-                and not arguments.get("closure_record_id")
+            if not background_operation(tool, arguments, ctx) and not (
+                name == "workspace.report.generate" and not arguments.get("closure_record_id")
                 and (not arguments.get("complete") or arguments.get("report_id"))
-                and background_report_request(self.service, ctx) is not None
             ):
                 raise ToolFailure(
-                    "invalid_authorization",
-                    "Background delivery may read the original work or ask the researcher; "
-                    "it cannot change research materials or start calculations",
+                    "invalid_authorization", "Background delivery may read the original work "
+                    "or complete an already requested report.",
                 )
-        return super().call(ctx, name, arguments)
+        if not effects:
+            return super().call(ctx, name, arguments)
+        with self.service.database.session() as session:
+            task = session.get(TaskRow, ctx.task_id)
+            if (not task or task.research_id != ctx.research_id
+                    or task.generation != ctx.task_generation or task.status != "running"):
+                raise ToolFailure("cancelled", "This operation no longer belongs to a live task")
+            try:
+                check_operation(session, task, effects)
+            except InvalidAuthorizationError as exc:
+                raise ToolFailure("invalid_authorization", str(exc)) from exc
+        if (self.row.get("background_delivery") and not getattr(self, "research_delegation", False)
+                and "report" in effects):
+            from grammosaic.assistant.tasks.autoresearch import background_report_request
+
+            if background_report_request(self.service, ctx) is None:
+                raise ToolFailure(
+                    "invalid_authorization", "This handoff cannot publish that report"
+                )
+        with performing(ctx.task_id, ctx.task_generation, effects):
+            return super().call(ctx, name, arguments)
 
     def execute_handler(self, ctx, name, arguments, handler, parsed, *, timing):
         if name in {"web.fetch", "web.import_data"}:
@@ -338,6 +384,7 @@ class LoggedClient:
         self.slots = slots
         self.receipt_deadline = receipt_deadline
         self.research_id = research_id
+        self.active_native_call = None
 
     async def respond(self, **kwargs):
         from grammosaic.platform.model_requests import ModelResponseError
@@ -448,6 +495,8 @@ class LoggedClient:
 
         reports_progress = hasattr(self.client, "on_progress")
         checkpoint = {"thread_checkpoint": self.thread.write_receipt} if remember else {}
+        if native is not None and self.slots is not None:
+            self.active_native_call = call_id
         if reports_progress:
             self.client.on_progress = on_progress
         try:
@@ -528,5 +577,6 @@ class LoggedClient:
                 raise RuntimeError("Service stopped after provider receipt")
             return (result[0], {**result[1], "call_id": call_id}) if accepted else result
         finally:
+            self.active_native_call = None
             if reports_progress:
                 self.client.on_progress = None

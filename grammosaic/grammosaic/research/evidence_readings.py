@@ -290,6 +290,21 @@ def upload_reading(value, pointer):
     }
 
 
+def selected_upload_text(value, pointer):
+    """Test the selected bytes, independently of the file's bibliographic role."""
+    if selected_upload_hit(value, pointer):
+        return True
+    if value.get("view") in {"contents", "search", "status"}:
+        return False
+    return any(
+        _encloses(pointer, position) and has_source_wording(text)
+        for position, text in (
+            ("/data/value/text", value.get("text")),
+            ("/data/value/passage/text", (value.get("passage") or {}).get("text")),
+        )
+    )
+
+
 def _document_observation(artifact, pointer):
     """Use the selected part's relation to the source text returned in this receipt."""
     data = artifact.get("data") or {}
@@ -308,11 +323,8 @@ def _document_observation(artifact, pointer):
             return {"scope": "uploaded_passage"}
         if view in {"contents", "search", "status"}:
             return {"scope": "search_results" if view == "search" else "catalogue"}
-        locations = {
-            "/data/value/text": value.get("text"),
-            "/data/value/passage/text": (value.get("passage") or {}).get("text"),
-        }
         scope = "uploaded_passage" if view == "passage" else "uploaded_preview"
+        return {"scope": scope if selected_upload_text(value, pointer) else "citation_only"}
     else:
         items = data.get("items") or []
         match = re.match(r"^/data/items/(0|[1-9][0-9]*)(?:/|$)", pointer)

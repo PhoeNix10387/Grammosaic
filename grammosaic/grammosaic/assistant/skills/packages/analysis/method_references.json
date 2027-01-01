@@ -62,11 +62,18 @@
   ],
   "inclusion": [
     "missing-mechanism",
+    "partial-identification",
+    "selection-bias",
     "phylogenetic-bm",
     "spde",
     "inla"
   ],
   "review": [
+    "prediction-timing",
+    "dependent-discoveries",
+    "within-between",
+    "bootstrap",
+    "nested-selection",
     "ppc-discrepancy",
     "loo"
   ]

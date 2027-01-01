@@ -38,6 +38,58 @@ def judgments(question):
     return {"tool": "workspace.read", "arguments": {"part": "judgments", "question_id": question}}
 
 
+def test_argument_issues_one_scoped_reader_with_the_role_and_unchanged_selection(saved_csv):
+    client, service, owner, study, run, _ = saved_csv
+    root = f"/api/researches/{study}"
+    question = save(client, root, dict(kind="question", text="能把观察次数翻倍吗？"))["id"]
+    target = dict(kind="code", id=run.id, artifact_name="data.csv", row_indices=[1])
+    seed(service, study, "count", [target])
+    objection = dict(
+        source=target, role="challenge", reason="两处转引同一例句。",
+        impact="影响独立观察数。", distinguish_by="另找一次独立记录。",
+    )
+    decide(client, root, "apply", question_id=question, record_id="count",
+           evidence_roles=[objection])
+    handles = EvidenceHandles()
+    with closing(ResearchTools(service, service.config)) as tools:
+        ctx = tools.begin(owner, study)
+        shown = read(tools, ctx, handles, judgments(question), expect_readers=["code.artifact"])
+        [answer] = shown["judgments"]["answers"]
+        assert answer["status"] == "pending" and not answer.get("evidence_reads")
+        [role] = answer["evidence_roles"]
+        assert all(role[k] == v for k, v in objection.items() if k != "source")
+        value = read(tools, ctx, handles, role["read"])["value"]
+        assert [row[-1] for row in value["selection"]["rows"]] == ["g2"]
+
+
+def test_record_level_objection_can_be_read_without_changing_the_use(saved_csv):
+    client, service, owner, study, _, _ = saved_csv
+    root = f"/api/researches/{study}"
+    q = save(client, root, dict(kind="question", text="两个库的编码一致吗？"))["id"]
+    seed(service, study, "agreement", [])
+    decide(client, root, "apply", question_id=q, record_id="agreement")
+    objection = ok(client.post(root + "/records", json=op(
+        record_type="reason", basis="inference", title="独立性",
+        summary="可能转引同一例句。", content="请核查语法书页码。",
+        challenges_record_ids=["agreement"],
+    )))
+    handles = EvidenceHandles()
+    with closing(ResearchTools(service, service.config)) as tools:
+        ctx = tools.begin(owner, study)
+        shown = read(tools, ctx, handles, judgments(q), expect_readers=["research.record.read"])
+        [answer] = shown["judgments"]["answers"]
+        assert answer["status"] == "current" and not answer.get("evidence_reads")
+        [item] = answer["record_objections"]
+        assert item["summary"] == objection["summary"]
+        original = read(tools, ctx, handles, item["read"])["value"]
+        assert original["id"] == objection["id"]
+        assert original["challenges_record_ids"] == ["agreement"]
+        trace = read_trace(service, owner, study, RecordTarget(kind="record", id="agreement"))
+        assert [(link.role, link.target.id) for link in trace.inputs] == [
+            ("challenge", objection["id"])
+        ]
+
+
 def test_find_an_earlier_contrast_without_importing_its_claim_or_needing_an_analysis(saved_csv):
     client, service, owner, study, run, _ = saved_csv
     root = f"/api/researches/{study}"

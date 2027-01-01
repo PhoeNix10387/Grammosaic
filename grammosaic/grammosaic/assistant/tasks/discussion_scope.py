@@ -210,9 +210,12 @@ def inquiry_readers(inquiry, *, materials=()):
     if focus := inquiry.get("focus"):
         view["read"] = _judgment_read(focus)
     if questions := inquiry.get("questions"):
+        links = {
+            "finding_counts", "analysis_links", "evidence_links", "material_links",
+            "comparison_count",
+        }
         view["questions"] = [
-            {**q, "read": _judgment_read(q["id"])}
-            if q.get("finding_counts") or q.get("analysis_links") else q
+            {**q, "read": _judgment_read(q["id"])} if links.intersection(q) else q
             for q in questions
         ]
     version = next(
@@ -370,6 +373,11 @@ def _prior_product_readers(refs, targets, snapshot, event_id):
     # materials get separate readers, pinned to the edition at send time.
     for ref, request in zip(refs, requests, strict=True):
         source = request.get("source") or {}
+        if ref["kind"] == "project":
+            from grammosaic.assistant.project_readings import project_reader
+
+            yield project_reader(request["project_id"], request["revision"])
+            continue
         if ref["kind"] in {"processing_draft", "exploration"}:
             if "request" in ref:
                 query = ref.get("read_query")

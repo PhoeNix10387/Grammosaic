@@ -267,6 +267,18 @@
   /* Determine remaining space independently of the measured chart height. */
   flex-basis: 0;
 }
+/* Let the table own the scroll when the findings panel takes part of the page. */
+.code-reading-with-findings > .code-artifact-viewport:has(> .code-artifact-table) {
+  display: flex;
+  flex-direction: column;
+}
+.code-reading-with-findings > .code-artifact-viewport:has(> .code-artifact-table) > :not(.code-artifact-table) {
+  flex-shrink: 0;
+}
+.code-reading-with-findings > .code-artifact-viewport > .code-artifact-table {
+  min-height: min(10rem, 100%);
+  scroll-padding-block: 3rem 1.5rem;
+}
 /* Keep the chart's notes mounted for the return trip. The member table
    and the sample explorer each manage their own scrolling. */
 .code-artifact-viewport:has(.native-code-view .source-table-region:not([hidden]), > .saved-sample) + .figure-notes {

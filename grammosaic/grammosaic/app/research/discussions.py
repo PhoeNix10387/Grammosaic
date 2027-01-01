@@ -313,9 +313,9 @@ def missing_pattern_members(data, request, *, diagnose=False):
     else:
         sites = [site for site in data.descriptive.sample_sites if site.common_usable is True]
         pattern = DescriptiveMissingPattern(reasons={}, units=data.descriptive.common_units)
-    comparison = None
+    comparison = displayed_base = None
     if scope := getattr(request, "missing_scope", None):
-        sites, comparison = pattern_comparison(data, scope, sites)
+        sites, displayed_base, comparison = pattern_comparison(data, scope, sites)
         if not sites and pattern.units:
             raise ConflictError("所选分组没有这一组合的成员，请回到完整范围。")
     keys = {key for site in sites for key in site.object_keys}
@@ -323,7 +323,9 @@ def missing_pattern_members(data, request, *, diagnose=False):
         raise ConflictError("所选对象与缺失组合不一致，请重新选择。")
     diagnosis = None
     if diagnose:
-        diagnosis = diagnose_missing_pattern(data, request.missing_pattern, sites=sites)
+        diagnosis = diagnose_missing_pattern(
+            data, request.missing_pattern, sites=sites, displayed_base=displayed_base
+        )
         if comparison:
             diagnosis["displayed_comparison"] = comparison
     return dict(
@@ -408,7 +410,8 @@ def freeze_reference(researches, owner, research_id, request, *, definitions=Non
         from grammosaic.research.discussion_contracts import CommonSampleSnapshot
 
         value = read_sample_location(
-            researches, owner, research_id, request.sample_ref, request.sample_reading
+            researches, owner, research_id, request.sample_ref, request.sample_reading,
+            source_record=request.source_record,
         )
         return CommonSampleSnapshot(request=request, value=value).model_dump(mode="json")
 
@@ -581,6 +584,10 @@ def freeze_reference(researches, owner, research_id, request, *, definitions=Non
                 id=value.id,
                 title=value.title,
                 status=value.status,
+                project=(
+                    value.project.model_dump(include={"project_id", "revision"})
+                    if value.project else None
+                ),
                 artifacts=[
                     a.model_dump(mode="json", include={"name", "media_type", "size", "sha256"})
                     for a in value.artifacts
@@ -590,6 +597,14 @@ def freeze_reference(researches, owner, research_id, request, *, definitions=Non
         return CodeSnapshot(
             request=request, value=value, selection=selection, visual_selection=visual_selection
         ).model_dump(mode="json")
+    if request.kind == "project":
+        from grammosaic.research import projects
+        from grammosaic.research.discussion_contracts import ProjectSnapshot
+
+        value = projects.summary(
+            researches, owner, research_id, request.project_id, request.revision
+        )
+        return ProjectSnapshot(request=request, value=value).model_dump(mode="json")
     if request.kind == "upload":
         from grammosaic.data.sources.record_files import delimited_header, text_encoding
         from grammosaic.research.code_inputs import path_format

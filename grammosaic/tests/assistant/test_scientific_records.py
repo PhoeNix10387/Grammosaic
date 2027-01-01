@@ -885,7 +885,9 @@ save_results("outputs/compare.science.json",title="Score differences",
             (run["id"], "/items/0")
         ]
     brief = draft(ref)
-    brief["answer"].update(text="加入预测项后，总分比基线高。", qualification="同一批留出对象。")
+    brief["blocks"][0]["claims"][0].update(
+        text="加入预测项后，总分比基线高。", qualification="同一批留出对象。"
+    )
     generated = call(tools, ctx, "workspace.report.generate", report=brief)
     report = read_report(
         tools.service, ctx.owner, ctx.research_id, generated.data["value"]["report_id"]
@@ -998,7 +1000,7 @@ print(len(rows))
     for receipt in list(ctx.results.values()):
         assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=receipt)
     brief = draft(fragment)
-    brief["answer"].update(
+    brief["blocks"][0]["claims"][0].update(
         text="B 组的两个分差相同，所声明的对照范围不同。", qualification="只比较 B 组。"
     )
     created = call(tools, ctx, "workspace.report.generate", report=brief)

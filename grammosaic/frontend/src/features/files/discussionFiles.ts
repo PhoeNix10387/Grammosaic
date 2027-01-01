@@ -1,8 +1,19 @@
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import type { ResearchFile } from "../../shared/api/files";
+import type { ProjectSummary } from "../../shared/api/projects";
 
 export type UploadReference = Extract<ResearchObjectReference, { kind: "upload" }>;
-export type DraftAddition = { references: UploadReference[] };
+export type ProjectReference = Extract<ResearchObjectReference, { kind: "project" }>;
+export type FileAttachment = UploadReference | ProjectReference;
+export type DraftAddition = { references: FileAttachment[] };
+
+export function projectReference(project: ProjectSummary): ProjectReference {
+  return { kind: "project", project_id: project.id, revision: project.revision };
+}
+
+export function projectTitle(project: ProjectSummary) {
+  return project.filename + "　第 " + project.generation + " 版";
+}
 
 export function uploadLocation(source: UploadReference) {
   return {

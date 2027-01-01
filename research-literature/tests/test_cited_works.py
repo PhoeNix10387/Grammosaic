@@ -27,3 +27,20 @@ def test_replaced_record_with_restored_mtime_uses_current_bytes(tmp_path):
     after = cited_works(path, ["c"])["c"]
     assert after["title"] == "Other"
     assert after["bibliography_sha256"] != before["bibliography_sha256"]
+
+
+def test_cited_versions_keep_distinguishing_fields_without_borrowing(tmp_path):
+    path = tmp_path / "sources.bib"
+    path.write_text("""
+        @book{old, title={A grammar}, edition={1}, year={1998}, isbn={x}}
+        @book{new, title={A grammar}, edition={2}, year={2011}, isbn={y},
+              publisher={Press}, volume={II}}
+        @incollection{other, title={A grammar revisited}, booktitle={Essays}, pages={31--56}}
+    """)
+    cited = cited_works(path, ["old", "new", "other", "A grammar"])
+    assert cited["old"]["edition"] == "1" and cited["old"]["isbn"] == "x"
+    assert cited["new"]["edition"] == "2" and cited["new"]["isbn"] == "y"
+    assert cited["new"]["publisher"] == "Press" and cited["new"]["volume"] == "II"
+    assert cited["other"]["pages"] == "31--56" and cited["other"]["booktitle"] == "Essays"
+    assert "edition" not in cited["other"]
+    assert cited["A grammar"]["status"] == "key_not_found"

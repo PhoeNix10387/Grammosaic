@@ -61,10 +61,25 @@ export function selectionObjects(data: VisualizationPlotData, reading: Selection
 
 export function selectedSampleReading(data: VisualizationPlotData, reading: Selection) {
   const selection = selectedCoverageSites(data, reading);
-  const sites = data.descriptive.sample_sites ?? [];
+  const summary = data.descriptive;
+  const sites = summary.sample_sites ?? [];
+  const paired = summary.basis === "language_equal_paired";
+  const { missing_pattern: pattern, missing_scope: scope } = reading;
+  const columns = summary.sample_column_ids?.length ? summary.sample_column_ids : summary.sample_variables;
+  // A retained pattern can be outside a newly chosen denominator. In that case
+  // open its originals against the whole group, never as a fraction of that base.
+  const outside = !!(pattern && scope && !inside(pattern, columns, scope));
+  const reference: MissingScope | null | undefined = outside ? { base: "all", group: scope?.group } : scope;
+  const population = !paired && reference && (reference.group || reference.base !== "all")
+    ? reference : undefined;
+  // Only a connected row of the paired matrix is counted against actual pairs.
+  // A map selection or a row of unpaired endpoints retains the full frame.
+  const corresponding = paired && pattern != null && !pattern.__link__;
   return {
     weighting: "members" as const,
-    audit: {base:"candidates" as const, complement:false,
+    outside,
+    audit: {base: corresponding ? "corresponding" as const : "candidates" as const, complement:false,
+      ...(population && {base_scope: population}),
       ...(selection && {site_indices: sites.flatMap((site,index)=>selection.has(site)?[index]:[])})},
   };
 }

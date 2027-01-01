@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -23,6 +22,8 @@ from grammosaic.research.activity_organization import (
     update,
 )
 from grammosaic.storage.workspace import MemoryRow, ResearchActivityRow, ResearchRecord, TaskRow
+from tests.fixtures.assistant.actions import action_lab as action_lab
+from tests.fixtures.assistant.actions import clients as clients
 from tests.fixtures.assistant.tools import begin, call
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -301,36 +302,56 @@ def test_stopped_turn_cannot_reorganize(tools):
     assert history(tools.service, ctx.owner, ctx.research_id).activities == []
 
 
-def test_background_can_organize_original_work_without_gain_in_execution_authority(tools):
-    from grammosaic.assistant.tasks.execution import DurableTools
-    from grammosaic.assistant.tasks.store import TaskStore
+@pytest.mark.parametrize("route", ["research", "read", "unscoped", "notice"])
+def test_background_activity_edits_require_the_original_scope_and_an_open_handoff(
+    action_lab, route,
+):
     from grammosaic.assistant.tools.types import ToolFailure
+    from tests.fixtures.assistant.actions import start, task
+    from tests.fixtures.assistant.actions import tools as durable_tools
 
-    ctx = begin(tools)
-    actual_turn(tools, ctx)
-    with tools.service.database.session() as session:
-        task = session.get(TaskRow, ctx.task_id)
-        task.payload = {**task.payload, "background_delivery": True}
-        session.commit()
-    runtime = SimpleNamespace(
-        store=TaskStore(tools.service, tools.config), config=tools.config, retrieval=None
-    )
-    durable = DurableTools(
-        runtime,
-        runtime.store.get(ctx.owner, ctx.research_id, ctx.task_id),
-        ctx.task_generation,
-        lambda *args, **kwargs: True,
-    )
-    try:
-        result = durable.call(
-            ctx, "workspace.activity.update", command(title="原工作交付").model_dump()
+    lab = action_lab
+    store = lab.runtime.store
+    rid = lab.research["id"]
+    source = start(lab, "只读结果。" if route == "read" else "整理共同样本活动，不要另算。")
+    assert store.write(source["id"], 1, "progress", {}, status="running")
+    if route != "unscoped":
+        assert store.write(source["id"], 1, "request_scope", {
+            "mode": "read" if route == "read" else "research",
+            "target": "共同样本", "products": [], "forbid": ["compute"],
+        })
+    assert store.write(source["id"], 1, "result", {}, status="succeeded")
+    with lab.service.database.session() as session:
+        record = lab.service.owned(session, lab.owner, rid)
+        parent = session.get(TaskRow, source["id"])
+        if route == "notice":
+            # A bounded delivery cannot gain edit rights from an earlier research request.
+            parent.payload = {**parent.payload, "background_delivery": True}
+        identity = lab.actions._continue(
+            session, record, parent, lab.owner, "已有结果可读。",
+            resources=parent.payload["resources"], continuation_reason="background_work",
         )
-        assert result.status == "ok", result
-        assert context_summary(tools.service, ctx.owner, ctx.research_id, ctx.task_id)[
-            "primary_activity_id"
-        ]
+        session.commit()
+    assert store.write(identity, 1, "progress", {}, status="running")
+    durable, ctx = durable_tools(lab, task(lab, identity))
+    try:
+        durable.refresh_scope(ctx)
+        assert durable.call(ctx, "workspace.activity.read", {}).status == "ok"
+        args = command(title="原工作交付").model_dump()
+        if route == "research":
+            result = durable.call(ctx, "workspace.activity.update", args)
+            assert result.status == "ok", result
+            assert context_summary(lab.service, lab.owner, rid, identity)["primary_activity_id"]
+        else:
+            with pytest.raises(ToolFailure) as error:
+                durable.call(ctx, "workspace.activity.update", args)
+            assert error.value.code == "invalid_authorization"
+            with pytest.raises(ToolFailure) as error:
+                durable.call(ctx, "workspace.bag.remove", {"material_id": "not-authorized"})
+            assert error.value.code == "invalid_authorization"
+            assert history(lab.service, lab.owner, rid).activities == []
         with pytest.raises(ToolFailure) as error:
-            durable.call(ctx, "workspace.bag.remove", {"material_id": "not-authorized"})
+            durable.call(ctx, "code.execute", {"code": "pass", "language": "python"})
         assert error.value.code == "invalid_authorization"
     finally:
         durable.close()

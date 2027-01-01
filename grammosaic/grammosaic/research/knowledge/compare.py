@@ -57,7 +57,9 @@ def pairs(session, owner, study, query):
 def display(row):
     v = row.payload
     result = store.summary(row).model_dump(mode="json", exclude_none=True)
-    result.update({key: v[key] for key in ("statement", "unresolved", "protocol") if key in v})
+    result.update({
+        key: v[key] for key in ("statement", "unresolved", "protocol", "relations") if v.get(key)
+    })
     if table := v.get("table"):
         result["table"] = {
             key: table[key]

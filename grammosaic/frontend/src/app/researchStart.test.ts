@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
-import { beginResearch, stageFile, startRequest, type ResearchStart } from "./researchStart";
+import { beginResearch, firstUpload, stageFile, startRequest, type ResearchStart } from "./researchStart";
 import { ApiError, request } from "../shared/api/client";
 import { filesApi, type ResearchFile } from "../shared/api/files";
+import { acceptedUploads, archiveType, uploadProblem } from "../features/files/uploadOriginal";
 
 vi.mock("../shared/api/client", async (orig) => ({
   ...(await orig<typeof import("../shared/api/client")>()),
@@ -17,6 +18,49 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(request).mockResolvedValue(research);
   vi.mocked(filesApi.upload).mockResolvedValue(a);
+});
+
+const project = {id:"p", filename:"项目.zip", revision:"first", generation:1, size:10, sha256:"archive",
+  created_at:"2026-12-12", file_count:366, archive_id:"batch"};
+
+it.each([".tar.gz", ".TGZ", ".tar"])("opens the original %s project and retains its upload type", async (ext) => {
+  const filename = "项目" + ext;
+  const source = new File(["source"], filename);
+  expect(acceptedUploads.split(",")).toContain(ext.toLowerCase());
+  expect(uploadProblem(source)).toBeUndefined();
+  expect(archiveType(filename)).toBe(ext.slice(1).toUpperCase());
+  expect(uploadProblem(new File(["source"], "data.gz"))).toBeTruthy();
+  const plan = startRequest("", false, [stageFile(source)]);
+  const uploaded = { ...project, filename };
+  vi.mocked(filesApi.uploadArchive).mockResolvedValue({ project: uploaded, files: [a], skipped: [] });
+  vi.mocked(request).mockResolvedValue({ ...research, projects: [uploaded] });
+  const saved = await beginResearch(plan, vi.fn(), vi.fn());
+  expect(filesApi.uploadArchive).toHaveBeenCalledWith("study", source, "auto", plan.files[0].operation);
+  expect(filesApi.upload).not.toHaveBeenCalled();
+  expect(firstUpload(saved, plan)).toBe(project.id);
+});
+
+it.each([[], [a,b]].map(files => ({files})))(
+  "uses just the pinned project even with $files.length separately indexed files",
+  async ({files}) => {
+    const plan = startRequest("检查复现流程", false, [stageFile(new File(["zip"],project.filename))]);
+    vi.mocked(filesApi.uploadArchive).mockResolvedValue({project, files, skipped:[{path:"src/run.R",reason:"单独保留"}]});
+    vi.mocked(request).mockResolvedValue({...research, files, projects:[project]});
+    const saved = await beginResearch(plan,vi.fn(),vi.fn());
+    const task = vi.mocked(request).mock.calls.find(([path]) => path.endsWith("/tasks"));
+    expect(JSON.parse(task![1]!.body as string).references).toEqual([
+      {kind:"project", project_id:"p", revision:"first"},
+    ]);
+    expect(firstUpload(saved,plan)).toBe("p");
+  },
+);
+
+it("does not dispatch an archive using only a same-name member after its project is missing", async () => {
+  const plan = startRequest("核对来源", false, [stageFile(new File(["zip"],project.filename))]);
+  vi.mocked(filesApi.uploadArchive).mockResolvedValue({project,files:[a],skipped:[]});
+  vi.mocked(request).mockResolvedValue({...research, projects:[{...project,id:"another"}]});
+  await expect(beginResearch(plan,vi.fn(),vi.fn())).rejects.toThrow("未发送问题");
+  expect(vi.mocked(request).mock.calls.some(([path]) => path.endsWith("/tasks"))).toBe(false);
 });
 
 it("previews files without claiming a title or starting an assistant and uses the chosen web setting", async () => {

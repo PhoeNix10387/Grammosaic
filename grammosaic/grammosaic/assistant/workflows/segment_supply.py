@@ -317,7 +317,10 @@ def retained_receipt(receipt):
             kept["previous_stdout_ref"] = original + "#/data/value/stdout"
         if value.get("resolved_files"):
             kept["files"] = [
-                {k: item[k] for k in ("name", "kind", "source_table", "assignment_read", "mount_again", "preview_read") if k in item}
+                {k: item[k] for k in (
+                    "name", "kind", "source_table", "assignment_read", "project_read",
+                    "mount_again", "preview_read",
+                ) if k in item}
                 for item in value["resolved_files"]
             ]
     else:

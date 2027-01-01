@@ -13,7 +13,7 @@ from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
 
-@pytest.mark.parametrize("original", ["user", "host"])
+@pytest.mark.parametrize("original", ["user", "read", "host"])
 def test_bounded_result_report_delivery_preserves_original_scope(
     clients, monkeypatch, original
 ):
@@ -23,6 +23,8 @@ def test_bounded_result_report_delivery_preserves_original_scope(
     service = runtime.store.service
     owner = client.get("/api/auth/me").json()["id"]
     request = "Read the saved work and save a stage report. Do not calculate anything new."
+    if original == "read":
+        request = "Explain this result only; no new analysis or document."
     source = runtime.store.command(
         owner,
         research["id"],
@@ -34,6 +36,12 @@ def test_bounded_result_report_delivery_preserves_original_scope(
             )
         ),
     )
+    if original != "host":
+        runtime.store.write(source["id"], 1, "request_scope", {
+            "mode": "report" if original == "user" else "read",
+            "target": "Earlier result", "products": ["report"] if original == "user" else [],
+            "forbid": ["compute"],
+        })
     runtime.store.write(source["id"], source["generation"], "progress", {}, status="succeeded")
     with service.database.session() as session:
         record = service.owned(session, owner, research["id"])
@@ -112,6 +120,12 @@ def test_bounded_result_report_delivery_preserves_original_scope(
                 }, {}
             if len(calls) == 3:
                 reference = outputs["saved-work"]["result_ref"]
+                claim = {
+                    "text": "The original work is saved; no new calculation is claimed.",
+                    "basis": "inference",
+                    "qualification": "Only saved research state was read.",
+                    "evidence_refs": [reference],
+                }
                 return {
                     "output": [
                         {
@@ -123,15 +137,12 @@ def test_bounded_result_report_delivery_preserves_original_scope(
                                     "complete": False,
                                     "report": {
                                         "title": "Saved work stage report",
-                                        "answer": {
-                                            "text": (
-                                                "The original work is saved; "
-                                                "no new calculation is claimed."
-                                            ),
-                                            "basis": "inference",
-                                            "qualification": "Only saved research state was read.",
-                                            "evidence_refs": [reference],
-                                        },
+                                        "blocks": [
+                                            {
+                                                "kind": "paragraph",
+                                                "claims": [claim],
+                                            }
+                                        ],
                                     },
                                 }
                             ),

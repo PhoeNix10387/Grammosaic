@@ -6,7 +6,7 @@ from sqlalchemy import func, select, text
 
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research import inquiry, judgment_evolution
-from grammosaic.research.evidence_trace import read_original
+from grammosaic.research.evidence_trace import original_reply, read_original
 from grammosaic.research.judgment_state import (
     ChangedBasis,
     DecideJudgment,
@@ -20,6 +20,7 @@ from grammosaic.research.judgment_state import (
     QuestionAssessment,
     QuestionChange,
 )
+from grammosaic.research.memory_contracts import record_retired
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
 from grammosaic.storage import workspace as db
 
@@ -37,6 +38,84 @@ def _consequences(ctx, source):
             continue
         seen[identity] = ChangedBasis(target=address, extent="exact" if precise else "uncertain")
     return list(seen.values())
+
+
+def _located_roles(ctx, decision):
+    """Resolve the same version and selected parts as the original reader before writing."""
+    roles = []
+    seen = set()
+    for item in decision.evidence_roles:
+        source = read_original(*ctx, item.source).target
+        key = source.location_key()
+        if key in seen:
+            raise InvalidInputError("同一项判断下请合并这处原件的说明，其他判断可另列用途。")
+        seen.add(key)
+        roles.append(item.model_copy(update={"source": source}))
+    return decision.model_copy(update={"evidence_roles": roles})
+
+
+def _originals(change):
+    if isinstance(change, FactCorrection):
+        yield change.source
+        if change.replacement:
+            yield change.replacement
+    elif isinstance(change, QuestionAdoption):
+        yield change.basis
+    elif isinstance(change, (QuestionApplication, QuestionAssessment)):
+        yield from (item.source for item in change.evidence_roles)
+
+
+def _check_originals(session, research, change, version):
+    """A message edit can withdraw both the reply and its products during preflight."""
+    sources = list(_originals(change))
+    if not sources:
+        return
+    # Replacement also rewrites links to files, versions and derived objects.
+    # Retry across that boundary without rereading potentially large files under lock.
+    revision = db.RevisionRecord
+    if research.version != version and session.scalar(
+        select(revision.id).where(
+            revision.research_id == research.id,
+            revision.version > version,
+            revision.payload["reason"].as_string() == "replace_user_message",
+        ).limit(1)
+    ):
+        raise ConflictError("核对依据期间研究消息已改写，请重新核对原件后再提交。")
+    for source in sources:
+        if source.kind == "message":
+            from grammosaic.research.history_reading import _read_message
+
+            _read_message(session, research, source.id)
+        elif source.kind == "task" and not original_reply(session, research.id, source.id):
+            raise ConflictError("所引助手答复已撤回或不可读取，请重新核对依据。")
+
+
+def _check_roles(decision, subject, records, positions):
+    """Roles name this finding, never a replacement or the whole analysis."""
+    if not decision.evidence_roles:
+        return
+    if decision.kind not in {"apply", "challenge", "retain", "narrow"}:
+        raise InvalidInputError("请在将判断用于本题、质疑、保留或限定它时说明原件的作用。")
+    for item in decision.evidence_roles:
+        if decision.kind != "apply" and (
+            (decision.kind == "challenge") != (item.role == "challenge")
+        ):
+            raise InvalidInputError("质疑请另提异议。保留或限定判断时请说明支持依据或适用限制。")
+        if item.source.kind != "record":
+            continue
+        key = item.source.id
+        if key == subject.id:
+            raise InvalidInputError("判断不能为自己作证。请引用具体原件或另一条观察。")
+        source = records.get(key)
+        if (
+            not source or record_retired(source)
+            or (key in positions and positions[key].status == "history")
+        ):
+            raise InvalidInputError("这条记录已撤回或不在当前研究中。请核对原件或查阅历史。")
+        if item.role == "support" and (
+            key in subject.challenges_record_ids or subject.id in source.challenges_record_ids
+        ):
+            raise InvalidInputError("这两条记录已有明确的质疑关系。请另指实际支持本判断的观察。")
 
 
 def _check_question(session, research, event, *, clarified_here=None):
@@ -80,10 +159,11 @@ def _check_question(session, research, event, *, clarified_here=None):
         if assistant and adopted and adopted.by_researcher:
             raise ConflictError("这项取舍由研究者确定。请保留原决定，先提出不同依据。")
         return
+    records = {e.id: e for e in read_records(session, research, decisions=events)}
     findings = {
         e.id: e
-        for e in read_records(session, research, decisions=events)
-        if e.record_type == "finding" and e.status != "superseded" and e.action != "retire"
+        for e in records.values()
+        if e.record_type == "finding" and not record_retired(e)
     }
     subject = findings.get(decision.record_id)
     if not subject:
@@ -94,6 +174,7 @@ def _check_question(session, research, event, *, clarified_here=None):
         for use in entry.question_uses
         if use.question_id == current.id
     }
+    _check_roles(decision, subject, records, positions)
     target = (
         decision.record_id if isinstance(decision, QuestionApplication)
         else decision.resulting_record_id
@@ -261,7 +342,7 @@ def save(
     digest = request_digest("judgment", research_id, None, command.model_dump(mode="json"))
     change = command.decision
     with service.database.session() as session:
-        service.owned(session, owner, research_id)
+        version = service.owned(session, owner, research_id).version
         service.check_task(session, research_id, task_context)
         previous = read_receipt(session, owner, command.operation_id, digest)
         if previous is not None:
@@ -279,6 +360,8 @@ def save(
         affected = _consequences(ctx, change.source)
     elif isinstance(change, QuestionAdoption):
         read_original(*ctx, change.basis)
+    elif isinstance(change, (QuestionApplication, QuestionAssessment)) and change.evidence_roles:
+        change = _located_roles(ctx, change)
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         research = service.owned(session, owner, research_id)
@@ -290,6 +373,7 @@ def save(
         previous = read_receipt(session, owner, command.operation_id, digest)
         if previous is not None:
             return QuestionChange.model_validate(previous)
+        _check_originals(session, research, change, version)
         event = append_decision(
             session,
             research,

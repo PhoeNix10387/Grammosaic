@@ -4,13 +4,13 @@ from collections import Counter
 from typing import Literal
 
 from pydantic import Field, model_validator
-from research_data.observation_context import work_keys
+from research_data.observation_context import SOURCES, work_keys
 from research_data.source_catalog import OBJECT_SOURCES, ObjectSource
 
 from grammosaic.errors import AssetUnavailableError, InvalidInputError
 from grammosaic.platform.contracts import Model
 
-from .source_review import cited_bibliography
+from .source_review import cited_bibliography, observation_detail, provenance_read
 
 
 class ConnectionQuery(Model):
@@ -20,6 +20,7 @@ class ConnectionQuery(Model):
         "candidates",
         "objects",
         "object_features",
+        "observation",
         "classification",
         "edge_matches",
         "phylogeny",
@@ -42,6 +43,12 @@ class ConnectionQuery(Model):
     object_ids: list[str] | None = None
     source: ObjectSource | None = None
     source_id: str | None = None
+    observation_id: str | None = Field(
+        default=None, min_length=1,
+        description="With kind=observation and source, open one native record and its provenance.",
+    )
+    version: str | None = Field(default=None, min_length=1)
+    ordinal: int | None = Field(default=None, ge=1, strict=True)
     name: str | None = None
     glottocode: str | None = None
     glottolog_iso639_3: str | None = None
@@ -67,6 +74,20 @@ class ConnectionQuery(Model):
 
     @model_validator(mode="after")
     def selection(self):
+        if self.kind == "observation":
+            if self.source not in SOURCES or not (self.observation_id or "").strip():
+                raise ValueError("Use a CLDF source and one exact observation_id.")
+            if self.ordinal is not None and not self.version:
+                raise ValueError("An original ordinal requires its database version.")
+            selectors = {"kind", "source", "observation_id", "version", "ordinal"}
+            if any(
+                getattr(self, key) != field.default
+                for key, field in type(self).model_fields.items() if key not in selectors
+            ):
+                raise ValueError("A single observation has no object, filter or page selectors.")
+            return self
+        if any(item is not None for item in (self.observation_id, self.version, self.ordinal)):
+            raise ValueError("Use kind=observation for a versioned original.")
         object_queries = {"objects", "object_features"}
         if self.kind in object_queries and self.language_source:
             if self.source is not None and self.source != self.language_source:
@@ -197,6 +218,8 @@ def read_connections(service, query, *, owner=None, research_id=None):
     if foundation is None:
         raise AssetUnavailableError("新数据基础尚未在当前实例启用。")
     query = ConnectionQuery.model_validate(query)
+    if query.kind == "observation":
+        return observation_detail(service, foundation, query)
     connections = foundation.connections
     summary = {}
     try:
@@ -419,6 +442,8 @@ def _object_features(foundation, obj, *, measurement_ids=None):
                 if measurement_ids is not None:
                     entry["raw_record"] = raw
                     entry["raw_code"] = raw["code_id"]
+                    if action := provenance_read(entry):
+                        entry["provenance_read"] = action
                     if (keys := work_keys(database, raw)) is not None:
                         entry["source_works"] = keys
                 observations.append(entry)

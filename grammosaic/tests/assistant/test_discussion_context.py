@@ -385,7 +385,11 @@ def test_finished_turn_links_the_new_position_without_replacing_its_sibling(acti
                 "direction": {"action": "focus", "question_id": q["id"], "analysis": link},
             }
         )
-        log.ask("也看一下另一组。", inquiry_id=q["id"])
+        log.ask(
+            "也看一下另一组。",
+            inquiry_id=q["id"],
+            scope=dict(mode="research", target="也看一下另一组。", products=[], forbid=[]),
+        )
         (item,) = ok(client.get(root + "/history/work"))["inquiry"]["items"]
         assert item["content"]["uses"] == [first, link]
 
